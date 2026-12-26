@@ -133,11 +133,20 @@ impl HostGate {
         disk: &D,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        match self.shaped() {
+            true => AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
+    /// `shaped` returns whether [`admit`](Self::admit) requires [`AttachShape::admit_serving`]: `false` for a gate
+    /// from `HostGate::qualified`, and `true` for every other gate.
+    pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]
         if matches!(self.0, Held::Fixture) {
-            return Ok(());
+            return false;
         }
-        AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ())
+        true
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:

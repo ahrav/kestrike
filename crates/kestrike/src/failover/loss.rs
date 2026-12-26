@@ -364,6 +364,9 @@ pub trait Provider {
         Err(Unlisted)
     }
 }
+pub(crate) fn settles_by_read(provider: &impl Provider, layout: &Layout) -> bool {
+    layout.check_created().is_err() || provider.admits(layout).is_err()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedLayout {

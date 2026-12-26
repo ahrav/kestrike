@@ -629,13 +629,7 @@ fn a_record_that_is_withdrawn_or_replaced_ends_the_admission_of_a_living_process
 fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_reaped() {
     use super::clock_writer::LinuxFacts;
 
-    crate::bind::fixture::assert_exited_children_wait();
-    let quiet = crate::bind::fixture::spawn_quiet();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
-    drop(quiet);
+    let mut child = super::segment_v2_tests::sleeper();
     let mut process = None;
     let mut facts = LinuxFacts {
         segment: &mut None,

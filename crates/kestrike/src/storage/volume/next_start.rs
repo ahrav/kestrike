@@ -1,0 +1,481 @@
+//! [`Volume::admit_start`] runs a start's configuration validation and attach admission over a [`NextStart`] and
+//! compares the start's load limits with the serving volume's.
+//!
+//! Invariants:
+//!
+//! - ONE-ADMISSION: `admit_start` runs the configuration validators in start order ([`StorageConfig::validate`],
+//!   [`IndexConfig::validate`], [`BufferConfig::validate`]), then calls `Volume::plan`, the checks of
+//!   [`Volume::attach`]. A refusal carries the error the start's own step returns.
+//! - READ-ONLY: `admit_start` borrows the volume shared. It reads the driver's `geometry`, `attach_facts` and
+//!   `reservation_limits`, the clock's `scale`, the size of `next.serving_clock`, and the serving authority's
+//!   bounds and label. It allocates the index geometry that `IndexConfig::validate` returns and frees it at
+//!   return. Each charge lands on a copy of the start's storage budget, `next.arena_budget` or `next.budget`.
+//! - INIT-CHARGED: `admit_start` returns [`StartRefusal::Init`] with the error of `StorageCharges::of`, of
+//!   `StorageCharges::charge` over the start's storage budget, or of `arena_charged` over `next.arena_budget`.
+//! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
+//!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
+//!   the serving volume's, or a record chunk length different from the serving volume's.
+//!   `Composed::load_limits` derives both sides.
+//! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
+//!   differs from the serving storage's clock scale.
+//! - SHARDS-KEPT: `admit_start` returns [`StartRefusal::Plan`] when the start's index enables a shard count
+//!   different from the serving index's, or gives an enabled shard a visible limit below the serving shard's at
+//!   the same position of `ValidatedIndex::enabled`.
+//! - RECORD-HELD: `admit_restart` returns [`StartRefusal::Named`] when `restart::layout_holds` refuses the record
+//!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
+//! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
+//!   `warm::destinations` returns for the start's index.
+//! - WARM-HELD: with a warm source, `admit_start` returns [`StartRefusal::Load`] of `Unloadable(Memory)` when
+//!   `next.budget` holds the attach's cold plan and not its warm plan: that start attaches over the cold plan and
+//!   refuses its load ahead of the first slot read. The charges behind the attach, the owner's start share and the
+//!   capture policy's side list, are outside this check.
+//! - UNWIND-REFUSES: `admit_start` returns [`StartRefusal::Unwound`] when the driver's or the clock's code
+//!   unwinds inside a check.
+
+use super::super::config::{ConfigError, StorageConfig};
+use super::super::device::{
+    AttachShape, BufferConfig, BufferConfigError, Disk, ReservationLimits, ShapeRefusal,
+    arena_charged,
+};
+use super::super::init::{InitError, StorageCharges};
+use super::super::ledger::EngineBudget;
+use super::super::mapping::Region;
+use super::super::os::Platform;
+use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
+use super::super::recovery::{LoadLimits, LoadRefusal, MetadataOutcome};
+use super::super::register::RegisterError;
+use super::ServingClock;
+use super::attach::{Lent, Volume};
+use super::composed::{Composed, Driven, Pooled};
+use super::config::{AttachError, TickConfig};
+use super::helpers::contain;
+use super::warm::Sourced;
+use crate::failover::bounds::Bounds;
+use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
+
+/// A start validates these configurations and passes the attach inputs to [`Volume::attach`].
+#[derive(Clone, Copy)]
+pub struct NextStart<'c> {
+    pub storage: StorageConfig,
+    pub index: Option<IndexConfig<'c>>,
+    pub buffers: BufferConfig<'c>,
+    pub depth: u16,
+    pub tick: TickConfig,
+    pub clock: ProviderShape,
+    pub serving_clock: &'c dyn ServingClock,
+    pub arena_budget: EngineBudget,
+    pub budget: EngineBudget,
+    /// When `shaped` is true, restart admission returns `StartRefusal::Shape` if
+    /// [`AttachShape::admit_granted_held`] fails.
+    pub shaped: bool,
+    /// [`Disk::reservation_limits`] reports `reservation`.
+    pub reservation: Option<ReservationLimits>,
+    /// [`Disk::geometry`] reports `queue_depth`.
+    pub queue_depth: u32,
+    /// The start's authority serves under `bounds`.
+    pub bounds: Bounds,
+    /// `intervals` bounds the number of intervals per key on a coverage page; 0 counts as 1.
+    pub intervals: usize,
+    pub reading: StartReading,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanMember {
+    /// `VolumeConfig::slot_count`.
+    Slots,
+    /// The volume's units less `VolumeConfig::metadata_units`.
+    PayloadUnits,
+    /// The records layout's entry cap.
+    Entries,
+    /// `VolumeConfig::reserve_units`.
+    Reserve,
+    /// `RecordConfig::chunk_len`.
+    ChunkLen,
+    /// The count of shards the index enables.
+    Shards,
+    /// The visible limit of the enabled shard at this position of `ValidatedIndex::enabled`.
+    ShardLimit(u32),
+    /// `NextStart::intervals`, with 0 counted as 1.
+    Intervals,
+}
+
+/// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
+/// respectively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanShort {
+    pub member: PlanMember,
+    pub serving: u64,
+    pub next: u64,
+}
+
+impl PlanShort {
+    fn between(serving: &LoadLimits, next: &LoadLimits) -> Option<Self> {
+        let payload = |limits: &LoadLimits| limits.payload_end.saturating_sub(limits.payload_start);
+        let short = |member, serving: u64, next: u64, holds: bool| {
+            (!holds).then_some(Self {
+                member,
+                serving,
+                next,
+            })
+        };
+        let (slots, entries) = (
+            (serving.slot_count as u64, next.slot_count as u64),
+            (serving.n_max as u64, next.n_max as u64),
+        );
+        let (units, reserve) = (
+            (payload(serving), payload(next)),
+            (serving.reserve_units, next.reserve_units),
+        );
+        let chunk = (
+            serving.record_chunk_len as u64,
+            next.record_chunk_len as u64,
+        );
+        short(PlanMember::Slots, slots.0, slots.1, slots.1 >= slots.0)
+            .or_else(|| {
+                short(
+                    PlanMember::PayloadUnits,
+                    units.0,
+                    units.1,
+                    units.1 >= units.0,
+                )
+            })
+            .or_else(|| {
+                short(
+                    PlanMember::Entries,
+                    entries.0,
+                    entries.1,
+                    entries.1 >= entries.0,
+                )
+            })
+            .or_else(|| {
+                short(
+                    PlanMember::Reserve,
+                    reserve.0,
+                    reserve.1,
+                    reserve.1 <= reserve.0,
+                )
+            })
+            .or_else(|| short(PlanMember::ChunkLen, chunk.0, chunk.1, chunk.1 == chunk.0))
+    }
+
+    fn shards(
+        serving: Option<&ValidatedIndex>,
+        next: Option<&ValidatedIndex>,
+        slots: usize,
+    ) -> Option<Self> {
+        let count = |index: Option<&ValidatedIndex>| index.map_or(0, |index| index.enabled().len());
+        let visible = |index: Option<&ValidatedIndex>, position: usize| {
+            let index = index?;
+            let enabled = index.enabled().get(position)?;
+            index.shard(enabled.shard).map(|shard| shard.visible as u64)
+        };
+        let counts = (count(serving), count(next));
+        // Each enabled shard can hold the entire pool when its visible limit is at least `slots`.
+        let holds_pool =
+            |position| visible(next, position).is_some_and(|next| next >= slots as u64);
+        if counts.1 > 0 && (0..counts.1).all(holds_pool) {
+            return None;
+        }
+        if counts.0 != counts.1 {
+            return Some(Self {
+                member: PlanMember::Shards,
+                serving: counts.0 as u64,
+                next: counts.1 as u64,
+            });
+        }
+        (0..counts.0).find_map(|position| {
+            let (serving, next) = (visible(serving, position)?, visible(next, position)?);
+            (next < serving).then_some(Self {
+                member: PlanMember::ShardLimit(position as u32),
+                serving,
+                next,
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordShort {
+    /// The units of the largest record the serving volume's caps admit.
+    pub serving_units: u64,
+    /// The units of the largest record the start's caps admit.
+    pub next_units: u64,
+    /// The serving volume's payload cap in bytes.
+    pub serving_bytes: u64,
+    /// The start's payload cap in bytes.
+    pub next_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainMember {
+    /// `IndexConfig::load`.
+    Load,
+    /// `IndexConfig::overflow`.
+    Overflow,
+    /// `IndexConfig::depth`, over a denominator of 1.
+    Depth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainShort {
+    pub member: ChainMember,
+    pub serving: Ratio,
+    pub next: Ratio,
+}
+
+impl ChainShort {
+    fn between(serving: Option<&ValidatedIndex>, next: Option<&ValidatedIndex>) -> Option<Self> {
+        let (serving, next) = (serving?, next?);
+        let above = |left: Ratio, right: Ratio| {
+            let cross = |a: Ratio, b: Ratio| (a.numerator as u128) * (b.denominator as u128);
+            cross(left, right) > cross(right, left)
+        };
+        let depth = |index: &ValidatedIndex| Ratio {
+            numerator: index.depth(),
+            denominator: 1,
+        };
+        let short = |member, serving, next, holds: bool| {
+            (!holds).then_some(Self {
+                member,
+                serving,
+                next,
+            })
+        };
+        let load = (serving.load(), next.load());
+        let overflow = (serving.overflow(), next.overflow());
+        let depth = (depth(serving), depth(next));
+        short(ChainMember::Load, load.0, load.1, !above(load.1, load.0))
+            .or_else(|| {
+                let holds = !above(overflow.0, overflow.1);
+                short(ChainMember::Overflow, overflow.0, overflow.1, holds)
+            })
+            .or_else(|| {
+                let holds = depth.1.numerator >= depth.0.numerator;
+                short(ChainMember::Depth, depth.0, depth.1, holds)
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartRefusal {
+    Config(ConfigError),
+    Index(GeometryError),
+    Init(InitError),
+    Buffers(BufferConfigError),
+    Shape(ShapeRefusal),
+    Attach(AttachError),
+    Plan(PlanShort),
+    Chain(ChainShort),
+    /// `PastCap` reports that `suffix::past_cap` holds for the start's slot count under the bound layout's entry
+    /// cap.
+    PastCap {
+        slots: u64,
+        entry_cap: u64,
+    },
+    Scale {
+        serving: ClockScale,
+        next: ClockScale,
+    },
+    Clock {
+        reason: Option<ClockReason>,
+        width_ns: u64,
+        bound_ns: u64,
+        waits: bool,
+    },
+    Record(RecordShort),
+    /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
+    Named,
+    /// `PageCap` reports that `Fencing::page_bytes` rejected the restart record.
+    PageCap,
+    /// `Load` carries the error `warm::destinations` returns for the start's index.
+    Load(MetadataOutcome),
+    Register(RegisterError),
+    /// Warm-read admission requires a coverage size.
+    Unsized,
+    /// The start admission ends at the attach stage when the volume's command table reaches its proven stop.
+    Stopped,
+    /// The driver's or the clock's code unwound inside a check.
+    Unwound,
+}
+
+impl StartRefusal {
+    pub fn stage(&self) -> &'static str {
+        match self {
+            Self::Config(_) | Self::Index(_) | Self::Buffers(_) => "validate",
+            Self::Init(_) => "initialize",
+            Self::Register(_) => "register",
+            Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
+                "attach"
+            }
+            Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
+            Self::Record(_) => "record",
+            Self::Named | Self::PageCap => "shard-record",
+            Self::Load(_) | Self::Clock { .. } => "load",
+        }
+    }
+}
+
+impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
+    /// # Errors
+    ///
+    /// `admit_restart` returns `Named` when `restart::layout_holds` refuses `record` under the bound layout, then
+    /// `PageCap` when `Fencing::page_bytes` refuses `record`, then `Unsized` when `record` names a checkpoint, the
+    /// authority has a bound layout, and `coverage_bytes` is `None`. Otherwise, [`admit_start`](Self::admit_start)
+    /// determines the result.
+    pub(crate) fn admit_restart(
+        &self,
+        next: &NextStart<'_>,
+        record: &crate::failover::records::ShardRecord,
+        coverage_bytes: Option<usize>,
+    ) -> Result<(), StartRefusal> {
+        let layout = self.authority.bound_layout();
+        let held = layout
+            .as_ref()
+            .is_none_or(|layout| crate::failover::restart::layout_holds(record, layout));
+        if !held {
+            return Err(StartRefusal::Named);
+        }
+        if super::super::cache::coverage::Fencing::page_bytes(record).is_err() {
+            return Err(StartRefusal::PageCap);
+        }
+        let source = match (record.checkpoint, layout.as_ref()) {
+            (Some(named), Some(layout)) => Some(Sourced {
+                layout,
+                named,
+                cut: record.cut,
+                ancestry: record.ancestry.as_slice(),
+                coverage_bytes: coverage_bytes.ok_or(StartRefusal::Unsized)?,
+            }),
+            _ => None,
+        };
+        self.admit_start(next, source)
+    }
+
+    /// `admit_start` checks `next` in start order: storage, index, buffers, then attach admission.
+    ///
+    /// # Errors
+    ///
+    /// The first refusing step: `Config`, `Index`, `Init` for the storage, `Buffers`, `Init` for the arena, then
+    /// `Attach` with the first failing check
+    /// of [`Volume::attach`] from `MissingKind` on, then `Plan` (PLAN-KEPT), `Scale` (SCALE-KEPT) and `Record`.
+    /// `Load` of `Unloadable(Memory)` stands directly behind `Attach`: the budget holds the attach's cold plan and not
+    /// its warm one, so the start would refuse its load ahead of the first slot read.
+    /// `Stopped` when the command table reaches its stop. `Unwound` when the driver's or the clock's code unwinds
+    /// inside a check.
+    pub(crate) fn admit_start(
+        &self,
+        next: &NextStart<'_>,
+        source: Option<Sourced<'_>>,
+    ) -> Result<(), StartRefusal> {
+        let config = next.storage.validate().map_err(StartRefusal::Config)?;
+        let index = (next.index)
+            .map(|index| index.validate(&config))
+            .transpose()
+            .map_err(StartRefusal::Index)?;
+        let charges = StorageCharges::of(&config, index.as_ref()).map_err(StartRefusal::Init)?;
+        (charges.charge(&mut config.engine_budget())).map_err(StartRefusal::Init)?;
+        let overflow = InitError::ControlLayoutOverflow {
+            region: Region::Root,
+        };
+        let composed =
+            Composed::planned(&config, index.as_ref()).ok_or(StartRefusal::Init(overflow))?;
+        let buffers = next.buffers.validate().map_err(StartRefusal::Buffers)?;
+        arena_charged(&buffers, &next.arena_budget).map_err(StartRefusal::Init)?;
+        let disk = self.table.reached().ok_or(StartRefusal::Stopped)?;
+        let authority = &self.authority;
+        let lent = Lent {
+            warm: source,
+            clock_bytes: size_of_val(next.serving_clock),
+            label: authority.label,
+            of_session: true,
+            bounds: &next.bounds,
+            machine_bounds: true,
+        };
+        let pooled = Pooled::planned(&buffers);
+        let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
+            .map_err(|_| StartRefusal::Unwound)?;
+        if next.shaped {
+            let held = composed.shape_held(&pooled);
+            AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
+                .map_err(StartRefusal::Shape)?;
+        }
+        let planned = contain(|| {
+            Self::plan(
+                &composed,
+                &pooled,
+                &driven,
+                next.clock,
+                &lent,
+                next.depth,
+                next.tick,
+                (&next.budget, 0),
+            )
+        });
+        match planned {
+            Ok(Ok(plan)) if plan.unfit() => {
+                let memory = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+                return Err(StartRefusal::Load(memory));
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(refused)) => return Err(StartRefusal::Attach(refused)),
+            Err(_) => return Err(StartRefusal::Unwound),
+        }
+        if source.is_some() {
+            super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
+        }
+        let bound = authority.bound_layout().map(|layout| layout.entries);
+        let entries = source.map_or(bound.unwrap_or(0), |source| source.layout.entries);
+        let serving = Composed::of(self.storage);
+        let limits = serving.load_limits(bound.unwrap_or(0));
+        if let Some(short) = PlanShort::between(&limits, &composed.load_limits(entries)) {
+            return Err(StartRefusal::Plan(short));
+        }
+        if let Some(cap) = bound.map(u64::from) {
+            let past = |slots| super::super::recovery::suffix::past_cap(true, (0, slots), cap);
+            if past(composed.slot_count) && !past(serving.slot_count) {
+                return Err(StartRefusal::PastCap {
+                    slots: composed.slot_count as u64,
+                    entry_cap: cap,
+                });
+            }
+        }
+        if let Some(short) = PlanShort::shards(serving.index, composed.index, serving.slot_count) {
+            return Err(StartRefusal::Plan(short));
+        }
+        if let Some(short) = ChainShort::between(serving.index, composed.index) {
+            return Err(StartRefusal::Chain(short));
+        }
+        if serving.clock.scale != composed.clock.scale {
+            return Err(StartRefusal::Scale {
+                serving: serving.clock.scale,
+                next: composed.clock.scale,
+            });
+        }
+        let next_units = composed.largest.units(0);
+        if !super::warm::fits_largest(self.max_units, next_units) {
+            return Err(StartRefusal::Record(RecordShort {
+                serving_units: u64::from(self.max_units),
+                next_units,
+                serving_bytes: self.storage.payload_cap() as u64,
+                next_bytes: (config.metadata_cap() as u64).saturating_add(config.body_cap() as u64),
+            }));
+        }
+        match source {
+            Some(_) => clock_admits(&composed.clock, &next.reading),
+            None => Ok(()),
+        }
+    }
+}
+
+fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
+    let reading = read.reading;
+    let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
+        return Ok(());
+    };
+    Err(StartRefusal::Clock {
+        reason: ClockReason::of(withheld, &reading),
+        width_ns: reading.latest.saturating_sub(reading.earliest),
+        bound_ns: next.max_uncertainty_ns,
+        waits: read.waits,
+    })
+}

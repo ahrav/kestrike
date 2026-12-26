@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use super::capture::Pass;
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::read_fault_tests::ENTRY_ROWS;
 use super::roll_tests::Trigger;
 use super::step_tests::{
     Choices, Held, KEYS, NEVER, STEP_US, fill, tick_fills, warm_objects, wide,
@@ -253,7 +254,7 @@ fn duties_of<'w>(
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
     if plan.rolling {
-        duties = duties.rolling(super::roll_tests::deadline());
+        duties = duties.rolling(super::roll_tests::deadline(), 0);
     }
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
@@ -730,37 +731,6 @@ fn tenure(
     })
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
-
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
     if entries.is_empty() {
@@ -771,8 +741,8 @@ fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()

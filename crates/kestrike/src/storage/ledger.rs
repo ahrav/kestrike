@@ -23,11 +23,24 @@ pub use super::extent::LedgerOverflow;
 pub struct EngineBudget {
     limit: usize,
     used: usize,
+    later: usize,
 }
 
 impl EngineBudget {
     pub fn new(limit: usize) -> Self {
-        Self { limit, used: 0 }
+        Self {
+            limit,
+            used: 0,
+            later: 0,
+        }
+    }
+
+    pub(crate) fn stating(self, later: usize) -> Self {
+        Self { later, ..self }
+    }
+
+    pub(crate) fn later(&self) -> usize {
+        self.later
     }
 
     /// Charges `bytes`, or refuses without changing the budget.

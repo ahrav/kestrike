@@ -322,6 +322,7 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
 
 #[test]
 fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     let stored_format = |store: &Shared| {
@@ -1074,6 +1075,7 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
 
 #[test]
 fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_receipt_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     for (end, named, format) in [

@@ -1528,10 +1528,14 @@ fn step_program(body: &str) -> String {
 }
 
 fn unshown(row: &str, body: &str, line: &str) {
+    kept_behind(row, &step_program(body), &[line, FAILURE]);
+}
+
+fn kept_behind(row: &str, program: &str, shown: &[&str]) {
     let lane = Lane::new();
     let kept = lane.path("kept.txt");
     fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
-    let mut command = bash(&lane, &step_program(body));
+    let mut command = bash(&lane, program);
     command.env("KEPT", &kept);
     let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
     assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
@@ -1542,7 +1546,12 @@ fn unshown(row: &str, body: &str, line: &str) {
         ran.stderr
     );
     let lines = lines_of(&ran.stdout);
-    assert_eq!(lines[1..], [line, FAILURE], "{row}: {}", ran.stdout);
+    assert_eq!(
+        lines[lines.len() - shown.len()..],
+        *shown,
+        "{row}: {}",
+        ran.stdout
+    );
     let target = fs::read_to_string(&kept).expect("the link's target reads");
     assert_eq!(
         target,
@@ -1563,6 +1572,10 @@ fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() 
         (
             "a hard link under noclobber",
             "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n".to_owned(),
+        ),
+        (
+            "a symbolic link",
+            "ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"\nstep list false\n".to_owned(),
         ),
         (
             "a link the command makes under noclobber",
@@ -1586,13 +1599,202 @@ fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() 
 }
 
 #[test]
+fn a_step_and_a_judged_read_write_through_no_link_left_at_their_record_s_name() {
+    let body = "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nstep list bash -c 'echo printed; exit 3'\n";
+    kept_behind("a hard link", &step_program(body), &["printed", FAILURE]);
+    let functions = cut(&lane_script(), &["fail", "judged"]);
+    let judged =
+        |body: &str| format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{body}");
+    let link = "ln -s \"$KEPT\" \"$EVIDENCE/judged.txt\"\njudged read printf 'read\\n'\n";
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let mut command = bash(&lane, &judged(link));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the read's shell");
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let refused = "::error::printf read\\n refused: ";
+    assert!(ran.stdout.starts_with(refused), "{}", ran.stdout);
+    let stands = "the lane could not create judged.txt in the evidence, where an entry stands";
+    assert!(ran.stdout.contains(stands), "{}", ran.stdout);
+    let fifo = "rm -f \"$EVIDENCE/judged.txt\"\nmkfifo \"$EVIDENCE/judged.txt\"\njudged read printf 'read\\n'\n";
+    let ran = waited(
+        bash(&lane, &judged(fifo)),
+        Streams::Piped,
+        PAUSED,
+        "the read's shell",
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert!(ran.stdout.contains(stands), "{}", ran.stdout);
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "the read wrote the target");
+    let earlier = "rm -f \"$EVIDENCE/judged.txt\"\nprintf 'earlier\\n' > \"$EVIDENCE/judged.txt\"\n\
+                   judged read printf 'read\\n'\nprintf '%s\\n' \"${read[@]}\"\n";
+    let ran = waited(
+        bash(&lane, &judged(earlier)),
+        Streams::Piped,
+        PAUSED,
+        "the read's shell",
+    );
+    assert_eq!(
+        (ran.code, ran.stdout.as_str()),
+        (Some(0), "read\n"),
+        "{}",
+        ran.stderr
+    );
+    let swapped = "judged read bash -c 'rm -f \"$EVIDENCE/judged.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/judged.txt\"; echo read'\n\
+                   printf '%s\\n' \"${read[@]}\"\n";
+    let mut command = bash(&lane, &judged(swapped));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the read's shell");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str()),
+        (Some(0), "read\n"),
+        "{}",
+        ran.stderr
+    );
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "the read removed the target");
+    assert!(
+        fs::symlink_metadata(lane.path("evidence/judged.txt")).is_err(),
+        "the link stands behind the read"
+    );
+}
+
+#[test]
+fn a_refusal_whose_staging_name_cannot_be_unlinked_stands_in_failure_txt_and_says_so() {
+    let lane = Lane::new();
+    let functions = cut(&lane_script(), &["fail"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
+         command() {{\n  case \"$*\" in\n    '-p rm -f -- '*/failure.txt.*) echo 'rm: refused' >&2; return 1 ;;\n  esac\n  \
+         builtin command \"$@\"\n}}\n{functions}fail 'the reason'\n"
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        PAUSED,
+        "the refusal's shell",
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert_eq!(lane.read("evidence/failure.txt"), "the reason\n");
+    let said = "rust-lane.sh: the lane wrote failure.txt in the evidence and could not unlink its staging name: rm: refused\n";
+    assert_eq!(ran.stderr, said, "{}", ran.stdout);
+}
+
+#[test]
+fn a_step_that_returns_124_replaces_a_link_left_at_exit_txt_outside_noclobber() {
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let body = "ln -s \"$KEPT\" \"$EVIDENCE/exit.txt\"\nstep list bash -c 'exit 124'\n";
+    let mut command = bash(&lane, &step_program(body));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "{}", ran.stdout);
+    let exit = lane.path("evidence/exit.txt");
+    let entry = fs::symlink_metadata(&exit).expect("the record stands");
+    assert!(entry.file_type().is_file(), "{}", ran.stdout);
+    assert_eq!(lane.read_path(&exit), "124\n");
+}
+
+#[test]
+fn a_suite_called_in_an_or_list_ends_the_lane_at_a_record_it_cannot_unlink() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "judge"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE/exit.txt/kept\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+         {functions}trap on_signal TERM INT\nRUN=(echo ran)\njudge 30s --cfg ordinary || echo ignored\n"
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(top());
+    let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    let refusal = "::error::the lane could not unlink run.txt, exit.txt or report.json in the \
+                   evidence and starts no suite\n";
+    assert_eq!(ran.stdout, refusal, "{}", ran.stderr);
+    assert!(!lane.path("evidence/run.txt").exists(), "the suite started");
+}
+
+#[test]
+fn a_suite_that_makes_a_link_at_exit_txt_gets_its_code_in_a_file_of_the_lane_s_own() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "judge"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+         {functions}trap on_signal TERM INT\n\
+         RUN=(bash -c 'ln -s \"$KEPT\" \"$EVIDENCE/exit.txt\"; echo ran')\njudge 30s --cfg ordinary\n"
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(top()).env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "{}{}", ran.stdout, ran.stderr);
+    let exit = lane.path("evidence/exit.txt");
+    let entry = fs::symlink_metadata(&exit).expect("the record stands");
+    assert!(entry.file_type().is_file(), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(lane.read_path(&exit), "0\n");
+}
+
+#[test]
+fn a_judged_suite_writes_its_output_and_its_exit_through_no_link_left_at_their_names() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "judge"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+         {functions}trap on_signal TERM INT\n\
+         for name in run.txt exit.txt report.json; do ln -s \"$KEPT\" \"$EVIDENCE/$name\"; done\n\
+         RUN=(echo ran)\njudge 30s --cfg ordinary\n"
+    );
+    let mut command = bash(&lane, &program);
+    command.current_dir(top()).env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, STEPS, "the suite's shell");
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "{}{}", ran.stdout, ran.stderr);
+    for (name, text) in [("run.txt", "ran\n"), ("exit.txt", "0\n")] {
+        let record = lane.path("evidence").join(name);
+        let entry = fs::symlink_metadata(&record).expect("the record stands");
+        assert!(
+            entry.file_type().is_file(),
+            "{name}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        assert_eq!(lane.read_path(&record), text, "{name}");
+    }
+    let report =
+        fs::symlink_metadata(lane.path("evidence/report.json")).expect("the report stands");
+    assert!(report.file_type().is_file(), "{}{}", ran.stdout, ran.stderr);
+}
+
+#[test]
 fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
     let rows = [
         (
-            "a FIFO with a reader under noclobber",
-            "mkfifo \"$EVIDENCE/list.txt\"\ncat \"$EVIDENCE/list.txt\" > /dev/null &\n\
-             set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n",
-            "list: the log this step opened is not a regular file; the lane prints none of its lines",
+            "a FIFO under noclobber",
+            "mkfifo \"$EVIDENCE/list.txt\"\nset -o noclobber\n\
+             step list bash -c 'echo printed; exit 3'\n",
+            UNSHOWN,
+        ),
+        (
+            "a FIFO with no reader",
+            "mkfifo \"$EVIDENCE/list.txt\"\nstep list bash -c 'echo printed; exit 3'\n",
+            UNSHOWN,
         ),
         (
             "a tail that fails",

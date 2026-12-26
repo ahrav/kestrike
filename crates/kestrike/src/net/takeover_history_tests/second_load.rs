@@ -165,7 +165,7 @@ use crate::storage::record::{
     ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, verify_header,
 };
 use crate::storage::warm_sim::{
-    PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
+    SuffixRecord, block_unit, invalidation_of, prefix, whole_block_records,
 };
 
 /// The object C fills: no object of tenure A's cut.
@@ -435,7 +435,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     );
     // The allocator counts units from the pool's first, behind the volume's metadata prefix.
     let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
-        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - PREFIX, 1)))
+        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - prefix(), 1)))
         .collect();
     assert_eq!(
         free, lost,
@@ -447,7 +447,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         ..suffix_bounds()
     };
     assert!(
-        serving.open_suffix_under(&world.records, bounds),
+        serving.open_suffix_under_refused_bounds(&world.records, bounds, &[]),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
@@ -834,7 +834,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // entry ahead of that, so the count of omitted entries tells the two apart where the object's absent slot
         // and its free payload unit do not.
         if let Some((object, freed)) = excluded {
-            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
+            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - prefix(), 1));
             let filled = unit_of(serving, FILLED);
             // Each object that the insert supersedes, beside its payload unit, the unit D holds it on and whether
             // D's allocator lists that payload unit free. The insert's own unit is the filled object's to hold.
@@ -911,7 +911,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
         let slot = Some((u64::from(held), 1));
         // The allocator counts units from the pool's first, behind the volume's metadata prefix.
-        let extent = (u64::from(held) - PREFIX, 1);
+        let extent = (u64::from(held) - prefix(), 1);
         assert_eq!(
             extent_of(serving, holder),
             slot,

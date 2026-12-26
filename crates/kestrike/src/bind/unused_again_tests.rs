@@ -23,19 +23,19 @@ use super::walk::Unanswered;
 
 const NAMESPACE: &str = "nvme1n1";
 /// `SECOND_READING` fires before each try's second loop reading.
-const SECOND_READING: &str = "secondLoops";
+pub(super) const SECOND_READING: &str = "secondLoops";
 /// `NEXT_TRY` fires before each retry.
-const NEXT_TRY: &str = "unusedAgain";
+pub(super) const NEXT_TRY: &str = "unusedAgain";
 /// `RING_ROUND` fires before each round of a ring run.
 const RING_ROUND: &str = "ringRound";
 /// `WALK_ROUND` fires before each round of the descriptor walk.
-const WALK_ROUND: &str = "walkRound";
+pub(super) const WALK_ROUND: &str = "walkRound";
 /// A reading returns `Unanswered::Listing` after `ROUNDS` rounds that each
 /// listed a new process.
-const ROUNDS: u32 = 16;
+pub(super) const ROUNDS: u32 = 16;
 const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
 
-type Step = (&'static str, Box<dyn FnOnce()>);
+pub(super) type Step = (&'static str, Box<dyn FnOnce()>);
 type Slot = Rc<RefCell<Option<Ahead>>>;
 
 /// `scripted` registers the next action after the current action returns.
@@ -60,7 +60,10 @@ fn send_uevents(fixture: &Fixture, sent: u64) {
 
 /// The extra [`SECOND_READING`] step lets the counter detect an attempt
 /// beyond `UNUSED_TRIES`.
-fn second_readings(fixture: &Rc<Fixture>, moved: u32) -> (VecDeque<Step>, Rc<Cell<u32>>) {
+pub(super) fn second_readings(
+    fixture: &Rc<Fixture>,
+    moved: u32,
+) -> (VecDeque<Step>, Rc<Cell<u32>>) {
     let read = Rc::new(Cell::new(0));
     let steps = (0..=UNUSED_TRIES).map(|_| {
         let (fixture, read) = (Rc::clone(fixture), Rc::clone(&read));
@@ -75,7 +78,7 @@ fn second_readings(fixture: &Rc<Fixture>, moved: u32) -> (VecDeque<Step>, Rc<Cel
     (steps.collect(), read)
 }
 
-fn under<T>(steps: VecDeque<Step>, body: impl FnOnce() -> T) -> T {
+pub(super) fn under<T>(steps: VecDeque<Step>, body: impl FnOnce() -> T) -> T {
     let slot = Slot::default();
     scripted(&slot, steps);
     let answer = body();

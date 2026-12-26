@@ -41,17 +41,19 @@ const UNHELD: &str = "unheld.txt";
 const MALFORMED_LISTED: usize = 100;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
-static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
-static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
+static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)\r?$"));
+static TREE_MIB: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)\r?$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
-const SETTINGS: [&str; 4] = [
+const SETTINGS: [&str; 5] = [
     "CONTRACT_CASE",
     "LIBRARY_PEAK_MIB",
     "LIBRARY_TREE_PEAK_MIB",
+    "MOUNT_CASE",
     "UNIT_TEST_PROCESSES",
 ];
 
@@ -59,12 +61,15 @@ fn assigned(script: &str, name: &str) -> usize {
     let assigns = |line: &str, at: usize| {
         let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
         let behind = &line[at + name.len()..];
-        let element = behind.starts_with('[')
-            && !behind.starts_with("[@]")
-            && !behind.starts_with("[*]")
-            && (behind.contains("]=") || behind.contains("]+="));
-        let whole = behind.starts_with('=') || behind.starts_with("+=");
-        !line[..at].ends_with(part) && (element || whole)
+        let writes = |tail: &str| tail.starts_with('=') || tail.starts_with("+=");
+        let listed = behind
+            .strip_prefix("[@]")
+            .or_else(|| behind.strip_prefix("[*]"));
+        let element = match listed {
+            Some(tail) => writes(tail),
+            None => behind.starts_with('[') && (behind.contains("]=") || behind.contains("]+=")),
+        };
+        !line[..at].ends_with(part) && (element || writes(behind))
     };
     script
         .lines()
@@ -141,7 +146,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         peak_mib,
         tree_mib,
         processes,
-        script: crate::text::newlines(read),
+        script: read,
     })
 }
 

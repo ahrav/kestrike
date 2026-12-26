@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::rows::START_FORM;
 use super::scan::{self, Start};
-use super::{CELL, library, walk};
+use super::{CELL, cell, library, walk};
 
 /// A row holds a source's path relative to the library's sources, a token, the count of
 /// uncredited starts of that token in the source, and the reason for them.
@@ -63,7 +63,11 @@ const LEFT: &[Row] = &[
          `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
          the guard, and the two cases of `route_step_lock_tests.rs` that start through the \
-         second run in a one-case child",
+         second run in a one-case child. The namespace cases of `network_tests.rs` reach it \
+         where a route is replayed, in the one-case child that `spawn_namespace` starts. The \
+         ignored release case of `group_hardware_tests.rs` reaches it where its binding holds \
+         an ENI with routes to replay, alone in its process where the hardware lane or the \
+         module's documented command runs it",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (
@@ -323,6 +327,11 @@ fn unread(rows: &[Row], names: &[String]) -> Vec<String> {
 
 #[test]
 fn every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row() {
+    assert_eq!(
+        library().join(CELL),
+        cell(),
+        "the directory this case leaves out is the one the cell's case reads"
+    );
     let (names, found) = surveyed(&library()).unwrap_or_else(|error| panic!("{error}"));
     left(&found, LEFT).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(unread(LEFT, &names), Vec::<String>::new());
