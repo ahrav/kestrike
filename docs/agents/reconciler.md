@@ -123,7 +123,13 @@ version word is answered ahead of the parse.
   tick after which the store client reads withdrawn ends it with exit 3. A
   directory file that fails a check during a run, or names another zone,
   leaves that tick's shards `Unobserved` and names the failed check on
-  standard error. The loop admits a reread directory when it repeats the
+  standard error, behind the tick's number and ahead of the tick's status
+  line, as
+  ``tick 7: directory file <path>: missing field `format` at line 1 column 2``.
+  A file that the tick could not open or read prints the error in the same
+  place, as
+  `tick 7: directory file <path>: No such file or directory (os error 2)`.
+  The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
   and `host_roles_max`) and the same report and request keys at the same
   `version`, or its successor: a higher `version` that keeps every host it
@@ -133,9 +139,15 @@ version word is answered ahead of the parse.
   the report state of each host whose report key changed. A request key
   change alone keeps the host's report state. Otherwise the tick reads `Unobserved` with
   source `Succession`, reads no store record, and names the refusal on
-  standard error by its check, and its host where it has one, as
-  `refused by succession (Version)` or
-  `refused by succession (Departed(Host(13)))`. The loop keeps the
+  standard error, behind the tick's number and the tick's status line, by
+  its check, and its host where it has one, as
+  `tick 7: directory file <path>: refused by succession (Version) ...` or
+  `refused by succession (Departed(Host(13)))`. The number in each of these
+  lines is the tick that read the file. Where that tick published a
+  document, a line and a document of one run belong together where the two
+  numbers are equal, wherever the line stands in the journal; a tick whose
+  publish or whose closing clock read failed prints the line of a failed
+  check or read and can leave no document. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
@@ -1608,7 +1620,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 8`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1719,6 +1731,65 @@ The files:
   field, and no alarm row reads it. A document carries `owed` from format
   6 on, and a reader that requires it refuses a document of a lower
   format by its `format`.
+
+  The member `run` holds four facts that the process read once, at its
+  start, and every document of one run prints the same four.
+  `run.invocation` is the value of `INVOCATION_ID` in the process's
+  environment where that value is 32 lowercase hexadecimal digits, and
+  `null` otherwise. systemd gives that variable to every process it runs
+  as part of a unit, with the ID of the unit's invocation, the value
+  `systemctl show -p InvocationID --value kestrike-reconciler` prints while
+  that invocation stands. A match of the two shows that the environment of
+  the process that wrote the document held the ID of that invocation. The
+  unit's main process holds it. So does each process that inherits that
+  environment: a child of the unit's process, and a program started by
+  hand from a shell that holds the variable. A match shows that much and
+  no more, and a process started outside the unit prints `null`, or the ID
+  its caller's environment held. `run.directory` is the path of the
+  directory file as the configuration named it at the start, the path each
+  tick rereads; it reads `null` for a path that is no UTF-8 text, which a
+  configuration file cannot spell. The path is text: it names the same
+  file to a reader only where the reader resolves it as the process does,
+  and the unit's process sees a temporary directory and home directories
+  of its own ([Deployment](#deployment)). `run.debt_max_us` and
+  `run.detach_settle_us` are the two bounds as the zone loop holds them,
+  with every default applied, so an absent `debt_max_us` prints the value
+  the loader derived from the `detach_settle_us` in force.
+
+  The member `directory_read` states what became of the tick's own read of
+  the directory file. Its `outcome` reads `admitted`, `refused` or
+  `unread`. With `admitted` it holds `version`, the value
+  `directory_version` prints. With `refused` it holds one of two members:
+  `check`, the name of the check that refused the file, or `succession`,
+  the succession rule that refused it against the directory last admitted,
+  in the words of an `Unobserved` row's `error`, as `Version` or
+  `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
+  error at which the open of the file, the read of its metadata or the
+  read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
+  reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
+  `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
+  file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
+  of its shape; the listing refusal in the journal's form, as
+  `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
+  `Directory`, where the loop refuses a directory that passed the
+  service's checks. The member holds a name, a host or shard number and,
+  for `TooLarge` and for a layout refusal, the limit or the layout counts
+  that the check compared, and no key and no other text of the file; the
+  journal's line of the same `tick` holds the line, the column or the
+  field. A `kind` is the standard library's name for the error in the
+  toolchain that built the service, an open set whose words can change
+  with a build, so a reader decides on `outcome` alone. The member reads
+  `null` on a tick where the zone loop leaves the whole zone unobserved
+  for a store error and states nothing of the file, which no path of the
+  loop does on this tree ([Directory file](#directory-file)). The tick takes
+  `observed_at_us` ahead of its read of the directory file: a file that
+  stands at the path when the stamp is taken, or one that replaces it
+  behind the stamp and ahead of the read, is the file that this tick
+  reads. A document carries `run` and `directory_read` from format 8 on,
+  and a reader that requires them refuses a document of a lower format by
+  its `format`. The document is a report: the zone loop, the gates and a
+  takeover read the store and the loop's sources, and `status.sealed`, the
+  status line and the alarm rows hold neither member.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -1862,9 +1933,9 @@ writing build seals: a build of schema 7 prints
 a build of schema 6 prints neither. A document that lacks them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
-member as unread and never as zero. Builds of both schemas write `format`
-7: the `format` of `status.json` numbers the document's other members and
-does not step with the schema.
+member as unread and never as zero. Builds of both schemas wrote `format`
+7, and a build of schema 7 writes `format` 8: the `format` of `status.json`
+numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -2514,6 +2585,14 @@ directory that is absent, belongs to another user, or grants its group or
 others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new
 path.
+
+The unit gives the service a temporary directory of its own at `/tmp` and
+at `/var/tmp` (`PrivateTmp=yes`) and shows it `/home`, `/root` and
+`/run/user` empty (`ProtectHome=yes`). A path under one of those five
+names another file to the service than to a shell on the host, or no file,
+so keep the configuration file, the directory file and the status key file
+outside them: `run.directory` of `status.json` then names to an operator
+the file that the service rereads.
 
 The unit restarts the service after every exit except 2, 3, 4 and 126,
 which need an operator: a configuration or state directory to repair, a
