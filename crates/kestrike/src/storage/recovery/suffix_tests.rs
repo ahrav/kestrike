@@ -1975,3 +1975,26 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         }
     }
 }
+
+#[test]
+fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
+    let mut log = open(10, 20, 20);
+    assert!(log.empty_from(10), "a log with no record");
+    assert!(!log.empty_from(9) && !log.empty_from(11));
+    log.append(0, &insert(0, 0)).unwrap();
+    assert!(!log.empty_from(10), "a record waits in the open block");
+    let cut = log.seal_cut();
+    assert_eq!(cut, 11);
+    assert!(log.empty_from(cut), "block 10 holds the one record");
+    assert!(!log.empty_from(10));
+    assert_eq!(write_next(&mut log), 10);
+    assert!(log.empty_from(cut), "the write of block 10 moves no record");
+    log.append(1, &insert(1, 8)).unwrap();
+    assert!(!log.empty_from(cut), "a record at the cut");
+    log.close();
+    assert!(!log.empty_from(log.head()), "a closed log");
+    assert!(
+        !SuffixLog::default().empty_from(0),
+        "a log that never opened"
+    );
+}

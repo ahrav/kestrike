@@ -214,6 +214,17 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
+    // `findings.stop` starts a shell that inherits this command's output
+    // pipes and sends SIGTERM to the caller half a second later. The shell
+    // keeps the pipes open for another 0.2 seconds, delaying EOF.
+    if case.join("findings.stop").exists() {
+        let caller = std::os::unix::process::parent_id().to_string();
+        let started = std::process::Command::new("sh")
+            .args(["-c", "(sleep 0.5; kill -TERM \"$0\"; sleep 0.2) &", &caller])
+            .status()
+            .expect("the shell starts");
+        assert!(started.success(), "the shell's exit: {started}");
+    }
     0
 }
 
@@ -465,6 +476,12 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     let window = complete_lines(&root.join("suspects.jsonl"));
     let pause = scripted(case, "confirm.ms", index, 0);
     wait(Instant::now() + Duration::from_millis(pause));
+    let hold = case.join("confirm.hold");
+    wait_until(
+        Instant::now() + Duration::from_secs(120),
+        Duration::from_millis(10),
+        || !hold.exists(),
+    );
     let backlog = code == 4 && scripted(case, "confirm.backlog", index, 0) == 1;
     if code == 0 || backlog {
         let dir = root.join("confirm");

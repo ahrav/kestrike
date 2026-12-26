@@ -425,6 +425,10 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
+    pub fn empty_from(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
+    }
+
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
     /// checkpoint-unit command.
     pub fn pending(&self) -> bool {
