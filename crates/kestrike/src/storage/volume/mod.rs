@@ -34,6 +34,8 @@ pub(crate) mod activation;
 mod activation_tests;
 #[cfg(test)]
 mod ahead_tests;
+#[cfg(test)]
+mod arm_tests;
 mod attach;
 #[cfg(test)]
 mod attach_claim_order_tests;
@@ -51,8 +53,8 @@ pub(crate) use authority::lapse_plant;
 #[cfg(test)]
 pub(crate) use authority::reclaim_plant;
 pub use authority::{
-    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
-    ServingAuthority, ServingClock,
+    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
+    RegistrantJudgment, ServingAuthority, ServingClock,
 };
 #[cfg(test)]
 mod bootstrap_deadline_tests;
@@ -99,6 +101,9 @@ mod label_tests;
 pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+mod following;
+#[cfg(test)]
+mod following_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -210,6 +215,10 @@ pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
+mod suffix_closed_end_tests;
+#[cfg(test)]
+mod suffix_failed_tail_tests;
+#[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]
 mod suffix_retry_tests;
@@ -228,6 +237,8 @@ mod unit_command_failure_tests;
 mod unit_staging_tests;
 #[cfg(test)]
 mod unwound_submit_tests;
+#[cfg(test)]
+mod unwritten_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]

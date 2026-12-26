@@ -392,11 +392,17 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         other: false,
     });
     load.suffix.damage = vec![hole; 3];
-    load.suffix.tails = vec![hole; 4];
+    let closed = Hole {
+        lsn: 0,
+        cause: BlockHole::Closed,
+    };
+    load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
+    load.suffix.disputed = vec![0; 2];
+    load.disputed_units = 17;
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
     recorder.warm_converted(11);
@@ -431,9 +437,12 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 first_damage: Some(first),
                 suffix_damage: 3,
                 suffix_tails: 4,
+                suffix_closed: 18,
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,
+                disputed_blocks: 2,
+                disputed_units: 17,
                 suffix_overlong: 8,
                 slot_superseded: 9,
                 slot_withheld: 10,

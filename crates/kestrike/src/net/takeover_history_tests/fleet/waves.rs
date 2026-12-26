@@ -352,6 +352,12 @@ impl Waves {
         (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
     }
 
+    pub(super) fn first_transfer(&self) -> Option<(u32, u64, u64)> {
+        let log = self.log.borrow();
+        let transfer = log.transfers.first()?;
+        Some((transfer.shard, transfer.from, transfer.to))
+    }
+
     /// The waves of a run that starts. The intake's bindings are a record of the thread, so the ones an earlier run
     /// of the thread left are dropped here.
     pub(crate) fn start() -> Self {
@@ -718,7 +724,8 @@ impl<'c> Fleet<'c> {
         let shown = !wide || self.waves.log.borrow().exiting.contains(&partner);
         // The apart case: once the zone's gate reads the first color done, the owner of `APART` runs a planned restart
         // no gate admitted, and the second color starts once the report the loop read last shows that exit. The
-        // controller sends that restart once no bring-up of the cell is listed ([`Fleet::rising_at`]). The gate
+        // controller sends the restart when [`Fleet::rising_at`] lists zero bring-ups for the cell and the cell's
+        // recovery sweep has zero GETs in flight. The gate
         // reads the color done behind the bring-up of each tenure it restarted, and a gate planted to read it done
         // earlier leaves the controller waiting: a cell at the start of its bring-up has no route, and a restart
         // handed to the new tenure inside its bring-up ends it under its recovery's sweep.
@@ -727,7 +734,10 @@ impl<'c> Fleet<'c> {
             && (self.reconcilers[r].zone_loop.as_ref())
                 .and_then(|zone_loop| zone_loop.deployed())
                 .is_some_and(|outcome| outcome.state == State::Done);
-        if apart && first_done && !self.controller(zone).injected && !self.rising_at(APART) {
+        let swept = !(self.flights.iter())
+            .any(|flight| flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep));
+        let risen = !self.rising_at(APART) && swept;
+        if apart && first_done && !self.controller(zone).injected && risen {
             self.inject(APART);
             self.waves.controllers.entry(zone.0).or_default().injected = true;
         }
@@ -828,8 +838,8 @@ impl<'c> Fleet<'c> {
             return Ok(());
         };
         self.open_loss(live, vec![at], super::hosts::Ends::Takeover)?;
-        // The ended form scales every agent's restart grace as `Fleet::hand_off` does, so the parked target's silence
-        // drops its health bit inside the run; `Plant::UnscaledGrace` keeps the production grace.
+        // The ended form sets every agent's restart grace to `HANDOFF_GRACE_ROUNDS` rounds, as `Fleet::hand_off` does;
+        // `Plant::UnscaledGrace` keeps the production grace.
         if self.config.scenario.hands_off() == Some(true) {
             let unscaled = self.config.planted_at(super::Plant::UnscaledGrace, at);
             self.planted |= unscaled;
@@ -1052,12 +1062,13 @@ impl<'c> Fleet<'c> {
             .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
         // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
-        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
+        // refused recovery but one of kind `fresh` on an entry that names no tenure and reads the phase `Starting`,
+        // on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
-                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
+                    use crate::failover::report::{Hold, Phase, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
@@ -1065,10 +1076,11 @@ impl<'c> Fleet<'c> {
                     let refused = report.entries.iter().any(|entry| {
                         let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
                             && entry.tenure.is_none();
+                        let starting = entry.phase == Some(Phase::Starting);
                         entry.shard == shard
                             && (entry.hold == Some(Hold::Held)
                                 || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                                    && !untenured_fresh))
+                                    && !(untenured_fresh && starting)))
                     });
                     refused.then_some(shard.get())
                 })
@@ -1579,7 +1591,7 @@ fn recovered_after<'r>(
 
 /// The ended form's witnesses after the transfer: the target's restart refused `Local(Ended)` with no device
 /// command and parked until a view period of its park read its role again, the loop designated a host other than
-/// the target for the shard's fresh need, and that host took the shard over after a nomination and served every
+/// the target for the shard's fresh need, and that host took the shard over behind the mark of the target and served every
 /// object its sweep asked for. The load read is the shard's recovery after the transfer ([`recovered_after`]): the
 /// boot tenure's recovery is on the outgoing host, which the loop may designate. A command inside a view period of
 /// the park fails `hosts::PARKED_PERIOD` ahead of these witnesses. They reuse the scripted ended handoff's witness
@@ -1623,7 +1635,10 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
         (true, HANDOFF_ADMITTED),
         (parked, TARGET_PARKED),
         (!designated.is_empty(), FRESH_DESIGNATED),
-        (log.nominations > 0 && recovered, DESIGNATED_RECOVERED),
+        (
+            super::hosts::marked(report, shard, to) && recovered,
+            DESIGNATED_RECOVERED,
+        ),
     ]
 }
 

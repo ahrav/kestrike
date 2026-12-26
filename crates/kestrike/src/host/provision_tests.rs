@@ -831,9 +831,9 @@ fn a_provision_that_exits_behind_a_staging_link_under_a_mask_that_clears_the_own
         let (provision, _) = rig.provision();
         let (conf, state) = (rig.files.path("owner.conf"), rig.state.path(""));
         let env = [
-            (CUT_CONF, conf.to_str().unwrap()),
-            (CUT_STATE, state.to_str().unwrap()),
-            (CUT_AT, at),
+            (CUT_CONF, conf.as_os_str()),
+            (CUT_STATE, state.as_os_str()),
+            (CUT_AT, std::ffi::OsStr::new(at)),
         ];
         let child = ExactChild::spawn(CUT_CASE, &env).expect("the child starts");
         let outcome = child.finish(Instant::now() + Duration::from_secs(60));
@@ -1361,6 +1361,9 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "authority",
         "mappings",
         "soak-store",
+        "cell-unstopped",
+        "CELL-UNSTOPPED.4242.aside",
+        "Cell-UnstoppedBackup",
         "HOST.KEY",
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
@@ -1426,18 +1429,21 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     fs::remove_file(&store).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
     // A path that runs through an entry of the state directory under a name the commands remove: a link
-    // under a local record's name and one under a staging name. The same link under another name there, and
+    // under a local record's name and one under a staging name. A link under a name that opens with the
+    // mark of the boot's, which the commands reserve and keep, is refused the same way. The same link
+    // under another name there, and
     // a link under a staging name in another directory, which no command removes, are paths like any other,
     // and each link stands as it was.
     let files = rig.files.path("");
     let record = state.join("authority-refused-0a1b");
     let staged = state.join("earlier.tmp");
+    let marked = state.join("Cell-Unstopped.d");
     let plain = state.join("earlier");
     let apart = rig.files.path("earlier.tmp");
-    for link in [&record, &staged, &plain, &apart] {
+    for link in [&record, &staged, &marked, &plain, &apart] {
         symlink(&files, link).unwrap();
     }
-    for link in [&record, &staged] {
+    for link in [&record, &staged, &marked] {
         assert_eq!(
             with_keys(link.join("principals.1")),
             Some(Unplaced::Through(Place::Keys, link.clone()))
@@ -1446,7 +1452,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     for link in [&plain, &apart] {
         assert_eq!(with_keys(link.join("principals.1")), None);
     }
-    for link in [&record, &staged, &plain, &apart] {
+    for link in [&record, &staged, &marked, &plain, &apart] {
         assert_eq!(fs::read_link(link).unwrap(), files, "the link stands");
         fs::remove_file(link).unwrap();
     }
@@ -1498,6 +1504,10 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     fs::remove_dir(&store).unwrap();
     assert_eq!(
         at(&state.join("mappings")),
+        Some(Unplaced::Entry(Place::Configuration))
+    );
+    assert_eq!(
+        at(&state.join("Cell-UnstoppedBackup")),
         Some(Unplaced::Entry(Place::Configuration))
     );
     assert_eq!(

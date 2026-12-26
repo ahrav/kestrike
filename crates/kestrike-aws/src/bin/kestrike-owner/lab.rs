@@ -31,8 +31,8 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!
-//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
-//! stands in this module.
+//! Every other invocation is left to the binary's entry, which hands the word `run` to its own module and
+//! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
 //! not one of the two forms above and for a configuration that the loader refuses or whose places are not
@@ -40,11 +40,13 @@
 //! other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
+//!
+//! Beside the two subcommands the module holds [`pair`], the text of a patch set's two digests, which ends
+//! the binary's lab line.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -92,9 +94,9 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or its word `run` answers.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -104,14 +106,32 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words)
+}
+
+/// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
+/// `install` first. Each `H` is the digest as a JSON string, and `null` stands in the install's place where
+/// the build handed no digest of the install on, so the text is one JSON value. The binary's lab line ends
+/// with this text of `kestrike::native::PATCHES`: the digest the linked native install's build record
+/// states and the digest of the patch set the build read in its checkout. A digest is written as it is
+/// given: the binding crate's build is what holds each to 64 lowercase hexadecimal digits. The tool
+/// `lane-probe` states the form a second time, in the pattern of its reader: a case of the built tool holds
+/// this function, by its text, to that pattern, and the workspace lane's case of the lab line holds a
+/// started program's pair to it. The header of a driven run's samples file states a program's pair in this
+/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there. The tool
+/// `measure-pair` reads a header's pair as a JSON object: it takes the two members in either order and with
+/// white space between tokens, and refuses another member, a missing one and a digest outside its form. A
+/// change of the spacing or of the members' order here alone is therefore not refused there, and no case
+/// holds this function to those two.
+pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
 }
 
 impl Lab<'_> {
     /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
     /// `reset`.
-    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
-        let words: Vec<OsString> = words.collect();
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
             "init" => Self::init,

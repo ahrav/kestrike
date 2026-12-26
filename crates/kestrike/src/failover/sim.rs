@@ -423,7 +423,6 @@ impl World {
             let mut local = SimLocal {
                 holder,
                 pair,
-                refused: false,
                 trace: self.trace.clone(),
             };
             let mut listing = Listing {
@@ -915,7 +914,6 @@ impl Store for FreshStore {
 struct SimLocal {
     holder: Holder,
     pair: Pair,
-    refused: bool,
     trace: Rc<RefCell<Vec<&'static str>>>,
 }
 
@@ -928,9 +926,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<crate::failover::record::LocalRecord, crate::failover::admission::AdmissionError>
     {
         assert_eq!(holder, &self.holder);
-        if self.refused {
-            return Err(crate::failover::admission::AdmissionError::Retained);
-        }
         if self.pair.key != key {
             return Err(crate::failover::admission::AdmissionError::Key);
         }
@@ -953,16 +948,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         assert_eq!(record.binding().volume, self.holder.volume.as_str());
         assert_eq!(record.pair().key.incarnation(), self.pair.key.incarnation());
-        self.refused = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        record: &crate::failover::record::LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        assert_eq!(record.binding().volume, self.holder.volume.as_str());
-        self.refused = false;
         Ok(())
     }
 }
@@ -2433,6 +2418,7 @@ fn mid_tenure_controller_event_reruns_restart() {
         ControllerEvent::Reset,
         ControllerEvent::Abort,
         ControllerEvent::QueueDelete,
+        ControllerEvent::DeviceRequest,
     ] {
         let mut world = World::new(Checks::Listing);
         assert!(world.activate(1));
@@ -2449,7 +2435,7 @@ fn mid_tenure_controller_event_reruns_restart() {
             "{event:?}: the index was discarded"
         );
         let expected_held: &[u32] = match event {
-            ControllerEvent::Reset => &[6, 8],
+            ControllerEvent::Reset | ControllerEvent::DeviceRequest => &[6, 8],
             ControllerEvent::Abort | ControllerEvent::QueueDelete => &[6],
         };
         assert_eq!(
@@ -2490,11 +2476,15 @@ fn mid_tenure_controller_event_reruns_restart() {
         let volume = owner.holder.volume;
         owner.index.insert(6, second);
         owner.index.insert(8, second);
-        assert_eq!(
-            world.media[&volume].get(&8).copied(),
-            (event == ControllerEvent::Reset).then_some(Writer::Session(first)),
-            "{event:?}: only a reset leaves the ended write to land"
-        );
+        for unit in [6, 8] {
+            assert_eq!(
+                world.media[&volume].get(&unit).copied(),
+                expected_held
+                    .contains(&unit)
+                    .then_some(Writer::Session(first)),
+                "{event:?}: unit {unit} holds the first session's write where the card still held it"
+            );
+        }
         assert_eq!(
             (world.read(6), world.read(8)),
             (Some(false), Some(false)),

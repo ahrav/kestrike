@@ -103,7 +103,17 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
 pub(crate) fn sequence_storage_for_puts(
     body_cap: usize,
     shape: Shape,
+    limits: (u32, u32, usize),
+) -> Storage<TestPlatform> {
+    sequence_storage_retiring(body_cap, shape, limits, (2, 1))
+}
+
+/// `charges` counts largest-object charges in the retired allowance; `units` adds individual storage units.
+pub(crate) fn sequence_storage_retiring(
+    body_cap: usize,
+    shape: Shape,
     (read_ops, puts, fills): (u32, u32, usize),
+    (charges, units): (u64, u64),
 ) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
@@ -112,7 +122,8 @@ pub(crate) fn sequence_storage_for_puts(
     }
     config.volume.maintenance = None;
     let largest = largest_charge(&config);
-    config.volume.maintenance = Some(floor_marks(&config, puts, largest));
+    let allowance = charges * largest + units;
+    config.volume.maintenance = Some(floor_marks(&config, puts, allowance));
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
@@ -1200,6 +1211,29 @@ fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
 
+/// `write_holds` reads the `(start, len)` pairs and the held-unit count under one pool lock, preserving `holds()`
+/// iteration order.
+pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, u64) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let mut tables = access.tables();
+    let extents = tables.extents();
+    let holds = (extents.holds().iter())
+        .map(|held| (held.start, held.len))
+        .collect();
+    let units = extents.held_units();
+    access.release();
+    (holds, units)
+}
+
+/// The recorded hold count reaches `HOLD_LIMIT` even when the hold set contains fewer entries.
+pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    access.tables().extents().plant_hold_count(count as u64);
+    access.release();
+}
+
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");
@@ -1216,6 +1250,10 @@ pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u
     let pair = access.tables().expiry(slot);
     access.release();
     (pair.deadline_ns, pair.lifetime_ms)
+}
+
+pub(crate) fn clock_width(storage: &Storage<TestPlatform>) -> u64 {
+    storage.clock.max_uncertainty_ns
 }
 
 /// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and

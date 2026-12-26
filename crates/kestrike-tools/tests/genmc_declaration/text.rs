@@ -190,7 +190,7 @@ fn the_kernel_stand_in_keeps_the_production_terminal_era() {
 fn the_bindings_name_the_return_mask_claim_era_and_sequence_operations_production_performs() {
     assert_eq!(
         member(entry("reserve-return-clear"), "operands"),
-        &texts(&["!(FLAGS | VISITED | STATE | POLICY | MARKER)"])
+        &texts(&["!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS)"])
     );
     assert!(!has(
         member(entry("reserve-return-clear"), "kernel"),

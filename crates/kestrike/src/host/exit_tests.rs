@@ -1,7 +1,25 @@
 use super::exit::{Exit, Refusal, Rerun};
+use crate::failover::report::Ended;
 use crate::failover::restart::Check;
 use crate::failover::retire::Target;
 use crate::storage::store_tests::record;
+
+/// Every kind of rerun, kept by hand: a new kind enters the list by its author's hand. The case below and the
+/// gated owner's case of a rerun's code walk it.
+pub(crate) const RERUNS: [Rerun; 12] = [
+    Rerun::ControllerEvent,
+    Rerun::Metadata,
+    Rerun::PortClosed,
+    Rerun::RecordedHolder,
+    Rerun::Poisoned,
+    Rerun::Unwound,
+    Rerun::Takeover,
+    Rerun::RoleChanged,
+    Rerun::Records,
+    Rerun::Unactivated,
+    Rerun::Withdrawn,
+    Rerun::Planned,
+];
 
 /// HOST-LOSS-KEEPS-VOLUME: a retirement request, a refusal and a retired volume park the process, so its supervisor
 /// starts no new incarnation over them; every other kind, a rerun of any cause included, ends the process. The match
@@ -32,20 +50,16 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
         }
         assert_eq!(exit.parks(), *parks, "{exit:?}");
     }
-    for cause in [
-        Rerun::ControllerEvent,
-        Rerun::RecordedHolder,
-        Rerun::Poisoned,
-        Rerun::Unwound,
-        Rerun::Takeover,
-        Rerun::Records,
-        Rerun::RoleChanged,
-        Rerun::Records,
-        Rerun::Unactivated,
-        Rerun::Withdrawn,
-        Rerun::Planned,
-    ] {
+    for cause in RERUNS {
         assert!(!Exit::Rerun(cause).parks(), "{cause:?}");
+    }
+}
+
+/// Every kind of rerun converts to the one report label, so a status tells no kind of rerun from another.
+#[test]
+fn every_kind_of_rerun_reports_the_one_label() {
+    for cause in RERUNS {
+        assert_eq!(Ended::from(&Exit::Rerun(cause)), Ended::Rerun, "{cause:?}");
     }
 }
 

@@ -748,16 +748,16 @@ fn recorded_document(path: &str) -> Option<&'static str> {
 }
 
 /// `ANCHORS` pairs each campaign anchor of the recorded frame on a Python source with the anchor
-/// the twin's frame holds in its place: a declaration of a Rust source that the recorded frame
-/// anchors as well, so the twin's tree holds no further file for it.
+/// the twin's frame holds in its place: a declaration of a Rust source that no other source of the
+/// frame anchors, so the reply of that source's file is read by the one field's lookup alone.
 const ANCHORS: [(&str, &str); 2] = [
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def latency_us""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FillReadiness""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/statistics.rs", "symbol": "pub fn latency_us""#,
     ),
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def judge""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FirstSafeHit""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/judgment.rs", "symbol": "pub fn judge""#,
     ),
 ];
 
@@ -944,8 +944,8 @@ fn edited(name: &str, record: &[u8], edit: &[Value]) -> Vec<u8> {
 }
 
 /// `committed_row` runs `check` over the twin on the named row's edit of the twin's record, written to
-/// a file of its own, and returns the entry's exit, last line of `out` and `err` beside the script's
-/// recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
+/// a file of its own, and returns the entry's exit, verdict ([`recorded_verdict`]) and `err` beside the
+/// script's recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
 /// library's text over the twin, which the edits of padding and dumping leave as they parse.
 fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     let recorded = row(name);
@@ -962,17 +962,14 @@ fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     } else {
         assert_eq!(out, "", "{name}");
     }
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, recorded);
     let shown = scratch.0.to_str().expect("the scratch path is UTF-8");
     let script = (
         u8::try_from(count(member(recorded, "exit"))).expect("an exit fits u8"),
         word(member(recorded, "verdict")).to_owned(),
         word(member(recorded, "stderr")).to_owned(),
     );
-    [
-        (code, verdict.to_owned(), err.replace(shown, "<scratch>")),
-        script,
-    ]
+    [(code, verdict, err.replace(shown, "<scratch>")), script]
 }
 
 fn committed_rows(names: &[&str]) {
@@ -988,8 +985,8 @@ fn committed_rows(names: &[&str]) {
 /// the tree's own documents.
 const COMPUTED: [&str; 3] = ["end-contract", "acceptance", "real-path"];
 
-/// `library` formats the report and verdict of [`check`](crate::readiness::check) for the twin's
-/// record and a context that the library's own functions build over the twin's tree and `Sources`.
+/// `library` formats the report of [`check`](crate::readiness::check) for the twin's record and a
+/// context that the library's own functions build over the twin's tree and `Sources`.
 fn library(twin: &mut Twin) -> String {
     let root = twin.sources.root().to_path_buf();
     let record = recovery_packages::parse(&twin.record, &Text::from(SUBJECT)).expect("it parses");
@@ -1021,28 +1018,45 @@ fn library(twin: &mut Twin) -> String {
     .expect("the context builds");
     let report = rd::check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
         .expect("the record checks");
-    let verdict = word(member(&report, "verdict")).to_owned();
     format!(
-        "{}\n{verdict}\n",
+        "{}\n",
         json::indented_in_order_by(&Value::Object(report), 1)
     )
 }
 
-/// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// `verdict_of` parses `out`, the whole standard output of `check`, as one JSON document and
+/// returns its `verdict`.
+fn verdict_of(out: &str) -> String {
+    let report = json::parse(out).expect("the standard output of `check` is one JSON document");
+    word(member(object_of(&report), "verdict")).to_owned()
+}
+
+/// The script printed the verdict of `check` on a last line of its own, which the rows record.
+/// `recorded_verdict` returns the [`verdict_of`] `out` for a row that records `NOT READY`, and
+/// the last line of `out` for every other row.
+fn recorded_verdict(out: &str, row: &Object) -> String {
+    match word(member(row, "verdict")) {
+        "NOT READY" => verdict_of(out),
+        _ => {
+            let last = out.trim_end_matches('\n').rsplit('\n').next();
+            last.unwrap_or("").to_owned()
+        }
+    }
+}
+
+/// `check` prints the report alone, with an indent of one and its members in the base row's order,
+/// so the whole standard output parses as one JSON document whose `verdict` reads `NOT READY`. The
+/// report matches the base row's recorded values, each member of `open` as
 /// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
 /// whole text equals the library's over the same tree.
 #[test]
-fn check_prints_the_open_gates_and_the_line_not_ready() {
+fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
     let mut twin = twin();
     let (code, out, err) = ran(&["check"], &mut twin.sources);
     assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert_eq!(out, library(&mut twin));
-    let (body, verdict) = out
-        .strip_suffix('\n')
-        .and_then(|text| text.rsplit_once('\n'))
-        .expect("the report stands ahead of the verdict line");
-    assert_eq!(verdict, "NOT READY");
+    let body = out.strip_suffix('\n').expect("a line feed ends the report");
     let report = json::parse(body).expect("the report is JSON");
     assert_eq!(json::indented_in_order_by(&report, 1), body);
     let report = object_of(&report);
@@ -1089,12 +1103,28 @@ fn check_prints_the_open_gates_and_the_line_not_ready() {
 
 /// `check` refuses a repeated key or an unreadable record before it builds the context, so the
 /// replaying stand-ins keep every reply unread. Where the record parses, `check` builds the context
-/// and the frame check reads replies.
+/// and the frame check reads replies. The twin's frame anchors `request_tail` and `hit_latency`
+/// each on a file that no other source of it anchors, so the two files' replies stand unread ahead
+/// of that check and neither stands unread behind it: a check that resolves neither field's source
+/// leaves both unread.
 #[test]
 fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_context() {
     let mut twin = twin();
     let unread = twin.tree.unread();
     assert!(!unread.is_empty());
+    let frame = fs::read_to_string(twin.tree.root().join(FRAME)).expect("the twin's frame reads");
+    let replies = [
+        "crates/kestrike-tools/src/hit_gate/statistics.rs",
+        "crates/kestrike-tools/src/hit_gate/judgment.rs",
+    ]
+    .map(|path| {
+        assert_eq!(frame.matches(path).count(), 1, "{path} has one anchor");
+        hexdigest(&fs::read(twin.tree.root().join(path)).expect("the anchor's file reads"))
+    });
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
     let record = json::parse(std::str::from_utf8(&twin.record).expect("UTF-8")).expect("JSON");
     let text = json::indented_in_order_by(&record, 1);
     let repeated = [
@@ -1132,7 +1162,12 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     let given = parsed.to_str().expect("UTF-8");
     let (code, _, err) = ran(&["check", "--record", given], &mut twin.sources);
     assert_eq!(code, 2, "{err}");
-    assert_ne!(twin.tree.unread(), unread);
+    let behind = twin.tree.unread();
+    assert_ne!(behind, unread);
+    assert!(
+        !replies.iter().any(|reply| behind.contains(reply)),
+        "a check that resolves neither field's source leaves {replies:?} among {behind:?}"
+    );
 }
 
 #[test]
@@ -2367,12 +2402,18 @@ const EDITED: [&str; 2] = [
 
 /// `TWIN_DIFFERS` holds the entry's own exit and standard error for each twin row on which it
 /// differs from the script.
-const TWIN_DIFFERS: [(&str, u8, &str); 6] = [
+const TWIN_DIFFERS: [(&str, u8, &str); 7] = [
     (
         "judge of an absent inputs file",
         2,
         "readiness: refused: inputs file '<scratch>/inputs.json' is unreadable: No such file or \
          directory\n",
+    ),
+    (
+        "judge of a revision of another form",
+        2,
+        "readiness: refused: malformed inputs file: no 40-hex revision\nreadiness: the inputs \
+         file: revision holds 'x', where it takes 40 digits of 0-9 and a-f\n",
     ),
     (
         "judge of an inputs file that is no JSON",
@@ -2471,14 +2512,14 @@ fn laid_run(judging: &mut Judging, row: &Object) -> (Laid, Ran, Value) {
     (laid, ran, changed(&before, &after))
 }
 
-/// `twin_row` uses [`laid_run`] to check the exit code, the last line of standard output and
+/// `twin_row` uses [`laid_run`] to check the exit code, the verdict ([`recorded_verdict`]) and
 /// standard error against `row`, and the changed entries and the receipt's summary where the row
 /// records them. For a row named in [`TWIN_DIFFERS`] it expects that entry's exit code and standard
 /// error with an empty standard output.
 fn twin_row(judging: &mut Judging, row: &Object) {
     let name = word(member(row, "name"));
     let (laid, (code, out, err), entries) = laid_run(judging, row);
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, row);
     let script = (
         u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
         word(member(row, "verdict")).to_owned(),
@@ -2496,7 +2537,7 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         None => script,
     };
     let shown = judging.shown(&err, &laid.base);
-    assert_eq!((code, verdict.to_owned(), shown), expected, "{name}");
+    assert_eq!((code, verdict, shown), expected, "{name}");
     if expected.1.is_empty() {
         assert_eq!(out, "", "{name}");
     }
@@ -2735,7 +2776,7 @@ fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
     judging.fresh();
     let (code, out, err) = judging.judge(&["check"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.ends_with("\nNOT READY\n"), "{out}");
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert!(!judging.logged("git.log").is_empty());
     assert!(!judging.attempted(STATUS_PROBE));
     assert!(!judging.attempted(HIDDEN_PROBE));
@@ -2836,7 +2877,16 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     judging.unlogged();
     let (code, _, err) = judging.judge(&["judge", "--inputs", &off]);
     assert_eq!(code, 2);
-    assert!(err.contains("malformed inputs file"), "{err}");
+    let place = "readiness: the inputs file: revision holds 'x', where it takes 40 digits of 0-9 \
+                 and a-f\n";
+    let rule = refusal("malformed inputs file: no 40-hex revision");
+    assert_eq!(err, format!("{rule}{place}"));
+    let blank = case.file("blank.json", &json::parse("{}").expect("JSON"));
+    let (code, _, err) = judging.judge(&["judge", "--record", &blank, "--inputs", &off]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("readiness: refused: "), "{err}");
+    assert_eq!(err.matches('\n').count(), 1, "{err}");
+    assert!(!err.contains("the inputs file: "), "{err}");
     for tag in probes {
         assert!(!judging.attempted(tag), "{tag}");
     }
@@ -3249,22 +3299,15 @@ fn admits(limit: usize, longest: usize) {
     }
 }
 
-/// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
-/// twice and writes each `é` of it as six bytes, so a reason of `é` alone that keeps the twin's
-/// record under [`RECORD_LIMIT`] of `1 << 20` bytes gives a report of 5,848,670 bytes at the most,
-/// measured with the twin as it stands, and that is under `UNFIT_LIMIT`. The case's twin holds the
-/// committed catalog, so this value bounds that catalog's length as well: [`admits`] panics where
-/// the catalog no longer fits under it, and since a limit above the case's longest report loses
-/// the refusal, the remedy is then a longer report or a twin with a catalog of its own.
-const REPORT_UNFIT_LIMIT: usize = 5 << 20;
-
-/// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
-/// 460,000 of them gives a report longer than the limit from a record under it, where the same
-/// 920,000 bytes in ASCII give a report that fits.
+/// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
+/// escape `\u007f`, so 600,000 of them behind the id give a report longer than the limit from a
+/// record under [`RECORD_LIMIT`], where 600,000 `e` in the same place give a report that fits. The
+/// case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog, so [`admits`]
+/// panics where that catalog is not under the limit.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
-    const WAIVED: &str = "no shard recovers in this scenario, so it has no retained set to keep";
-    let limit = REPORT_UNFIT_LIMIT;
+    const WAIVED: &str = "rollback-refusal-retention";
+    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3272,10 +3315,10 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let mut twin = twin();
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
-    assert_eq!(record.matches(WAIVED).count(), 1, "one waiver's reason");
-    let (plain, wide) = ("e".repeat(920_000), "\u{e9}".repeat(460_000));
-    let at = |name: &str, reason: &str| {
-        let text = record.replace(WAIVED, reason);
+    assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
+    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(600_000)));
+    let at = |name: &str, id: &str| {
+        let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
         let path = scratch.0.join(name);
         written(&path, text.as_bytes());
@@ -3293,12 +3336,12 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
-    assert!(narrow.1.contains(&plain), "the report holds the reason");
+    assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));
     assert!(whole.1.len() > limit, "{} bytes", whole.1.len());
-    assert!(whole.1.ends_with("\nNOT READY\n"));
+    assert_eq!(verdict_of(&whole.1), "NOT READY");
 }
 
 /// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`

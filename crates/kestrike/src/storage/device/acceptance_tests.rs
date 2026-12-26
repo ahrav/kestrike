@@ -1,7 +1,7 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, LossState, Mechanism, Named,
     Observation, OpenReport, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict,
-    Unreported, attaches_kind, attaches_row, mechanism,
+    Unreported, attaches_kind, attaches_row, hdd_on_ebs, mechanism,
 };
 use std::mem::offset_of;
 
@@ -10,7 +10,9 @@ use super::{IdentityPart, SpdkAttachError};
 use super::identify::{
     AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
 };
-use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
+use super::identify_fixture::{
+    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, shared,
+};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::admission::AdmissionError;
@@ -1537,6 +1539,32 @@ fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
 }
 
 #[test]
+fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
+    let rows = [
+        (DeviceKind::Ebs, EBS, EBS_PCI, false),
+        (DeviceKind::Nvme, NVME_CD01, CD01, false),
+        (DeviceKind::Hdd, HDD_CD02, CD02, false),
+        (DeviceKind::Hdd, HDD_8061, EBS_PCI, true),
+    ];
+    assert_eq!(
+        by_key(rows.map(|row| (row.0, row.2)).to_vec(), |key| *key),
+        by_key(identities().to_vec(), |key| *key),
+        "premise: the rows are the identity table's"
+    );
+    for (kind, fields, pci, expected) in rows {
+        let (returned, _) = DeviceAcceptance::form_over(
+            kind,
+            "0000:00:1f.0".to_owned(),
+            fields.model.to_owned(),
+            pci,
+            facts(fields),
+            true,
+        );
+        assert_eq!(hdd_on_ebs(&returned), expected, "{kind} at {pci:04x?}");
+    }
+}
+
+#[test]
 fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_block_writes_the_atomic_root_alone()
  {
     use crate::failover::rollout::{Family, FormatSet};
@@ -1564,7 +1592,12 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(versions.reads, (atomic, sealed));
-    assert_eq!(versions.writes, (atomic, atomic));
+    let written = if cfg!(feature = "measure") {
+        sealed
+    } else {
+        atomic
+    };
+    assert_eq!(versions.writes, (atomic, written));
 }
 
 #[test]
@@ -1590,14 +1623,60 @@ fn no_sealed_verdict_row_of_shared_reach_attaches_under_the_assumed_supplies() {
 
 /// `sharing` derives `AttachFacts` from `fields` with NMIC bit 0 of the Identify Namespace structure set to `shared`.
 fn sharing(fields: Fields, shared: bool) -> AttachFacts {
-    let mut facts = facts(fields);
-    let raw = facts.identify.raw();
-    let mut namespace = Box::new(*raw.namespace());
     let at = offset_of!(spdk_sys::spdk_nvme_ns_data, nmic);
-    namespace[at] = (namespace[at] & !1) | u8::from(shared);
-    let raw = IdentifyRaw::from_parts(raw.record().nsid, Box::new(*raw.controller()), namespace);
-    facts.identify = IdentifySnapshot::new(raw, facts.identify.transfer());
-    facts
+    edited(facts(fields), |_, namespace| {
+        namespace[at] = (namespace[at] & !1) | u8::from(shared);
+    })
+}
+
+#[test]
+fn the_readings_of_a_multi_attach_volume_reserve_under_ebs_and_end_an_hdd_attach_unsupplied() {
+    let read = shared(MULTI_ATTACH_IO2);
+    let raw = read.identify.raw();
+    let (controller, namespace) = (raw.controller(), raw.namespace());
+    let ctratt = offset_of!(spdk_sys::spdk_nvme_ctrlr_data, ctratt);
+    let oncs = offset_of!(spdk_sys::spdk_nvme_ctrlr_data, oncs);
+    assert_eq!(
+        (
+            namespace[offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)],
+            namespace[offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap)],
+            controller[offset_of!(spdk_sys::spdk_nvme_ctrlr_data, cmic)],
+            u32::from_le_bytes(controller[ctratt..ctratt + 4].try_into().unwrap()),
+            u16::from_le_bytes(controller[oncs..oncs + 2].try_into().unwrap()),
+        ),
+        (
+            MULTI_ATTACH_IO2.nmic,
+            MULTI_ATTACH_IO2.rescap,
+            MULTI_ATTACH_IO2.cmic,
+            MULTI_ATTACH_IO2.ctratt,
+            MULTI_ATTACH_IO2.oncs,
+        ),
+        "the pages hold each value where the binding's structures place its field"
+    );
+    let capable = Observation::Read(OwnershipReading {
+        extended_host_id: true,
+        reservations: true,
+        share_fits: true,
+        shared_namespace: true,
+    });
+    let ebs = record_at(DeviceKind::Ebs, EBS_PCI, &read, true);
+    assert_eq!(*ebs.ownership().reading(), capable, "{ebs}");
+    assert_eq!(ebs.verdicts(), ACCEPTED, "{ebs}");
+    assert!(ebs.accepted() && !ebs.unsupplied(), "{ebs}");
+    let _label = super::acceptance::assume_label(DeviceKind::Hdd);
+    let hdd = record_at(DeviceKind::Hdd, EBS_PCI, &read, true);
+    assert_eq!(*hdd.ownership().reading(), capable, "{hdd}");
+    assert_eq!(
+        hdd.ownership().verdict(),
+        SupplyVerdict::Refused(SupplyRefusal::SharedNamespace),
+        "{hdd}"
+    );
+    assert!(hdd.unsupplied() && !hdd.accepted(), "{hdd}");
+    assert_eq!(
+        [0, 1, 3].map(|slot| hdd.verdicts()[slot]),
+        [ACCEPTED_S1, ACCEPTED_S2, LABEL_AT_OPEN],
+        "{hdd}: the sharing bit refuses S3 alone"
+    );
 }
 
 #[test]

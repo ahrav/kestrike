@@ -8,7 +8,8 @@ use super::{barrier_judgment, barrier_receipt};
 use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::BARRIERS;
-use crate::verify_receipts::shared::Crash;
+use crate::verify_receipts::shared::{Crash, READ_LIMIT};
+use crate::verify_receipts::test_support::{fifo_at, unwaited};
 
 const SHA: &str = "abababababababababababababababababababababababababababababababab";
 
@@ -43,9 +44,11 @@ impl Lane {
         fs::copy(declaration, planted).unwrap();
         fs::create_dir(scratch.0.join("evidence")).unwrap();
         let extent = r#"{"address": "0x1000", "size": 8, "words": ["0xd5033fbf", "0xd65f03c0"], "calls": []}"#;
+        // The segment-attempt declaration requires at least three acquire barriers.
+        let attempt = r#"{"address": "0x2000", "size": 16, "words": ["0xd50339bf", "0xd50339bf", "0xd50339bf", "0xd65f03c0"], "calls": []}"#;
         let extents = object(&format!(
             r#"{{"machine": "aarch64", "sha256": "{SHA}", "sites": {{"sequence-begin": {extent},
-                "sequence-terminate": {extent}, "fill-run": {extent}, "segment-attempt": {extent}}}}}"#
+                "sequence-terminate": {extent}, "fill-run": {extent}, "segment-attempt": {attempt}}}}}"#
         ));
         let identity = object(&format!(
             r#"{{"sha256": "{SHA}", "revision": "r1", "executable": "target/barriers",
@@ -66,7 +69,9 @@ impl Lane {
         lane.write();
         let (_, refusals) = lane.judged(None);
         assert_eq!(refusals, ["raw-scan-mismatch"]);
-        let scan = super::barrier_scan(&lane.scratch.0, &lane.evidence())
+        let declared = lane.scratch.0.join(BARRIERS);
+        let declaration = fs::read(&declared).unwrap();
+        let scan = super::barrier_scan(&declared, &declaration, &lane.evidence())
             .unwrap()
             .unwrap();
         for (name, value) in scan.into_members() {
@@ -285,6 +290,67 @@ fn each_planted_defect_of_the_scan_or_its_identity_earns_its_refusal() {
     assert_eq!(
         json::line(&refusals[0].reason),
         r#""the declared callers' run: the callers exited 1; no ok line for x""#
+    );
+}
+
+#[test]
+fn a_fifo_at_the_barriers_file_ends_the_receipt_with_no_wait_for_a_writer() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    fs::remove_file(&declared).unwrap();
+    fifo_at(&declared);
+    let (top, evidence) = (lane.scratch.0.clone(), lane.evidence());
+    let fault = unwaited(&declared, move || {
+        let receipt = barrier_receipt(&top, &evidence, &no_gap);
+        receipt.unwrap_err().to_string()
+    });
+    assert_eq!(
+        fault,
+        format!(
+            "Crash: unreadable declaration {}: it is no regular file",
+            declared.display()
+        )
+    );
+}
+
+#[test]
+fn the_receipt_binds_the_digest_of_the_declaration_bytes_its_sites_and_callers_came_from() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    let judged = fs::read(&declared).unwrap();
+    let mut later = judged.clone();
+    later.push(b'\n');
+    let swapped = |_: &[Text]| {
+        fs::write(&declared, &later).unwrap();
+        Ok(Vec::new())
+    };
+    let (receipt, _) = barrier_receipt(&lane.scratch.0, &lane.evidence(), &swapped).unwrap();
+    assert_eq!(fs::read(&declared).unwrap(), later);
+    let Value::Object(members) = &receipt else {
+        panic!("the receipt is no object");
+    };
+    let Some(Value::Object(inputs)) = members.get("inputs") else {
+        panic!("the inputs are no object");
+    };
+    let bound = json::line(inputs.get(BARRIERS).unwrap());
+    assert_eq!(bound, format!("{:?}", crate::python::hexdigest(&judged)));
+}
+
+#[test]
+fn a_declaration_past_the_read_limit_ends_the_receipt_at_its_first_read() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    let longest = usize::try_from(READ_LIMIT + 1).unwrap();
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    let file = fs::File::options().write(true).open(&declared).unwrap();
+    file.set_len(READ_LIMIT + 1).unwrap();
+    let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        format!(
+            "Crash: unreadable declaration {}: it holds more than {READ_LIMIT} bytes",
+            declared.display()
+        )
     );
 }
 

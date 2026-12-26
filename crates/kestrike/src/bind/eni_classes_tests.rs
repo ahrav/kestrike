@@ -1,0 +1,856 @@
+use super::binder::{BindError, BindRequest, EniRequest};
+use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
+use super::eni::{EniClass, EniClasses, EniError};
+use super::fixture::{ENI, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
+
+const ROUTES: &str = "ip -4 -o route show table all dev ens6";
+const RULES: &str = "ip -4 -o rule show";
+const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
+const LINK6: &str = "ip -6 -o link show dev ens6";
+const ROUTES6: &str = "ip -6 -o route show table all dev ens6";
+const RULES6: &str = "ip -6 -o rule show";
+
+const HOST_RULES: &str =
+    "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+const MAIN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 513\n\
+                    default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 513\n";
+const POLICY: &str = "default via 10.0.1.1 table 10001 proto dhcp src 10.0.1.5 metric 513\n\
+                      10.0.1.0/24 table 10001 proto dhcp scope link src 10.0.1.5 metric 513\n";
+const LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5\n\
+                     broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5\n";
+const POLICY_RULE: &str = "32765:\tfrom 10.0.1.5 lookup 10001\n";
+
+fn set(kernel: &FakeKernel, command: &str, output: Option<String>) {
+    kernel.outputs.borrow_mut().insert(command.into(), output);
+}
+
+fn listed(entries: &[&str]) -> EniClass {
+    EniClass {
+        listed: entries.iter().map(|entry| (*entry).to_owned()).collect(),
+        whole: true,
+    }
+}
+
+fn unread(class: &EniClass) -> bool {
+    class.listed.is_empty() && !class.whole
+}
+
+#[test]
+fn the_capture_returns_its_first_refusal_over_the_listings_of_a_configured_second_interface() {
+    let labeled = ENS6_ADDRESS.replace("dynamic ens6", "dynamic ens6:1");
+    let stray = format!("{ENS6_ADDRESS}words behind a newline\n");
+    let both = format!("{HOST_RULES}{POLICY_RULE}");
+    let every = || Some(format!("{MAIN}{POLICY}{LOCAL}"));
+    let refused = |what| Err(EniError::Unverifiable(what));
+    type Row<'a> = (
+        &'a str,
+        Option<String>,
+        &'a str,
+        &'a str,
+        Result<(), EniError>,
+    );
+    let rows: [Row<'_>; 8] = [
+        (
+            "every class",
+            every(),
+            ENS6_ADDRESS,
+            &both,
+            refused("routes"),
+        ),
+        (
+            "the policy routes alone",
+            Some(format!("{POLICY}{LOCAL}")),
+            ENS6_ADDRESS,
+            HOST_RULES,
+            refused("routes"),
+        ),
+        (
+            "the rule and the default",
+            Some(format!("{MAIN}{LOCAL}")),
+            ENS6_ADDRESS,
+            &both,
+            refused("rules"),
+        ),
+        (
+            "the default alone",
+            Some(format!("{MAIN}{LOCAL}")),
+            ENS6_ADDRESS,
+            HOST_RULES,
+            Ok(()),
+        ),
+        (
+            "the kernel's entries alone",
+            Some(LOCAL.into()),
+            ENS6_ADDRESS,
+            HOST_RULES,
+            Ok(()),
+        ),
+        ("a failed run", None, ENS6_ADDRESS, &both, refused("ip")),
+        (
+            "a labeled address",
+            every(),
+            &labeled,
+            &both,
+            refused("label"),
+        ),
+        ("a stray line", every(), &stray, &both, refused("text")),
+    ];
+    for (name, routes, addresses, rules, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(&kernel, ROUTES, routes);
+        set(&kernel, ADDRESSES, Some(addresses.into()));
+        set(&kernel, RULES, Some(rules.into()));
+        let state = fixture.host.net_state(&kernel, "ens6");
+        assert_eq!(state.map(drop), expected, "{name}");
+    }
+}
+
+const ROUTE_TABLE: &str = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+    ens5\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n\
+    ens6\t0001000A\t00000000\t0001\t0\t0\t513\t00FFFFFF\t0\t0\t0\n";
+const ENS6_DEFAULT: &str = "ens6\t00000000\t0101000A\t0003\t0\t0\t513\t00000000\t0\t0\t0\n";
+
+#[test]
+fn a_configured_second_interface_refuses_with_management_and_lists_its_three_classes() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    set(
+        &binder.kernel,
+        ROUTES,
+        Some(format!("{MAIN}{POLICY}{LOCAL}")),
+    );
+    set(
+        &binder.kernel,
+        RULES,
+        Some(format!("{HOST_RULES}{POLICY_RULE}")),
+    );
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let every = EniClasses {
+        defaults: listed(&["default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 513"]),
+        tables: listed(&[
+            "default via 10.0.1.1 table 10001 proto dhcp src 10.0.1.5 metric 513",
+            "10.0.1.0/24 table 10001 proto dhcp scope link src 10.0.1.5 metric 513",
+        ]),
+        rules: listed(&["32765: from 10.0.1.5 lookup 10001"]),
+    };
+    let (bound, _, classes, _) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Unverifiable("routes")))),
+        "premise: with no default route in the kernel's route table the capture's refusal stands: {bound:?}"
+    );
+    assert_eq!(classes, every);
+    fixture.file(
+        "proc/thread-self/net/route",
+        &format!("{ROUTE_TABLE}{ENS6_DEFAULT}"),
+    );
+    let (bound, _, classes, _) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "{bound:?}"
+    );
+    assert_eq!(classes, every);
+    set(&binder.kernel, ROUTES, None);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "{bound:?}"
+    );
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(unread(class), "a failed `ip` run: {classes:?}");
+    }
+    assert!(!fixture.state_dir().join("mappings").exists());
+    assert_reads_alone(&binder);
+}
+
+fn read(fixture: &Fixture, kernel: &FakeKernel) -> (Result<(), EniError>, EniClasses) {
+    let (state, kept) = fixture.host.net_state_listed(kernel, None, "ens6");
+    (state.map(drop), kept.classes())
+}
+
+#[test]
+fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
+    let none = EniClass {
+        listed: Vec::new(),
+        whole: true,
+    };
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Ok(()));
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: none.clone(),
+            tables: none.clone(),
+            rules: none.clone(),
+        }
+    );
+    let other = "default via 10.0.0.1 dev ens5 proto dhcp src 10.0.0.4 metric 100\n\
+                 10.0.9.0/24 dev ens5 table 10000 proto static\n\
+                 local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5\n";
+    set(&kernel, "ip -4 -o route show table all", Some(other.into()));
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(
+        state,
+        Ok(()),
+        "premise: another device's routes refuse nothing"
+    );
+    assert_eq!(
+        (&classes.defaults, &classes.tables),
+        (&none, &none),
+        "a route of the complete listing that names another device"
+    );
+    set(
+        &kernel,
+        ROUTES,
+        Some(
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.5.0.0/16 via\n"
+                .into(),
+        ),
+    );
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("routes")));
+    assert!(
+        unread(&classes.defaults) && unread(&classes.tables),
+        "a route line the reader cannot take: {classes:?}"
+    );
+    assert_eq!(classes.rules, none);
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+    set(&kernel, LINK6, None);
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")));
+    assert!(
+        unread(&classes.defaults) && unread(&classes.tables),
+        "a failed IPv6 run: {classes:?}"
+    );
+    assert_eq!(
+        classes.rules,
+        EniClass {
+            listed: vec!["32765: from 10.0.1.5 lookup 10001".to_owned()],
+            whole: false,
+        }
+    );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    set(
+        &kernel,
+        LINK6,
+        Some(ENS6_LINK.replace("3: ens6:", "4: ens7:")),
+    );
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")));
+    assert_eq!(
+        (&classes.defaults, &classes.tables),
+        (&none, &none),
+        "the route listings stand whole beside another device's link line"
+    );
+    assert!(
+        unread(&classes.rules),
+        "no link line of the device lists its altnames: {classes:?}"
+    );
+    for (name, addresses, refusal) in [
+        (
+            "a labeled address",
+            ENS6_ADDRESS.replace("dynamic ens6", "dynamic ens6:1"),
+            "label",
+        ),
+        (
+            "a stray line",
+            format!("{ENS6_ADDRESS}words behind a newline\n"),
+            "text",
+        ),
+    ] {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(&kernel, ROUTES, Some(format!("{MAIN}{POLICY}{LOCAL}")));
+        set(&kernel, ADDRESSES, Some(addresses));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
+        assert_eq!(classes, EniClasses::default(), "{name}");
+    }
+}
+
+#[test]
+fn the_ipv6_listings_and_the_altnames_feed_the_classes() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let derived = "fe80::/64 proto kernel metric 256 pref medium\n\
+                   local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
+                   multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
+    let default = "default via fe80::1 proto ra metric 1024 expires 1700sec pref medium";
+    let policy = "2001:db8::/64 table 10001 proto static metric 1024 pref medium";
+    set(
+        &kernel,
+        ROUTES6,
+        Some(format!("{derived}{default}\n{policy}\n")),
+    );
+    set(
+        &kernel,
+        LINK6,
+        Some(format!("{}\\    altname enp0s6\n", ENS6_LINK.trim_end())),
+    );
+    let rules6 = "0:\tfrom all lookup local\n32765:\tfrom all iif enp0s6 lookup 10001\n\
+                  32766:\tfrom all lookup main\n";
+    set(&kernel, RULES6, Some(rules6.into()));
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("routes")));
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: listed(&[default]),
+            tables: listed(&[policy]),
+            rules: listed(&["32765: from all iif enp0s6 lookup 10001"]),
+        }
+    );
+}
+
+#[test]
+fn the_classes_of_a_bind_are_those_of_the_capture_whose_refusal_stands() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let first = std::collections::VecDeque::from([Some(HOST_RULES.to_owned())]);
+    binder
+        .kernel
+        .queued
+        .borrow_mut()
+        .insert(RULES.into(), first);
+    set(
+        &binder.kernel,
+        RULES,
+        Some(format!("{HOST_RULES}{POLICY_RULE}")),
+    );
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, _, classes, _) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Unverifiable("rules")))),
+        "{bound:?}"
+    );
+    let captures = (binder.kernel.runs.borrow().iter())
+        .filter(|run| *run == RULES)
+        .count();
+    assert_eq!(captures, 2, "premise: the second check's capture refused");
+    assert_eq!(
+        classes.rules,
+        listed(&["32765: from 10.0.1.5 lookup 10001"])
+    );
+    assert!(!fixture.state_dir().join("mappings").exists());
+    assert_reads_alone(&binder);
+}
+
+fn eni_bind<'r>(
+    metadata: &'r FakeMetadata,
+    manifest: &'r super::wc::WcManifest,
+) -> BindRequest<'r> {
+    BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: manifest,
+        others: &[],
+    }
+}
+
+#[test]
+fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
+    let none = EniClass {
+        listed: Vec::new(),
+        whole: true,
+    };
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+    let moved = counter.clone();
+    let ahead = super::replay_control::ahead_of("classesRead", move || {
+        std::fs::write(&moved, "7066\n").unwrap();
+    });
+    let (bound, _, classes, _) = binder.bind_listed(&eni_bind(&metadata, &manifest));
+    drop(ahead);
+    assert_eq!(
+        std::fs::read_to_string(&counter).unwrap(),
+        "7066\n",
+        "premise: the event ran at the classes' reading"
+    );
+    assert!(bound.is_ok(), "{bound:?}");
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: none.clone(),
+            tables: none.clone(),
+            rules: none,
+        }
+    );
+}
+
+const COMPLETE: &str = "ip -4 -o route show table all";
+const COMPLETE6: &str = "ip -6 -o route show table all";
+const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
+const DERIVED6: &str = "fe80::/64 proto kernel metric 256 pref medium\n\
+    local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
+    multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
+const OWN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
+const LOCAL_COPY: &str =
+    "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5\n";
+
+fn whole(entries: &[&str]) -> EniClass {
+    listed(entries)
+}
+
+fn short(entries: &[&str]) -> EniClass {
+    EniClass {
+        whole: false,
+        ..listed(entries)
+    }
+}
+
+#[test]
+fn a_route_line_the_reader_cannot_place_leaves_the_route_classes_short_and_the_rules_whole() {
+    let policy = "10.8.0.0/16 via 10.0.1.1 table 7";
+    let beyond = "10.9.0.0/16 via 10.0.1.1 table 8";
+    type Row<'a> = (&'a str, &'a str, String, &'a str, EniClass, EniClass);
+    let rows: [Row<'_>; 12] = [
+        (
+            "a route of one table read whole",
+            ROUTES,
+            format!("{OWN}{policy}\n"),
+            "routes",
+            whole(&[]),
+            whole(&[policy]),
+        ),
+        (
+            "a route of a table on each side of an annotated route",
+            ROUTES,
+            format!("{OWN}{policy}\n10.7.0.0/16 encap bpf in prog x\n{beyond}\n"),
+            "routes",
+            short(&[]),
+            short(&[policy, beyond]),
+        ),
+        (
+            "an annotated route",
+            ROUTES,
+            format!("{OWN}10.7.0.0/16 encap bpf in prog x\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "a multipath route of the device",
+            ROUTES,
+            format!("{OWN}default proto static\\\tnexthop via 10.0.1.1 dev ens6 weight 1\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "a line that opens with whitespace",
+            ROUTES,
+            format!("{OWN}\tnexthop via 10.0.1.1 dev ens6 weight 1\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "whitespace outside ASCII",
+            ROUTES,
+            format!("{OWN}10.7.0.0/16 proto a\u{a0}b scope link\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "an action table of an encapsulation",
+            ROUTES,
+            format!("{OWN}10.7.0.0/16 encap seg6local action End.T table 100 metric 5\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "an object route with no device",
+            ROUTES,
+            format!("{OWN}default nhid 5 via 10.0.1.1\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "a device-less object route with no device",
+            ROUTES,
+            format!("{OWN}blackhole 10.6.0.0/16 nhid 9\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "a plain device-less route",
+            ROUTES,
+            format!("{OWN}blackhole 10.6.0.0/16\n"),
+            "",
+            whole(&[]),
+            whole(&[]),
+        ),
+        (
+            "a route of the complete listing with no device",
+            COMPLETE,
+            format!("{LOCAL_COPY}10.5.0.0/16 nhid 5 via 10.0.0.9\n"),
+            "routes",
+            short(&[]),
+            short(&[]),
+        ),
+        (
+            "a policy route in the complete listing alone",
+            COMPLETE,
+            format!("{LOCAL_COPY}{} dev ens6\n", policy),
+            "",
+            short(&[]),
+            short(&[]),
+        ),
+    ];
+    for (name, command, output, refusal, defaults, tables) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(&kernel, command, Some(output));
+        let (state, classes) = read(&fixture, &kernel);
+        let expected = match refusal {
+            "" => Ok(()),
+            refusal => Err(EniError::Unverifiable(refusal)),
+        };
+        assert_eq!(state, expected, "{name}");
+        assert_eq!(
+            (&classes.defaults, &classes.tables),
+            (&defaults, &tables),
+            "{name}"
+        );
+        assert_eq!(classes.rules, whole(&[]), "{name}");
+    }
+}
+
+fn with_ipv6() -> (Fixture, FakeKernel) {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);
+    set(&kernel, ROUTES6, Some(DERIVED6.into()));
+    (fixture, kernel)
+}
+
+#[test]
+fn a_listing_that_shows_no_table_leaves_the_route_classes_unread() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    set(
+        &kernel,
+        ROUTES,
+        Some(format!("{OWN}default via 10.0.1.1 metric 513\n")),
+    );
+    set(&kernel, COMPLETE, Some(String::new()));
+    set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("rules")));
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: short(&[]),
+            tables: short(&[]),
+            rules: whole(&["32765: from 10.0.1.5 lookup 10001"]),
+        },
+        "an IPv4 listing of one table"
+    );
+    let (fixture, kernel) = with_ipv6();
+    let main6 = "fe80::/64 proto kernel metric 256 pref medium\n";
+    set(
+        &kernel,
+        ROUTES6,
+        Some(format!(
+            "{main6}default via fe80::1 metric 1024 pref medium\n"
+        )),
+    );
+    set(&kernel, COMPLETE6, Some(String::new()));
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("routes")));
+    assert_eq!(
+        (&classes.defaults, &classes.tables, &classes.rules),
+        (&short(&[]), &short(&[]), &whole(&[])),
+        "an IPv6 listing of one table in a namespace with an IPv6 address"
+    );
+}
+
+#[test]
+fn a_failed_ipv4_run_keeps_the_ipv6_entries_and_leaves_every_class_short() {
+    let (fixture, kernel) = with_ipv6();
+    let default6 = "default via fe80::1 proto ra metric 1024 pref medium";
+    set(&kernel, ROUTES, None);
+    set(&kernel, ROUTES6, Some(format!("{DERIVED6}{default6}\n")));
+    let rule6 = "32765:\tfrom fe80::811:22ff:fe33:4455 lookup 7\n";
+    set(
+        &kernel,
+        RULES6,
+        Some(format!("0:\tfrom all lookup local\n{rule6}")),
+    );
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")));
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: short(&[default6]),
+            tables: short(&[]),
+            rules: short(&["32765: from fe80::811:22ff:fe33:4455 lookup 7"]),
+        }
+    );
+}
+
+#[test]
+fn a_capture_whose_closing_counter_moved_hands_out_no_class() {
+    let rows = [
+        (
+            format!("{MAIN}{POLICY}{LOCAL}"),
+            Err(EniError::Unverifiable("routes")),
+        ),
+        (format!("{OWN}{LOCAL}"), Err(EniError::Unverifiable("name"))),
+    ];
+    for (routes, expected) in rows {
+        for closing in [Some("7066\n"), Some("no number\n"), None] {
+            let fixture = Fixture::new(512);
+            let kernel = FakeKernel::new(&fixture.host);
+            set(&kernel, ROUTES, Some(routes.clone()));
+            let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+            let moved = Box::new(move || match closing {
+                Some(text) => std::fs::write(&counter, text).unwrap(),
+                None => std::fs::remove_file(&counter).unwrap(),
+            });
+            kernel.during_run.replace(Some((ROUTES.into(), moved)));
+            let (state, classes) = read(&fixture, &kernel);
+            assert_eq!(state, expected, "{closing:?}");
+            assert!(kernel.during_run.borrow().is_none(), "premise: {closing:?}");
+            assert_eq!(classes, EniClasses::default(), "{expected:?} {closing:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rule_is_listed_for_each_word_the_capture_refuses_it_for() {
+    for rule in [
+        "32765: from all lookup ens6",
+        "32765: from all iif ens6 lookup 7",
+        "32765: from all to 10.0.1.5/32 lookup 7",
+        "32765: from all lookup 7 proto ens6",
+    ] {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(
+            &kernel,
+            RULES,
+            Some(format!("{HOST_RULES}{}\n", rule.replacen(' ', "\t", 1))),
+        );
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable("rules")), "{rule}");
+        assert_eq!(classes.rules, whole(&[rule]), "{rule}");
+    }
+    let (fixture, kernel) = with_ipv6();
+    let rule6 = "32765: from fe80::811:22ff:fe33:4455 lookup 7";
+    set(
+        &kernel,
+        RULES6,
+        Some(format!("{}\n", rule6.replacen(' ', "\t", 1))),
+    );
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("rules")));
+    assert_eq!(classes.rules, whole(&[rule6]));
+}
+
+#[test]
+fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
+    let policy6 = "2001:db8::/64 table 10001 proto static metric 1024 pref medium";
+    let link = ENS6_LINK.trim_end();
+    type Row<'a> = (&'a str, &'a str, String, &'a str, bool, bool);
+    let rows: [Row<'_>; 7] = [
+        (
+            "a route with no value behind via",
+            ROUTES6,
+            format!("{DERIVED6}2001:db8::/64 via\n"),
+            "routes",
+            false,
+            true,
+        ),
+        (
+            "whitespace outside ASCII",
+            ROUTES6,
+            format!("{DERIVED6}2001:db8::/64 proto a\u{a0}b metric 5\n"),
+            "routes",
+            false,
+            true,
+        ),
+        (
+            "a second link line of the device",
+            LINK6,
+            format!("{link}\n{link}\n"),
+            "ip",
+            true,
+            false,
+        ),
+        (
+            "a stray line behind the link line",
+            LINK6,
+            format!("{link}\nwords of an alias\n"),
+            "text",
+            true,
+            false,
+        ),
+        (
+            "an indexed line that names the device behind the link line",
+            LINK6,
+            format!("{link}\n7: from all lookup ens6\n"),
+            "rules",
+            true,
+            false,
+        ),
+        (
+            "a policy route in both listings",
+            COMPLETE6,
+            format!(
+                "local ::1 dev lo table local proto kernel metric 0 pref medium\n{policy6} dev ens6\n"
+            ),
+            "routes",
+            true,
+            true,
+        ),
+        (
+            "a multipath route with a hop on the device",
+            COMPLETE6,
+            String::from(
+                "local ::1 dev lo table local proto kernel metric 0 pref medium\ndefault proto static metric 5\\\tnexthop via fe80::1 dev ens6 weight 1\n",
+            ),
+            "routes",
+            false,
+            true,
+        ),
+    ];
+    for (name, command, output, refusal, routes, rules) in rows {
+        let (fixture, kernel) = with_ipv6();
+        let both = name == "a policy route in both listings";
+        if both {
+            set(&kernel, ROUTES6, Some(format!("{DERIVED6}{policy6}\n")));
+        }
+        set(&kernel, command, Some(output));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
+        assert_eq!(
+            (
+                classes.defaults.whole,
+                classes.tables.whole,
+                classes.rules.whole
+            ),
+            (routes, routes, rules),
+            "{name}: {classes:?}"
+        );
+        if both {
+            assert_eq!(classes.tables, whole(&[policy6]), "{name}");
+        }
+        if command == LINK6 {
+            assert!(classes.rules.listed.is_empty(), "{name}: {classes:?}");
+        }
+    }
+}
+
+#[track_caller]
+fn assert_reads_alone(binder: &super::binder::Binder<FakeKernel>) {
+    assert!(untouched(binder), "a driver write ran");
+    assert!(neighbors_untouched(binder), "a solicitation ran");
+    let runs = binder.kernel.runs.borrow();
+    let listing = |run: &String| {
+        let words: Vec<&str> = run.split(' ').collect();
+        let object = (words.iter()).position(|word| !word.starts_with('-') && *word != "ip");
+        object.is_some_and(|at| words.get(at + 1) == Some(&"show"))
+    };
+    assert!(
+        !runs.is_empty() && runs.iter().all(listing),
+        "a command other than a listing ran: {runs:?}"
+    );
+}
+
+#[test]
+fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default() {
+    let fixture = Fixture::new(4096);
+    let half = "ens6\t00000000\t0101000A\t0003\t0\t0\t5\t00000080\t0\t0\t0\n";
+    fixture.file(
+        "proc/thread-self/net/route",
+        &format!("{ROUTE_TABLE}{half}"),
+    );
+    let binder = new_binder(&fixture);
+    let own = format!("{OWN}0.0.0.0/1 via 10.0.1.1 metric 5\n{LOCAL}");
+    set(&binder.kernel, ROUTES, Some(own));
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let (bound, _, classes, _) = binder.bind_listed(&eni_bind(&metadata, &manifest));
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "{bound:?}"
+    );
+    assert_eq!(
+        (&classes.defaults, &classes.tables, &classes.rules),
+        (&whole(&[]), &whole(&[]), &whole(&[]))
+    );
+    assert!(!fixture.state_dir().join("mappings").exists());
+    assert_reads_alone(&binder);
+}
+
+#[test]
+fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
+    let default6 = "default via fe80::1 metric 5 pref medium";
+    for (routes6, expected) in [
+        (format!("{default6}\n"), short(&[])),
+        (String::new(), whole(&[])),
+    ] {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file("proc/thread-self/net/if_inet6", "");
+        let refusal = match routes6.is_empty() {
+            true => Ok(()),
+            false => Err(EniError::Unverifiable("routes")),
+        };
+        set(&kernel, ROUTES6, Some(routes6));
+        set(&kernel, COMPLETE6, Some(String::new()));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, refusal);
+        assert_eq!(
+            (&classes.defaults, &classes.tables),
+            (&expected, &expected),
+            "{classes:?}"
+        );
+    }
+}

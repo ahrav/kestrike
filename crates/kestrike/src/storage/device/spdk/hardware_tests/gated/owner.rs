@@ -34,6 +34,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use super::super::super::disk::SpdkDisk;
+use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put};
@@ -59,7 +60,7 @@ use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::{RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
@@ -146,6 +147,7 @@ thread_local! {
     /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
     /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
+    pub(super) static UNBROUGHT_EXIT: Cell<Option<Exit>> = const { Cell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -477,6 +479,7 @@ struct Scope<'d> {
     spared: AtomicBool,
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
+    read: OnceLock<(u64, u64)>,
 }
 
 impl Scope<'_> {
@@ -600,7 +603,7 @@ impl Scope<'_> {
     /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, None, fallback);
+        let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
         let removal = match self.offered.get() {
             Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
@@ -645,16 +648,30 @@ impl Scope<'_> {
             Err(error) => (Recorded::Unresolved, Some(record_error(&error))),
         }
     }
+    fn noted(&self, record: &ShardRecord) {
+        let generation = record.generation.get();
+        let session = (u32::try_from(generation).ok())
+            .zip(record.attempts.checked_mul(2))
+            .map(|(generation, epoch)| session_of(generation, epoch))
+            .filter(|session| crate::storage::recovery::Session::is_activated(*session));
+        if let Some(session) = session {
+            let _ = self.read.set((generation, session));
+        }
+    }
 }
 
 fn store_code(error: &StoreError) -> String {
     format!("StoreError::{}", variant(error))
 }
 
+/// The code of an exit: the name of its report label behind `Exit::`, with its refusal behind `Exit::Refused` and
+/// its kind behind `Exit::Rerun`, so an ending that this code names tells one refusal from another and one rerun
+/// from another.
 fn exit_code(exit: &Exit) -> String {
     match exit {
-        Exit::Refused(refusal) => format!("Exit::Refused {refusal:?}"),
-        exit => format!("Exit::{}", variant(exit)),
+        Exit::Refused(refusal) => format!("{} {refusal:?}", ended_code(Ended::Refused)),
+        Exit::Rerun(rerun) => format!("{} {rerun:?}", ended_code(Ended::Rerun)),
+        exit => ended_code(Ended::from(exit)),
     }
 }
 
@@ -747,6 +764,7 @@ where
         foreign: AtomicBool::new(false),
         spared: AtomicBool::new(false),
         offered: OnceLock::new(),
+        read: OnceLock::new(),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(mut tenured) => {
@@ -850,7 +868,13 @@ fn refused(
         }
         _ => {
             let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
-            (exit_code(exit), why)
+            let code = match (exit, &cause) {
+                (Exit::Retire(_), Cause::Fresh(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Restart(check)) => retire_code(check),
+                (Exit::Retire(_), Cause::Takeover(check)) => retire_code(check),
+                _ => exit_code(exit),
+            };
+            (code, why)
         }
     };
     let fallback = match &fallen {
@@ -860,7 +884,18 @@ fn refused(
         Some(Fell::Back(Fallback::Refused(StoreError::Log))) => Some("dropped-log-error"),
         Some(Fell::Back(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))))
         | Some(Fell::Unwound) => Some("unknown"),
-        Some(Fell::Back(Fallback::Refused(_))) => Some("refused"),
+        Some(Fell::Back(Fallback::Refused(
+            StoreError::Unavailable
+            | StoreError::Refused(_)
+            | StoreError::Absent
+            | StoreError::Codec(_)
+            | StoreError::Successor(_)
+            | StoreError::Flip(_)
+            | StoreError::Stale(_)
+            | StoreError::AttemptsExhausted
+            | StoreError::Withdrawn
+            | StoreError::Namespace,
+        ))) => Some("refused"),
     };
     if let Some(Some(status)) = taken {
         HANDED.set(Some(status));
@@ -994,6 +1029,7 @@ fn prepared(
     };
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
+    scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
     if ours && record.reach != Reach::Shared {
         let check = SingleReachCheck::Reach(record.reach);
@@ -1398,7 +1434,7 @@ where
             // wait ran, and the tenure ends on the refused sizing with its reason.
             let ending = match role {
                 Role::Retired => Ending::clean(exit_code(&Exit::Retired)),
-                Role::Unnamed => Ending::clean("Recovery::Waits"),
+                Role::Unnamed => Ending::clean(WAITS),
                 Role::Standby { .. } | Role::Fresh | Role::Restart => Ending {
                     reason: ending.reason.clone(),
                     ..Ending::clean(ending.code.clone())
@@ -1808,10 +1844,13 @@ where
         refusal: class,
         ..
     } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean("Recovery::Waits"))),
+        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
         Incarnated::Ended(ending) => ending,
     };
     PARKED.set(Some((left, link.status.take())));
+    if fallback.is_some() {
+        UNBROUGHT_EXIT.set(Some(exit.clone()));
+    }
     let released = match released {
         incarnation::Stopped::Custody(released) => released,
         incarnation::Stopped::Nothing(_) => Ok(()),

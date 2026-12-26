@@ -42,9 +42,9 @@ use std::thread::{Scope, ScopedJoinHandle};
 use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
-use crate::failover::flip::{VolumeMismatch, volume_state};
+use crate::failover::flip::volume_state;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
@@ -124,8 +124,8 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
     /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
@@ -185,9 +185,13 @@ pub enum Done {
     /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
+    /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
+    /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
+    /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        spent: bool,
     },
     Listing {
         plane: Plane,
@@ -276,14 +280,18 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
-            let opened = checkpoint::open_suffix(
+            let (opened, spent) = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
             );
-            Done::Open { possible, opened }
+            Done::Open {
+                possible,
+                opened,
+                spent,
+            }
         }
         Job::Listing {
             mut plane,
@@ -378,9 +386,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 true => Ok(()),
                 false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
                     |volume| {
-                        let foreign = volume_state(read.value(), volume.value())
-                            == Err(VolumeMismatch::ForeignShard);
-                        (!foreign && volume.value().enrolled(target).is_some())
+                        transferable(read.value(), volume.value(), target)
                             .then_some(())
                             .ok_or(StoreError::Stale(Stale::Target))
                     },
@@ -410,7 +416,13 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A [`Job::Publish`]'s inputs: every value [`checkpoint::publish`] takes, moved to the lane thread.
+pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
+    let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
+    active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
+}
+
+/// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
 #[derive(Debug)]
 pub struct Publish {
     pub possible: PossiblyNamed,
@@ -419,6 +431,7 @@ pub struct Publish {
     pub cut: CutIntact,
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
     pub loss: Option<crate::storage::LossWord>,
 }
 
