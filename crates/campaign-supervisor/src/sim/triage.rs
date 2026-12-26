@@ -83,8 +83,10 @@ impl Command {
         path: &Path,
         reduction: Option<&Path>,
     ) -> Result<Stop, Stop> {
-        let view = View::open(path)
-            .map_err(|error| input_store_error(error, "the run directory is refused"))?;
+        let view = View::open(path).map_err(|error| {
+            let context = format!("the run directory is refused: {}", path.display());
+            input_store_error(error, &context)
+        })?;
         let verified = view
             .read_record::<Artifact>(view.root(), &entry("artifact"))
             .map_err(|held| {
@@ -92,7 +94,7 @@ impl Command {
                     crate::record::Held::Unreadable(error) if error.faulted() => Sim::Incomplete,
                     _ => Sim::Rejected,
                 };
-                Stop(class, format!("the artifact is held: {held:?}"))
+                Stop(class, format!("the artifact is held: {held}"))
             })?
             .ok_or_else(|| rejected("the run has no artifact"))?;
         let record = verified.record();

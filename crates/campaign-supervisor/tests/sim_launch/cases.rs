@@ -1403,9 +1403,36 @@ pub(crate) fn refused_inputs_run_no_worker() {
     fs::write(case.manifest(), [0xff]).expect("raw manifest");
     case.run(&[]).class(2, "rejected");
     assert!(case.calls().is_empty());
+    // A refused input names its path and states the cause as a sentence: a
+    // line that holds the cause's Rust debug form, as `NotRegular` or
+    // `Io(Os { code: 2, .. })`, or that names no path, fails here.
     let case = Case::new("absent-inspect-source");
-    case.inspect(&case.dir.join("absent"), archive)
-        .class(2, "rejected");
+    let absent = case.dir.join("absent");
+    let ended = case.inspect(&absent, archive);
+    ended.class(2, "rejected");
+    assert_eq!(
+        ended.reason(),
+        format!(
+            "the bundle cannot be read: {}: a system call failed: No such file or directory \
+             (os error 2)",
+            absent.display()
+        )
+    );
+    assert!(case.calls().is_empty());
+    let case = Case::new("directory-manifest");
+    let ended = case.ended(self::output(case.command(&case.run_args(
+        archive,
+        &case.dir,
+        &[],
+    ))));
+    ended.class(2, "rejected");
+    assert_eq!(
+        ended.reason(),
+        format!(
+            "the manifest cannot be read: {}: the name is no regular file",
+            case.dir.display()
+        )
+    );
     assert!(case.calls().is_empty());
     let case = Case::new("absent-archive");
     let missing = case.dir.join("absent");
@@ -2493,8 +2520,25 @@ pub(crate) fn replay_from_run_verifies_the_record_and_archive_before_workers() {
     fs::write(run.join("artifact"), b"held").expect("corruption");
     let mut args = args;
     args[4] = OsStr::new("held");
-    case.ended(self::output(case.command(&args)))
-        .class(2, "rejected");
+    let held = case.ended(self::output(case.command(&args)));
+    held.class(2, "rejected");
+    assert_eq!(
+        held.reason(),
+        "the artifact is held: the record is no JSON of the record domain"
+    );
+    let absent = case.dir.join("artifacts/absent");
+    args[2] = absent.as_os_str();
+    args[4] = OsStr::new("absent-run");
+    let refused = case.ended(self::output(case.command(&args)));
+    refused.class(2, "rejected");
+    assert_eq!(
+        refused.reason(),
+        format!(
+            "the run directory is refused: {}: a system call failed: No such file or \
+             directory (os error 2)",
+            absent.display()
+        )
+    );
     assert_eq!(case.calls(), calls);
 }
 pub(crate) fn replay_from_run_reproduces_a_summary_recorded_without_its_rule() {
@@ -4849,7 +4893,7 @@ pub(crate) fn altered_session_sources_start_no_worker() {
             "torn-chunk" | "torn-body" => "record is torn",
             "unknown-tag" => "unknown tag",
             "record-budget" | "chunk-budget" => "exceeds its manifest budget",
-            "index-cap" => "Oversize",
+            "index-cap" => "the file holds more bytes than the read's bound",
             "end-chain" => "end names another window count or chain",
             "failed-window" => "counting end follows a failed window",
             "non-goal" => "counting end stops short of its goal",

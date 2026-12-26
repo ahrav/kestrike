@@ -533,7 +533,10 @@ impl Command {
     fn run(&mut self, archive: &Path, manifest: &Path) -> Result<Stop, Stop> {
         let mut archive = self.load(archive)?;
         let read = read_host(manifest, BOUND)
-            .map_err(|why| input_read_error(&why, "the manifest cannot be read"))?
+            .map_err(|why| {
+                let context = format!("the manifest cannot be read: {}", manifest.display());
+                input_read_error(&why, &context)
+            })?
             .ok_or_else(|| rejected(format!("{} does not exist", manifest.display())))?;
         let text =
             String::from_utf8(read).map_err(|_| rejected("the manifest is no UTF-8 text"))?;
@@ -987,8 +990,10 @@ fn archive_failure(invalid: Invalid, used: bool, context: &str) -> Stop {
 /// with, and incomplete evidence when the source changed or cannot be
 /// reopened, since the scan then read a bundle its caller never named.
 fn stage_input(store: &Store, source: &Path) -> Result<Staged, Stop> {
-    let opened =
-        open_host(source).map_err(|why| input_read_error(&why, "the bundle cannot be read"))?;
+    let opened = open_host(source).map_err(|why| {
+        let context = format!("the bundle cannot be read: {}", source.display());
+        input_read_error(&why, &context)
+    })?;
     let before = opened.identity();
     let mut stager = Stager::new(opened);
     let copied = store.copy_once(store.root(), &entry("input"), &mut stager, INPUT_MODE);
@@ -1019,7 +1024,7 @@ pub(super) fn input_read_error(why: &Unreadable, context: &str) -> Stop {
     } else {
         Sim::Rejected
     };
-    Stop(class, format!("{context}: {why:?}"))
+    Stop(class, format!("{context}: {why}"))
 }
 
 #[cfg(test)]
