@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -44,9 +44,10 @@
   the record names a standby with an enrolled live attach that does not read lost, the loop needs nothing for
   the shard and enrolls no host for it: its recovery is left to that standby's takeover. A shard at `E = 0`,
   whose fresh first acquisition has not run, reads no need (`need` in `failover/standbys.rs`). A shard whose record
-  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need: the volume-loss decision
-  (`loss::decide`) retains it and the flip (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays
-  with the host and takes no replacement.
+  states single reach (`Reach::Instance` or `Reach::Attached`) reads no need, and the flip
+  (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays with the host. A `retired` directory row is no
+  evidence that its disk is lost, for however long it stands. The end of the host's instance is, on `Instance` reach:
+  a zone loop whose gate is open then replaces the disk ([RB-retirement](RB-retirement.md#a-single-reach-shard)).
 - Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles, each
   attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
@@ -316,12 +317,14 @@
   for good, since behind the mark their takeover would commit, and escalate with the same two records. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
-  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
-  the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
+  the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
+  for as long as the instance stands; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
   host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
-  host only once no record names it owner.
+  host only once no record names it owner. A shard of single reach on such a host has neither: take it by
+  [the table for a disk that one host reaches](RB-retirement.md#what-a-person-does-for-a-disk-that-one-host-reaches).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number; the machine may return under a new number.
 - **Evidence:** the version and the record reads.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -26,8 +26,9 @@ An alarm confers no authority. `loss::decide` reads only volume health and retur
 an active volume EC2 reports lost with no other impaired or lost volume in the zone (`failover/loss.rs`); an
 impaired volume reads `Decision::Retain`. A device hold is host evidence, which no replacement decision reads:
 host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME). A shard whose record states single reach
-(`Reach::Instance` or `Reach::Attached`) is retained by the decision for every evidence, given no standby need
-and refused by the flip with `SingleReach`.
+(`Reach::Instance` or `Reach::Attached`) is given no standby need and refused by the flip with `SingleReach`. The
+decision retains it, and a rule of its own (`loss::single_reach`) replaces its disk on the two forms of evidence that
+[RB-retirement](RB-retirement.md#a-single-reach-shard) names, of which a device hold is none.
 
 ## A device hold
 

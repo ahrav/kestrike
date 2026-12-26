@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -179,9 +179,12 @@ either: a newly flipped record whose owner's attach ended before its fresh acqui
 `owner-attach-ended`, its row reads `Initial`, and no `need-fresh` fires for it. This guide's reads name no
 recovery for that shard: escalate to `{escalation_owner}` with the alarm record of `owner-attach-ended` and the
 `Initial` rows. A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no
-standby need by `need_of` at any `E`, is retained by the volume-loss decision and is refused by the flip with
-`SingleReach`, so no `need-fresh` fires for it and no third host recovers it: escalate to `{escalation_owner}`
-with that alarm record.
+standby need by `need_of` at any `E` and is refused by the flip with `SingleReach`, so no `need-fresh` fires for it
+and no third host recovers its volume. An ended attach is no evidence of a lost disk. The zone loop replaces the disk
+on the evidence that [RB-retirement](RB-retirement.md#a-single-reach-shard) names alone, and the shard's row then reads
+`Replacing`: take that row to
+[RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). For every other
+row escalate to `{escalation_owner}` with that alarm record.
 
 ## An owner entry that reads `entries.metadata` `other-device` or `blank-device`
 
