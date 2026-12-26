@@ -2563,7 +2563,9 @@ What the read does not see:
   that holds custody (`attach_or_hold` in `storage/device/spdk/connect.rs`), as `kestrike-soak` and a program
   that attaches by the storage connect of this checkout do: that wrapper parks, in the place of returning,
   wherever a refused attach left its controller attached, so its return of the refusal to its caller shows the
-  controller detached or never connected. A caller outside that wrapper, as a case of the hardware lane is, can
+  controller detached or never connected, for that attach alone: a controller that the invocation took by
+  another attach is shown given up only by its own stop and detach. A caller outside that wrapper, as a case
+  of the hardware lane is, can
   be handed the same refusal behind a rollback that failed, with no notice, and can then exit. So an
   invocation outside the wrapper, one whose path is not known, an end by a panic or a kill, and a detach that
   is not known are each a veto on the release, whatever the process's exit looks like.
@@ -2572,9 +2574,12 @@ What the read does not see:
   or ahead of any
   connect, and that the owner's process then ended by its own exit, with no owner process of the shard running
   on `{bind_host}`. Fourth, the owner's operator's account of this binding since the bind: every invocation
-  of the owner on it, each with its start, its end and the evidence that its custody ended: that it took no
-  controller, since it refused ahead of any connect or its refused attach returned through the wrapper, or
-  that its stop and its detach completed. A process's own exit is not that evidence: a caller outside the
+  of the owner on it, each with its start, its end and the evidence that its custody ended: for each attach
+  it made, that the attach took no
+  controller, since it refused ahead of any connect or returned its refusal through the wrapper, or
+  that the stop and the detach of the controller it took completed. A refusal that returned through the
+  wrapper accounts for that one attach and for no other attach of the invocation. A process's own exit is not
+  that evidence: a caller outside the
   wrapper returns behind a refused detach and exits by itself, and a soak that exits 2 behind a refused stop,
   unregistration or detach has ended abruptly. An escalation of custody that stands open from an earlier
   invocation carries forward and bars the release. The account names as well what starts the owner, a
