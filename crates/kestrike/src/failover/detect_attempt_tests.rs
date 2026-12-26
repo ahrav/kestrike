@@ -542,6 +542,39 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
 }
 
 #[test]
+fn a_silent_owner_is_nominated_between_rises_more_than_the_onset_count_and_one_window_apart() {
+    let nominated = |every: u64| {
+        let mut w = watch(&[at(2)]);
+        let (mut attempts, mut published) = (2, Vec::new());
+        for t in 1..=300 {
+            if t % every == 0 {
+                attempts += 1;
+                w.sync(&[at(attempts)], &placement(), t).unwrap();
+            }
+            if w.deadline() == Some(t) {
+                answer_one_class(&mut w, t, &|_| SILENT);
+                tick(&mut w, t);
+                published.extend(w.published().iter().map(|_| t));
+            }
+        }
+        published
+    };
+    let none: [u64; 0] = [];
+    for every in [25, 35, 40] {
+        assert_eq!(nominated(every), none, "a rise every {every}");
+    }
+    let behind_each = |every: u64| {
+        let rises = (1..).map(move |n| n * every + 4 * H);
+        let mut ticks = vec![4 * H];
+        ticks.extend(rises.take_while(|&at| at <= 300));
+        ticks
+    };
+    for every in [41, 45] {
+        assert_eq!(nominated(every), behind_each(every), "a rise every {every}");
+    }
+}
+
+#[test]
 fn a_tick_budget_of_one_starts_the_wait_at_the_owner_s_first_publication() {
     let mut one_a_tick = bounds();
     one_a_tick.per_tick = 1;
