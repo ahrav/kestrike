@@ -1715,8 +1715,15 @@ While the remedy is open, the operator does not:
   A root at a position the attach did not read is a further reading, which no outcome carries (step M3). For an entry that reads `unsupported`, or
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
-  it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
-  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The read that binds the entry's volume and tenure to the executable of the owner that served it, and the read that binds that executable to the build whose
+  it, and the root version that build writes on this volume's area beside the one this build writes there. A build
+  writes one version of the `recovery block` write range its format set declares (`Family::RecoveryBlock` in
+  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares): on an area admitted as
+  atomic, as every `ebs` area is, `0x8004` for a range of `0x8004` alone and for a range of `0x8004` to `0x8005`,
+  and `0x8003` for an earlier build's range; on an area admitted as sealed blocks, `0x8005`. Two declared write
+  ranges that differ therefore show no other root on the volume. On an `nvme` or `hdd` device the version follows
+  the block-write verdict of each attach, which the report does not carry, and a test build or a `measure` build
+  can seal a root above the range it declares; where the version a build wrote on the volume cannot be
+  established, it is unread. That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The read that binds the entry's volume and tenure to the executable of the owner that served it, and the read that binds that executable to the build whose
   `kestrike-inspect` printed a set, read `TBD - BLOCKS EXECUTION`: until both exist the last serving build's version is unread.  For an entry that reads
   `unloadable` with `stale-write`, read also `entries.load_cause` and, where the entry carries it,
   `entries.retention` (`first_damage`, `failed_units`, `unread_units`, `suffix_damage`) from the same entry, and
@@ -1739,8 +1746,8 @@ While the remedy is open, the operator does not:
   `foreign-format`, which takes precedence over the mismatch of slot A's recorded layout. An unread root slot:
   `entries.metadata` `slot-unreadable`, `entries.readiness` `withheld` and `entries.flip` false, and
   `entries.ended` `held`. A warm load over a volume an earlier build formatted whose roots show no format:
-  `entries.metadata` `unloadable`, `entries.load_refusal` `stale-write`, on a volume last served by a build whose
-  `recovery block` write version differs from this build's. A refused root area: `entries.ended` `fault` with no
+  `entries.metadata` `unloadable`, `entries.load_refusal` `stale-write`, on a volume last served by a build that
+  writes another root version on the volume's area than this build. A refused root area: `entries.ended` `fault` with no
   `entries.metadata`, and an exit text that names `RootArea`, or `Layout`, with a unit above 16384 bytes.
 - **Timeout:** none.
 - **Deviation:** `entries.metadata` reads another label and `entries.ended` does not read `fault`: return to
@@ -1818,7 +1825,7 @@ While the remedy is open, the operator does not:
   bring-up raised no request; escalate to `{escalation_owner}` with the entry and both builds' `build.digest`.
   Where the unit is unread, an `unsupported` entry does not tell that root from a damaged field: record that and
   escalate with both readings. An entry that reads `unsupported` on an area admitted as atomic, or `unloadable` with
-  `stale-write` on a volume last served by a build of this build's `recovery block` write version: the cause is
+  `stale-write` on a volume last served by a build that writes this build's root version on the volume's area: the cause is
   damage to this build's own format, on an `nvme` or `hdd` device a block-write verdict that changed between
   attaches (the sealed items of the section), or for `unsupported` an intact root of another version beside a valid
   root of this one (the `Unsupported` item above), which the report does not tell from a damaged version field;
@@ -1866,8 +1873,8 @@ While the remedy is open, the operator does not:
 - **Action:** list every shard of the zone whose owner entry reads `entries.metadata` `foreign-format` or whose row
   reads `RetirementRequested` beside such an entry, apart from them every `foreign-format` entry whose root version
   step M1 read as `0x8005` or could not read, which step M3 does not serve, and apart from both every shard whose entry reads `unsupported`,
-  `format-mismatch`, `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
-  `recovery block` write version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
+  `format-mismatch`, `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build that writes
+  another root version on the volume's area or by one whose version there cannot be read, or `entries.ended` `fault` with an exit text
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
   build's version is unread: the two reads that bind an owner's entry to a build's printed format set read `TBD - BLOCKS EXECUTION` (step M1), so
   until both exist the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
