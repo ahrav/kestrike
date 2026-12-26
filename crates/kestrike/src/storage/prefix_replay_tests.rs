@@ -349,8 +349,8 @@ fn steps(trace: &Trace, recipe: &str) -> Result<Vec<Step>, String> {
 }
 
 /// A store over the double that parks a write under the number it was told: it keeps the request, answers it unknown and
-/// hands the double nothing, until a caller takes that one write out. The double's own `Arm::Hold` parks as well, and
-/// applies every parked write at once.
+/// hands the double nothing, until a caller takes that one write out. The double's own `Arm::Hold` parks as well, but
+/// the double's `release` applies every parked write in order, where `cxA2f` and `confirmExact` apply one of two.
 #[derive(Clone)]
 struct Parking {
     double: Shared,
