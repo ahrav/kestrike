@@ -4847,7 +4847,7 @@
   {"case": "a_committed_procedure_that_runs_the_store_record_decoder_names_it_under_required_access",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"row": "Required access"}],
-   "ends": "The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states."},
+   "ends": "The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. For step 9, the Required access of [RB-bind-volume](RB-bind-volume.md) on `{bind_host}`; the files of the build installed now; and the files of the other build, held where no unit and no path starts them until item 8, from which its `kestrike-bind --version` is run. Behind a crossing the earlier build's files are kept for the return."},
   {"case": "a_committed_repair_of_the_configuration_file_starts_the_unit_two_whole_seconds_behind_its_change",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
