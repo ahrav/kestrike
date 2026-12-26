@@ -568,11 +568,12 @@ fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
     let written = Recoveries {
         begun: 3,
         left_up: 2,
+        link: Link::Down,
     };
     let started = spawn(
         Shell::new(Table::new(1, WORD_ONLY), 1),
         move |shell, tell| {
-            shell.port(None, written, Link::Down);
+            shell.port(None, written);
             tell.send(Ok(Vec::new()));
             Ok(ReleaseReport {
                 stages: vec![ReleaseStage::PortStop],
