@@ -1466,8 +1466,29 @@ pub(super) fn hold_pool_gate_during_commit(
 }
 
 pub(super) fn release_holder(holder: std::thread::JoinHandle<()>) {
-    shared_barrier().wait();
+    let ran = INTERPOSE_BEFORE_COMMIT
+        .with(std::cell::Cell::take)
+        .is_none();
+    let barrier = shared_barrier();
+    if !ran {
+        barrier.wait();
+        barrier.wait();
+    }
+    barrier.wait();
     holder.join().unwrap();
+    assert!(
+        ran,
+        "no commit ran the hook, so the holder never took the pool gate: the step took no victim"
+    );
+}
+
+#[test]
+#[should_panic(expected = "no commit ran the hook")]
+fn a_holder_released_behind_a_step_that_took_no_victim_joins_and_fails() {
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let holder = hold_pool_gate_during_commit(storage);
+    assert_eq!(victim(&evict(storage)), None);
+    release_holder(holder);
 }
 
 /// With the pool gate busy from the commit on, the mark stays pending, the

@@ -348,8 +348,8 @@ fn isolated_runner(workflow: &Workflow) {
     let counted = inputs.iter().filter(|line| *line == admitted).count();
     assert_eq!(
         (named, counted),
-        (vec![admitted], 1),
-        "the pinned action's inputs name one GitHub App whose events start the review"
+        (vec![admitted; 2], 1),
+        "each action step's inputs name one GitHub App whose events start the review"
     );
 }
 
@@ -398,18 +398,17 @@ fn token_reach(workflow: &Workflow) {
     let inputs = workflow.action_inputs();
     let token = "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
     assert!(inputs.iter().any(|line| line == token), "{inputs:?}");
-    // The prompt is the block under the one line `prompt: |`, which the frame holds among the
-    // action's inputs.
+    // The `prompt: |` input introduces the review action's prompt block.
     assert_eq!(
         text.matches("prompt: |").count(),
-        1,
-        "the text `prompt: |` stands once in the workflow"
+        2,
+        "the text `prompt: |` stands twice in the workflow"
     );
     // GitHub evaluates an expression of the prompt and reads its other words as text, so a word
     // `secrets` outside an expression is literal text.
-    let prompt = workflow.prompt_block();
+    let prompts = workflow.prompt_blocks();
     let outside: Vec<&str> = (0..workflow.lines.len())
-        .filter(|at| !prompt.contains(at))
+        .filter(|at| !prompts.iter().any(|prompt| prompt.contains(at)))
         .map(|at| workflow.lines[at].as_str())
         .collect();
     let model_token = outside
@@ -417,8 +416,8 @@ fn token_reach(workflow: &Workflow) {
         .map(|line| line.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count());
     assert_eq!(
         model_token.sum::<usize>(),
-        1,
-        "the model token's name stands once outside the prompt"
+        2,
+        "the model token's name stands twice outside the prompts"
     );
     let named = compiled(&format!(r"secrets\.({WORD}+)"));
     let secrets: HashSet<&str> = outside
@@ -445,6 +444,7 @@ fn token_reach(workflow: &Workflow) {
     // Each line outside the prompt that names a secret is an entry of a step's `env` or an input of
     // the action.
     let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
+    let action_token = "          github_token: ${{ secrets.GITHUB_TOKEN }}";
     let naming: Vec<&str> = outside
         .into_iter()
         .filter(|line| line.to_lowercase().contains("secrets"))
@@ -455,17 +455,21 @@ fn token_reach(workflow: &Workflow) {
             job_token,
             job_token,
             token,
-            "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+            action_token,
+            token,
+            action_token,
             job_token
         ],
-        "the lines outside the prompt that name a secret are the committed five, each whole"
+        "the lines outside the prompt that name a secret are the committed seven, each whole"
     );
     // `github.token` and `toJSON(github)` both expose the job's token.
-    let rendered = workflow::render(&workflow.lines[prompt].join("\n"));
-    assert!(
-        !rendered.contains("${{"),
-        "the prompt holds an expression beside the ones the cases render: {rendered}"
-    );
+    for prompt in prompts {
+        let rendered = workflow::render(&workflow.lines[prompt].join("\n"));
+        assert!(
+            !rendered.contains("${{"),
+            "the prompt holds an expression beside the ones the cases render: {rendered}"
+        );
+    }
 }
 
 #[test]
@@ -490,14 +494,15 @@ fn pinned(workflow: &Workflow) {
         (Quote::Bare, "xhigh"),
         "the whole value of --effort"
     );
-    let action = workflow.step(ACTION);
-    assert_eq!(
-        action.split('\n').next(),
-        Some(
-            "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"
-        ),
-        "the first line of the action's step, whole"
-    );
+    let pin =
+        "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10";
+    for action in workflow.actions() {
+        assert_eq!(
+            action.split('\n').next(),
+            Some(pin),
+            "the first line of the action's step, whole"
+        );
+    }
     // Inputs such as `settings` or `additional_permissions` can expand the permissions set by
     // `claude_args`. Changing `allowed_bots` can also grant access to additional bots.
     assert_eq!(
@@ -626,10 +631,19 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
+/// The test treats every non-comment line at eight-space indentation as a step key.
+fn keys(step: &str) -> Vec<String> {
+    let lines = workflow::lines(step);
+    let lines = lines.iter().map(|line| workflow::rstrip(line));
+    let keys = lines
+        .filter(|line| workflow::indent(line) == 8 && !workflow::lstrip(line).starts_with('#'));
+    keys.map(str::to_owned).collect()
+}
+
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
-const CLASS_BODY: &str = "95bc32d26e675ca7d2e651cae51355cb69266a5fe8ad4328e068c8dff4e7288f";
+const CLASS_BODY: &str = "5836ddd9a61a8e08530e5bf5d8686374d2b7c45d8f8ffbd3f22c84e14d4c04d9";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -670,12 +684,14 @@ fn the_prompt_has_the_digest_the_case_holds() {
 }
 
 fn held_prompt(workflow: &Workflow) {
-    let written = &workflow.lines[workflow.prompt_block()];
-    assert_eq!(
-        kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
-        PROMPT,
-        "the prompt changed; set its digest again in the same pull request as the workflow's edit"
-    );
+    for block in workflow.prompt_blocks() {
+        let written = &workflow.lines[block];
+        assert_eq!(
+            kestrike_tools::measure::sha256::hex(written.join("\n").as_bytes()),
+            PROMPT,
+            "the prompt changed; set its digest again in the same pull request as the workflow's edit"
+        );
+    }
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
@@ -1417,14 +1433,9 @@ fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
         Some(format!("      - name: {EXACT_BASE}").as_str()),
         "the first step under `    steps:` is the compare of the base branch's name"
     );
-    let step = workflow::lines(&workflow.step_named(EXACT_BASE));
-    let keys: Vec<&str> = step
-        .iter()
-        .map(|line| workflow::rstrip(line))
-        .filter(|line| workflow::indent(line) == 8 && !workflow::lstrip(line).starts_with('#'))
-        .collect();
+    let step = workflow.step_named(EXACT_BASE);
     assert_eq!(
-        keys,
+        keys(&step),
         ["        env:", "        run: |"],
         "the keys of the first step beside its `name`"
     );
@@ -1867,9 +1878,10 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
 }
 
 fn anchored(workflow: &Workflow) {
-    let action = workflow.step(ACTION);
     let classify = compiled(r#"classify_inline_comments: "false""#);
-    assert!(classify.is_match(&action), "{action}");
+    for action in workflow.actions() {
+        assert!(classify.is_match(&action), "{action}");
+    }
     assert!(workflow.prompt.contains(&format!("commit_id {HEAD_SHA}")));
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
@@ -1938,7 +1950,7 @@ fn restored_paths(workflow: &Workflow) {
         .collect();
     assert_eq!(
         uses,
-        ["      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"],
+        ["      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"; 2],
         "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
          at the new commit, and bring the prompt's list and this case to it"
     );
@@ -2034,15 +2046,24 @@ fn failed_class(workflow: &Workflow) {
     let end = r#"          case "$class" in
             *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
           esac
+          case "$class" in
+            'execution_file=read '*' is_error=true '*' error_type=rate_limit') limited=true ;;
+            *) limited=false ;;
+          esac
           printf '::notice title=model-call-class::%s\n' "$class"
           printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          printf 'rate_limited=%s\n' "$limited" >> "$GITHUB_OUTPUT"
           exit 0"#;
     assert!(
         body.starts_with("          export LC_ALL=C\n") && body.trim_end().ends_with(end),
         "the body's first line sets the C locale, and the body ends with the check of the line's \
-         characters, the two prints of `$class` and `exit 0`: {body}"
+         characters, the choice of `rate_limited` from the checked line, the two prints of \
+         `$class`, the write of the output and `exit 0`: {body}"
     );
 }
+
+const SUMMARY_OUTPUT: &str = "STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && \
+    steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}";
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and
 /// refuses a body that carries the job token.
@@ -2061,9 +2082,10 @@ fn posted_summary(workflow: &Workflow) {
         "the whole value of --json-schema"
     );
     assert!(workflow.prompt.contains("`summary` field"));
-    assert!(workflow.step(ACTION).contains("id: review"));
+    let [review, fallback] = workflow.actions();
+    assert!(review.contains("id: review") && fallback.contains("id: fallback"));
     let post = workflow.step_named("Post review summary");
-    assert!(post.contains("STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}"));
+    assert!(post.contains(SUMMARY_OUTPUT));
     assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
     let body = commands(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
@@ -2073,6 +2095,170 @@ fn posted_summary(workflow: &Workflow) {
     assert!(
         compiled(comment).is_match(&body),
         "the body posts the summary from a file: {body}"
+    );
+}
+
+const GATE: &str = "Failed review without a second run";
+
+#[test]
+fn a_review_that_ends_on_a_rate_limit_runs_once_more_on_the_fallback_model() {
+    second_run(&Workflow::read());
+}
+
+fn second_run(workflow: &Workflow) {
+    let uses =
+        "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10";
+    let gate = format!("      - name: {GATE}");
+    let order = [
+        uses,
+        "      - name: Class of a failed model call",
+        uses,
+        &gate,
+        "      - name: Post review summary",
+    ];
+    let job = workflow.job();
+    let starts = job.iter().filter(|line| line.starts_with("      - "));
+    let starts: Vec<&str> = starts.map(|line| workflow::rstrip(line)).collect();
+    assert!(
+        starts.ends_with(&order),
+        "the job ends with the first run, the class step, the second run, the step that fails \
+         the job behind a skipped second run, and the summary: {starts:?}"
+    );
+    let [review, fallback] = workflow.actions();
+    assert_eq!(
+        keys(&review),
+        [
+            "        id: review",
+            "        continue-on-error: true",
+            "        with:"
+        ],
+        "the first run continues on error"
+    );
+    assert_eq!(
+        keys(&fallback),
+        [
+            "        id: fallback",
+            "        if: steps.class.outputs.rate_limited == 'true'",
+            "        with:"
+        ],
+        "the second run starts where the class step's output is `true`, and its failure fails \
+         the job"
+    );
+    workflow.action_inputs();
+    workflow.arguments();
+    let class = workflow.step_named("Class of a failed model call");
+    assert_eq!(
+        keys(&class),
+        [
+            "        id: class",
+            "        if: steps.review.outcome == 'failure'",
+            "        continue-on-error: true",
+            "        env:",
+            "        run: |"
+        ],
+        "the class step runs behind a failed first run and fails nothing"
+    );
+    let gate = workflow.step_named(GATE);
+    assert_eq!(
+        keys(&gate),
+        [
+            "        if: steps.review.outcome == 'failure' && steps.fallback.outcome == 'skipped'",
+            "        run: |"
+        ],
+        "the step runs for a failed first run with a skipped second run"
+    );
+    let ends = "          echo \"the review failed and the class step read no rate limit, so the job ends without a second run\" >&2\n          exit 1";
+    assert_eq!(
+        after_run(&gate).trim_end(),
+        ends,
+        "the step's body names its cause on standard error and exits 1"
+    );
+    let summary = workflow::lines(&workflow.step_named("Post review summary"));
+    workflow::only(&summary, &format!("          {SUMMARY_OUTPUT}"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_class_step_writes_rate_limited_true_for_a_rate_limit_alone() {
+    use children::{Execution, classed};
+    let body = own_change::committed_body("      - name: Class of a failed model call");
+    let recovered =
+        "subtype=success is_error=false num_turns=6 api_error_status=429 error_type=rate_limit";
+    let read = [
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=429 error_type=rate_limit",
+            true,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=none error_type=none",
+            false,
+        ),
+        (
+            "subtype=success is_error=false num_turns=4 api_error_status=none error_type=none",
+            false,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=529 error_type=server_error",
+            false,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=none error_type=authentication_failed",
+            false,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=none error_type=billing_error",
+            false,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=none error_type=invalid_request",
+            false,
+        ),
+        (recovered, false),
+        (
+            "subtype=none is_error=none num_turns=none api_error_status=429 error_type=rate_limit",
+            false,
+        ),
+        (
+            "subtype=success is_error=true num_turns=1 api_error_status=429 error_type=rate_limited",
+            false,
+        ),
+    ];
+    let read = read.map(|(line, limited)| {
+        let class = format!("execution_file=read {line}");
+        (Execution::Read(line), class, limited)
+    });
+    let fraction =
+        "subtype=success is_error=true num_turns=1 api_error_status=429.0 error_type=rate_limit";
+    let other = [
+        (Execution::Missing, "execution_file=missing"),
+        (Execution::Unreadable, "execution_file=unreadable"),
+        (Execution::Read(fraction), "execution_file=unreadable"),
+    ];
+    let other = other.map(|(execution, class)| (execution, class.to_owned(), false));
+    for (execution, class, limited) in read.into_iter().chain(other) {
+        let (run, output) = classed(&body, execution);
+        assert_eq!(
+            (run.code, run.stdout, run.stderr),
+            (
+                Some(0),
+                format!("::notice title=model-call-class::{class}\n"),
+                String::new()
+            ),
+            "under {execution:?}"
+        );
+        assert_eq!(
+            output,
+            format!("rate_limited={limited}\n"),
+            "under {execution:?}"
+        );
+    }
+    let loose = rewritten(&body, "  'execution_file=read '", |line| {
+        line.replacen("*' is_error=true '", "", 1)
+    });
+    assert_eq!(
+        classed(&loose, Execution::Read(recovered)).1,
+        "rate_limited=true\n",
+        "a body whose pattern leaves `is_error=true` out takes an error-free result for a rate limit"
     );
 }
 

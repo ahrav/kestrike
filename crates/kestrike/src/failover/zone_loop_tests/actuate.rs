@@ -1118,6 +1118,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     let release = crate::failover::reconcile::OperatorRelease::diagnosed();
     let record = cell.shard(2);
     let request = crate::failover::retire::Retirement::new(
+        shard(2),
         record.active,
         crate::failover::retire::Role::Active,
         Target::of(&record),
@@ -1775,9 +1776,15 @@ fn each_store_error_maps_to_its_verdict() {
         (ReconcileError::Stale, Verdict::Wait(Reason::Moved)),
         (ReconcileError::Conflict, Verdict::Wait(Reason::Moved)),
         (
-            ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+            ReconcileError::Layout(LayoutRefusal::TooFewDeltaBlocks {
+                units: 18,
+                least: 24,
+            }),
             Verdict::Alarm(Reason::Step(ReconcileError::Layout(
-                LayoutRefusal::NoDeltaBlock { units: 18 },
+                LayoutRefusal::TooFewDeltaBlocks {
+                    units: 18,
+                    least: 24,
+                },
             ))),
         ),
         (
