@@ -64,8 +64,26 @@ The soak run requires eight counts and times:
   KESTRIKE_CLOCK_ERROR_US    the serving clock's error bound, 0 or more
                              microseconds.
   KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission,
-                             in microseconds above the period plus
-                             `T_REPORT` plus the clock error.
+                             in microseconds above the larger of the period
+                             and `T_REPORT`, plus `T_REPORT` plus the clock
+                             error. One Report is pending at a time, so a
+                             Report that takes longer than the period
+                             delays the next submission until it completes.
+                             The bound assumes each Report reaches
+                             certification within `T_REPORT`, the next
+                             submission occurs as soon as both the period
+                             has elapsed and the pending Report has
+                             completed, and the clock error stays within
+                             `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall
+                             of arbitrary length delays a submission past
+                             that point, and the window can then close
+                             between two Reports that each meet their
+                             deadline. The bound leaves no room for the
+                             run's own turn between a Report's completion
+                             and the next submission, for a full device
+                             queue, or for a refused submit, which waits
+                             one more period: choose a window above the
+                             bound by more than those.
 
 The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended

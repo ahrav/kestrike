@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -160,16 +160,14 @@ shard, and hears nothing of it while its clock stands still.
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
   volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
   takeover over the volume, and no flip takes it as a spare.
-- **Expected invariant:** the pair stands. No create and no flip of this tree makes it: a create names the
-  shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name
-  it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). The generation change of a single-reach shard can leave
-  it: `Reconciler::supersede` names the successor volume in the shard record ahead of that volume's create, and where
-  another shard's create stored the volume's record first, the change ends `Conflict` behind its own write. No shipped
-  binary calls it. So the state is no move under way, and waiting ends nothing.
+- **Expected invariant:** the pair stands. No create, no flip and no generation change of this tree makes it: a create
+  names the shard of its own receipt, a flip names its own shard on the volume it displaces, `Reconciler::supersede`
+  moves a single-reach shard only to a created volume whose record names that shard, and a volume record keeps the name
+  it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). So the state is no move under way, and waiting ends
+  nothing.
   - The named shard's record names the volume active or spare: two shards claim one volume.
   - It names the volume in neither place: the shard record was created over a volume that the named shard had left
-    (`Reconciler::create_shard` takes the pair on its caller's word), a generation change of this shard met the named
-    shard's create as above, or one of the two records is damaged.
+    (`Reconciler::create_shard` takes the pair on its caller's word), or one of the two records is damaged.
 - **Timeout:** none.
 - **Deviation:** the `shard:` line names this shard or none: the pair is gone, and the row changes with the next
   survey. A record cannot be read or decoded: take nothing from it.

@@ -20,7 +20,9 @@
 //!   and a volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it. A refused setup step
 //!   yields [`Exit::Fault`], and a turn that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
-//!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
+//!   holds the load's ending, the refusal of an `Unloadable` one, the retention account and the read count. A load
+//!   that ended `Collided` or `MetadataFailed` counts as refused here once its account is decided.
+//!   [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
 //!   from [`Unbrought::refused_load`] and the volume's recovery status ([`held_load_status`]). When
 //!   [`Unbrought::verdict`] returns `Some(Verdict::Drop)`, [`bring_up`] retains the final status for
@@ -181,7 +183,7 @@ pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> {
     /// What the returned owner reports of a warm load that ended refused ([`Owner::refused_load`]), for the final
     /// status [`held_load_status`] builds while the custody holds the owner; `None` for a bring-up that returned no
-    /// owner or whose load ended otherwise.
+    /// owner or whose load ended otherwise, a `Collided` or `MetadataFailed` load with no decided account included.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
         match &self.custody {
             Custody::Owner(owner) => owner.refused_load(),
