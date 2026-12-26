@@ -12,7 +12,7 @@
 //! ([`Refused`]). Both return the call's result as they got it, so the loop reads `Unavailable` and `Unlisted` under
 //! the same rules with the tally as without it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::{fmt, io};
 
@@ -109,11 +109,35 @@ impl Failures {
 
 /// The run's clock with the longest time between two of its readings since the last [`Marks::take`]. The run
 /// and the sources it reads through share one, so they mark one tick's progress.
-pub struct Marks<C>(RefCell<(C, Option<u64>, u64)>);
+pub struct Marks<C>(RefCell<(C, Option<u64>, u64)>, Cell<Spans>);
+
+/// [`Spans`] attributes the interval between successive loop-clock readings to the source that ends the interval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Spans {
+    pub instances_us: u64,
+    pub volumes_us: u64,
+    pub store_us: u64,
+    pub store_reads: u64,
+}
+
+impl Spans {
+    fn instances(&mut self, took_us: u64) {
+        self.instances_us = self.instances_us.saturating_add(took_us);
+    }
+
+    fn volumes(&mut self, took_us: u64) {
+        self.volumes_us = self.volumes_us.saturating_add(took_us);
+    }
+
+    fn store(&mut self, took_us: u64) {
+        self.store_us = self.store_us.saturating_add(took_us);
+        self.store_reads = self.store_reads.saturating_add(1);
+    }
+}
 
 impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     pub fn new(clock: C) -> Rc<Self> {
-        Rc::new(Self(RefCell::new((clock, None, 0))))
+        Rc::new(Self(RefCell::new((clock, None, 0)), Cell::default()))
     }
 
     /// Reads the clock. A failed reading counts as the longest time.
@@ -124,6 +148,23 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
             *longest = (*longest).max(now.saturating_sub(last));
         }
         Ok(now)
+    }
+
+    fn read(&self, add: fn(&mut Spans, u64)) -> io::Result<u64> {
+        let before = self.0.borrow().1;
+        let now = self.mark()?;
+        let mut spans = self.1.get();
+        add(
+            &mut spans,
+            before.map_or(0, |before| now.saturating_sub(before)),
+        );
+        self.1.set(spans);
+        Ok(now)
+    }
+
+    /// Each call returns and resets the per-source time totals and the store read count.
+    pub fn spans(&self) -> Spans {
+        self.1.take()
     }
 
     /// The longest time between two readings since the last call.
@@ -175,7 +216,7 @@ fn word(fault: &Fault) -> String {
 impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let item = self.exchange.get(key);
-        let _ = self.marks.mark();
+        let _ = self.marks.read(Spans::store);
         if let Err(fault) = &item {
             let fault = word(fault);
             let first = format!("GetItem of {} returned {fault}", key.escape_debug());
@@ -219,7 +260,7 @@ where
 {
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
         let listed = self.instances.instances(zone);
-        let _ = self.marks.mark();
+        let _ = self.marks.read(Spans::instances);
         if listed.is_err() {
             (self.failures).unlisted("instances", self.instances.refused());
         }
@@ -238,7 +279,7 @@ where
 {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         let listed = self.volumes.volumes(zone);
-        let _ = self.marks.mark();
+        let _ = self.marks.read(Spans::volumes);
         if listed.is_err() {
             self.failures.unlisted("volumes", self.volumes.refused());
         }
