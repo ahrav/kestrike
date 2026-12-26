@@ -44,7 +44,10 @@ writes `/var/run/clockbound/shm0` and takes no lock, so no build of the vendor's
 
 Build with the tool, from a checkout of this repository on an AArch64 Linux host with rustup, Rust 1.99.0
 and its target `aarch64-unknown-linux-musl`: `bash scripts/tool.sh clock-daemon-build <dir>`, where `<dir>`
-is a name that is free and whose whole path holds no white space. The tool makes the directory, runs the
+is a name that is free and whose whole path holds no white space. The tool takes no option, `-h` and
+`--help` among them: a `<dir>` that opens with a hyphen is refused with the usage and exit 2, and the
+tool then makes nothing and starts nothing. Write a directory of such a name as `./<dir>`. The tool
+makes the directory, runs the
 commands of the recipe below in it and ends at the first that fails. It starts `git` without the variables
 that name another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
 `GIT_OBJECT_DIRECTORY`). It ends ahead of every fetch where the patch of this directory has another SHA-256
