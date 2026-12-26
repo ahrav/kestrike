@@ -6378,7 +6378,7 @@ fn a_start_of_a_later_color_over_another_release_s_wave_reads_a_color_that_owns_
 
 /// An `Abandon` ends a restart that is not its release's canary, and another release then restarts both shards.
 /// When release 1 is installed again the abandoned row is an action of its earlier install: the release waits on
-/// its first new restart as its canary, and the abandoned row still answers a replayed `Abandon`.
+/// its first new restart as its canary.
 #[test]
 fn a_release_installed_again_reads_no_restart_abandoned_under_its_earlier_install_as_its_canary() {
     let mut world = solo();
@@ -6399,8 +6399,8 @@ fn a_release_installed_again_reads_no_restart_abandoned_under_its_earlier_instal
     let again = tick(&mut gate, &mut world, vec![only_color_a(1), abandon]);
     assert_eq!(
         again.decisions,
-        [Decision::Accepted, Decision::Accepted],
-        "the abandoned row stays as the receipt of its `Abandon`"
+        [Decision::Accepted, Decision::Refused(Reason::Unknown)],
+        "the abandoned row left once release 2 restarted its shard"
     );
     assert_eq!(
         (again.state, again.reason, admitted_pairs(&again)),

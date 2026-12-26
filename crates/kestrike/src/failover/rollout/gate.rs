@@ -135,10 +135,11 @@
 //!   the installed wave, and keeps every name.
 //!   For a shard with neither a baseline nor a membership, the gate applies the same removal checks.
 //!   If they pass, the gate returns `Accepted` and preserves its state.
-//! - RECEIPTS: the gate keeps each handoff's row for its life, as the receipt a replayed command answers from, and
+//! - RECEIPTS: the gate uses each retained handoff row to return the original action for a replayed `Handoff`, and
 //!   holds at most [`MAX_HOSTS`] of them: at that bound a `Handoff` under a new id is refused
 //!   ([`Reason::Receipts`]) and a replay still answers its first action.
 //!   A rebuild preserves the gate's handoff receipt limit.
+//! - LEFT: On each tick, [`Gate::shed`] removes eligible abandoned rows before the gate processes changes.
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from its
 //!   predecessor's record (HANDED), the complete action log and the controller's standing moves before it takes
@@ -1717,25 +1718,19 @@ impl Gate {
 
     /// [`Gate::succeed`] uses `earlier.parted(now_us)` as the base for the successor gate.
     pub(super) fn parted(mut self, now_us: u64) -> Self {
-        let verified: BTreeMap<[u8; 16], Action> = (self.actions.iter())
-            .filter(|row| matches!(row.progress, Progress::Verified { .. }))
-            .filter(|row| target(&row.action).is_some())
-            .map(|row| (row.action.id.bytes(), row.action))
+        let handed = |row: &Admitted| {
+            matches!(row.progress, Progress::Verified { .. }) && target(&row.action).is_some()
+        };
+        let over = |row: &Admitted| {
+            let (shard, generation, attempts) = row.action.shard;
+            let held = self.owners.get(&shard);
+            !row.owes && held.is_none_or(|&(_, g, e)| (g, e) > (generation, attempts))
+        };
+        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter().enumerate())
+            .filter(|&(at, row)| handed(row) || (self.idle(at) && over(row)))
+            .map(|(_, row)| (row.action.id.bytes(), row.action))
             .collect();
-        let dispatched = &mut self.dispatched;
-        self.actions.retain(|row| {
-            let id = row.action.id;
-            let replaced = || {
-                let retry = verified.get(&retry_identity(id, 1).bytes());
-                retry.is_some_and(|retry| replaces(&row.action, retry))
-            };
-            let left = verified.contains_key(&id.bytes())
-                || (row.progress == Progress::Replaced && replaced());
-            if left {
-                dispatched.remove(&id.bytes());
-            }
-            !left
-        });
+        self.leave(&left);
         for admitted in &mut self.actions {
             admitted.action.admitted_us = now_us;
             admitted.resumed_us = admitted.resumed_us.map(|_| now_us);
@@ -1756,6 +1751,58 @@ impl Gate {
             moves: BTreeMap::new(),
             ended: BTreeMap::new(),
             ..self
+        }
+    }
+
+    fn leave(&mut self, left: &BTreeMap<[u8; 16], Action>) {
+        let dispatched = &mut self.dispatched;
+        self.actions.retain(|row| {
+            let id = row.action.id;
+            let replaced = || {
+                let retry = left.get(&retry_identity(id, 1).bytes());
+                retry.is_some_and(|retry| replaces(&row.action, retry))
+            };
+            let gone = left.contains_key(&id.bytes())
+                || (row.progress == Progress::Replaced && replaced());
+            if gone {
+                dispatched.remove(&id.bytes());
+            }
+            !gone
+        });
+    }
+
+    fn idle(&self, at: usize) -> bool {
+        let row = &self.actions[at];
+        let id = row.action.id;
+        if !matches!(row.progress, Progress::Abandoned { spent: true, .. }) {
+            return false;
+        }
+        let pending = self.omitted.contains(&id.bytes()) || self.began.ended.contains(&id.bytes());
+        let release = row.action.release().filter(|&release| row.of(release));
+        let canary = release.and_then(|release| self.canary(release, None));
+        !pending && canary.is_none_or(|canary| canary.action.id != id)
+    }
+
+    fn shed(&mut self, observation: &Observation<'_>) {
+        let spacing_us = self.bounds.spacing_us;
+        let over = |row: &Admitted| {
+            let (shard, generation, attempts) = row.action.shard;
+            let past = |record: &ShardRecord| {
+                (record.generation, record.attempts) > (generation, attempts)
+            };
+            let spaced = row.action.admitted_us.saturating_add(spacing_us) <= observation.now_us;
+            spaced
+                && match observation.shard(shard) {
+                    Some(fact) => fact.record.is_some_and(past),
+                    None => !self.owners.contains_key(&shard),
+                }
+        };
+        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter().enumerate())
+            .filter(|&(at, row)| self.idle(at) && over(row))
+            .map(|(_, row)| (row.action.id.bytes(), row.action))
+            .collect();
+        if !left.is_empty() {
+            self.leave(&left);
         }
     }
 
@@ -2141,6 +2188,7 @@ impl Gate {
         }
         let mut admitted = Vec::new();
         self.grade_all(observation);
+        self.shed(observation);
         let taken = self.changes(observation);
         let mut raised = self.latch(observation, &taken, self.rebuilt);
         self.note(observation, &taken);
@@ -3554,11 +3602,11 @@ impl Gate {
     /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included.
     /// Before the gate's first install, `release` retains the restarts the gate holds as evidence.
     /// A row whose evidence ended stays `Superseded` until its spacing has passed; the gate then drops the row.
-    /// The gate retains an abandoned row for its lifetime with the row's release affiliation unset ([`Admitted::of`]):
+    /// `forget` retains an abandoned row with the row's release affiliation unset ([`Admitted::of`]):
     /// it is no canary of its release installed again, and a replaced row whose retry it is stands for nothing
     /// ([`Gate::canary`]). So the accounting holds the unreleased and ended actions, every handoff as the receipt a
     /// replayed command answers from, the evidence of the installed release and the admissions the spacing still
-    /// reads. The handoff receipts stay for the gate's life, at most [`MAX_HOSTS`] of them ([`Reason::Receipts`]).
+    /// reads. The gate holds at most [`MAX_HOSTS`] handoff receipts ([`Reason::Receipts`]).
     fn forget(&mut self, release: u64, now_us: u64) {
         let spacing_us = self.bounds.spacing_us;
         let own = self.wave.is_none().then_some(release);

@@ -14,7 +14,7 @@ fn flying(gate: &Gate, world: &mut World) -> (Vec<u64>, usize) {
     (hosts, flight.transfers)
 }
 
-fn cancel_resumed(world: &mut World, action: &Action) {
+pub(super) fn cancel_resumed(world: &mut World, action: &Action) {
     resumed_in_place(world, action, cancel_identity(action.id));
 }
 
@@ -22,7 +22,7 @@ fn operation_resumed(world: &mut World, action: &Action) {
     resumed_in_place(world, action, action.id);
 }
 
-fn record_past_the_tenure(world: &mut World, action: &Action) {
+pub(super) fn record_past_the_tenure(world: &mut World, action: &Action) {
     let record = world.records.get_mut(&action.shard.0).unwrap();
     record.attempts += 1;
     let record = *record;
@@ -37,7 +37,7 @@ fn record_under_another_owner(world: &mut World, action: &Action) {
     world.entries.insert(record.shard, serving_entry(&record));
 }
 
-fn owner_recovering_past_the_tenure(world: &mut World, action: &Action) {
+pub(super) fn owner_recovering_past_the_tenure(world: &mut World, action: &Action) {
     record_past_the_tenure(world, action);
     world.entry(action.shard.0.get()).serving = Some(Serving::Recovering);
 }
@@ -88,7 +88,7 @@ fn record_unread(world: &mut World, action: &Action) {
     world.unread.push(action.shard.0);
 }
 
-fn abandoned_handoff() -> (Gate, World, Action) {
+pub(super) fn abandoned_handoff() -> (Gate, World, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let command = handoff(&world, 1, 7);

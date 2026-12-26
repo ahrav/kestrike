@@ -2078,6 +2078,7 @@ fn a_late_copy_of_a_handoff_answers_from_the_retry_that_the_gate_holds_alone() {
     let mut record = world.records[&shard(1)];
     record.attempts += 1;
     world.put(record);
+    world.entry(1).serving = Some(Serving::Recovering);
     world.later(1);
     let renamed = handoff(&world, 1, 7);
     let other = tick(&mut gate, &mut world, vec![renamed]);
