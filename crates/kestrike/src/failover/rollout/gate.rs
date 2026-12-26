@@ -303,6 +303,8 @@ pub enum Command {
     /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
     /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
     /// release, return `Accepted` without an install and leave the halt.
+    /// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate
+    /// keeps for that release id and wave color, the gate returns `Accepted` without an install.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -418,6 +420,8 @@ pub enum State {
     /// A halt input latched; the state stays until `Resume` or a `Rollback` the gate installs. A `Rollback` that
     /// returns `Accepted` without an install, a repeat of the installed release and authorization or an earlier
     /// color of the installed release, leaves the halt.
+    /// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate
+    /// keeps for that release id and wave color, the gate returns `Accepted` and preserves the halt.
     Halted,
     /// Every host of the installed color holds full evidence for each shard it owns.
     Done,
@@ -1376,6 +1380,8 @@ pub struct Gate {
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
 /// which is `Accepted` for a copy of the installed command and for an earlier color of the installed release, or
 /// a refusal; or the color's position in the release's order, for the install to go on from.
+/// When a `Rollback` names the installed release and wave and its `until_us` is at or below the mark the gate keeps
+/// for that release id and wave color, [`Gate::start_head`] decides `Accepted`.
 enum Head {
     Decided(Decision),
     Install(usize),

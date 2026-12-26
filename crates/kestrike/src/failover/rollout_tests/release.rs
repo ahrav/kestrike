@@ -667,20 +667,23 @@ fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_low
         let mut successor = successor_of(&gate, world.now_us);
         let lower = world.now_us + STEP_US + HOUR_US / 2;
         assert!(lower < held, "succession {succession}");
-        let renewal = under(release(1, NEW), granted(A, NEW, lower));
-        let renewed = run(
-            &mut successor,
-            &mut world,
-            vec![renewal],
-            1,
-            World::complete,
-        );
-        assert_eq!(
-            renewed.decisions,
-            [Decision::Accepted],
-            "succession {succession}"
-        );
-        assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+        for until_us in [lower - 1, lower] {
+            let renewal = under(release(1, NEW), granted(A, NEW, until_us));
+            let renewed = run(
+                &mut successor,
+                &mut world,
+                vec![renewal],
+                1,
+                World::complete,
+            );
+            assert_eq!(
+                renewed.decisions,
+                [Decision::Accepted],
+                "succession {succession}"
+            );
+            let end = end_of(&successor);
+            assert_eq!(end, Some(until_us), "succession {succession}");
+        }
         let between = lower + 1;
         assert!(between < held, "succession {succession}");
         let start: fn(Release, Authorization) -> Command = under;
