@@ -25,7 +25,7 @@ use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
 
 /// The mapped device of the mappings fixture, recorded as `kind` with the PCI identity of that kind's first
 /// single-reach row: `Instance` for `nvme` and `Attached` for `hdd`.
-fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
+pub(super) fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
     let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let pci = match kind {
         DeviceKind::Nvme => (0x1d0f, 0xcd01),
@@ -35,7 +35,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(super) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +43,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(super) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 
@@ -174,7 +174,7 @@ where
     )
 }
 
-fn recovered_clocked<'a, C, R>(
+pub(super) fn recovered_clocked<'a, C, R>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),

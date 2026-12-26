@@ -163,11 +163,19 @@
 //!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
 //!   a read can leave out). Each `ip` that writes a replay's routes holds
 //!   the lock's open file to its exit, so the lock stands until the replay
-//!   has returned and every such `ip` has exited. That lock is taken last,
-//!   behind the owner lock and the device locks, and nothing is acquired
-//!   under it. It waits for its holder, for 180 seconds at the most, where
-//!   every other lock of the module refuses at once, and a holder keeps it
-//!   for one route read and the route commands behind it. A route of the recorded key that
+//!   has returned and every such `ip` has exited. A bind of an ENI holds
+//!   that lock as well, from ahead of its last capture of the interface
+//!   to the end of the interface's move, so no replay of another owner
+//!   writes a route between that capture and the detach, which takes the
+//!   interface's addresses off the host and, where no other interface of
+//!   the host holds them, each main-table route whose preferred source is
+//!   one of them. That lock is taken last, behind the owner lock and the
+//!   device locks, and nothing is acquired under it.
+//!   It waits for its holder, for 180 seconds at the most, where every
+//!   other lock of the module refuses at once. A replay keeps it for one
+//!   route read and the route commands behind it, and a bind for the
+//!   ENI's second check and the driver writes of its move. A route of the
+//!   recorded key that
 //!   another program adds behind the release's read can still be written
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
@@ -453,7 +461,8 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
-// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+// The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
+// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -517,9 +526,13 @@ pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
-pub(crate) use held_directory::{Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
+pub(crate) use held_directory::{
+    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin,
+};
 #[cfg(test)]
-pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
+pub(crate) use held_directory::{
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED,
+};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

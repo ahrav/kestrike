@@ -161,7 +161,7 @@ const _: () = {
     }
 };
 
-/// The versions one build reads and writes for one family, each an inclusive range.
+/// The versions one build declares it reads and writes for one family, each an inclusive range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Versions {
     pub reads: (u32, u32),
@@ -231,6 +231,8 @@ impl FormatSet {
     /// their write ranges, and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
     /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
     /// writes format 3.
+    ///
+    /// The receipt's write range names the formats this build may introduce.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -253,11 +255,11 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_FENCE_VERSION),
+                    version(loss::RECEIPT_JUDGED_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX),
+                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),
@@ -303,7 +305,7 @@ impl FormatSet {
     }
 }
 
-/// Whether the builds of `present` and `target` each read every version the other writes.
+/// Whether the builds of `present` and `target` each read every version in the other's declared write range.
 ///
 /// # Errors
 ///
