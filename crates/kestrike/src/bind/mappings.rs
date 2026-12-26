@@ -317,9 +317,7 @@ fn removed_staging(
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let pinned = directory
-        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
-        .map_err(Keeping::Unopened)?;
+    let pinned = directory.placed(name).map_err(Keeping::Unopened)?;
     let meta = pinned.metadata().map_err(Keeping::Unexamined)?;
     let kind = meta.file_type();
     if kind.is_symlink() {

@@ -3326,6 +3326,45 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
     }
 }
 
+#[test]
+fn a_staged_log_whose_mount_is_not_the_directory_s_is_kept_with_nothing_read_or_written() {
+    use std::os::fd::AsFd;
+
+    use crate::bind::record_step::scripted_run;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-stage-mount", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    put(&path, V2);
+    put(&staged, V2);
+    let held = std::fs::File::open(&directory).unwrap();
+    let log = FileLog::new(path.clone()).unwrap();
+    let sweep = || {
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let misplaced: Vec<_> = kept
+            .iter()
+            .map(crate::bind::KeptStaging::misplaced)
+            .collect();
+        (misplaced, reached.is_empty(), staged.exists())
+    };
+    crate::bind::UNREAD.set(Some(libc::EIO));
+    let unread = sweep();
+    let untaken = crate::bind::UNREAD.take();
+    let placed = sweep();
+    let stands = std::fs::read(&path).unwrap() == V2;
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        untaken, None,
+        "premise: the sweep's look at the stage compared the mounts"
+    );
+    assert_eq!(
+        (unread, placed, stands),
+        ((vec![true], true, true), (Vec::new(), false, false), true),
+        "a sweep whose comparison of the stage's mount fails, and one whose comparison passes: (each kept entry, \
+         as whether its placement kept it; whether the sweep reached no write, sync or unlink; whether the \
+         stage stands); whether the log keeps its bytes"
+    );
+}
+
 /// `FileLog::load` and `FileLog::reload` attach `UnreadFormat` when a complete header has the expected magic, a
 /// valid digest, and version 1 or 4.
 #[test]
