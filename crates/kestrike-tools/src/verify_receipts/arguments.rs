@@ -118,8 +118,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     a lane receipt that binds another digest of the record than row's own read gives, or none.\n\
     The rc11, genmc, verus, kani, tlc and quint lanes record their own end behind their judge.\n\
     credit, aggregate and row take a credited receipt of one only beside an exit.txt of 0 and\n\
-    no failure.txt, but for a Quint join, which also passes with neither file; another end is\n\
-    tool-failure, exit 2 in row. No digest of the receipt binds the two files.\n\
+    one line feed and no failure.txt, but for a Quint join, which also passes with neither\n\
+    file; another end, or none, is tool-failure, exit 2 in row. No digest of the receipt\n\
+    binds the two files.\n\
     For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
     exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
     its runner wrote, and a join of shards as the run its shards name: the caller's\n\
@@ -144,16 +145,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     env table of the Cargo configuration in effect for its copy ahead of the lane and behind\n\
     its steps; a LOOM_ entry at either reading is exit 2, and its detail states both readings.\n\
     A stored run's detail says that Cargo's env table is unread, and neither detail claims\n\
-    the bounds a model ran under. Evidence with no loom-env.txt or with a variable recorded\n\
-    there, a lane receipt that binds no digest of that file or another digest than its bytes\n\
-    give, and a receipt whose pins name no one version of Loom, are exit 2. --mutant reruns\n\
+    the bounds a model ran under. For a credit or a mismatch, evidence with no loom-env.txt\n\
+    or with a variable recorded there, a lane receipt that binds no digest of that file or\n\
+    another digest than its bytes give, and a receipt whose pins name no one version of\n\
+    Loom, are exit 2; a run that was stopped ahead of its verdict is exit 3. --mutant reruns\n\
     each test of the selection through reproduce-test --release under --cfg loom and no\n\
     LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
     For the tlc lane row judges a record of the judge's own profile; exact tests, a record of\n\
     another profile and a record of another job are exit 2. EVIDENCE names the lane's evidence\n\
     directory or an intact copy of it, with the receipt the lane's judge saved there. A run\n\
-    that the lane's judge refused as a whole attributes no case: one that the lane's limit\n\
-    stopped is exit 3, and every other is exit 2 with the lane's reason, under --mutant as\n\
+    that the lane's judge refused as a whole attributes no case: one whose receipt records an\n\
+    interrupted model check, exit 124 of the lane's limit, 130 or 143, is exit 3, and every\n\
+    other is exit 2 with the lane's reason, under --mutant as\n\
     well. An entry directly under tla/ whose name ends in .tla or .cfg and that is no\n\
     regular file of the checkout and of HEAD is exit 2, ahead of the lane and at the run's\n\
     close. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\

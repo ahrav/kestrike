@@ -152,7 +152,8 @@ bash scripts/tool.sh judge-tlc pins --evidence evidence
 `pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
 The TLC lane writes the runner evidence, identity and command records. `pins`
 reads the profile from `tlc.argv`, applies every check of
-`judge` except the comparisons with the `cases` map, and prints each entry,
+`judge` except the comparisons with the `cases` map and with the lane's
+`commit.txt`, and prints each entry,
 with the count of each completing case derived from its log, only for a run
 those checks credit. Every other section of the registry must already hold,
 so a new case is in its tier's `profiles` list before `pins` prints its entry.

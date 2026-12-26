@@ -4240,9 +4240,14 @@ lane's whole time. A stored run of the `workspace`, the `loom` or the
 judged commit's id and one line feed: evidence with no such record, or
 with another commit, is exit 2. Each of the three lanes writes the record
 ahead of its first build, where its starting directory is the top of a
-repository at a commit with no tracked change, and fails behind its run
-where `HEAD` names another commit or a tracked file changed; a lane
-that starts elsewhere writes no record, and its run is judged from no
+repository at a commit with no tracked change. Behind its run the lane
+reads `HEAD`, Git's status and the index's marks again, the `tlc` lane
+ahead of its judgment as well, and fails where `HEAD` names another commit
+or a tracked file changed. The record states what these readings show: a
+change that is made and undone between two of them is not seen, and a lane
+that ends ahead of the later one takes none. A lane
+that starts elsewhere writes no record and prints the reason on standard
+error, and its run is judged from no
 stored evidence. The lane's receipt binds the record's digest, and the
 receipt step and the TLC lane's judge refuse a record of another commit
 than the revision they write, as where a checkout moved between the lane
@@ -4309,9 +4314,12 @@ inputs as regular files. The admission runs on the checkout and reads the
 sources of each package there, so a checkout that holds an entry Git does
 not track, an ignored one among them, under `crates/<name>/src`, or at
 that directory's name, at the package's or at `crates`, is exit 2: commit
-the entry or take it out of the checkout. An untracked entry elsewhere
-refuses nothing, but for a model under `tla/` on a row of the TLC lane,
-as that lane's paragraph below states. A judged commit that lists a link whose target is
+the entry or take it out of the checkout. This check refuses no untracked
+entry elsewhere. The judge of a lane that lists its models by their names
+in the checkout still does: a model under `tla/` on a row of the TLC lane,
+as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
+under `quint/` on a row of the Quint lane, where the row says that the saved
+receipt differs from the derived one. A judged commit that lists a link whose target is
 absolute, passes above the top or names no regular file or directory of
 that commit is exit 2 as well: a copy holds a link by its text and not by
 what it leads to. An exact test is held to an `ok`
@@ -4354,11 +4362,14 @@ environment`, and then what was read of Cargo's `env` table. The version
 is the `- loom v` line of the lane's pins, and the rest is what
 `loom-env.txt` of the evidence records, the file in which the lane lists
 the `LOOM_` variables that its environment kept behind their clearing.
-Evidence with no such file, or with a variable listed there, a lane
+A credit and a mismatch need that statement: for such a run, evidence with
+no such file, or with a variable listed there, a lane
 receipt that binds no digest of the file or another digest than the
 file's bytes give, and a
 receipt whose pins name no one version of Loom, are exit 2: a run that
-states no search gives no verdict. The arm reads the file once and reads
+states no search gives no verdict. A run that was stopped ahead of its
+verdict states no search and is an incomplete one, exit 3, also where it
+ended ahead of the file. The arm reads the file once and reads
 that it lists no variable from the bytes it held to the receipt's digest.
 A run from a clean tree reads the
 Cargo configuration in effect for its scratch copy ahead of the lane's
@@ -4390,8 +4401,9 @@ copy of it, through the read-only path of `credit`, which starts
 `judge-tlc derive` on the evidence and compares the receipt that the
 lane's own judge saved there, so a run with no saved receipt is exit 2.
 The lane's receipt lists no case of a profile that its judge refused, so
-such a run attributes its refusal to no case: a run that the lane's
-limit stopped is an incomplete one, exit 3, and `row` ends every other
+such a run attributes its refusal to no case: a run whose receipt records
+an interrupted model check, exit 124 of the lane's limit, 130 or 143, is an
+incomplete one, exit 3, and `row` ends every other
 at exit 2 with the lane's reason, under `--mutant` as well, and a live
 run of the lane gives no exit 1.
 The lane's judge saves its receipt inside the lane, so a credited receipt
@@ -4402,8 +4414,10 @@ every other end is exit 2. `row` lists the entries directly under `tla/` whose n
 is exit 2 where one of them is no regular file of the checkout and of
 the judged commit, by its name: ahead of the lane's run or of a stored
 run's judgment, and again at the run's close. A checkout whose `tla`
-it cannot list is exit 2 as well. A model that enters `tla/` and leaves
-it between the two listings is not seen.
+it cannot list is exit 2 as well. Between the two listings the lane's judge
+reads the models once more, where `row` derives the receipt again, and a
+model that stands there then makes the saved receipt differ, exit 2. A model
+that enters `tla/` and leaves it between these readings is not seen.
 The judged commit holds `verification/tlc/expected.json` as a regular
 file. A case's entry in a detail line is `<case>: ok` for a check that
 completes and `<case>:` with the outcome line the case declares for
@@ -6613,7 +6627,9 @@ pull request that cites a mutation report, follow
   files, which the lane writes behind the receipt, so a file copied from
   another run reads as the lane's own. The `tlc` lane writes its `0` behind
   its last checks, and the other five write theirs ahead of the closing lock
-  check, so one of the five that is killed between the two leaves `0`. Every
+  check, so one of the five that is killed between the two leaves `0`. The
+  `rc11` lane writes the `0` of its first set ahead of the judgment of its
+  second, which writes its own code there where it refuses. Every
   other lane writes no such record. The `exit.txt` of the `workspace`, the
   `loom` and each other test lane is the test run's own exit; their receipt
   step runs behind the lane and binds that file, and `failure.txt` where one
