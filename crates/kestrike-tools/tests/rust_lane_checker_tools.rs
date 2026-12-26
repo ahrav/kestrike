@@ -298,6 +298,7 @@ enum JavaDigest {
     Whole,
     Cut,
     Leaving(&'static str, &'static str),
+    Elsewhere(&'static str),
 }
 
 fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
@@ -430,6 +431,11 @@ fn tlc_lane(
         prefixes.push(digest[..16].to_owned());
         let declared_tool = tool_of(object, tool);
         declared_tool.insert("sha256", Value::String(digest.into()));
+        if let JavaDigest::Elsewhere(url) = java
+            && tool == "jar"
+        {
+            declared_tool.insert("url", Value::String(url.into()));
+        }
         let url = match declared_tool.get("url") {
             Some(Value::String(text)) => text.to_str().expect("the url is UTF-8").to_owned(),
             _ => panic!("the declaration's {tool}.url is a string"),
@@ -720,6 +726,30 @@ fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fet
 }
 
 const JAVA: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_STARTS\"\nprintf 'openjdk version \"21\"\\n' >&2\n";
+
+#[test]
+fn a_jar_declared_at_another_host_is_sent_no_token_and_fetches_nothing() {
+    for url in [
+        "https://example.invalid/tla2tools.jar",
+        "http://api.github.com/tla2tools.jar",
+        "https://api.github.com.example.invalid/tla2tools.jar",
+        "https://api.github.com@example.invalid/tla2tools.jar",
+    ] {
+        let lane = Lane::new();
+        let Install {
+            step, entry, calls, ..
+        } = tlc_install(&lane, JavaDigest::Elsewhere(url), Some(TOKEN), &[]);
+        assert_eq!(step.code, Some(1), "{url}: {}", shown(&lane, &step));
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!(
+                "the declared TLA+ tools jar stands at {url}, and the lane sends GH_TOKEN to https://api.github.com/ alone\n"
+            )
+        );
+        assert_eq!(calls.len(), 0, "{url}");
+        assert!(absent(&entry), "{url}");
+    }
+}
 
 fn archive(class: &[u8]) -> Vec<u8> {
     let manifest = b"Manifest-Version: 1.0\nImplementation-Version: 2.19\n";

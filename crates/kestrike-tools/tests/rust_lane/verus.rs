@@ -186,8 +186,12 @@ fn an_interrupted_verus_extraction_is_fetched_afresh() {
 fn a_cached_verus_install_off_its_declared_tree_is_fetched_afresh() {
     let verus = Verus::new();
     verus.cached();
+    made(&verus.lane.path("evidence"));
+    let end = verus.lane.path("evidence/exit.txt");
+    fs::write(&end, "0\n").expect("the end of an earlier run");
     let step = verus.run(&[("STUB_CURL_EXIT", "22"), ("STUB_EXIT", "0")]);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert!(!end.exists(), "the end of an earlier run stands");
     assert_eq!(verus.fetches(), ["fetch"]);
     assert!(
         verus.failure().contains("fetch failed"),

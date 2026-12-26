@@ -536,8 +536,9 @@ case ${1:-} in
       fi
     done
     ;;
-  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
-  kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt) ;;
+  kani) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt) ;;
   loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
@@ -2629,6 +2630,8 @@ tlc_install() {
   [ -n "${GH_TOKEN:-}" ] \
     || fail "GH_TOKEN must grant read access to the TLA+ tools release asset; locally, export GH_TOKEN=\$(gh auth token)"
   read -r java jar < <(bash scripts/tool.sh lane-read tlc-urls verification/tlc/expected.json)
+  [[ $jar == https://api.github.com/* ]] \
+    || fail "the declared TLA+ tools jar stands at $jar, and the lane sends GH_TOKEN to https://api.github.com/ alone"
   rm -rf "$prefix" "$staging"
   mkdir -p "$staging/jdk"
   step fetch deadline 10m curl -fsSL -o "$staging/jdk.tar.gz" "$java"
