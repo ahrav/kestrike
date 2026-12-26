@@ -98,6 +98,9 @@ mod drop_record;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_single_reach_tests.rs"]
+mod single_reach;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -837,6 +840,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             connect,
             arena: &arena,
             clock: &*steps,
+            single: None,
         },
         clock,
         recovery: &mut status,
@@ -1740,6 +1744,7 @@ fn begun(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
@@ -1918,6 +1923,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, now),
@@ -2495,6 +2501,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
                 connect: move || Ok((disk, own())),
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, &mut ticks),
@@ -5701,6 +5708,7 @@ fn started_under<R: HoldSource + HoldRecords>(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || {
@@ -5860,6 +5868,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || {
@@ -6088,6 +6097,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
                 connect,
                 arena: &arena,
                 clock: &steps,
+                single: None,
             },
             Box::new(ZeroClock),
             (&mut status, || 0),

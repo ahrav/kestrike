@@ -223,7 +223,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     let successor = tenure_of(taken.session().get());
     let loaded = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
         let report = serving.owner.recovery_report();
-        let ends = serving.owner.certified().unwrap_or_default();
+        let ends = serving.raised();
         if outcome == MetadataOutcome::Open {
             serving.read_all(world);
         }
