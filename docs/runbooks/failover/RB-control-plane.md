@@ -768,7 +768,11 @@
     found.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
       `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
-      start; the copy put back undoes the repair, and the service reads the file only at a start. A refused
+      start once `date -u +%s` on `{reconciler_host}` reads 2 or more above the changes of `{config}` and of the
+      directory that holds it (`sudo stat -c '%Z' --` on each), as
+      [RB-census step 3](RB-census.md#step-3-raise-the-cap) does: an earlier start leaves step 2's comparison
+      unmet until the unit's next start. The copy put back undoes the repair, and the service reads the file only
+      at a start. A refused
       field takes its value from the last configuration the service admitted, as the deployment's record or
       the copy kept at an earlier repair holds it; with no such record the change has no target proof: keep
       the unit stopped and escalate to `{escalation_owner}`. A
