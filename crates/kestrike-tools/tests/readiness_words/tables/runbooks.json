@@ -4491,6 +4491,10 @@
              "\"attach: {error}\\nkestrike: the refused attach kept the controller attached{kept}\"": 1,
              "const NOTICE_PERIOD: Duration = Duration::from_secs(60);": 1}},
   {"case": "the_committed_bind_runbook_quotes_the_custody_notice_as_the_park_s_source_writes_it",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/hold.rs",
+   "region": [{"written": true}],
+   "count": {"\"kestrike-owner: run: {why}{panicked}; the process keeps its custody until the host is contained\"": 1}},
+  {"case": "the_committed_bind_runbook_quotes_the_custody_notice_as_the_park_s_source_writes_it",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "4", "field": "Action"}],
    "in": ["A custody notice is any line of the owner that ends `custody stays held until the host is contained`.",
@@ -4498,5 +4502,6 @@
           "`kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`",
           "`kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,",
           "and a line that a failed write cut short behind their opening words, `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third line.",
+          "A line of a lab build of `kestrike-owner` that ends `the process keeps its custody until the host is contained` is a custody notice as well: that program's `run` writes it, once, as it parks (`hold` in `crates/kestrike-aws/src/bin/kestrike-owner/run/hold.rs`).",
           "A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as its process lives."]}
 ]}
