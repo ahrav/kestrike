@@ -1109,8 +1109,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     for sentence in [
         "Exit 0 once the lines are written whole.",
         "So is a file that yields more bytes than the length it reported, whether it grew or its \
-         file system reports no length, and a file that yields fewer, as one cut between its status \
-         and its read.",
+         file system reports no length.",
         "Exit 3 where a write of the lines or the duplication of standard output returns an error",
         "These statuses hold for the faults the tool detects.",
         "an allocation the allocator refuses ends the process by a signal",
