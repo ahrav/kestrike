@@ -533,6 +533,52 @@ fn a_refused_option_or_count_names_its_word() {
     );
 }
 
+/// A length of time may be zero for the options that take a window, as
+/// `dispatch --for`, and is positive for the others, as `--poll`; an
+/// option the line does not hold gives none. A reader that takes zero for
+/// each, or for none, fails a line.
+#[test]
+fn a_length_of_time_is_positive_or_a_window_that_may_be_zero() {
+    let words: Vec<OsString> = ["--for", "0", "--poll", "0", "--kill-wait", "1.5"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let args = Args::parse("dispatch", &words).unwrap();
+    assert_eq!(args.seconds("--for", true).unwrap(), Some(Duration::ZERO));
+    let refused = args.seconds("--poll", false);
+    let reason = "--poll \"0\" is no positive number of seconds up to 4294967295";
+    assert!(
+        matches!(&refused, Err(Error::Rejected(found)) if found == reason),
+        "{refused:?}"
+    );
+    assert_eq!(
+        args.seconds("--kill-wait", false).unwrap(),
+        Some(Duration::from_millis(1500))
+    );
+    assert_eq!(args.seconds("--state", false).unwrap(), None);
+}
+
+/// `--set` may stand more than once, and where two of them give one key
+/// the later count stands, which a command line that appends a setting
+/// behind a full list relies on. A reader that keeps the first count, or
+/// refuses the second, fails here.
+#[test]
+fn the_later_of_two_settings_of_one_key_stands() {
+    let words: Vec<OsString> = ["--set", "slots=1", "--set", "cores=4", "--set", "slots=2"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let counts = Args::parse("configure", &words)
+        .unwrap()
+        .settings(false)
+        .unwrap();
+    let held: Vec<(&str, u64)> = counts
+        .iter()
+        .map(|(key, count)| (key.as_str(), *count))
+        .collect();
+    assert_eq!(held, [("cores", 4), ("slots", 2)]);
+}
+
 /// The option keys each command's parser takes, written out by hand from
 /// the commands' own descriptions; `corpus` is its two forms.
 const TABLE: [(&str, &[&str]); 17] = [
@@ -662,7 +708,7 @@ fn named(text: &str) -> std::collections::BTreeSet<&str> {
 /// parser's table holds exactly the keys written out above, and the usage
 /// line of a command names each key of that table with what it takes: a
 /// directory, a name, a count, and for a size or a length of time its
-/// unit. A line that writes `VALUE` for each key fails the five lines
+/// unit. A line that writes `VALUE` for each key fails the seven lines
 /// written out below.
 #[test]
 fn each_command_answers_help_and_names_each_key_of_its_table() {
@@ -712,6 +758,16 @@ fn each_command_answers_help_and_names_each_key_of_its_table() {
             "dispose",
             "usage: campaign dispose --state DIR --finding FINDING_ID --disposition NAME \
              --evidence TEXT",
+        ),
+        (
+            "calibrate",
+            "usage: campaign calibrate --state DIR --archive DIR --profile NAME --run N \
+             --watchdog SECONDS --cgroup-root DIR --set KEY=COUNT",
+        ),
+        (
+            "confirm",
+            "usage: campaign confirm --root DIR --archive DIR --slots N --cgroup-root DIR \
+             --scope own",
         ),
     ] {
         assert_eq!(line(command, Args::keys(command).unwrap()), usage);

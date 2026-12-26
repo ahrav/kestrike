@@ -346,10 +346,10 @@ mod launcher {
         });
         // The refusal of a word that stands where an option's name belongs.
         // `swallowed` is the refusal of an earlier option whose value is
-        // itself an option's name, which shifts each later word by one.
-        // `from_run` says that the line holds `--from-run`, whose forms
-        // take no input ahead of the options.
-        let unplaced = |word: &OsString, swallowed: Option<String>, from_run: bool| {
+        // itself an option's name, which shifts each later word by one. A
+        // line that holds `--from-run` takes no input ahead of its options.
+        let from_run = rest.iter().any(|word| word == "--from-run");
+        let unplaced = |word: &OsString, swallowed: Option<String>| {
             if let Some(refusal) = misplaced.clone().or(swallowed) {
                 return refusal;
             }
@@ -368,8 +368,7 @@ mod launcher {
         let mut swallowed = None;
         while let [flag, value, more @ ..] = rest {
             let Some(flag) = flags.iter().find(|known| flag == **known) else {
-                let from_run = values.contains_key("--from-run");
-                return Err(unplaced(flag, swallowed, from_run));
+                return Err(unplaced(flag, swallowed));
             };
             if value.is_empty() {
                 return Err(refuse(format!("{flag} requires a nonempty value")));
@@ -390,7 +389,7 @@ mod launcher {
                 Some(flag) if misplaced.is_none() && swallowed.is_none() => {
                     refuse(format!("{flag} requires a value"))
                 }
-                _ => unplaced(last, swallowed, values.contains_key("--from-run")),
+                _ => unplaced(last, swallowed),
             });
         }
         // A required option that the line lacks. Where the line opens with
@@ -860,6 +859,10 @@ mod launcher {
                 ),
                 (
                     &["reduce", "--from-run", "r", "out"],
+                    "reduce: out stands where an option belongs",
+                ),
+                (
+                    &["reduce", "--output", "o", "out", "--from-run", "r"],
                     "reduce: out stands where an option belongs",
                 ),
                 (&["archive", "--out", "a"], "archive: unknown option --out"),

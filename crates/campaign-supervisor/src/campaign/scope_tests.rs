@@ -47,4 +47,10 @@ fn a_scoped_command_ends_in_the_class_of_its_run() {
             .to_string(),
         "the scoped confirm ended with exit status: 4"
     );
+    assert_eq!(
+        ended("fuzz", ExitStatus::from_raw(101 << 8))
+            .unwrap_err()
+            .to_string(),
+        "the scoped fuzz ended with exit status: 101"
+    );
 }

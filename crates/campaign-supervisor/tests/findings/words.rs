@@ -112,6 +112,88 @@ fn the_command_list_answers_help_at_exit_0_and_no_command_at_exit_2() {
     );
 }
 
+/// A command that needs a delegated cgroup and is given none names the
+/// option and the variable that give one, and exits 2 ahead of its state.
+/// A line that names neither fails each row.
+#[test]
+fn a_command_with_no_cgroup_root_names_the_option_and_the_variable() {
+    let asset = "a".repeat(64);
+    for (line, refusal) in [
+        (
+            vec!["dispatch", "--state", "/absent", "--archive", "/absent"],
+            "campaign dispatch: dispatch requires a delegated cgroup root, from --cgroup-root or \
+             CAMPAIGN_CGROUP_ROOT\n",
+        ),
+        (
+            vec![
+                "triage",
+                "--state",
+                "/absent",
+                "--from-run",
+                "run-1",
+                "--step",
+                "replay",
+            ],
+            "campaign triage: triage requires a delegated cgroup root, from --cgroup-root or \
+             CAMPAIGN_CGROUP_ROOT\n",
+        ),
+        (
+            vec![
+                "corpus",
+                "add",
+                "--state",
+                "/absent",
+                "--archive",
+                "/absent",
+                "--bundle",
+                "/absent",
+                "--milestone",
+                "m",
+            ],
+            "campaign corpus: corpus add requires a delegated cgroup root, from --cgroup-root or \
+             CAMPAIGN_CGROUP_ROOT\n",
+        ),
+        (
+            vec![
+                "admit",
+                "--state",
+                "/absent",
+                "--archive",
+                "/absent",
+                "--campaign",
+                "c1",
+                "--profile",
+                "upload",
+            ],
+            "campaign admit: admission needs --cgroup-root or CAMPAIGN_CGROUP_ROOT\n",
+        ),
+    ] {
+        let refused = campaign(&line);
+        assert_eq!(refused.status.code(), Some(2), "{line:?}");
+        assert_eq!(text(&refused.stdout), "", "{line:?}");
+        assert_eq!(text(&refused.stderr), refusal, "{line:?}");
+    }
+    // `dispose` judges its evidence ahead of its state, so a placeholder is
+    // named where the state path names no directory as well.
+    let placed = campaign(&[
+        "dispose",
+        "--state",
+        "/absent",
+        "--finding",
+        &asset,
+        "--disposition",
+        "resolved",
+        "--evidence",
+        "<TODO>",
+    ]);
+    assert_eq!(placed.status.code(), Some(2));
+    assert!(
+        text(&placed.stderr).starts_with("campaign dispose: --evidence holds the placeholder"),
+        "{}",
+        text(&placed.stderr)
+    );
+}
+
 #[test]
 fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
     let scratch = Fresh::new();
@@ -257,8 +339,9 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
 
     // `status`, `show`, `findings` and `report` open the directory their
     // path resolves to, so a link to a state is read as the state is, and
-    // a link to nothing names no directory. A check that takes the link
-    // itself for the entry refuses the first with the second's line.
+    // a link to nothing names no directory. A reading of the path that
+    // takes the link itself for the entry refuses the first with the
+    // second's line.
     let linked = scratch.0.join("linked");
     std::os::unix::fs::symlink(&unmarked, &linked).expect("the link is made");
     let dangling = scratch.0.join("dangling");

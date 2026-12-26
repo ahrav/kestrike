@@ -235,23 +235,24 @@ impl Args {
             })
             .transpose()
     }
+    /// The count each `--set` gives its key. Where two of them give one
+    /// key, the later count stands.
     fn settings(&self, canonical: bool) -> Result<BTreeMap<crate::record::Text, u64>, Error> {
-        self.settings
-            .iter()
-            .map(|setting| {
-                let (key, value) = setting
-                    .split_once('=')
-                    .ok_or_else(|| outside("--set", setting, "KEY=COUNT"))?;
-                if key == "root" {
-                    return Err(Error::Rejected(format!(
-                        "--set {setting} is refused: a run's root is its seed, which admission derives"
-                    )));
-                }
-                let count = decimal(value, canonical)
-                    .map_err(|takes| outside("--set", setting, takes))?;
-                Ok((text(key)?, count))
-            })
-            .collect()
+        let mut counts = BTreeMap::new();
+        for setting in &self.settings {
+            let (key, value) = setting
+                .split_once('=')
+                .ok_or_else(|| outside("--set", setting, "KEY=COUNT"))?;
+            if key == "root" {
+                return Err(Error::Rejected(format!(
+                    "--set {setting} is refused: a run's root is its seed, which admission derives"
+                )));
+            }
+            let count =
+                decimal(value, canonical).map_err(|takes| outside("--set", setting, takes))?;
+            counts.insert(text(key)?, count);
+        }
+        Ok(counts)
     }
 }
 
@@ -325,8 +326,9 @@ fn execute(command: &str, args: &[OsString]) -> Result<Output, Error> {
     if command == "status" {
         let args = Args::parse(command, args)?;
         let path = PathBuf::from(args.required("--state")?);
-        readable_state(&path)?;
-        return super::status(&path).map(|snapshot| Output::Status(Box::new(snapshot)));
+        return super::status(&path)
+            .map(|snapshot| Output::Status(Box::new(snapshot)))
+            .map_err(|held| of_state(&path, held));
     }
     let ran = match command {
         "sweep-status" => {
@@ -617,24 +619,23 @@ fn no_state_directory(path: &Path) -> Error {
     ))
 }
 
-/// Refuses, ahead of a read of the state at `path`, a path that resolves
-/// to no entry or to an entry that is no directory. The reading commands
-/// open the directory their path resolves to, a symlink to one included,
-/// so the check follows links. A path whose resolution or status fails
-/// for another cause than absence goes on to the read, which reports it.
-///
-/// # Errors
-///
-/// [`no_state_directory`] for such a path.
-fn readable_state(path: &Path) -> Result<(), Error> {
+/// The failure of a command's read of the state at `path`, as the command
+/// reports it. A read that held on a path that resolves to no entry, or to
+/// an entry that is no directory, held on the path alone, and its failure
+/// is [`no_state_directory`]. The reading commands open the directory
+/// their path resolves to, a symlink to one included, so the path is
+/// resolved here as well. Every other failure stands: a rejection, which
+/// a command gives another argument ahead of its read, a busy store, and a
+/// hold on a path whose resolution fails for another cause than absence.
+fn of_state(path: &Path, failure: Error) -> Error {
     let stands = match crate::store::canonical_host(path) {
         Ok(resolved) => crate::store::directory_host(&resolved).unwrap_or(true),
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     };
-    if stands {
-        Ok(())
+    if stands || failure.exit() != Supervisor::Held {
+        failure
     } else {
-        Err(no_state_directory(path))
+        no_state_directory(path)
     }
 }
 
@@ -680,13 +681,13 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .ok_or_else(|| Error::Rejected("invalid corpus asset digest".into()))?,
         ),
         "show" | "report" | "collect" | "findings" => {
-            readable_state(&path)?;
-            return match command {
+            let read = match command {
                 "show" => super::show(&path),
                 "report" => super::report(&path),
                 "findings" => super::findings(&path),
                 _ => super::collect::collect(&path, args.values.contains_key("--dry-run")),
             };
+            return read.map_err(|held| of_state(&path, held));
         }
         "dispose" => {
             let label = args.string("--disposition")?;
@@ -705,10 +706,13 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                         names.join(", ")
                     ))
                 })?;
-            let finding = text(args.string("--finding")?)?;
-            let evidence = text(args.string("--evidence")?)?;
-            readable_state(&path)?;
-            return super::dispose(&path, finding, decision, evidence);
+            return super::dispose(
+                &path,
+                text(args.string("--finding")?)?,
+                decision,
+                text(args.string("--evidence")?)?,
+            )
+            .map_err(|held| of_state(&path, held));
         }
         "triage" => {
             super::triage::controller_limit()?;
