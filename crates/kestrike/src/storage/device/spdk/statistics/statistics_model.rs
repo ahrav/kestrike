@@ -90,7 +90,8 @@ enum Control {
     Production,
     /// A consumption that reads the flag and leaves it set.
     SkipClear,
-    /// A request that reads the stop mark before it stores its flag.
+    /// A request that reads the stop mark in one hold and stores its flag
+    /// behind that hold.
     DecidedOutsideTheMutex,
 }
 
@@ -477,8 +478,9 @@ fn a_consumption_that_keeps_the_flag_strands_it() {
     });
 }
 
-/// Control: a request that reads the stop mark before storing its flag
-/// misses a stop that runs between the two, which leaves its flag set.
+/// Control: a request that reads the stop mark in one hold and stores its
+/// flag behind that hold misses a stop that runs between the two, which
+/// leaves its flag set.
 #[test]
 #[should_panic(expected = "a pending request flag stranded after settling")]
 fn a_stop_decision_outside_the_mutex_strands_a_request() {
