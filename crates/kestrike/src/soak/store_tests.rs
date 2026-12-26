@@ -1815,20 +1815,28 @@ fn a_create_leaves_a_record_that_took_its_name_behind_the_write_s_open() {
     let written = store.write(&key, &Write::Create(b"ours".to_vec()));
     drop(SCRIPT.take());
     let kept = standing(&record) == taken;
+    let third = Key::Shard(Shard::new(SHARD + 2).unwrap());
+    let (unsynced, _) = scripted_run(
+        &[(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        |_| {},
+        || store.write(&third, &Write::Create(b"third".to_vec())),
+    );
     let text = |item: Item| String::from_utf8(item.value).unwrap();
     let read = store.read(&key).map(|item| item.map(text));
     let names = names(&state);
     drop(store);
     remove(&state);
     assert_eq!(
-        (written, kept, read, names),
+        (written, kept, unsynced, read, names),
         (
             Outcome::NotCommitted(Refusal::Condition),
             true,
+            Outcome::Unknown,
             Ok(Some("theirs".to_owned())),
             vec!["shard-1".to_owned()]
         ),
-        "(the create; whether the entry that took the name keeps its inode and bytes; a read of the key; the \
+        "(the create; whether the entry that took the name keeps its inode and bytes; another key's create \
+         whose directory sync fails, which refuses every key that waits for a sync; a read of the key; the \
          directory's names)"
     );
 }
@@ -1864,8 +1872,8 @@ fn a_create_whose_directory_open_fails_keeps_its_name_and_the_pending_key_for_th
         let ahead =
             SCRIPT.with_borrow(|script| script.as_ref().map_or(0, |script| script.reached.len()));
         let made = store.write(&key, &Write::Create(b"one".to_vec()));
-        let script = SCRIPT.take().expect("the script this case set");
-        let own: Vec<RecordStep> = (script.reached[ahead..].iter())
+        let reached = || SCRIPT.with_borrow(|script| script.as_ref().unwrap().reached.clone());
+        let own: Vec<RecordStep> = (reached()[ahead..].iter())
             .map(|(step, _)| *step)
             .filter(|step| {
                 matches!(
@@ -1879,7 +1887,13 @@ fn a_create_whose_directory_open_fails_keeps_its_name_and_the_pending_key_for_th
             .collect();
         let standing = names(&state);
         let text = |item: Item| String::from_utf8(item.value).unwrap();
-        let reads = [key, pending].map(|key| store.read(&key).map(|item| item.map(text)));
+        let reads = [key, pending].map(|key| {
+            let ahead = reached().len();
+            let read = store.read(&key).map(|item| item.map(text));
+            let syncs = |step: &&(RecordStep, _)| step.0 == RecordStep::DirectorySync;
+            (read, reached()[ahead..].iter().filter(syncs).count())
+        });
+        let script = SCRIPT.take().expect("the script this case set");
         seen.push((
             case,
             [cut, made],
@@ -1906,7 +1920,7 @@ fn a_create_whose_directory_open_fails_keeps_its_name_and_the_pending_key_for_th
                 [Outcome::Unknown; 2],
                 vec![renamed, opened],
                 vec!["shard-1".to_owned(), "shard-2".to_owned()],
-                [record("one"), record("two")],
+                [(record("one"), 1), (record("two"), 0)],
                 0
             ),
             (
@@ -1914,12 +1928,84 @@ fn a_create_whose_directory_open_fails_keeps_its_name_and_the_pending_key_for_th
                 [Outcome::Unknown; 2],
                 vec![renamed, opened, synced, unlinked],
                 vec!["shard-2".to_owned()],
-                [Err(Unavailable), Err(Unavailable)],
+                [(Err(Unavailable), 0), (Err(Unavailable), 0)],
                 0
             ),
         ],
         "(the directory step that fails in the create; the pending key's cut create and the create; the \
-         create's own record steps; the names behind it; a read of each key; the scripted outcomes unreached)"
+         create's own record steps; the names behind it; a read of the created key and then of the pending \
+         key, each with the directory syncs it reached; the scripted outcomes unreached)"
+    );
+}
+
+#[test]
+fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_nothing_leaves_none()
+ {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let key = |shard: u32| Key::Shard(Shard::new(shard).unwrap());
+    let failed = Scripted::Errno(libc::EIO);
+    let mut seen = Vec::new();
+    for (case, ended, passes) in [
+        ("rename", RecordStep::Rename, true),
+        ("file-sync", RecordStep::FileSync, false),
+    ] {
+        let state = state(&format!("pending-{case}"));
+        let staged = state.join(format!("shard-1{}", crate::bind::STAGING_SUFFIX));
+        let (record, mut renames) = (state.join("shard-1"), ended == RecordStep::Rename);
+        let passed = passes.then_some((RecordStep::DirectorySync, Scripted::Pass));
+        let outcomes = [Some((ended, failed)), passed]
+            .into_iter()
+            .flatten()
+            .chain([(RecordStep::DirectorySync, failed)])
+            .collect();
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename && std::mem::take(&mut renames) {
+                    fs::rename(&staged, &record).unwrap();
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let shards = if passes { vec![1, 2, 3] } else { vec![1, 3] };
+        let made: Vec<Outcome> = (shards.iter())
+            .map(|shard| store.write(&key(*shard), &Write::Create(b"one".to_vec())))
+            .collect();
+        let syncs = || {
+            SCRIPT.with_borrow(|script| {
+                let reached = &script.as_ref().unwrap().reached;
+                let sync = |step: &&(RecordStep, _)| step.0 == RecordStep::DirectorySync;
+                reached.iter().filter(sync).count()
+            })
+        };
+        let ahead = syncs();
+        let text = |item: Item| String::from_utf8(item.value).unwrap();
+        let read = store.read(&key(1)).map(|item| item.map(text));
+        let behind = syncs() - ahead;
+        let script = SCRIPT.take().unwrap();
+        seen.push((case, made, read, behind, script.outcomes.len()));
+        drop(store);
+        remove(&state);
+    }
+    let first = Outcome::Committed(Version::FIRST);
+    assert_eq!(
+        seen,
+        [
+            (
+                "rename",
+                vec![Outcome::Unknown, first, Outcome::Unknown],
+                Ok(Some("one".to_owned())),
+                0,
+                0
+            ),
+            ("file-sync", vec![Outcome::Unknown; 2], Ok(None), 0, 0),
+        ],
+        "(the step shard 1's create ends at with an error, its rename having taken effect in the first row; \
+         the creates of shard 1, of shard 2 in the first row, whose directory sync passes, and of shard 3, \
+         whose directory sync fails; a read of shard 1; the directory syncs that read reached; the scripted \
+         outcomes unreached)"
     );
 }
 
@@ -2410,11 +2496,18 @@ fn a_create_whose_look_at_its_name_and_directory_sync_both_fail_is_refused_as_un
 
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let mut seen = Vec::new();
-    for (case, faulted) in [("look and sync", true), ("look", false)] {
+    for (case, faulted) in [
+        ("look and sync", Some(RecordStep::DirectorySync)),
+        ("look", None),
+        ("look and open", Some(RecordStep::DirectoryOpen)),
+    ] {
         let state = state(&format!("unlooked-{}", case.replace(' ', "-")));
-        let fault = sync_fault(&state);
+        let fault = |step| match step {
+            RecordStep::DirectorySync => (step, sync_fault(&state)),
+            _ => (step, Scripted::Errno(libc::EMFILE)),
+        };
         SCRIPT.set(Some(Script {
-            outcomes: Vec::from_iter(faulted.then_some((RecordStep::DirectorySync, fault))),
+            outcomes: Vec::from_iter(faulted.map(fault)),
             reached: Vec::new(),
             observe: Box::new(|step| {
                 if step == RecordStep::Rename {
@@ -2462,11 +2555,20 @@ fn a_create_whose_look_at_its_name_and_directory_sync_both_fail_is_refused_as_un
                 2,
                 0
             ),
+            (
+                "look and open",
+                Outcome::Unknown,
+                Ok(Some("one".to_owned())),
+                Outcome::Committed(Version::new(2).unwrap()),
+                1,
+                0
+            ),
         ],
         "a create whose look at the record's name behind the rename fails, with the create's directory sync \
-         failed or passed: the create, a read, an exact write, the directory syncs reached and the scripted \
-         outcomes left unreached. Behind the failed sync the key is refused with no further sync; behind the \
-         passing one the read syncs the directory once more and settles the key"
+         failed or passed, or with the directory's open failed ahead of the sync: the create, a read, an exact \
+         write, the directory syncs reached and the scripted outcomes left unreached. Behind the failed sync \
+         the key is refused with no further sync; behind the passing one, and behind the failed open, the \
+         read syncs the directory once and settles the key"
     );
 }
 

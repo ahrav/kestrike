@@ -535,6 +535,7 @@ impl LocalStore {
             self.unsynced.append(&mut self.unnamed);
         }
         let renewed = renewed?;
+        self.unnamed.clear();
         self.admits(&name, &renewed)?;
         self.entered.insert(*key);
         Ok(renewed)
@@ -569,25 +570,23 @@ impl LocalStore {
         }
     }
 
-    /// For a key in `unnamed`, `named` syncs the store directory before a read settles the key or an exact-version
-    /// write overwrites the other slot of its record.
+    /// For a key in `unnamed`, `named` syncs the store directory. A successful directory sync covers every entry,
+    /// so `named` clears `unnamed`.
     ///
     /// # Errors
     ///
     /// If opening the directory fails, `named` returns the error and leaves `unnamed` unchanged. If the sync fails,
-    /// `named` returns the error and moves every key in `unnamed` to `unsynced`: one sync covers every entry of
-    /// the directory.
+    /// `named` returns the error and moves every key in `unnamed` to `unsynced`.
     fn named(&mut self, key: &Key) -> io::Result<()> {
         if !self.unnamed.contains(key) {
             return Ok(());
         }
         let readable = step(RecordStep::DirectoryOpen, || self.held.readable())?;
-        self.unnamed.remove(key);
         if let Err(error) = Mappings::synced(Ok(readable)) {
-            self.unsynced.insert(*key);
             self.unsynced.append(&mut self.unnamed);
             return Err(error);
         }
+        self.unnamed.clear();
         Ok(())
     }
 
@@ -618,9 +617,13 @@ impl LocalStore {
             value: value.to_vec(),
         };
         let (name, bytes) = (record_name(key), slot(0, &item));
+        let vacant = |looked: io::Error| looked.kind() == io::ErrorKind::NotFound;
         let file = match Mappings::create_kept_in(&self.held, &name, &bytes) {
             Ok(file) => file,
             Err((error, _)) if crate::bind::Taken::of(&error) => return Err(error),
+            Err((error, None)) if self.held.link_metadata(&name).is_err_and(vacant) => {
+                return Err(error);
+            }
             Err((error, published)) => {
                 self.entered.insert(*key);
                 if let (true, Some(published)) = (Unsynced::ran(&error), &published) {
@@ -635,7 +638,7 @@ impl LocalStore {
                 return Err(error);
             }
         };
-        self.unnamed.remove(key);
+        self.unnamed.clear();
         self.entered.insert(*key);
         self.admits(&name, &file)?;
         Ok((0, item.version))
