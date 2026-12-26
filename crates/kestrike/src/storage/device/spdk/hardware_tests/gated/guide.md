@@ -152,7 +152,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path, and neither does a kind of damage at rest (`checkpoint-unit-header`, `checkpoint-unit-chunk`, `journal-block-header`, `journal-block-chunk`), which the same reader takes under either arm. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header, journal-block-chunk`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant or of a kind of damage, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -1170,6 +1170,18 @@ report's unit is not of the trip record that stands or states other classes than
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
 Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+## The case damage
+
+`storage::device::spdk::hardware_tests::gated::crash::damage` serves the
+cycles that damage the volume at rest. Every command of such a cycle is given one kind of damage in
+`KESTRIKE_CELL_INSTANT`; `damage` also reads `KESTRIKE_CELL_MARKER`, the `marker` that the volume's last block
+must name. It is started between a `stop` and the next gated `start`, when the kernel holds the block node, and
+prints `DAMAGE` with its record `cell-damage.<ordinal>`. A checkpoint kind takes the named checkpoint's last data
+unit, so a clean restart stands ahead of it: behind the pattern's own tenure the named checkpoint holds unit 0
+alone, which `damage` refuses. The owner of each start that reaches its tenure writes
+`cell-account.<ordinal>`, and `gated::crash::check` judges the misses by the two records. Neither command nor the
+account reads a `cell-endings.<start>`: beside one each does what it does without it.
 
 ## The crash exercise's cases
 

@@ -799,8 +799,9 @@ pub(super) fn earlier(
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
 /// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
 /// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
-/// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
-/// the writes record, as [`admitted`] read it.
+/// open of a start with an instant stands without its armed record. A start that was given a kind of damage arms
+/// nothing and leaves none: its tenure writes the account of its load ([`super::damage::owing`]). `armed` is what
+/// the owner's words arm of the writes record, as [`admitted`] read it.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -822,7 +823,7 @@ pub(crate) fn served(
         return usage(&why);
     }
     let _composed = composing(Composition::Cache { named: None });
-    let watching = instants::watching(watch);
+    let watching = watched((base, ordinal), crash, watch);
     let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
         tenure(
             exercise,
@@ -836,6 +837,17 @@ pub(crate) fn served(
     });
     drop(watching);
     exit
+}
+
+/// `watched` installs what the tenure of start `ordinal` runs under on the calling thread: its watch, and beside a
+/// kind of damage the account it owes. Both leave the thread at the drop of what it returns.
+pub(super) fn watched(
+    (base, ordinal): (&Base, u64),
+    crash: &Given,
+    watch: instants::Watch,
+) -> (instants::Watching, Option<super::damage::Owes>) {
+    let owes = (crash.kind).map(|kind| super::damage::owing(base, ordinal, kind));
+    (instants::watching(watch), owes)
 }
 
 /// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant

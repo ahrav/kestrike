@@ -3,8 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`]; an empty word is no instant, and another
-//!   word is refused ahead of any launch.
+//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`], and the same variable names a kind of
+//!   damage at rest by one of the four words of [`Kind`]; an empty word is neither, and another word is refused
+//!   ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
@@ -48,6 +49,7 @@ use super::super::cell::pattern::{Fate, Pattern};
 use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
+use super::damage::Kind;
 use super::ops::Counts;
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
@@ -125,11 +127,15 @@ impl From<Instant> for String {
     }
 }
 
-/// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
-/// it holds whether the start's words arm the record of the owner's endings.
+/// What the instant's word gives a gated command: the instant of the cycle's crash, with the stream's rounds and
+/// pace, or the kind of the damage the cycle makes at rest. One word names at most one of the two. Beside them it
+/// holds whether the start's words arm the record of the owner's endings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
+    /// A start that was given a kind of damage arms no hold and leaves no armed record; its owner writes the
+    /// account of its load ([`super::damage::Account`]).
+    pub(crate) kind: Option<Kind>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
@@ -139,6 +145,7 @@ impl Default for Given {
     fn default() -> Self {
         Self {
             instant: None,
+            kind: None,
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
@@ -169,29 +176,35 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
 }
 
 impl Given {
-    /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
-    /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
-    /// returns it off: [`Given::recording`] reads that word.
+    /// `read` takes the instant or the kind of damage, and beside `streaming` the stream's two variables. An unset
+    /// or empty variable takes its default: no instant and no kind, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside
+    /// every word but `streaming` the stream's variables are not read, and the stream holds its defaults. `read`
+    /// reads no word of the endings record and returns it off: [`Given::recording`] reads that word.
     ///
     /// # Errors
     ///
-    /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
-    /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
+    /// `read` returns the variable's name with the values it admits: for a word that names neither an instant nor
+    /// a kind of damage, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace
+    /// above `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
-        let instant = match set(INSTANT)? {
-            None => None,
-            Some(word) => Some(Instant::parse(&word).ok_or_else(|| {
-                let words = Instant::ALL.map(Instant::word).join(", ");
-                admits(INSTANT, &format!("one of {words}"))
-            })?),
+        let (instant, kind) = match set(INSTANT)? {
+            None => (None, None),
+            Some(word) => match (Instant::parse(&word), Kind::parse(&word)) {
+                (None, None) => {
+                    let words = Instant::ALL.map(Instant::word).into_iter();
+                    let words: Vec<_> = words.chain(Kind::ALL.map(Kind::word)).collect();
+                    let values = format!("one of {}", words.join(", "));
+                    return Err(admits(INSTANT, &values));
+                }
+                taken => taken,
+            },
         };
         if instant != Some(Instant::Streaming) {
             return Ok(Self {
                 instant,
+                kind,
                 ..Self::default()
             });
         }
@@ -207,6 +220,7 @@ impl Given {
         stream_admitted(rounds, pace_ms)?;
         Ok(Self {
             instant,
+            kind,
             rounds,
             pace_ms,
             ..Self::default()
@@ -230,9 +244,9 @@ impl Given {
         Ok(Self { endings, ..self })
     }
 
-    /// `passed` is what `start` hands its owner's unit: the instant's word, and beside `streaming` the stream's
-    /// rounds, which size the tenure, and its pace; and the endings record's word where the start's words arm
-    /// that record.
+    /// `passed` is what `start` hands its owner's unit: the word of the instant or of the kind of damage, and
+    /// beside `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word
+    /// where the start's words arm that record.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         if let Some(instant) = self.instant {
@@ -241,6 +255,9 @@ impl Given {
                 passed.push((Reader::name(ROUNDS), self.rounds.to_string()));
                 passed.push((Reader::name(PACE), self.pace_ms.to_string()));
             }
+        }
+        if let Some(kind) = self.kind {
+            passed.push((Reader::name(INSTANT), kind.word().to_owned()));
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));

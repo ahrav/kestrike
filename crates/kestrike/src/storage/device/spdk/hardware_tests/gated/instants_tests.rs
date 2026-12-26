@@ -15,6 +15,7 @@ use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header, ledger, opening,
     remote, unhooked,
 };
+use super::damage::Kind;
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record, Reuse, Turn,
     Watch, ask, earlier, turned, watching,
@@ -61,11 +62,40 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
     assert_eq!(given(&empty), Ok(Given::default()));
     for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        let words = "payload-write-outstanding, suffix-write-outstanding, streaming, \
+                     checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header, \
+                     journal-block-chunk";
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
             "{word:?}"
+        );
+    }
+}
+
+#[test]
+fn a_kind_of_damage_reaches_the_unit_alone_and_arms_and_sizes_nothing() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let words = [
+        ("checkpoint-unit-header", Kind::UnitHeader),
+        ("checkpoint-unit-chunk", Kind::UnitChunk),
+        ("journal-block-header", Kind::BlockHeader),
+        ("journal-block-chunk", Kind::BlockChunk),
+    ];
+    for (word, kind) in words {
+        // A stream's variables beside a kind are not read.
+        let mut read = given(&[("INSTANT", word), ("STREAM_ROUNDS", "0")]).unwrap();
+        let read_as = (read.instant, read.kind, read.rounds);
+        assert_eq!(read_as, (None, Some(kind), Given::default().rounds));
+        let pair = |name: &str, held: &str| (format!("KESTRIKE_CELL_{name}"), held.to_owned());
+        assert_eq!(read.passed(), [pair("INSTANT", word)]);
+        assert_eq!(read.streamed(), 0);
+        assert_eq!(Armed::of((&base, 1), &read), None, "{word}");
+        read.endings = true;
+        assert_eq!(
+            read.passed(),
+            [pair("INSTANT", word), pair("ENDINGS", "record")]
         );
     }
 }
@@ -104,6 +134,9 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
             passed("STREAM_PACE_MS", "0"),
         ]
     );
+    let (mut recorded, record) = (streaming, vec![passed("ENDINGS", "record")]);
+    recorded.endings = true;
+    assert_eq!(recorded.passed(), [streaming.passed(), record].concat());
     let held = given(&[("INSTANT", "payload-write-outstanding"), stream[1]]).unwrap();
     assert_eq!(
         held.passed(),

@@ -1,6 +1,7 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
-//! next start until the recorded ranges are covered, and `check` judges the cycle.
+//! next start until the recorded ranges are covered, and `check` judges the cycle. A fifth command stands here for
+//! the cycles that [`super::damage`] covers: the case `damage` enters that module, which holds its code and its rule.
 //!
 //! Invariants:
 //!
@@ -82,6 +83,11 @@
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
+//! - DAMAGE-FIRST: a cycle with a damage record below the judged start, or whose judged start was given a kind of
+//!   damage, is judged by [`Behind::ruled`] in the place of the crash's rules. It is no result where no damage
+//!   record stands, where the judged start stands behind an interrupted one, where a record of the damage or a
+//!   reuse record of the cycle is not read, where the cycle has an event, and where an owner answered behind a
+//!   refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -113,11 +119,12 @@ use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::rules::{Event, Opening, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::damage::{self, Behind};
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -2403,7 +2410,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// that check judged, which [`checking`] keeps with the lock that check read it under. `judged` opens the
 /// ledger no second time: its one look at the ledger's file, [`ledger_named`], reads the presence of the
 /// ledger's name alone, and no byte of whatever stands under it. It publishes nothing:
-/// [`checking`] publishes the report it returns.
+/// [`checking`] publishes the report it returns. A cycle that [`Behind::read`] claims takes that module's rule and
+/// none of those below: its report holds the member `damage` and none of the crash's members but `no_result`.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records
@@ -2508,18 +2516,44 @@ fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);
+    // A record of the damage that is refused is a refusal of the judgment as one of an interrupted start is.
+    let (behind, interruptions) = match Behind::read(dir, base, last) {
+        Ok(behind) => (behind, interruptions),
+        Err(why) => (None, Err(why)),
+    };
+    if let Some(behind) = behind {
+        let (mut result, clock) = printed_verdict(&handed.name, printed)?;
+        let mut report = reported(exercise, last, handed)?;
+        if matches!(met, Ok(Carried::Hit)) {
+            super::check::failed_as(&mut result, "check:1");
+        }
+        let unread = match met.and(interruptions) {
+            Ok(interrupted) if interrupted.is_empty() => None,
+            Ok(_) => Some("the rule on damage at rest judges no interrupted start".to_owned()),
+            Err(why) => Some(why),
+        };
+        // The standing check names its first failure alone, so a later rule of an event could stand behind the
+        // one that this rule replaces, and behind a refused open it compares no hit of an owner that answers.
+        let beyond = (exercise.event != Event::Plain || reads.adopted)
+            .then(|| "the rule on damage judges no event and no adopted owner".into());
+        // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
+        // reason to withhold a result.
+        let withheld = behind.unmade().or(unread).or(beyond);
+        let withheld = withheld.filter(|_| stood(&result).is_none());
+        report["damage"] = behind.ruled(&opening, (ledger, missed), &mut result);
+        report["no_result"] = withheld.clone().into();
+        let verdict = withheld.map_or(Ok(result), Err);
+        report["result"] = verdict.clone().unwrap_or_default();
+        return Ok(Some((report, verdict.map(|result| (result, clock)))));
+    }
     // The judged start stands behind no interrupted start.
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
-    let line_of = |tag: &str| {
-        let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
-        printed.lines().find_map(line)
-    };
     // The count of the carried misses that fail this verdict: those `changed` counts, where the standing check
     // printed a verdict that holds. A standing failure stays as it reads, and beside a hit with other bytes
     // the count is 0.
     let carried = match &met {
         Ok(Carried::Misses(unserved)) if *unserved > 0 => {
-            let result = line_of("RESULT");
+            let result = line_of(printed, "RESULT");
             let result =
                 result.and_then(|result| serde_json::from_str::<Value>(result.trim_end()).ok());
             let holds = result.is_some_and(|result| result["ok"].as_bool() == Some(true));
@@ -2558,10 +2592,7 @@ fn judged(
     // Beside a miss that an earlier recovery's reuse record carries and that fails there, a verdict that holds is
     // taken as a missed fill.
     let standing = || -> Result<(Value, String, Value), String> {
-        let lines = line_of("RESULT").zip(line_of("CLOCK"));
-        let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
-        let mut result = serde_json::from_str::<Value>(result.trim_end())
-            .map_err(|error| format!("{name}: {error}"))?;
+        let (mut result, clock) = printed_verdict(&name, printed)?;
         let rule = match &met {
             Ok(Carried::Hit) => Some("check:1"),
             _ if carried > 0 => Some("check:missed-fill"),
@@ -2622,6 +2653,25 @@ fn judged(
         report["missed_carried"] = carried.into();
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
+}
+
+/// The text of the line that `printed` holds under `tag`.
+fn line_of(printed: &str, tag: &str) -> Option<String> {
+    let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
+    printed.lines().find_map(line)
+}
+
+/// The `RESULT` object and the `CLOCK` text that the standing check printed.
+///
+/// # Errors
+///
+/// An error for a line that is absent, and one that names the report `name` for a `RESULT` that is no JSON.
+fn printed_verdict(name: &str, printed: &str) -> Result<(Value, String), String> {
+    let lines = line_of(printed, "RESULT").zip(line_of(printed, "CLOCK"));
+    let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
+    let result = serde_json::from_str::<Value>(result.trim_end())
+        .map_err(|error| format!("{name}: {error}"))?;
+    Ok((result, clock))
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
@@ -3603,4 +3653,10 @@ fn reuse() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn check() {
     commands::run(check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that stop handed back to the kernel and whose last block holds the cell's marker, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, a kind of damage in KESTRIKE_CELL_INSTANT and the marker in KESTRIKE_CELL_MARKER; a cycle runs it between a stop and the next gated start"]
+fn damage() {
+    commands::run(damage::damage_command);
 }

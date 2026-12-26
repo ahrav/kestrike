@@ -793,7 +793,10 @@ where
             tenured
         }
         Err(ending) => {
+            let publish = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+            let account = super::damage::refused((&ending.code, ending.fallback), &publish);
             let (record, written) = scope.refused(&ending.code, ending.fallback);
+            let written = joined(account.err(), written);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
@@ -1780,6 +1783,10 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    if let Err(why) = super::damage::served(|| owner.recovery_report(), &published)
+                    {
+                        return Some(Exit::Fault(why));
+                    }
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }

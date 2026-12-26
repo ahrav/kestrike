@@ -18,7 +18,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger, Line};
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -43,22 +43,28 @@ const KEYS: u64 = 8;
 const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
-/// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, and
-/// the pattern that exercise's workload gives.
-struct Cycle {
-    setup: Setup,
-    exercise: Exercise,
-    acts: Acts,
+/// One cycle over a simulated device: the state directory of its tenures, the exercise its commands read, the
+/// pattern that exercise's workload gives, and the shape its tenures run over.
+pub(super) struct Cycle {
+    pub(super) setup: Setup,
+    pub(super) exercise: Exercise,
+    pub(super) acts: Acts,
+    pub(super) shape: Shape,
 }
 
 impl Cycle {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
+        let workload = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        Self::over(workload, KEYS, shape())
+    }
+
+    pub(super) fn over(workload: PathBuf, keys: u64, shape: Shape) -> Self {
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
-            workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
+            workload,
             seed: SEED,
-            keys: KEYS,
+            keys,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -75,32 +81,34 @@ impl Cycle {
             setup,
             exercise,
             acts,
+            shape,
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.setup.state
     }
 
-    fn base(&self) -> &Base {
+    pub(super) fn base(&self) -> &Base {
         &self.exercise.base
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
-        readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+        let digest = sha256_of(&self.exercise.snapshot().unwrap());
+        readied(base, ordinal, &digest).unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
     }
 
-    fn ledger(&self) -> Ledger {
+    pub(super) fn ledger(&self) -> Ledger {
         let held = Book::open(self.dir(), &self.exercise.header()).unwrap();
         held.expect("the cycle's ledger").0
     }
@@ -109,7 +117,7 @@ impl Cycle {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    fn report(&self, ordinal: u64) -> Value {
+    pub(super) fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -118,7 +126,7 @@ impl Cycle {
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
-    fn ended(&self, ordinal: u64) {
+    pub(super) fn ended(&self, ordinal: u64) {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
@@ -150,7 +158,7 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
 /// `commands` runs on a thread of its own once the open record stands. A park or a raised `kill` ends the tenure
 /// as a kill does; the end of `commands` asks for its stop. It returns the tenure, what `commands` returned and
 /// how often the owner parked.
-fn tenure<T: Send>(
+pub(super) fn tenure<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
@@ -175,9 +183,9 @@ fn tenure<T: Send>(
         expired.set(!killing.swap(true, Ordering::AcqRel));
         raised.store(true, Ordering::Release);
     });
-    let of = (ordinal, KEYS);
+    let of = (ordinal, cycle.exercise.keys);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
-    let watching = watching(watch);
+    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let refills = given.refills(&cycle.acts).unwrap();
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
@@ -192,7 +200,8 @@ fn tenure<T: Send>(
         });
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
-            keys: KEYS,
+            keys: cycle.exercise.keys,
+            shape: cycle.shape.clone(),
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
@@ -211,7 +220,7 @@ fn tenure<T: Send>(
     (tenured, done, parks.get())
 }
 
-fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
+pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let exit = filling(
@@ -322,7 +331,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-fn check(exercise: &Exercise) -> (i32, String) {
+pub(super) fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
@@ -348,7 +357,7 @@ fn handed(ordinal: u64, text: &str) -> Handed {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -1864,9 +1873,9 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-struct Stale<C> {
-    call: C,
-    hit: Option<(u64, Vec<u8>)>,
+pub(super) struct Stale<C> {
+    pub(super) call: C,
+    pub(super) hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {
@@ -7863,7 +7872,7 @@ fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_ope
     assert_eq!(left, [None, None], "and the reuse asks and records nothing");
 }
 
-const SESSION: u64 = (1 << 32) | 2;
+pub(super) const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {
     acts: 1,
@@ -7871,7 +7880,7 @@ const ONE: Stream = Stream {
     written: 1,
 };
 
-fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
+pub(super) fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
         seq,
         op,
