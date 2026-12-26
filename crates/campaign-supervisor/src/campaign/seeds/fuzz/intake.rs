@@ -89,9 +89,13 @@ pub(super) struct Failure<'a> {
     pub killed: bool,
     pub memory: bool,
     log: Option<&'a Opened>,
-    reports: OnceLock<BTreeMap<String, (String, String)>>,
+    reports: OnceLock<Reports>,
     above: Option<(&'a HeldDir, Vec<String>)>,
 }
+
+/// `Reports` maps file names to (place, error type) pairs and claims,
+/// respectively.
+type Reports = (BTreeMap<String, (String, String)>, BTreeMap<String, String>);
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
     let name = name.to_string_lossy();
@@ -246,16 +250,25 @@ impl<'a> Failure<'a> {
     /// share one output, so it reads a merge's reports from the output's
     /// start up to `BOUNDS.output`.
     fn reported(&self, file: &OsStr) -> Option<&(String, String)> {
-        let reports = self.reports.get_or_init(|| {
+        self.reports().0.get(file.to_str()?)
+    }
+
+    fn claimed(&self, file: &OsStr) -> Option<&str> {
+        self.reports().1.get(file.to_str()?).map(String::as_str)
+    }
+
+    fn reports(&self) -> &Reports {
+        self.reports.get_or_init(|| {
             let output = if self.name == OsStr::new("merge") {
                 self.output(|log| opening(log, BOUNDS.output).ok())
             } else {
                 self.output(tail_of)
                     .map(|tail| String::from_utf8_lossy(&tail).into_owned())
             };
-            output.map_or_else(BTreeMap::new, |output| report::paired(&output))
-        });
-        reports.get(file.to_str()?)
+            output.map_or_else(Reports::default, |output| {
+                (report::paired(&output), report::claimed(&output))
+            })
+        })
     }
 
     fn standing(&self) -> Result<(), Error> {
@@ -345,12 +358,29 @@ struct Evidence {
 /// type for the failure key.
 const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
 
+const UNCLAIMED: &str = "worker: input without a claim";
+
 impl Evidence {
-    fn placed(&mut self, failure: &Failure<'_>) {
-        if !PLACED.contains(&self.key.as_str()) {
+    fn placed(&mut self, failure: &Failure<'_>, owned: &[(OsString, Option<Identity>)]) {
+        if self.claim.is_some() {
             return;
         }
         let own = self.input.as_deref();
+        let same = owned.iter().filter(|(_, matched)| matched.is_some());
+        let mut files = own
+            .into_iter()
+            .chain(same.map(|(file, _)| file.as_os_str()));
+        if let Some(claim) = files.find_map(|file| failure.claimed(file)) {
+            self.key = claimed(claim);
+            self.claim = Some(Bytes::new(format!("{claim}\n").into_bytes()));
+            return;
+        }
+        if let Some(bytes) = self.bytes.as_deref().filter(|_| self.key == UNCLAIMED) {
+            self.key = format!("{UNCLAIMED}: {}", Digest::of(bytes));
+        }
+        if !PLACED.contains(&self.key.as_str()) {
+            return;
+        }
         if let Some((place, error)) = own.and_then(|input| failure.reported(input)) {
             let fixed = format!("{} in : {error}", self.key);
             let mut room = KEY_BOUND.saturating_sub(fixed.chars().map(escaped).sum());
@@ -500,6 +530,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     read.push((bundle.to_owned(), captured));
     let stated = OsStr::new(KEPT[2]);
     let (claim, identity) = artifact(artifacts, stated)?.unzip();
+    let claim = claim.filter(|claim| !claim.is_empty());
     read.push((stated.to_owned(), identity));
     let kept = artifacts
         .regular(OsStr::new(KEPT[0]))
@@ -529,7 +560,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     let ending = written.first().filter(|(kind, _)| *kind <= KINDS.len());
     let key = match (&claim, &kept, ending) {
         (Some(claim), ..) => claimed(&String::from_utf8_lossy(claim)),
-        (None, Some(_), _) => "worker: input without a claim".to_owned(),
+        (None, Some(_), _) => UNCLAIMED.to_owned(),
         (None, None, Some((kind, _))) => KINDS
             .get(*kind)
             .map_or("libfuzzer: other artifact".to_owned(), |kind| {
@@ -1549,7 +1580,6 @@ impl Session<'_> {
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Filed, Error> {
         let mut found = evidence(&failure.artifacts, failure.killed, failure.memory)?;
-        found.placed(failure);
         if let Some(input) = found.input.clone() {
             let vanished = || held(io::ErrorKind::NotFound.into());
             let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;
@@ -1565,6 +1595,7 @@ impl Session<'_> {
         for (file, matched) in owned.iter().filter(|(_, matched)| matched.is_some()) {
             found.capture(file, *matched);
         }
+        found.placed(failure, &owned);
         let rooted = base.path == self.plan.root;
         let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on

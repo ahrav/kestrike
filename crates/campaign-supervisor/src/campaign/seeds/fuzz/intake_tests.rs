@@ -2883,11 +2883,12 @@ fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
         .filter_map(|worker| worker["key"].as_str().map(str::to_owned))
         .collect();
     keys.sort();
+    let unclaimed = digest_key("i");
     assert_eq!(
         keys,
         [
             "libfuzzer: other artifact",
-            "worker: input without a claim",
+            unclaimed.as_str(),
             "worker: killed at a bound"
         ]
     );
@@ -2903,7 +2904,7 @@ fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
     // without a claim, and a failure without an input has no rerun.
     let expected = [
         ("libfuzzer: other artifact", "reproduced"),
-        ("worker: input without a claim", "reproduced"),
+        (unclaimed.as_str(), "reproduced"),
         ("worker: killed at a bound", "not run"),
     ];
     assert_eq!(
@@ -3695,7 +3696,7 @@ fn a_staged_directory_moved_aside_under_its_rerun_is_held_with_no_verdict_and_no
     drop(slot);
     let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
     pen.remove().unwrap();
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     let staged = format!("failures/{}.tmp gives another", id(key));
     assert!(
         matches!(&held, Err(Error::Held(reason)) if reason.contains(&staged)),
@@ -3880,7 +3881,7 @@ fn a_failing_input_that_grows_during_its_read_is_held_unstaged() {
     };
     let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
     assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     assert!(!plan.root.join("failures").join(id(key)).exists());
     assert!(findings(&plan.root).is_empty());
     assert_eq!(count(&plan.root, key), None);
@@ -4433,7 +4434,7 @@ fn a_failing_input_rewritten_in_place_during_its_read_is_held_unstaged() {
     };
     let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
     assert!(matches!(refused, Err(Error::Held(_))), "{refused:?}");
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     assert!(!plan.root.join("failures").join(id(key)).exists());
     assert!(findings(&plan.root).is_empty());
     assert_eq!(count(&plan.root, key), None);
@@ -4627,7 +4628,7 @@ fn a_rerun_s_claim_replaced_behind_its_read_is_held_whatever_key_it_gave() {
     let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
     let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
     let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     let rerun = plan.root.join("failures").join(id(key) + ".tmp/rerun");
     let (dir, mut replace) = (rerun.clone(), true);
     let observe = move |step| {
@@ -4888,7 +4889,7 @@ fn a_claim_written_behind_the_evidence_s_read_stays_for_the_next_filing() {
         }
     };
     let first = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-    assert_eq!(first.unwrap().key, "worker: input without a claim");
+    assert_eq!(first.unwrap().key, digest_key("the input"));
     assert_eq!(names(&artifacts), ["first-failure.claim"]);
     assert_eq!(std::fs::read(&claim).unwrap(), b"a late claim\n");
     let second = filed(&session, &artifacts).unwrap();
@@ -5781,6 +5782,175 @@ fn a_place_key_cuts_its_place_and_keeps_its_error_type() {
     assert_eq!(keys(&plan.root), keyed);
     assert_eq!(input(&plan.root, &keyed[0]), "w0");
     assert_eq!(input(&plan.root, &keyed[1]), "w1");
+}
+
+const BYTES: &str = "faulted: complete violation fired=03 required=03, identity \
+     02010100013600d35fb575692400011c76eac6af6124d90dd88d5e2fe40fbc708a84e3c4d019120000000000";
+const HISTORY: &str = "faulted: complete violation fired=03 required=03, identity \
+     020102000133009570cdaaea54cf1b904dbb4b70678980e0812e424153fd66820b40c2406b47e80000000000";
+const RESOURCES: &str = "faulted: complete violation fired=03 required=03, identity \
+     02010400013100bc2074aab2f29448de9b97a7a3836b21b24fbdd0b1d2ef49dd02511b98c7d5e20000000000";
+const KEPT_EARLIER: &str = "kept the earlier failure: File exists (os error 17)";
+const JUDGED_AT: &str =
+    "libfuzzer: crash in sim_worker::sim::fuzz::one_input: libFuzzer: deadly signal";
+
+fn judged(claim: &str, kept: &str, file: &str) -> String {
+    let own = "in sim_worker::sim::fuzz::one_input /src/sim/fuzz.rs:326:9";
+    let frames = SECOND[..6].iter().chain([&own]).enumerate();
+    let trace: String = frames
+        .map(|(number, frame)| format!("    #{number} 0xaaaae43c{number:04x} {frame}\n"))
+        .collect();
+    format!(
+        "fuzz: audited and tore down campaign: {claim}; 3 teardowns; retained {kept}\n\
+         fuzz: campaign executed=1 pass=0 unsuccessful=0 invalid=0 incomplete=0 unsupported=0 \
+         failure=1 nonseed_pass=0\n==220044== ERROR: libFuzzer: deadly signal\n{trace}\
+         NOTE: libFuzzer has rudimentary signal handlers.\n      Combine libFuzzer with \
+         AddressSanitizer or similar for better crash reports.\nSUMMARY: libFuzzer: deadly \
+         signal\nMS: 0 ; base unit: 0000000000000000000000000000000000000000\n\
+         artifact_prefix='./'; Test unit written to ./{file}\n"
+    )
+}
+
+fn merged_output() -> String {
+    [
+        judged(BYTES, "/fuzz/runs/0/merge/first-failure.bundle", "crash-a"),
+        "MERGE-OUTER: attempt 2\n".to_owned(),
+        judged(HISTORY, KEPT_EARLIER, "crash-b"),
+        "MERGE-OUTER: attempt 3\n".to_owned(),
+        judged(RESOURCES, KEPT_EARLIER, "crash-c"),
+    ]
+    .concat()
+}
+
+#[test]
+fn each_judged_failure_of_a_merge_is_keyed_by_its_own_claim() {
+    session!(case, plan, worker, session);
+    let first = format!("{BYTES}\n");
+    let files = [
+        ("first-failure.input", "a"),
+        ("first-failure.bundle", "the bundle"),
+        ("first-failure.claim", first.as_str()),
+        ("crash-a", "a"),
+        ("crash-b", "b"),
+        ("crash-c", "c"),
+    ];
+    left(&session, "merge", &files);
+    std::fs::write(session.directory.join("merge.stderr"), merged_output()).unwrap();
+    drained(&session, "merge");
+    assert_eq!(keys(&plan.root), [BYTES, HISTORY, RESOURCES]);
+    for (claim, bytes) in [(BYTES, "a"), (HISTORY, "b"), (RESOURCES, "c")] {
+        assert_eq!(input(&plan.root, claim), bytes, "{claim}");
+        assert_eq!(count(&plan.root, claim), Some(1), "{claim}");
+        let stored = plan.root.join("failures").join(id(claim));
+        let kept = std::fs::read_to_string(stored.join("claim")).unwrap();
+        assert_eq!(kept, format!("{claim}\n"));
+    }
+    assert_eq!(count(&plan.root, JUDGED_AT), None);
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_merge_s_judged_failures_are_each_rerun_under_their_own_claim() {
+    let _processes = processes();
+    let host = Delegation::new("intake-judged");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let merge = format!(
+        "printf m > \"$new/merged\"\nfor unit in a b c; do printf $unit > \
+         \"$artifacts/crash-$unit\"; done\nprintf a > \"$artifacts/first-failure.input\"\n\
+         printf '%s\\n' '{BYTES}' > \"$artifacts/first-failure.claim\"\n\
+         cat >&2 <<'OUTPUT'\n{}OUTPUT\necho 'MERGE-OUTER: successful in 4 attempt(s)' >&2\n\
+         exit 0",
+        merged_output()
+    );
+    let single = format!(
+        "case $(cat \"$input\") in\na) claim='{BYTES}';;\nb) claim='{HISTORY}';;\n\
+         *) claim='{RESOURCES}';;\nesac\ncp \"$input\" \"$artifacts/first-failure.input\"\n\
+         printf '%s\\n' \"$claim\" > \"$artifacts/first-failure.claim\"\nexit 1"
+    );
+    let worker = worker_with(&case, "worker.sh", PASSING, &merge, &single);
+    let record = fuzzed(&plan, &worker, &host, BOUNDS);
+    assert_eq!(record["merge"]["key"], BYTES);
+    let lines = findings(&plan.root);
+    let filed: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            (
+                line["key"].as_str().unwrap(),
+                line["rerun"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let reproduced = [BYTES, HISTORY, RESOURCES].map(|claim| (claim, "reproduced"));
+    assert_eq!(filed, reproduced);
+    for (claim, bytes) in [(BYTES, "a"), (HISTORY, "b"), (RESOURCES, "c")] {
+        assert_eq!(input(&plan.root, claim), bytes, "{claim}");
+    }
+    assert!(names(&plan.root.join("runs/0/merge")).is_empty());
+}
+
+fn digest_key(bytes: &str) -> String {
+    use sha2::Digest as _;
+    let digest = Sha256::digest(bytes.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("worker: input without a claim: {hex}")
+}
+
+#[test]
+fn an_input_kept_without_its_claim_takes_the_claim_its_worker_printed() {
+    session!(case, plan, worker, session);
+    let full = "kept the earlier failure: No space left on device (os error 28)";
+    for (name, files) in [
+        ("w0", &[("first-failure.input", "i"), ("crash-1", "i")][..]),
+        (
+            "w1",
+            &[
+                ("first-failure.input", "j"),
+                ("first-failure.claim", ""),
+                ("crash-1", "j"),
+            ],
+        ),
+    ] {
+        let artifacts = left(&session, name, files);
+        let output = judged(HISTORY, full, "crash-1");
+        std::fs::write(session.directory.join(format!("{name}.stderr")), output).unwrap();
+        let filed = filed(&session, &artifacts).unwrap();
+        assert_eq!(filed.key, HISTORY, "{name}");
+        assert!(names(&artifacts).is_empty(), "{name}");
+    }
+    assert_eq!(keys(&plan.root), [HISTORY]);
+    assert_eq!(count(&plan.root, HISTORY), Some(2));
+    assert_eq!(input(&plan.root, HISTORY), "i");
+    let stored = plan.root.join("failures").join(id(HISTORY));
+    let kept = std::fs::read_to_string(stored.join("claim")).unwrap();
+    assert_eq!(kept, format!("{HISTORY}\n"));
+}
+
+#[test]
+fn an_input_whose_claim_is_unknown_is_a_repeat_of_its_own_bytes_alone() {
+    session!(case, plan, worker, session);
+    let unclaimed = |name: &str, files: &[(&str, &str)]| {
+        let artifacts = left(&session, name, files);
+        let filed = filed(&session, &artifacts).unwrap();
+        assert!(names(&artifacts).is_empty(), "{name}");
+        (filed.key, filed.rerun)
+    };
+    let first = unclaimed("w0", &[("first-failure.input", "i")]);
+    assert_eq!(first, (digest_key("i"), Some("not run")));
+    let second = unclaimed("w1", &[("first-failure.input", "j")]);
+    assert_eq!(second, (digest_key("j"), Some("not run")));
+    let empty = [("first-failure.input", "k"), ("first-failure.claim", "")];
+    assert_eq!(unclaimed("w2", &empty), (digest_key("k"), Some("not run")));
+    let again = unclaimed("w3", &[("first-failure.input", "i")]);
+    assert_eq!(again, (digest_key("i"), None));
+    assert_eq!(keys(&plan.root), ["i", "j", "k"].map(digest_key));
+    for (bytes, counted) in [("i", 2), ("j", 1), ("k", 1)] {
+        let key = digest_key(bytes);
+        assert_eq!(input(&plan.root, &key), bytes);
+        assert_eq!(count(&plan.root, &key), Some(counted), "{bytes}");
+    }
+    assert_eq!(count(&plan.root, "worker: input without a claim"), None);
+    assert_eq!(count(&plan.root, ""), None);
 }
 
 #[test]
@@ -7277,7 +7447,7 @@ fn an_artifact_directory_replaced_under_a_process_that_exits_0_is_held() {
     pen.remove().unwrap();
     let held = held.map(|filed| format!("{filed:?}"));
     assert!(refused(&held, "rerun"), "the rerun: {held:?}");
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     assert!(!plan.root.join("failures").join(id(key)).exists());
     assert!(findings(&plan.root).is_empty());
     assert_eq!(count(&plan.root, key), None);
@@ -7309,7 +7479,7 @@ fn an_artifact_directory_replaced_under_its_rerun_is_held_with_no_verdict() {
         matches!(&held, Err(Error::Held(reason)) if reason.contains("rerun is another directory")),
         "{held:?}"
     );
-    let key = "worker: input without a claim";
+    let key = &digest_key("the input");
     let staged = plan.root.join("failures").join(id(key) + ".tmp");
     assert!(staged.join("rerun.aside").is_dir());
     assert!(!plan.root.join("failures").join(id(key)).exists());
