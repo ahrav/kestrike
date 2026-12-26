@@ -632,6 +632,36 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_only_over_
 }
 
 #[test]
+fn a_transfer_whose_standby_cannot_serve_it_holds_the_shard_over_each_exit_status_in_progress_and_over_no_ended_one()
+ {
+    use std::collections::BTreeSet;
+    let rows = [
+        (ExitStatus::Received, true),
+        (ExitStatus::Draining, true),
+        (ExitStatus::Withdrawn, true),
+        (ExitStatus::Waiting, true),
+        (ExitStatus::Restarting(Restart::TransferUnknown), true),
+        (ExitStatus::Exited, false),
+        (ExitStatus::Resumed(Resume::Standby), false),
+    ];
+    for (status, holds) in rows {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        let shard = zone.record().shard;
+        super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+        zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+        zone.exit_status = status;
+        let survey = zone.step();
+        let held = BTreeSet::from_iter(holds.then_some(shard));
+        assert_eq!(held_on(&zone, &survey), held, "{status:?}");
+        assert_eq!(zone.unreleased(), 1, "{status:?}");
+    }
+}
+
+#[test]
 fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_shard_to_the_plan() {
     use std::collections::BTreeSet;
     let mut zone = Zone::new();

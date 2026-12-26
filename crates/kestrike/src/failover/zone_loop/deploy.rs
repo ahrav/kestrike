@@ -117,8 +117,8 @@ use std::num::NonZeroU32;
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::Host;
-use crate::failover::report::{ExitStatus, HostReport};
-use crate::failover::rollout::grade::target;
+use crate::failover::report::{Exit, HostReport, VolumeEntry};
+use crate::failover::rollout::grade::{in_progress, target};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
@@ -262,19 +262,19 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
 }
 
 fn exiting(view: &ZoneView, action: &Action) -> bool {
-    exit_of(view, action).is_some_and(|status| !matches!(status, ExitStatus::Resumed(_)))
+    let read = |shard| records(view, shard).map(|records| &records.record);
+    exit_of(view, action).is_some_and(|entry| in_progress(entry, action.host, read).is_some())
 }
 
-fn exit_of(view: &ZoneView, action: &Action) -> Option<ExitStatus> {
+fn exit_of<'a>(view: &'a ZoneView, action: &Action) -> Option<&'a VolumeEntry> {
     let (shard, ..) = action.shard;
     let report = (view.hosts.iter())
         .find(|host| host.entry.host == action.host)
         .and_then(|host| host.report.as_deref())?;
-    let exits = (report.entries.iter())
+    let names = |exit: Exit| exit.operation == action.id;
+    (report.entries.iter())
         .filter(|entry| entry.shard == shard)
-        .filter_map(|entry| entry.exit);
-    let mut named = exits.filter(|exit| exit.operation == action.id);
-    named.next().map(|exit| exit.status)
+        .find(|entry| entry.exit.is_some_and(names))
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
