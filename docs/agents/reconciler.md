@@ -482,6 +482,15 @@ therefore ends about two detector windows behind an owner's return, later
 where messages are lost, and the owner keeps its attach on every report
 sealed from then on.
 
+For an owner whose suspicion is silent the reading ends sooner, and a new
+witness is refused with it (`Watch::nomination`). From the first healthy
+heartbeat that the agent's detector admits under the suspicion, the detector
+declines the nomination for `dwell` plus `exit_windows` windows of its
+`DetectBounds`, while the owner's newest heartbeat reads healthy and fewer
+than two empty windows stand behind it, or as many as a heartbeat's delivery
+bound spans. Past that span a silent suspicion that still stands nominates
+again.
+
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A
 standby that hears neither the owner nor a prober, while too few hosts are
