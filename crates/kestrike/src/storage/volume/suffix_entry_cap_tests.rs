@@ -3219,9 +3219,22 @@ fn a_successor_that_omitted_an_entry_whose_removal_stands_in_a_closed_block_ackn
         "the second tenure's load takes the block of the INVALIDATE's REMOVE for the tail, and its conversion \
          omits the covered entry"
     );
+    let third = &seen.third;
     assert_eq!(
-        seen.third.report.suffix_closed, 1,
-        "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE"
+        (
+            third.outcome,
+            third.report.suffix_closed,
+            third.report.installed,
+            third.lost.is_empty()
+        ),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
+            1,
+            0,
+            false
+        ),
+        "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE, and refuses \
+         the record for its units (Plant::OpenTail fails here)"
     );
     judge_registered(&seen);
     judge_cold_start(&seen);
@@ -3264,15 +3277,15 @@ fn judge_cold_start(seen: &Capacity) {
 #[test]
 fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity()
  {
-    use crate::storage::recovery::delta_replay::{PLANT, Plant};
-    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
-    let seen = super::super::sim_tests::inline(removal_in_the_misread_block);
-    PLANT.with(|plant| plant.set(None));
-    assert_eq!(
-        seen.third.report.suffix_closed, 0,
-        "read as an open tail, the first tenure's suffix is read to its end (Plant::OpenTail fails here)"
+    let witness = a_successor_that_omitted_an_entry_whose_removal_stands_in_a_closed_block_acknowledges_a_fill_the_next_load_refuses_for_its_units;
+    let failed = open_tail(|| super::super::sim_tests::inline(witness));
+    assert!(
+        failed.contains(
+            "suffix at its certified end, below the REMOVE, and refuses the record for its units"
+        ) && failed.contains("left: (Open, 0, 49, true)"),
+        "under the replay's plant OpenTail the third tenure's load reads the first tenure's suffix to its end, applies \
+         the REMOVE, opens with 49 entries at the unit capacity and serves every judged key: {failed}"
     );
-    judge_served(&seen, (49, 0));
 }
 
 /// Tenures of 64, 41 and 64 slots under the replay's planted `OpenTail`, with each load's recovery jobs on the
