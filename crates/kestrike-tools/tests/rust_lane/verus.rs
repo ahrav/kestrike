@@ -137,6 +137,33 @@ impl Verus {
 }
 
 #[test]
+fn a_declared_version_that_names_a_path_outside_the_verus_cache_removes_nothing_and_fetches_nothing()
+ {
+    for version in ["../../victim", "..", "", "a/../../../victim"] {
+        let verus = Verus::new();
+        let declaration = verus.root.join(DECLARATION);
+        let text = fs::read_to_string(&declaration).expect("the declaration reads");
+        let pin = format!("\"{}\"", pinned(&["version"]));
+        fs::write(&declaration, text.replace(&pin, &format!("\"{version}\"")))
+            .expect("the declaration is written");
+        let outside = verus.lane.path("home/victim");
+        for kept in [&outside, &verus.lane.path("home/.cache/kestrike-verus/a")] {
+            fs::create_dir_all(kept).expect("a directory of the case is made");
+        }
+        let step = verus.run(&[("STUB_IDENTITY_EXIT", "2"), ("STUB_EXIT", "0")]);
+        assert_eq!(step.code, Some(1), "{version:?}: {}", step.stderr);
+        assert_eq!(
+            verus.failure(),
+            format!(
+                "the declared Verus version {version} names no entry of the tool cache; the lane removes no other path\n"
+            )
+        );
+        assert!(outside.is_dir(), "{version:?}");
+        assert!(verus.fetches().is_empty(), "{version:?}");
+    }
+}
+
+#[test]
 fn an_interrupted_verus_extraction_is_fetched_afresh() {
     let verus = Verus::new();
     for attempt in 1..=2 {

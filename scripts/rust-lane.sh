@@ -595,15 +595,27 @@ commit_changes() {
 }
 
 commit_record() {
-  local top=${LAUNCHER%/scripts/tool.sh} found changed
+  local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   LANE_COMMIT=
   ! git -C "$EVIDENCE" ls-files --error-unmatch -- commit.txt > /dev/null 2>&1 \
     || fail "a repository tracks commit.txt of the evidence directory $EVIDENCE; the lane writes its commit record over no tracked file"
   rm -f -- "$EVIDENCE"/{commit.txt,receipt.json,exit.txt,run.txt}
-  found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null) && [ "$found" -ef "$top" ] \
-    && found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
-    && [[ $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
-    && changed=$(commit_changes "$top") && [ -z "$changed" ] || return 0
+  if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
+    why="Git reads no repository at the lane's start"
+  elif [ ! "$found" -ef "$top" ]; then
+    why="the lane starts below the top of its repository"
+  elif ! found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
+    || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    why="HEAD names no commit"
+  elif ! changed=$(commit_changes "$top"); then
+    why="Git cannot read the checkout's status or index"
+  elif [ -n "$changed" ]; then
+    why=$changed
+  fi
+  if [ -n "$why" ]; then
+    echo "the lane writes no commit.txt, so verify-receipts row judges no stored run of this evidence: $why" >&2
+    return
+  fi
   LANE_COMMIT=$found
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
 }
@@ -2569,6 +2581,8 @@ verus() {
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
   read -r url digest toolchain version < <(bash scripts/tool.sh lane-read verus verification/verus/expected.json)
+  [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
+    || fail "the declared Verus version $version names no entry of the tool cache; the lane removes no other path"
   prefix=$HOME/.cache/kestrike-verus/$version
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"

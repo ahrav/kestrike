@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::pre_push_checks::push::{Run, top};
 
+use super::fixture::git;
 use super::suite::body;
 use super::{Lane, made};
 
@@ -28,14 +29,6 @@ fn cut(names: &[&str]) -> String {
 fn program(between: &str) -> String {
     let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
     format!("{functions}commit_record\n{between}\ncommit_check\n")
-}
-
-fn git(lane: &Lane, root: &Path, words: &[&str]) -> String {
-    let mut command = lane.command("git");
-    command.arg("-C").arg(root).args(IDENTITY).args(words);
-    let ran = lane.run(command);
-    assert_eq!(ran.code, Some(0), "git {words:?}: {ran:?}");
-    ran.stdout.trim().to_owned()
 }
 
 fn checkout(lane: &Lane, name: &str) -> PathBuf {
@@ -77,7 +70,11 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
     )
     .expect("a record");
     let step = ran(&lane, &root, ":");
-    assert_eq!((step.code, step.stdout.as_str()), (Some(0), ""), "{step:?}");
+    assert_eq!(
+        (step.code, step.stdout.as_str(), step.stderr.as_str()),
+        (Some(0), "", ""),
+        "{step:?}"
+    );
     assert_eq!(record(&root), Some(format!("{head}\n")));
 }
 
@@ -112,6 +109,34 @@ fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_ch
         (step.code, step.stdout.as_str()),
         (Some(1), reason.as_str())
     );
+
+    for (name, between, names, why) in [
+        (
+            "unborn-later",
+            "git update-ref -d HEAD",
+            "no commit",
+            "git status shows A  .gitignore",
+        ),
+        (
+            "unread-index",
+            "echo torn > .git/index",
+            "",
+            "Git cannot read the checkout's status or index",
+        ),
+    ] {
+        let root = checkout(&lane, name);
+        let started = git(&lane, &root, &["rev-parse", "HEAD"]);
+        let step = ran(&lane, &root, between);
+        let names = if names.is_empty() { &started } else { names };
+        let reason = format!(
+            "failed: the checkout left the commit the lane started on, {started}: HEAD names {names}, and {why}; the run's evidence is of no one commit\n"
+        );
+        assert_eq!(
+            (step.code, step.stdout.as_str()),
+            (Some(1), reason.as_str()),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -124,12 +149,17 @@ fn a_start_that_is_no_checkout_at_one_commit_records_none_and_removes_an_earlier
         )
         .expect("a record");
     };
-    let unrecorded = |shows: &str, start: &Path, between: &str| {
+    let above = lane.dir().to_str().expect("the scratch path is UTF-8");
+    let unrecorded = |shows: &str, start: &Path, between: &str, why: &str| {
         stale(start);
-        let step = ran(&lane, start, between);
+        let ceiling = [("GIT_CEILING_DIRECTORIES", above)];
+        let step = started(&lane, start, &program(between), &ceiling);
+        let said = format!(
+            "the lane writes no commit.txt, so verify-receipts row judges no stored run of this evidence: {why}\n"
+        );
         assert_eq!(
-            (step.code, step.stdout.as_str()),
-            (Some(0), ""),
+            (step.code, step.stdout.as_str(), step.stderr.as_str()),
+            (Some(0), "", said.as_str()),
             "{shows}: {step:?}"
         );
         assert_eq!(record(start), None, "{shows}");
@@ -140,18 +170,48 @@ fn a_start_that_is_no_checkout_at_one_commit_records_none_and_removes_an_earlier
         "a tracked change at the start",
         &dirty,
         "echo again >> tracked.txt",
+        "git status shows  M tracked.txt",
+    );
+
+    let torn = checkout(&lane, "torn");
+    fs::write(torn.join(".git/index"), "torn\n").expect("an index Git cannot read");
+    unrecorded(
+        "an index that Git cannot read",
+        &torn,
+        ":",
+        "Git cannot read the checkout's status or index",
     );
 
     let below = checkout(&lane, "below").join("part");
     made(&below);
     made(&below.join("evidence"));
-    unrecorded("a start below a repository's top", &below, ":");
+    unrecorded(
+        "a start below a repository's top",
+        &below,
+        ":",
+        "the lane starts below the top of its repository",
+    );
+
+    let bare = lane.dir().join("no-repository");
+    made(&bare);
+    made(&bare.join("evidence"));
+    unrecorded(
+        "a start in no repository",
+        &bare,
+        ":",
+        "Git reads no repository at the lane's start",
+    );
 
     let unborn = lane.dir().join("unborn");
     made(&unborn);
     made(&unborn.join("evidence"));
     git(&lane, &unborn, &["init", "-q", "-b", "main", "--template="]);
-    unrecorded("a repository with no commit", &unborn, ":");
+    unrecorded(
+        "a repository with no commit",
+        &unborn,
+        ":",
+        "HEAD names no commit",
+    );
 }
 
 #[test]
