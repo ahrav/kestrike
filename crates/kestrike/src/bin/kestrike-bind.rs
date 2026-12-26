@@ -1889,22 +1889,6 @@ fn located<'a>(
 }
 
 #[cfg(test)]
-#[path = "../scratch.rs"]
-#[allow(
-    dead_code,
-    reason = "the cases of this binary take one scratch directory through `own_dir` and leave the base walks unused"
-)]
-mod scratch;
-
-#[cfg(test)]
-#[path = "../bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
-mod local_fs;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use kestrike::bind::DeviceState;
@@ -3484,13 +3468,14 @@ mod tests {
     #[test]
     fn a_record_of_another_format_names_its_format_this_build_s_and_the_answer_of_a_build_that_writes_it()
      {
-        let owner = std::fs::metadata("/proc/self").unwrap().uid();
-        let dir = scratch::own_dir(&scratch::temp_base(owner), "bind-other-format", 0o700);
         let made = |path: &Path| {
             std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
                 .create(path)
                 .expect("premise: a fresh directory of this case");
         };
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-other-format-{}", std::process::id()));
+        made(&dir);
         let recorded = |name: &str, bytes: &str| {
             let state = dir.join(name);
             made(&state);
