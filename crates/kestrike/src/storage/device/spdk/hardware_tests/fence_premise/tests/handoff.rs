@@ -15,7 +15,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::super::handoff::{Handoff, look};
-use super::super::issue::{fence, recorded};
+use super::super::issue::{close, fence, recorded};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::record::{Handed, Record};
@@ -23,8 +23,9 @@ use super::super::reserve::Steps;
 use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp};
 use super::fencing::{change_between_two_scans, fenced};
-use super::{MS, PLAN, Rig, Stepped, status};
+use super::{MS, PLAN, Rig, Stepped, beside, identity, record_in, status};
 use crate::bind::HeldDirectory;
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::evidence::{PREEMPT_ABORTED, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::device::sim::{Fault, Stage};
@@ -728,20 +729,39 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     assert!(!rig.said().contains("WORD"), "{}", rig.said());
 }
 
-/// A side's files stand in the directory it opened, whatever the directory's name names since. A record
-/// directory is opened, its name is given to another directory, and a record is created through the opening:
-/// the record stands in the opened directory, and the directory that took the name holds nothing. An issuer
-/// whose record directory loses its name the same way behind its start then takes a counted trial and hands a
-/// word: the window's last image and the word stand beside the sides' records, in the directory the sides
-/// opened, and the directory at the name is still empty.
+/// A directory moved to a sibling name, with an empty stand-in at its own name. The drop removes the stand-in
+/// and gives the directory its name back, on an unwind too, so a rig's drop behind it finds the directory the
+/// rig made.
+struct Renamed<'r>(&'r Path, PathBuf);
+
+impl<'r> Renamed<'r> {
+    fn swap(dir: &'r Path) -> Self {
+        let moved = beside(dir, "-moved");
+        std::fs::rename(dir, &moved).unwrap();
+        std::fs::create_dir(dir).unwrap();
+        Self(dir, moved)
+    }
+}
+
+impl Drop for Renamed<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
+        let _ = std::fs::rename(&self.1, self.0);
+    }
+}
+
+/// A side's files stand in the directory it opened, and are synced and read back there, whatever the
+/// directory's name names since. Two sides and a further opening hold a record directory, and its name is then
+/// given to a stand-in directory that holds an entry at the issuer's word's name. A record is created through
+/// the opening, and the issuer takes a counted trial over a block the holder's run stamped, hands its word and
+/// takes its closing scan. Every directory sync of those steps is scripted to fail where it meets the
+/// stand-in, and each must be reached: the record is created, the word is handed from the last image as the
+/// side reads it back, with no `unsynced` line, and the closing scan is taken. The record, the image and the
+/// word stand beside the sides' records in the opened directory, and the stand-in holds its one entry as it
+/// was. The holder's look for a word is no part of this: it reads the directory by its name.
 #[test]
 fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since() {
     let (rig, [holder, issuer]) = Rig::new();
-    let moved = PathBuf::from(format!("{}-moved", rig.dir.display()));
-    let rename = || {
-        std::fs::rename(&rig.dir, &moved).unwrap();
-        std::fs::create_dir(&rig.dir).unwrap();
-    };
     let names = |dir: &Path| {
         let listed = std::fs::read_dir(dir).unwrap();
         let name = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name();
@@ -752,41 +772,70 @@ fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since(
         names
     };
     let opened = HeldDirectory::open(&rig.dir).unwrap();
-    rename();
-    let about = (Form::OtherKeys, "apart", 7);
-    let lines = Box::new(rig.lines.clone());
-    let created = Record::create((opened, &rig.dir), about, &json!({}), lines);
-    drop(created.expect("the record is created through the opening"));
-    let apart = "fence-premise.apart.0000000000000007.jsonl";
-    assert_eq!(
-        (names(&moved), names(&rig.dir)),
-        (vec![apart.to_owned()], vec![])
-    );
-    // The directory takes its name back for the two sides' start, and loses it again behind it.
-    std::fs::remove_dir(&rig.dir).unwrap();
-    std::fs::rename(&moved, &rig.dir).unwrap();
     let (mut writing, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
-    rename();
-    let mut table = rig.table(holder, 1);
-    take(&mut writing, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
-    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
-    let handed = issuing
-        .record
-        .handoff(0, Ok("a word".to_owned()), || json!(null));
-    assert_eq!(handed, Handed::Stands);
+    let away = Renamed::swap(&rig.dir);
+    let (device, inode) = identity(&rig.dir).expect("the stand-in");
     let wrote = format!("fence-premise.holder.{:016x}", writing.nonce);
-    let fenced = format!("fence-premise.issuer.{:016x}", issuing.nonce);
+    let fenced_by = format!("fence-premise.issuer.{:016x}", issuing.nonce);
+    let word = format!("{fenced_by}.word-0");
+    std::fs::write(rig.dir.join(&word), "another's entry").unwrap();
+    let by_name = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device,
+        inode,
+    };
+    let syncs = [(RecordStep::DirectorySync, by_name); 3];
+    let (handed, _) = scripted_run(
+        &syncs,
+        |_| {},
+        || {
+            let about = (Form::OtherKeys, "apart", 7);
+            let lines = Box::new(rig.lines.clone());
+            let created = Record::create((opened, &rig.dir), about, &json!({}), lines);
+            drop(created.expect("the record is created and synced through the opening"));
+            let mut table = rig.table(holder, 1);
+            take(&mut writing, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+            let block = stamped(writing.nonce, 0, 5);
+            rig.pace.devices[0].write_device(5 * BLOCK, &block);
+            let (disk, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
+            let handed = recorded(&mut issuing, &trial);
+            let (mut disk, scans) = (disk.expect("the issuer's driver"), trial.scans.take());
+            // SAFETY: as for `fenced`; `close` scans nothing once a read of a scan failed.
+            unsafe {
+                close(
+                    &mut issuing,
+                    &mut disk,
+                    &rig.arenas[1],
+                    &[(0, scans.unwrap())],
+                )
+            };
+            handed
+        },
+    );
+    assert_eq!(handed, (Word::Counted, true), "the word is handed");
+    let (_, lines) = record_in(&away.1, "issuer");
+    let closing = lines.last().expect("the closing line");
+    let taken = (
+        &closing["closing_scan"],
+        &closing["word"],
+        &closing["scans"]["failure"],
+    );
+    assert_eq!(taken, (&json!(0), &json!("counted"), &json!(null)));
+    let unsynced = |line: &Value| line.get("unsynced").is_some();
+    assert!(!lines.iter().any(unsynced), "{lines:?}");
     let made = vec![
-        apart.to_owned(),
+        "fence-premise.apart.0000000000000007.jsonl".to_owned(),
         format!("{wrote}.jsonl"),
-        format!("{fenced}.jsonl"),
-        format!("{fenced}.trial-0.last.image"),
-        format!("{fenced}.word-0"),
+        format!("{fenced_by}.jsonl"),
+        format!("{fenced_by}.trial-0.last.image"),
+        word.clone(),
     ];
-    assert_eq!((names(&moved), names(&rig.dir)), (made, vec![]));
-    std::fs::remove_dir(&rig.dir).unwrap();
-    std::fs::rename(&moved, &rig.dir).unwrap();
+    assert_eq!(
+        (names(&away.1), names(&rig.dir)),
+        (made, vec![word.clone()])
+    );
+    let kept = std::fs::read_to_string(rig.dir.join(&word));
+    assert_eq!(kept.ok().as_deref(), Some("another's entry"));
 }
 
 /// An issuer's trial 0 that reads `counted` over a region that holds one block stamped for the trial by the

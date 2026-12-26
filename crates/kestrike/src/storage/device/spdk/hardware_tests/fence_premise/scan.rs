@@ -376,7 +376,7 @@ impl Scans {
         view: &View<'_>,
     ) -> Self {
         let mut closing = Self::default();
-        match self.read_back(view.region_bytes) {
+        match self.read_back(view) {
             Ok((scan, bytes, file)) => {
                 let units = bytes.chunks(UNIT as usize).map(<[u8]>::to_vec);
                 let image: Vec<Vec<u8>> = units.collect();
@@ -399,19 +399,22 @@ impl Scans {
         closing
     }
 
-    /// The trial's last scan with its image as its file holds it, and that file. The file is taken only where
-    /// it is a regular file of `region_bytes` bytes whose SHA-256 is its scan's.
+    /// The trial's last scan with its image as its file holds it, and that file. The image is read through the
+    /// side's descriptor of its record directory, under the file's own name. The file is taken only where it is
+    /// a regular file of the view's region bytes whose SHA-256 is its scan's.
     ///
     /// # Errors
     ///
     /// In words, why the trial's last image does not read back: the window left none, the image was not saved,
     /// the file does not read or is no regular file of the region's length, or its SHA-256 is not its scan's.
-    fn read_back(&self, region_bytes: u64) -> Result<(Scan, Vec<u8>, PathBuf), String> {
+    fn read_back(&self, view: &View<'_>) -> Result<(Scan, Vec<u8>, PathBuf), String> {
+        let region_bytes = view.region_bytes;
         let last = self.last.clone().ok_or("the window left none".to_owned());
         let read = last.and_then(|(scan, image)| {
             let file = image?;
             let whole = |file: &std::fs::Metadata| file.len() == region_bytes;
-            let read = crate::bind::Mappings::read_bytes(&file, region_bytes, whole);
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            let read = Mappings::read_bytes_in(&view.images.dir, name, region_bytes, whole);
             let image = read.map_err(|error| match error.kind() {
                 std::io::ErrorKind::InvalidData => {
                     "it is no regular file of the region's length".to_owned()
@@ -434,7 +437,7 @@ impl Scans {
     /// In words: the errors of the image's reading back, an image that holds no such stamp, or one that holds
     /// the stamps of more runs than a word lists.
     pub(super) fn stamped(&self, view: &View<'_>) -> Result<Vec<u64>, String> {
-        let (_, image, _) = self.read_back(view.region_bytes)?;
+        let (_, image, _) = self.read_back(view)?;
         let stamps = image.chunks(BLOCK).filter_map(|block| Stamp::at(block, 0));
         let of_trial = |stamp: &Stamp| stamp.form == Form::OtherKeys && stamp.trial == view.trial;
         let nonces: BTreeSet<u64> = stamps.filter(of_trial).map(|stamp| stamp.nonce).collect();

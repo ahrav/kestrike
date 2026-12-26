@@ -103,6 +103,13 @@ struct Rig {
     lines: Lines,
 }
 
+/// The path `path` with `suffix` behind its last name, byte for byte: a sibling of `path`.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// The device and inode of the directory `path` names, a link not followed; `None` where it names no directory.
 fn identity(path: &Path) -> Option<(u64, u64)> {
     let found = std::fs::symlink_metadata(path).ok()?;
@@ -117,13 +124,16 @@ impl Drop for Rig {
 }
 
 /// Removes the record directory `dir` only where its name names the directory a rig made, `made` by device and
-/// inode, on the device of the directory above it, so no mount point: a name that came to stand for another
-/// tree ahead of the call is left as it is, with a line on standard error. The check and the removal each read
-/// the name, so a name that is swapped between the two is beyond this guard. A rig's drop runs it, and so does
-/// a case whose rig stays with a thread that never returns.
+/// inode, on the device of the directory above it, so no other file system is mounted at the name: a name that
+/// came to stand for another tree ahead of the call is left as it is, with a line on standard error. The
+/// directory above is compared by its device alone and is never removed, so it is read through a link: a
+/// temporary directory that a symbolic link names is the rig's parent all the same. The rig's own name is read
+/// with no link followed. The check and the removal each read the name, so a name that is swapped between the
+/// two is beyond this guard, and the removal is recursive, so a mount below the directory is beyond it too. A
+/// rig's drop runs it, and so does a case whose rig stays with a thread that never returns.
 fn remove_made(dir: &Path, made: (u64, u64)) {
-    let above = dir.parent().and_then(identity);
-    let mounted = above.is_none_or(|(device, _)| device != made.0);
+    let above = dir.parent().and_then(|above| std::fs::metadata(above).ok());
+    let mounted = above.is_none_or(|above| above.dev() != made.0);
     if identity(dir) == Some(made) && !mounted {
         let _ = std::fs::remove_dir_all(dir);
     } else {
@@ -337,13 +347,45 @@ fn a_kept_report_names_its_generation_its_persistence_state_and_its_registrants(
     assert_eq!(table.json("first", 5), held);
 }
 
+/// A directory a rig made is removed where a symbolic link names the directory above it, as where the
+/// temporary directory is given by a link: the directory and its file are gone from the linked directory. A
+/// link at the rig's own name is never taken for the rig's directory: the tree it leads to stands whole.
+#[test]
+fn a_rig_made_directory_is_removed_below_a_link_to_the_directory_above_it() {
+    let real = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-linked", 0o700);
+    let link = beside(&real, "-link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let dir = link.join("rig");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("record"), "a line").unwrap();
+    let made = identity(&dir).expect("the directory below the link");
+    remove_made(&dir, made);
+    assert!(!real.join("rig").exists(), "removed through the link above");
+    let kept = real.join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("file"), "another tree").unwrap();
+    std::os::unix::fs::symlink(&kept, real.join("rig")).unwrap();
+    remove_made(&dir, identity(&kept).expect("the tree the link leads to"));
+    let link_left = std::fs::symlink_metadata(real.join("rig"));
+    assert!(
+        link_left.is_ok_and(|found| found.is_symlink()),
+        "the link is left"
+    );
+    let file = std::fs::read_to_string(kept.join("file"));
+    assert_eq!(file.ok().as_deref(), Some("another tree"));
+    std::fs::remove_file(real.join("rig")).unwrap();
+    std::fs::remove_dir_all(&kept).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(&real).unwrap();
+}
+
 /// A rig removes only the directory it made: with that directory moved away and another tree put at its name,
 /// the drop removes nothing, and both trees stand whole.
 #[test]
 fn a_rig_removes_only_the_directory_it_made() {
     let (rig, _) = Rig::new();
     let (dir, made) = (rig.dir.clone(), rig.made);
-    let moved = PathBuf::from(format!("{}-moved", dir.display()));
+    let moved = beside(&dir, "-moved");
     std::fs::rename(&dir, &moved).unwrap();
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("kept"), "another tree").unwrap();

@@ -1471,7 +1471,7 @@ fn a_symbolic_link_at_the_last_images_name_is_no_baseline_though_it_leads_to_the
     let file = last_image(&scans);
     let moved = file.with_extension("moved");
     std::fs::rename(&file, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    std::os::unix::fs::symlink(moved.file_name().unwrap(), &file).unwrap();
     let (last, _) = scans.last.as_ref().expect("the window's last scan");
     let followed = std::fs::read(&file).expect("a read by name follows the link");
     assert!(

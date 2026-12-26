@@ -7,9 +7,13 @@
 //!
 //! A side opens its record directory once and holds that descriptor to its end. The record, each word of a
 //! hand-off and each image of a scan are created through it, a word's name is looked up and taken through it,
-//! and the directory is synced through it: each file the side makes stands in the directory the side opened,
-//! whatever the directory's name comes to name during the run. A sync takes a reading opening of the
-//! directory through the held descriptor, so a directory that lost its read permission since fails its sync.
+//! a trial's last image is read back through it, and the directory is synced through it: each file the side
+//! makes stands in the directory the side opened, and is read back from it, whatever the directory's name
+//! comes to name during the run. A sync takes a reading opening of the directory through the held descriptor,
+//! so a directory that lost its read permission since fails its sync. The directory and the path to it are the
+//! side's own to trust: the side checks neither the directory's owner nor its mode, and the cell supplies a
+//! directory that no other party can write or replace. The holder's look for the issuer's word is no file of
+//! the side's making: it reads the directory by its name, where the cell delivers the word.
 //!
 //! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
 //! skip the case's proven stop with writes outstanding. The record holds two latches, one for its file and one
@@ -20,7 +24,8 @@
 //! both refused, the side names the file's refusal. On the bound volume the side's output takes a line within
 //! two seconds, a working value, or the line is refused: an output that neither takes a line nor refuses it,
 //! as a pipe whose reader stopped reading, is latched as one that refused. A hardware case blocks the file size
-//! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
+//! signal on its thread and keeps it blocked, so a record past the file size limit is such a refusal, and the
+//! signal is not delivered. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
 //!
@@ -382,7 +387,9 @@ impl Record {
     /// trial reads `failure` from there on, and nothing is said. A `handoff` line that the record's file refused
     /// ends the hand-off the same way, with no rename. A directory sync that fails behind the rename leaves the
     /// word standing with its durability not confirmed: the record takes an `unsynced` line with why, and the
-    /// word is said. No file is removed: a staged file whose rename failed stays under its own name.
+    /// word is said. No file is removed: a staged file whose rename failed stays under its own name. The rename
+    /// takes what stands at the staged name, so the published file is the synced one only while no other
+    /// process writes in the record directory.
     pub(super) fn handoff(
         &mut self,
         trial: u32,
