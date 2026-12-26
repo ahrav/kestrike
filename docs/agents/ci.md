@@ -2941,7 +2941,7 @@ the line names the path, the ID read and what the revision stores. It makes
 the comparison once behind the checkout's check, ahead of the lanes and the
 rerun, and once more behind the judgment. A filter of the clone's
 `.git/info/attributes`, a line-end conversion of the clone and a file that
-holds other bytes, or is absent, only while it is read each end the run so.
+holds other bytes only while it is read each end the run so.
 Untracked files,
 such as the inputs, the evidence and the receipt, are admitted, and so is an
 untracked Rust source below a crate that the sizing worksheet's scan reads. The programs
