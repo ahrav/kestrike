@@ -2623,6 +2623,8 @@ struct HeldServing {
 
 type Served<T> = std::thread::JoinHandle<(String, T)>;
 
+type ReadServing<T> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
+
 const HELD_PARSES: usize = 120;
 
 /// `read_serving` returns `Cut::Bytes` when appending the bytes returned by `packet` would grow its capture past
@@ -2645,7 +2647,7 @@ fn read_serving<T>(
     mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
     reached: impl Fn() -> bool,
     limit: Duration,
-) -> Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)> {
+) -> ReadServing<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
