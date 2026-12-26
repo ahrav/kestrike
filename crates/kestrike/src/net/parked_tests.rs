@@ -664,7 +664,8 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
 /// is 256 + 14 + 15 * 2 = 300: with the key's upload in flight, a GET under
 /// one step less ends `Missing` and is counted, and a GET under 300 parks
 /// and reads the published version. The storage's hash keys are fixed, so
-/// each lookup of the scene pays the same miss.
+/// the looked-up key never shares a tag with the object the scene's owner
+/// starts over, and each lookup pays the least miss.
 #[test]
 fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     const LEAST: usize = TABLE + 14 + 15 * 2;

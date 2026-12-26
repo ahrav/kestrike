@@ -4269,8 +4269,8 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             ..OWNER
         };
         let storage = crate::storage::owner_fixture::storage_filling(4, table);
-        // The volume's attach asks one receive-write buffer more than the fill records.
-        let buffers = crate::storage::volume_fixture::arena_with(8, 257);
+        let receive_write = super::put_tests::attach_floor(&storage);
+        let buffers = crate::storage::volume_fixture::arena_with(8, receive_write);
         let started = charged_over(&storage, &buffers, config, 1 << 26);
         assert_eq!(
             started.err().map(|(error, _)| error),

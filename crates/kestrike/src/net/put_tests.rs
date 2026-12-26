@@ -702,7 +702,7 @@ fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
 }
 
 /// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
-fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
+pub(super) fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     let records: usize = storage
         .index_geometry()
         .map_or(0, |index| index.fills().iter().sum());

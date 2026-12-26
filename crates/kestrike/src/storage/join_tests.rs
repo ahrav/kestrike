@@ -1377,6 +1377,55 @@ fn a_refused_search_hashes_nothing_and_a_served_one_hashes_once() {
     assert_eq!(spent.counters().hashes, 0);
 }
 
+/// `join_minimum` is the least budget under which a search proves its key
+/// missing and joins the key's upload: `F + 14 + 15 (1 + D)` over the largest
+/// fill table `F` at depth `D`. Over one table that is 5 + 14 + 15 = 34 for
+/// five records at depth zero, 3 + 14 + 45 = 62 for three at depth two and
+/// 2 + 14 + 30 = 46 for two at depth one, where the join's scan counts its
+/// steps behind its loop: under exactly that budget the search joins the
+/// upload and leaves nothing, and under one step less the join runs out.
+/// Tables of two and seven records at depth zero give 7 + 14 + 15 = 36, the
+/// largest table's figure and not the sum's, and a storage without an index
+/// gives none.
+#[test]
+fn the_join_minimum_funds_exactly_one_search_that_joins() {
+    use super::publish_tests::{PAGE, index_config, storage_config, storage_from};
+    let built = |slots: &[usize], fills: &[usize], depth: usize| {
+        let index = crate::index::IndexConfig {
+            fills,
+            ..index_config(slots, (1, 1), depth)
+        };
+        let storage = storage_from(&storage_config(8), &index, TestPlatform::heap(PAGE));
+        storage.platform.ticks(&[Some(1)]);
+        storage
+    };
+    for (fills, depth, least) in [(5, 0, 34), (3, 2, 62), (2, 1, 46)] {
+        let at = format!("{fills} records at depth {depth}");
+        let storage = built(&[8], &[fills], depth);
+        assert_eq!(storage.join_minimum(), Some(least), "{at}");
+        let buffers = arena_with(4, fills as u32 + 1);
+        let mut dev = Device::new(&storage, &buffers);
+        let k = key(1);
+        let fill = filled(&storage, &mut dev, &k, &[1; 20]);
+        let mut reader = storage.register().unwrap();
+        let mut short = WorkBudget::new(least - 1);
+        assert_eq!(
+            reader
+                .lookup_or_join(&k, FOLLOWERS, 4, TRIES, &mut short)
+                .err(),
+            Some(super::SoughtError::Join(JoinError::BudgetExhausted)),
+            "{at}"
+        );
+        let mut exact = WorkBudget::new(least);
+        let joined = reader.lookup_or_join(&k, FOLLOWERS, 4, TRIES, &mut exact);
+        assert!(matches!(joined, Ok(super::Sought::Joined(_))), "{at}");
+        assert_eq!(exact.remaining(), 0, "{at}");
+        drop((joined, fill));
+    }
+    assert_eq!(built(&[4, 4], &[2, 7], 0).join_minimum(), Some(36));
+    assert_eq!(super::owner_fixture::unindexed(8).join_minimum(), None);
+}
+
 /// A successful joined read sets the visited bit of the exact incarnation
 /// it read and no other; a failed, a missing, a pending, an expired and a
 /// detached join set none.

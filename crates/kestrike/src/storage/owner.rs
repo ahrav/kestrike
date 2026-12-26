@@ -301,6 +301,19 @@ impl<P: Platform> Storage<P> {
         })
     }
 
+    /// The least budget under which [`Registration::lookup_or_join`](super::Registration::lookup_or_join) proves a key missing and joins its fill in the largest fill table, or `None` without an index or for a drained owner, which join nothing: `F + 14 + 15 (1 + D)`, with `F` the records of that table and `D` the index's depth. It is the least proved miss and the least join over the table, each step at the charge its call makes:
+    /// - the miss's guard bundle and hash pass, one attempt's scan bound of `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two comparisons of the bracket that confirms absence;
+    /// - the join's one gate try, one visit for each record of the table, one comparison for the key's own upload and one update of the fill's observer count.
+    ///
+    /// Owner start compares its `lookup_work` against it. The bound is the least: a retried attempt, a candidate of the key's chain, a busy gate, a further record of the key's fingerprint and the mapping walk behind a departed publication each spend more.
+    pub(crate) fn join_minimum(&self) -> Option<usize> {
+        let geometry = self.index_geometry()?;
+        let miss =
+            super::prepare::AHEAD + (1 + geometry.depth()) + (geometry.chain_pairs() + 2) + 2;
+        let join = 1 + geometry.fill_max() + 1 + 1;
+        Some(miss + join)
+    }
+
     /// The terms of [`ValidatedConfig::structural_floor`] as this storage recorded them from its configuration, or `None` unless the storage is live.
     pub(crate) fn floor_terms(&self) -> Option<super::config::FloorTerms> {
         let pool = self.live_pool()?;
