@@ -154,6 +154,8 @@ const LEFT: &[Row] = &[
         1,
         "production code: the hosted launcher's stop step runs its operator's words",
     ),
+    ("native/hosted.rs", "kept_threads", 1, KEPT),
+    ("native/hosted/words.rs", "kept_threads", 1, KEPT),
     (
         "net/geometry.rs",
         "include!(\"geometry_kani_bands.rs\")",

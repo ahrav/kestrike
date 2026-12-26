@@ -20,8 +20,13 @@ Pull requests and pushes to `main` run, in dependency order:
    [the lane's two litmus sets](#the-litmus-sets-of-the-rc11-lane). Native
    preflight starts independently
    on the build runners, so a busy fast runner does not leave them idle.
-3. The workspace after native preflight: format, check, clippy, the build
-   of the test binaries in four steps, their two listings, the ordinary
+3. The workspace after native preflight, on a build runner whose service
+   has a memory maximum of 16 GiB, as
+   [Runner capacity and isolation](#runner-capacity-and-isolation) states.
+   The workflow that holds the lane's job, `agent-checks`, is switched off
+   in the repository's settings, so no runner runs the lane today and
+   nobody reads a green run of it. The lane runs format, check, clippy, the build
+   of the test binaries in eight steps, their two listings, the ordinary
    test suite, the atomic-site census check
    `bash scripts/tool.sh classify-atomics check`, built ahead of `clippy`
    by a first call of the tool's help, which runs
@@ -76,9 +81,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the four settings and `MOUNT_CASE` read-only behind their
    declarations, so a later write of one in any form ends the lane.
    The two bounds sum to
-   11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
-   service ends a step, so a full test process and the largest process
-   it starts fit a runner together. The tree's figure also holds each
+   11264 MiB, 5120 MiB under the 16384 MiB at which the service of this
+   lane's runner ends a step, so a full test process and the largest process
+   it starts fit that runner together. The sum was set 1024 MiB under
+   12288 MiB, the maximum this lane's runner had then. The tree's figure also holds each
    case that a test runs in a fresh process of its own executable: such
    a process is a waited child, so it is held to the tree's bound and
    not to the process's.
@@ -95,7 +101,8 @@ Pull requests and pushes to `main` run, in dependency order:
    the whole executable, which the entry of 2026-12-23 under "Tests"
    holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
    of the lane on the same day. That run of the lane used four Cargo
-   jobs at the commit that added the setting, its record's row of
+   jobs and four test threads on an aarch64 host, at the commit that
+   added the setting, its record's row of
    `net_unit` holds 2,577,500 KiB as the process's own peak, and it
    ended at exit 1 on two other suites.
    Where
@@ -285,7 +292,7 @@ Pull requests and pushes to `main` run, in dependency order:
    own step. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row, at
+   in `scripts/rust-lane.sh` (15360 MiB) or whose record holds no row, at
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
    another count it states the figure and goes on. A build step whose
@@ -329,16 +336,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 9, 14, 12, 11,
-   11, 15, 19 and 18
+   target directory holds none. The steps have deadlines of 9, 15, 15, 12,
+   13, 18, 20 and 20
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. Each deadline is the least whole minute
-   that holds 1.8 times the step's build in the second run of 2026-12-19
-   below; the lane's
-   deadlines sum to
-   298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
+   that holds 1.8 times the step's build in the record of 2026-12-26
+   below with 10 s added; the lane's
+   deadlines stand
+   14 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -403,8 +410,12 @@ Pull requests and pushes to `main` run, in dependency order:
    time. With one level in every selection `build` finds them built.
    Clippy runs on one Cargo job (`--jobs 1`): on two it checks two of the
    kernel crate's six whole-tree targets at once, and the two checks
-   together pass a runner's memory, 12,443 MiB in a cgroup of 12,288 MiB
-   that the kernel then killed and 13,066 MiB outside one. A check
+   together passed the 12,288 MiB that a runner's service then had: 12,443
+   MiB in a cgroup of that size, which the kernel then killed, and 13,066
+   MiB outside one. One such check read 7,278 MiB on 2026-12-19, in the
+   record below, so two at once are 14,556 MiB of the 16,384 MiB that this
+   lane's runner has, and no run has read two checks together in that
+   frame. A check
    generates no code, so one job costs the step the seconds of checking
    units in turn. Each listing
    still compiles the workspace's doctests: rustdoc builds them every
@@ -433,8 +444,8 @@ Pull requests and pushes to `main` run, in dependency order:
    In two runs of the lane's commands on 2026-12-19, on such a host and in
    such a cgroup, with the cases of `host` in `failover_unit`, the trees
    `batch`, `cell` and `gated` in `cell_unit` and each root's own tests
-   under Clippy, `check` took 56 s, `clippy` on its one job 882 s and
-   the eight build steps 277 s, 441 s, 399 s, 341 s, 348 s, 488 s, 610 s
+   under Clippy, `check` took 56 s and `clippy` on its one job 882 s, the
+   eight build steps took 277 s, 441 s, 399 s, 341 s, 348 s, 488 s, 610 s
    and 593 s, and the largest process of clippy read 7,278 MiB and those of
    the build steps 7,077, 10,877, 9,892, 9,394, 9,652, 10,468, 10,567 and
    4,667 MiB. Both runs started their steps outside the lane, each through
@@ -443,15 +454,41 @@ Pull requests and pushes to `main` run, in dependency order:
    in the lane's order from an empty target directory, at a tree that
    holds the tests `net`, `bind` and the SPDK hardware tests gained behind
    the first. Other builds and test runs used the host's other processors,
-   so the seconds are upper readings. Each build step's deadline is the
-   least whole minute that holds 1.8 times that run's build of the step:
-   `build-worker` has 9 minutes, `build-net` 14, `build-failover` 12,
-   `build-storage` 11, `build-cell` 11, `build-library` 15,
-   `build-tools-library` 19 and `build` 18. The deadline of check holds
-   three times its run, and that of clippy is the least whole minute that
-   holds twice its run. The workflow's step of 303 minutes leaves the
-   lane's deadlines no minute to give each build step twice its build,
-   and each minute these rules free stands in the suite's watchdog.
+   so the seconds are upper readings. Until 2026-12-26 each build step's
+   deadline held 1.8 times that run's build of the step.
+   The lane's present record is of 2026-12-26, in the frame its runner
+   has now: two runs of the lane itself on the tree of `main`'s commit
+   `582758ce2a`, each alone on an aarch64 host of 32 CPUs, at two Cargo
+   jobs from empty target directories, in a cgroup with a four-CPU quota,
+   a 16 GiB memory maximum and no swap. The first read the SPDK install
+   under `/usr/local`. It took 58 s for `check`, 913 s for `clippy` and
+   290, 493, 489, 387, 408, 590, 647 and 785 s for the eight build steps,
+   whose largest processes read 8,213, 12,875, 12,620, 10,963, 11,202,
+   13,179, 11,822 and 9,293 MiB. In it each build step compiled `spdk-sys`
+   and the kernel library a second time and `build` the six whole-tree
+   targets, and the lane ended at its first listing, which passed its
+   minute on the same compiles;
+   [Runner capacity and isolation](#runner-capacity-and-isolation) states
+   the cause. The second read the install under a prefix that holds the
+   install alone and was stopped at the suite's first line; it is the
+   record. In it `check` took 58 s, `clippy` on its one job 912 s and the
+   eight build steps 290 s, 490 s, 483 s, 377 s, 400 s, 587 s, 638 s and
+   630 s, their largest processes read 8,215, 12,876, 12,613, 10,963,
+   11,204, 13,196, 11,814 and 4,922 MiB, and `build` found the six targets
+   built. Neither run had a kill. The two runs' builds of one step differ
+   by at most 10 s, at `build-storage`, and the first run's second compile
+   is among the causes. Each build step's deadline is the
+   least whole minute that holds 1.8 times the step's build in the record
+   with those 10 s added:
+   `build-worker` has 9 minutes, `build-net` 15, `build-failover` 15,
+   `build-storage` 12, `build-cell` 13, `build-library` 18,
+   `build-tools-library` 20 and `build` 20. The deadline of check holds
+   three times its run, and that of clippy, 31 minutes, is the least whole minute that
+   holds twice its run. With them and with the deadlines of the steps
+   behind the suite, which the end of this item states, the lane's
+   deadlines stand 14 minutes
+   above the workflow's step of 303, as the paragraph on
+   the sum below states, and the suite's watchdog keeps its minutes.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -492,7 +529,7 @@ Pull requests and pushes to `main` run, in dependency order:
    cgroup and beside other work, the check took 19 seconds and the clippy
    behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog and `fmt` each gave the step one of its 2 minutes, so the lane's
-   deadlines still sum to 298 minutes. The census tool's check ahead of `clippy`
+   deadlines then still summed to 298 minutes. The census tool's check ahead of `clippy`
    has 3 minutes for the same check and the start of
    `classify-atomics --help`.
    The suite runs under a watchdog of 123 minutes. In a run on
@@ -510,10 +547,12 @@ Pull requests and pushes to `main` run, in dependency order:
    lab steps behind `lab-doc` take 6 of those minutes, the step
    `measure` 1, and the step
    `build-cell` and the build steps at 1.8 times their builds take 13
-   more. The watchdog has every minute the listings, `clippy` and the
-   build steps leave of the lane's 298. On 2026-12-19, on such a host
+   more. The watchdog had every minute the listings, `clippy` and the
+   build steps left of the 298 minutes that the lane's deadlines summed
+   to until 2026-12-26, and it keeps its 123 minutes where the deadlines
+   of that day take the sum above the workflow's step. On 2026-12-19, on such a host
    and in such a cgroup, on four test threads and from the built test
-   binaries of the first of the two runs above, the lane's suite
+   binaries of the first of the two runs of that day, the lane's suite
    command took 5,453 seconds outside the lane, and the watchdog holds
    1.35 times that run. In
    that frame a profile of the `tools` executable read 0.13 percent of
@@ -523,11 +562,25 @@ Pull requests and pushes to `main` run, in dependency order:
    deadlines, the
    60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 298 minutes, and the
-   workflow's step for the lane, 303 minutes, holds them with the five
-   minutes of margin the lane's self-test asks and no more, so a step
-   that needs a longer deadline moves the workflow's step and its job
-   with it; the job holds 323.
+   `same_features` among them, sum to 317 minutes, 14 minutes above the
+   workflow's 303-minute step. The job holds
+   323. The workflow's file stays as it is while the workflow is switched
+   off. So the workflow's `timeout` stands behind every deadline of the
+   lane no longer: a run whose every step went to its deadline would be
+   ended by the workflow ahead of the last ones. The lane's self-test,
+   `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
+   of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
+   deadlines and holds the sentence above, the one such sentence of this
+   guide, to its count:
+   the sum, the minutes of that sum above the workflow's step, and the
+   step. A deadline that moves without that sentence fails the case, and
+   so does a workflow step that moves without it. Until 2026-12-26 the
+   case also held five minutes of margin between the sum and the step;
+   it holds none now. When the workflow is switched on again, its step
+   takes the 14 minutes that the sentence states, and five more where
+   the margin is kept, and the job's `timeout-minutes` moves with the
+   step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
+   holds the job ten minutes above the budgets of its steps.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -580,7 +633,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 298 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 317 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -600,8 +653,10 @@ Pull requests and pushes to `main` run, in dependency order:
    step compiles the worker's dependencies, the library and the worker.
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
-   of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that.
+   of 5.1 GiB resident in its largest process. Its 10 minutes held
+   twice that until 2026-12-26; the record of the steps behind the
+   suite, at the end of this item, states the step's run in the lane's
+   present frame and its 12 minutes.
 
    The lab step follows the contract case. Its first two commands, the
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
@@ -659,7 +714,39 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's sum of 298 minutes.
+   to hold is rebalanced inside the lane's 317 minutes of deadlines.
+
+   The steps behind the suite have a record in the lane's present
+   frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
+   jobs in a cgroup with a four-CPU quota, a 16 GiB memory maximum and
+   no swap, with the install under a prefix of its own, `contract` took
+   369 s, `lab-clippy` 27 s, `lab-test` 95 s, `lab-doc` 89 s and
+   `lab-owner` 72 s. The figure of `contract` is of a run of the lane,
+   behind its suite and from an empty directory of the contract case.
+   The four others are of one run by hand of the lab step's commands,
+   in the lane's order and from an empty directory of the lab step, on
+   the tree of `main`'s commit `75a27b07c2`, each command outside the
+   lane's `deadline`. In that run by hand the start of the owner binary
+   took under 1 s and each of the three refused builds at most 3 s; in
+   the run of the lane `measure` took 43 s, `lab-clippy` 27 s and
+   `lab-test` 93 s. `lab-doc` names the kernel crate's package, so
+   Cargo compiles that crate's development dependencies and the kernel
+   library again ahead of the cases, 50 units in that run, and
+   `lab-owner` compiles the kernel library once more. `contract` has 12
+   minutes and `lab-doc` 3, each the least whole minute that holds 1.8
+   times the step's run. `lab-owner` has 3 minutes, which hold twice
+   its build and at most three times it. `lab-clippy` and `lab-test`
+   keep 1 and 3 minutes, which hold 2.2 and 1.89 times their runs,
+   `measure` keeps its 2 minutes, and each of the four steps behind
+   `lab-owner` keeps its minute. Until that day `contract` had 10
+   minutes, `lab-doc` 1 and `lab-owner` 2. Two
+   cases of `crates/kestrike-tools/tests/rust_lane_text.rs` read the
+   sentence of the five figures, the one such sentence of this guide:
+   `the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs`
+   holds the deadlines of `contract`, `lab-clippy`, `lab-test` and
+   `lab-doc` to the figures, and
+   `the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs`
+   that of `lab-owner`.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -7277,7 +7364,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
-  `action` `none` with a `reason`. A contract change's `id` names the record
+  `action` `none` with a `reason`. A contract change also holds `changed`, a
+  nonblank text that states what changed, and `admit` refuses one without it
+  under the code `intake`. A contract change's `id` names the record
   it changes after `contract-change-`, with an ordinal or a few words behind
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
@@ -7310,7 +7399,11 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
-  the merge base names; the refusal names the record. A record the merge base
+  the merge base names; the refusal names the record. A row names a record
+  only where its `changed` is a nonblank text, whether the record's id is
+  its `reference` or stands in `changed`, and only where `admit` refuses
+  nothing of the row under `intake`: the comparison takes the rows of the
+  register's one read that the register's judgment passed. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
   none of the pull request's. The comparison holds each record to the
   catalog's shape rule before it reads the record's `id` or `invariant`. A
@@ -7575,8 +7668,11 @@ refuses every other mount configuration and umask.
 ## Runner capacity and isolation
 
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
-runner services uses a separate non-admin account and work directory, a
-four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
+runner services uses a separate non-admin account and work directory and a
+four-CPU quota, with autostart enabled. A VM of that size holds one service
+with a memory maximum of 16 GiB beside one with 12 GiB. The workspace lane
+goes to the service of 16 GiB, and every other lane's frame is the service of
+12 GiB. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
 lane's step, which the workflow gives two Cargo workers, the ASan lane's three
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
@@ -7617,7 +7713,8 @@ the library test target's for 148 of its 247 seconds, and the two held at most
 did not raise the build's peak there.
 
 No workspace build has been measured on an x64 registration, so no figure
-here says whether a compile fits a runner service's 12 GiB maximum there.
+here says whether a compile fits the 16 GiB maximum of the lane's runner
+service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
@@ -7627,9 +7724,12 @@ stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
-largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
-one gibibyte under the maximum: a step above the bound fails the lane with
-its figure while its compiler still fits a runner. The lane's summary
+largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 15 GiB
+(15,360 MiB), one gibibyte under the 16 GiB maximum of the lane's runner
+service: a step above the bound fails the lane with
+its figure while its compiler still fits that runner. Until 2026-12-26 the
+bound stood at 11 GiB (11,264 MiB) under a maximum of 12 GiB, and the records
+below up to 2026-12-19 are read against those two figures. The lane's summary
 states the steps' figures in the lane's order; on two Cargo workers it ends
 at the first figure above the bound, in a red line, and states no figure of
 a step behind that one. In a run of the lane on 2026-12-03 on
@@ -7708,6 +7808,83 @@ charge under the maximum, which the page cache fills. The frame sets no
 memory-high threshold: a runner whose service sets one at 11 GiB
 throttles a step whose processes and cache together pass it, and these
 runs show nothing of that state.
+On 2026-12-25, at `main`'s commit `4bba9cee4e`, the frame of 12 GiB held the
+lane's builds no longer. On an aarch64 host of 32 CPUs, on two Cargo jobs
+from an empty target directory, in a cgroup with a four-CPU quota, a 12 GiB
+memory maximum and no swap, the kernel killed the compiler of `build-net`
+3.5 minutes into the step in both of two runs, that of `build-failover` 5
+minutes into its step and that of `build-library` about 6 minutes into its
+step, in one run each. Under the same quota and no memory maximum the steps
+read 8,176 to 8,189 MiB for the worker's target in 19 runs, 12,848 and
+12,851 MiB for `net_unit` and, in one run each, 12,577 MiB for
+`failover_unit`, 10,960 MiB for `storage_unit`, 11,168 MiB for `cell_unit`,
+13,086 MiB for the library's test target and 11,788 MiB for the tools
+library's: four of the seven above the bound of 11,264 MiB, and three of
+them above the maximum. `build` was not read, and six to nine of those runs
+stood beside each other. No move of one module tree's unit tests gave
+`net_unit` its room back. With its largest tree, `net::takeover_history_tests`
+and its 1,234 cases, left out, the target read 10,704 MiB, 560 MiB under
+that bound; with `net::world_tests` and its 977 cases left out it read
+12,068 MiB; and a target that held the cases of
+`net::takeover_history_tests` alone read 9,823 MiB, because each target
+compiles the tree's test support again.
+The frame then grew to the service of 16 GiB and the bound of 15,360 MiB. On
+2026-12-26, on the tree of `main`'s commit `582758ce2a`, two runs of the
+lane, each alone on such a host, on two Cargo jobs from empty target
+directories, in a cgroup with a four-CPU quota, a 16 GiB memory maximum, no
+swap and no memory-high threshold, had no kill: the cgroup's count of kills
+read 0 at each run's end, and its own peak stood at the maximum, which the
+page cache fills. The second run, the lane's record, read 8,215 MiB for the
+worker's target, 12,876 MiB for `net_unit`, 12,613 MiB for `failover_unit`,
+10,963 MiB for `storage_unit`, 11,204 MiB for `cell_unit`, 13,196 MiB for
+the library's test target, 11,814 MiB for the tools library's and 4,922 MiB
+for `build`. The least room under the bound is the library's test target's,
+2,164 MiB. The first run read 8,213, 12,875, 12,620, 10,963, 11,202, 13,179
+and 11,822 MiB for the seven steps ahead of `build`, so the two runs of one
+step differ by at most 17 MiB.
+
+The frame of these figures holds the SPDK install under a prefix that holds
+the install alone, as `/opt/spdk-v25.05.1-x86-64-v2` is on an x64
+registration. The lane states no `SPDK_SYS_ARCHIVES`, and the `spdk-sys` build
+script then names the install's prefix to Cargo as a rerun input, which Cargo
+scans whole. So a host whose install shares its prefix with other software,
+as an install under `/usr/local` does, needs a prefix that holds the install
+alone for this lane: a byte copy of the install's `lib`, `include` and
+`share` whose pkg-config files name the copy, given as
+`SPDK_PKG_CONFIG_PATH`. The first run of 2026-12-26 read the install under
+`/usr/local`, where a directory beside the install took a new time every
+five minutes. Each Cargo start behind such a change compiled `spdk-sys` and
+the kernel library again, `build` compiled the six whole-tree targets a
+second time over their incremental state, in 785 s and at 9,293 MiB, and the
+first listing started the same compiles and passed its minute, where the lane
+ended. The second run read the copy and found each target built.
+
+The worker's target compiles the module tree under `cfg(test)` and keeps no
+unit test, so its compiler holds what every whole-tree target holds ahead of
+its own cases:
+
+| Day | Tree | Largest process of `build-worker`, MiB |
+| --- | --- | --- |
+| 2026-12-11 | the record of that day above | 5,939 |
+| 2026-12-19 | the three records of that day above | 7,011, 7,021 and 7,077 |
+| 2026-12-21 | `main`'s commit `c0718de0ab` | 7,417 |
+| 2026-12-25 | `main`'s commit `4bba9cee4e` | 8,176 to 8,189 in 19 runs |
+| 2026-12-26 | `main`'s commit `582758ce2a` | 8,213 and 8,215 |
+
+The kernel library built outside `cfg(test)`, `cargo build -p kestrike --lib`,
+read 1,830 MiB at `c0718de0ab` and 2,066 MiB at `582758ce2a` in the frame of
+16 GiB, and 2,043 MiB at `4bba9cee4e` in the frame of 12 GiB. So the test
+support was 5,587 MiB of a whole-tree compile at the first of those commits,
+about 6,140 MiB at `4bba9cee4e` and 6,149 MiB at the last, three
+quarters of the worker's figure: the fixtures and the items
+of the test modules other than the tests. Each target of the tree compiles
+that support again, whichever unit tests its root keeps.
+
+Between `c0718de0ab` and `582758ce2a`, 4.1 days apart by their commit times,
+the library's test target grew from 11,123 MiB to 13,196 MiB, 508 MiB a
+day. At that growth its 2,164 MiB of room under the bound last 4.3 days,
+which is arithmetic on two readings and no forecast.
+
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
@@ -7716,15 +7893,20 @@ before code generation. The summary of
 the lane's run on an x64 registration states that runner's figures. A compiler started through a
 wrapper that does not pass Cargo's jobserver on runs its code generation on
 every core and reads more than a gibibyte higher, so read the figure from
-the lane's own steps. When the library's test target passes the bound, move
-another module's unit tests to a target of their own, as the tests of `net`
-moved to `net_unit`, those of `failover` to `failover_unit`, those of
-`storage` to `storage_unit` and those of three trees below the SPDK hardware
-tests to `cell_unit`, or to a target that has the room, as those of `host`
-moved to `failover_unit`; each lane that runs tests of the moved module
+the lane's own steps. A target that passes the bound needs the whole-tree
+compile to shrink. The moves made so far, of the tests of `net` to `net_unit`,
+of those of `failover` to `failover_unit`, of those of `storage` to
+`storage_unit`, of those of three trees below the SPDK hardware tests to
+`cell_unit` and of those of `host` to `failover_unit`, which had the room,
+each took a target's own cases off its compiler and left the test support in
+every target: a new target compiles that support again, about 6,140 MiB on
+2026-12-25, and takes a build step of its own. What the lane still lacks is
+the split of the test support, so that a target compiles the support of the
+tests it keeps; no change has started it. Where unit tests do move, each lane
+that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
-there or follows such a move. A compiler that finds the crate's incremental state
+there or follows the move. A compiler that finds the crate's incremental state
 of an earlier build in the target directory holds more than one that starts
 without it, so the bound is read on a runner whose target directory is empty.
 A change that
@@ -7770,7 +7952,9 @@ before a registration takes jobs; the first job that reads it fails otherwise.
 
 Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,
 and concurrent short, build, and nightly work respects the resource and network
-limits. Verify actual GitHub runner assignment and the required workflow result
+limits. Verify as well that the `workspace` job lands on a registration whose
+service has the 16 GiB maximum: the workflow's `runs-on` names a VM's label,
+which both registrations of that VM carry. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.
 
 ## Concurrency
