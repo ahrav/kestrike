@@ -23,6 +23,7 @@ use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+use kestrike::failover::rollout::GateReading;
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -32,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 8;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 
@@ -139,7 +140,55 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     row.insert("target".into(), json!(target));
     row.insert("exposure_us".into(), json!(status.exposure_us));
     row.insert("overdue".into(), json!(status.overdue));
+    let unserved = status.unserved;
+    row.insert(
+        "unserved_us".into(),
+        json!(unserved.map(|held| held.counted_us)),
+    );
+    let past = unserved.is_some_and(|held| held.past);
+    row.insert("unserved_past".into(), json!(past));
     Value::Object(row)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn gate(reading: &GateReading) -> Value {
+    let abandoned = reading.abandoned.iter().map(|row| {
+        json!({
+            "id": hex(&row.id.bytes()),
+            "host": row.host.get(),
+            "shard": row.shard.get(),
+            "generation": row.generation.get(),
+            "attempts": row.attempts,
+            "exiting": row.exiting,
+        })
+    });
+    let release = reading.release.as_ref().map(|held| {
+        json!({
+            "id": held.release.to_string(),
+            "target": hex(&held.target),
+            "until_us": held.until_us,
+            "on_target": held.on_target,
+            "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "state": format!("{:?}", reading.state),
+        "reason": reading.reason.map(|reason| format!("{reason:?}")),
+        "hold_alarm": reading.hold_alarm,
+        "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
+        "moves": reading.moves,
+        "rebuilt": reading.rebuilt,
+        "halt": reading.halt.map(|reason| format!("{reason:?}")),
+        "abandoned": abandoned.collect::<Vec<_>>(),
+        "abandoned_omitted": reading.abandoned_omitted,
+        "release": release,
+    })
 }
 
 /// What one tick's status reports beside its `ZoneStatus`.
@@ -311,12 +360,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
-            json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
-            })
-        }),
+        "gate": status.gate.as_ref().map(gate),
         "shards": rows.collect::<Vec<_>>(),
         "part": part::view(part),
     })

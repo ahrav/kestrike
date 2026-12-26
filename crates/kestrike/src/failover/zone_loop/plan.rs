@@ -22,7 +22,8 @@
 //!   host's designation wins the shard record's write. A host whose pair is enrolled on the active volume is a
 //!   candidate, and takes the designation, only while its held report holds its own wait entry
 //!   (`Zone::waits`). From the volume checks on, the shard's row carries `Blocker::StandbySilent` for as long as the
-//!   standby reads silent, and reads `StandbySilent` where no host holds or takes the census slot
+//!   standby reads silent, or `Blocker::ForeignVolume` where the active volume's record names another shard, and reads
+//!   `StandbySilent` where no host holds or takes the census slot
 //!   (`ShardPlan::name_silent`). The rule ends no attach.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
@@ -306,8 +307,9 @@
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
 //!   the active volume reads ended, `Attach::of` classifies the host as `Closed` with `OwnEntry`, including behind
 //!   the mark, until reclaim marks the entry gone, so a shard whose only candidate is the deposed host reads `Closed`
-//!   with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop detaches a predecessor only at its named standby's
-//!   nomination of that predecessor's own tenure, so a routine designation leaves every serving owner attached. Step
+//!   with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop ends a predecessor's attach only at its named
+//!   standby's nomination of that predecessor's own tenure, so a routine designation leaves every serving owner
+//!   attached. The `Detach` and the mark follow the ended entry at the attempt the shard record then names. Step
 //!   1 of a takeover waits for the fence for the tenure that takeover preempts (I3). A running, paused, stalled,
 //!   isolated or lost predecessor reaches the fence once its standby nominates.
 
@@ -352,6 +354,7 @@ use crate::failover::zone_loop::sources::{
 use crate::failover::zone_loop::status::{
     Blocker, EnrollPhase, Exposure, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
+use crate::failover::zone_loop::unserved::Clocks;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, StoreError, WatermarkLog};
 
@@ -454,6 +457,42 @@ impl ShardPlan {
     }
 }
 
+impl ShardPlan {
+    fn name_foreign(&mut self, records: &ShardRecords) {
+        let named = match self.blocker {
+            None
+            | Some(
+                Blocker::CensusFull
+                | Blocker::NoEligibleHost
+                | Blocker::AttachClosed
+                | Blocker::Headroom
+                | Blocker::OwnerNotReady
+                | Blocker::Placement
+                | Blocker::PerHostCap
+                | Blocker::StandbySilent,
+            ) => true,
+            Some(
+                Blocker::ControlPlaneUnavailable
+                | Blocker::StoreUnavailable
+                | Blocker::SelfSuspect
+                | Blocker::RecordedHolderHold
+                | Blocker::DeviceFailureHold
+                | Blocker::VolumeImpaired
+                | Blocker::CorrelatedHold
+                | Blocker::RetirementRequested
+                | Blocker::LossUnconfirmed
+                | Blocker::ReplacementExhausted
+                | Blocker::QuorumUnreachable
+                | Blocker::RestartHeld
+                | Blocker::ForeignVolume,
+            ) => false,
+        };
+        if named && foreign(&records.active, records.record.shard) {
+            (self.blocker, self.closed) = (Some(Blocker::ForeignVolume), None);
+        }
+    }
+}
+
 /// What a shard's census slot reads of the in-flight units on one plan (UNITS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
@@ -529,7 +568,7 @@ pub struct Context<'a> {
     /// census.
     pub units: &'a [(Shard, Host, Target)],
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
-    pub withheld: &'a BTreeSet<Shard>,
+    pub withheld: &'a BTreeMap<Shard, Host>,
     pub unissued: &'a Unissued,
     /// The loop's attachment debts behind this survey's observation (ATTACH-DEBT). `Debts::default()` holds none.
     pub debts: &'a Debts,
@@ -724,43 +763,57 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
-fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_us: u64) -> bool {
+fn nominates(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     let attempt = &entry.recovery;
     let current = attempt.outcome == Some(RecoveryOutcome::Refused)
         && attempt.check == Some(RecoveryCheck::Unfenced);
-    let aged = |age_us: u64| age_us.checked_add(elapsed_us);
     entry.shard == record.shard
         && entry.volume == record.active
         && entry.phase == Some(OwnerPhase::Standby)
         && entry.waiting_takeover()
         && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
+        && entry.named == Some(true)
         && current
-        && (attempt.age_us.and_then(aged)).is_some_and(|age_us| age_us <= bound_us)
 }
 
-/// `view` is the survey's observation of the standby for `record`. The nomination check adds `elapsed_us` (time
-/// since the survey) to the recovery attempt's reported age. `Zone::nominated` passes zero.
+/// `nominated` returns `true` when the survey's `view` of the named standby permits the takeover fence to end `host`'s
+/// attach.
 pub(crate) fn nominated(
     bounds: &ZoneBounds,
     view: &HostView,
-    record: &ShardRecord,
+    records: &ShardRecords,
+    host: Host,
     elapsed_us: u64,
 ) -> bool {
     let config = bounds.config();
     let period_us = config.report_period_us.saturating_add(config.tick_us);
-    if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
+    let measured = |gap_us: &u64| *gap_us <= period_us.saturating_add(view.over_us);
+    let Some(gap_us) = view.gap_us.filter(measured) else {
         return false;
+    };
+    let record = &records.record;
+    if host != record.owner && records.active.ended(record.owner) {
+        return refusals(view, record).next().is_some();
     }
-    reported(bounds, view, record, elapsed_us)
+    let elapsed_us = elapsed_us.checked_add(gap_us.saturating_sub(period_us));
+    elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
+}
+
+fn refusals<'a>(
+    view: &'a HostView,
+    record: &'a ShardRecord,
+) -> impl Iterator<Item = &'a VolumeEntry> {
+    let report = view.report.as_ref();
+    let entries = report.into_iter().flat_map(|report| report.entries.iter());
+    entries.filter(|entry| nominates(entry, record))
 }
 
 fn reported(bounds: &ZoneBounds, view: &HostView, record: &ShardRecord, elapsed_us: u64) -> bool {
-    let bound_us = bounds.silent_us();
     let elapsed_us = elapsed_us.saturating_add(view.held_us);
-    let report = view.report.as_ref();
-    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-    entries.any(|entry| nominates(entry, record, bound_us, elapsed_us))
+    let whole = |age_us: u64| age_us.checked_add(elapsed_us);
+    let stands = |age_us: u64| whole(age_us).is_some_and(|age_us| age_us <= bounds.silent_us());
+    refusals(view, record).any(|entry| entry.recovery.age_us.is_some_and(stands))
 }
 
 pub(crate) fn takes_mark(records: &ShardRecords, host: Host) -> bool {
@@ -951,7 +1004,7 @@ struct Zone<'a> {
     silent: &'a BTreeSet<Shard>,
     silenced: &'a BTreeSet<Shard>,
     units: &'a [(Shard, Host, Target)],
-    withheld: &'a BTreeSet<Shard>,
+    withheld: &'a BTreeMap<Shard, Host>,
     unissued: &'a Unissued,
     moving: &'a Moves,
     lapsed: &'a BTreeSet<Shard>,
@@ -1076,11 +1129,9 @@ impl<'a> Zone<'a> {
         self.verdict(host) == HostEvidence::Lost
     }
 
-    /// The zone's silent window bounds the age of a qualifying nomination. The standby's `held_us` consumes the
-    /// silent-window budget available to its nominations.
-    fn nominated(&self, record: &ShardRecord, standby: Host) -> bool {
+    fn nominated(&self, records: &ShardRecords, standby: Host, host: Host) -> bool {
         let view = self.hosts.get(&standby);
-        view.is_some_and(|view| nominated(self.bounds, view, record, 0))
+        view.is_some_and(|view| nominated(self.bounds, view, records, host, 0))
     }
 
     fn unconfirmed(&self, record: &ShardRecord, host: Host) -> bool {
@@ -1277,7 +1328,10 @@ impl<'a> Zone<'a> {
     }
 
     fn resumes(&self, records: &ShardRecords) -> bool {
-        self.verdict(records.record.owner) == HostEvidence::Live || self.omitted(records).is_none()
+        let record = &records.record;
+        let omitted = self.omitted(records);
+        let helped = omitted.is_some() && self.withheld.get(&record.shard) == omitted.as_ref();
+        omitted.is_none() || (self.verdict(record.owner) == HostEvidence::Live && !helped)
     }
 
     fn omitted(&self, records: &ShardRecords) -> Option<Host> {
@@ -1493,7 +1547,11 @@ impl<'a> Zone<'a> {
         records: &ShardRecords,
         host_side: Option<Blocker>,
     ) -> Option<Blocker> {
-        match self.quorum_unreachable(&records.record) {
+        let record = &records.record;
+        if record.reach != Reach::Shared && self.lost(record.owner) {
+            return Some(Blocker::NoEligibleHost);
+        }
+        match self.quorum_unreachable(record) {
             true => self
                 .standby_side(records)
                 .or(Some(Blocker::QuorumUnreachable)),
@@ -1805,7 +1863,15 @@ impl<'a> Zone<'a> {
         }
         if let Some(slot) = slot.filter(|slot| slot.target == target && !failed(slot.host)) {
             let host = slot.host;
-            let (phase, blocker, step) = if volume.enrolled(host).is_some() {
+            let unlisted = displaced == Some(host) && self.listed(records, host) == Some(false);
+            let (phase, blocker, step) = if volume.enrolled(host).is_some() && unlisted {
+                let step = Step::Attach {
+                    shard,
+                    host,
+                    target,
+                };
+                (EnrollPhase::Recorded, None, Some(step))
+            } else if volume.enrolled(host).is_some() {
                 let step = Step::Designate {
                     shard,
                     host,
@@ -2180,19 +2246,22 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = live && self.nominated(record, standby);
-        if !deposes && volume.live(owner).is_some() {
+        let deposes = |host| live && self.nominated(records, standby, host);
+        if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();
         }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         let others = others
             .into_iter()
             .filter(|&host| host != owner && host != standby);
-        let hosts: Vec<Host> = core::iter::once(owner).chain(others).collect();
+        let hosts: Vec<(Host, bool)> = core::iter::once(owner)
+            .chain(others)
+            .filter(|host| !ends.contains(host))
+            .map(|host| (host, deposes(host)))
+            .collect();
         hosts
             .into_iter()
-            .filter(|host| !ends.contains(host))
-            .filter_map(|host| self.fence(records, (standby, host), deposes))
+            .filter_map(|(host, deposes)| self.fence(records, (standby, host), deposes))
             .collect()
     }
 
@@ -2364,8 +2433,8 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            let sighted = rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
-            if !planned.contains(&detach) && sighted {
+            let sighted = || rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
+            if !planned.contains(&detach) && sighted() {
                 self.relisted.push(detach);
             }
         }
@@ -2788,7 +2857,7 @@ impl<'a> Zone<'a> {
             };
             if plan.state == ShardState::RetirementRequested
                 || reserving.contains(&shard.shard)
-                || self.withheld.contains(&shard.shard)
+                || self.withheld.contains_key(&shard.shard)
             {
                 continue;
             }
@@ -3359,11 +3428,16 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 unit: Unit::Absent,
             }),
             Ok(Some(records)) if !records.record.storable() => {
-                shards.push(zone.unwritten(records));
+                let mut plan = zone.unwritten(records);
+                plan.name_foreign(records);
+                shards.push(plan);
                 zone.sightings(records, &[]);
             }
             Ok(Some(records)) => {
-                let ends = zone.ends(records);
+                let hold = context.withheld.get(&records.record.shard).copied();
+                let held_back = |host: Host| hold.is_some_and(|target| target != host);
+                let mut ends = zone.ends(records);
+                ends.retain(|&host| !held_back(host));
                 let waits = |host: Host| zone.end_waits(&records.active, host);
                 // UNITS: a refused `Step::End` for the same shard and host suppresses the slot claim and turns an
                 // in-flight `Step::Attach` for that host into `Work::Idle`.
@@ -3427,9 +3501,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 }
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
+                let crowded = crowded.filter(|&host| !held_back(host));
                 if silent {
                     plan.name_silent();
                 }
+                plan.name_foreign(records);
                 let shard = records.record.shard;
                 let fenced = zone.fences(records, &ends);
                 let planned: &[Step] = if holds.warm_up { &[] } else { &fenced };
@@ -3444,7 +3520,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     capacity.push((reclaims.len(), shards.len()));
                     reclaims.push(end(host, false));
                 }
-                reclaims.extend(zone.unwinds(records));
+                let detaches =
+                    |step: &Step| matches!(*step, Step::Detach { host, .. } if held_back(host));
+                let unwinds = zone.unwinds(records);
+                reclaims.extend(unwinds.into_iter().filter(|step| !detaches(step)));
                 reclaims.extend(fenced);
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
@@ -3479,9 +3558,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut flight = Vec::new();
     let mut queue = Vec::new();
     for (at, work) in works {
-        let withheld = context.withheld.contains(&shards[at].shard);
+        let hold = context.withheld.get(&shards[at].shard).copied();
         match work {
-            Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
+            Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if hold.is_some() => {}
+            Work::InFlight(_, Step::RecordAttach { host, .. })
+                if hold.is_some_and(|target| target != host) => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
             Work::InFlight(_, Step::RecordAttach { host, .. } | Step::Attach { host, .. })
                 if shards[at].unit == Unit::Waiting
@@ -3631,6 +3712,7 @@ pub(crate) struct Memory {
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
+    pub(super) unserved: Clocks,
     /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
@@ -3778,6 +3860,7 @@ impl Memory {
                 .is_ok()
         };
         self.exposure.retain(listed);
+        self.unserved.retain(listed);
     }
 }
 
@@ -3940,6 +4023,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .own(record.shard, Target::of(record), now_us);
             }
         }
+        let window = (self.bounds.fresh_us(), now_us);
+        (memory.unserved).survey(&observation, &self.reports, warming, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;
@@ -3955,6 +4040,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 closed: shard.closed,
                 exposure_us,
                 overdue: exposure_us.is_some_and(|exposure| exposure > config.standby_target_us),
+                unserved: (memory.unserved).of(shard.shard, self.bounds.unserved_us(), now_us),
             });
         }
         let (verdicts, census) = match &observation.zone {
@@ -3981,6 +4067,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tick: memory.tick,
             started_us,
         };
+        self.surveyed = Some(self.survey.tick);
         if let Ok(view) = &observation.zone {
             self.turns(view, &plan.steps, now_us);
         }

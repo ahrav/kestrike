@@ -9,8 +9,9 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, RecordedRole,
-    Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry, Withdrawal, WriterId,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata,
+    RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry,
+    Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -33,17 +34,27 @@ mod handed;
 mod handover;
 mod host_move;
 mod landed;
+mod moved;
+mod moves;
+mod operator_hold;
+mod own_build;
+mod presumed;
+mod readings;
 mod refused;
+mod release;
 mod reopen;
 mod rules;
 mod send;
+mod stood;
 mod succession;
 mod sweep;
 mod unknown_build;
 mod wait;
+mod ways_on;
 mod wide;
 
-pub(crate) use self::gate::{admitted_pairs, solo, tick};
+pub(crate) use self::gate::{admitted_pairs, solo, tick, with_row};
+pub(crate) use self::own_build::{reads_above, writes_above};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
@@ -76,6 +87,8 @@ pub(crate) enum Plant {
     /// omits, where the host's own report lists none.
     ListingUnread,
     DisplacedUnread,
+    OwnBuildUnread,
+    SavedUnread,
 }
 
 thread_local! {
@@ -225,6 +238,9 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
         )),
         serving: Some(Serving::Serving),
         served: Some(10),
+        read_defects: Some(0),
+        metadata: Some(Metadata::Open),
+        retention: kept(),
         recovery: Recovery {
             outcome: Some(RecoveryOutcome::Completed),
             ..Recovery::UNAVAILABLE
@@ -461,7 +477,7 @@ impl World {
 }
 
 pub(crate) fn bounds() -> Bounds {
-    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0).unwrap()
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap()
 }
 
 pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
@@ -542,6 +558,13 @@ pub(crate) fn damaged() -> Option<Retention> {
         suffix_unread: 0,
         slot_superseded: 0,
         slot_withheld: 0,
+    })
+}
+
+pub(crate) fn kept() -> Option<Retention> {
+    damaged().map(|account| Retention {
+        first_damage: None,
+        ..account
     })
 }
 

@@ -2315,6 +2315,66 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
+/// An invalidate whose client has spent its request numbers ends `OwnerUnavailable` in the turn that offers it, once and unsent, and the client goes on serving. The client's count of invalidate request fields stands at its last value, `u64::MAX`, under an active session, and the owner takes no turn, so what the driver sends stands on the link. An invalidate and a get are submitted together. The turn behind them writes the invalidate's one terminal, never admitted and decided by no endpoint, at its own time, and admits the get; the link carried no datagram in it, and the session policy's record, the session's epoch, the engine's state and the HELLOs sent stand as they stood, since the refusal is no sign of a lost or silent owner and opens nothing. The next turn sends the get's frame, no INVALIDATE stands toward the owner, and the record, the session and the HELLOs still stand as they stood, so no opening followed. The owner then answers the get, and no result is counted late.
+#[test]
+fn an_invalidate_whose_client_spent_its_request_numbers_ends_owner_unavailable_once() {
+    scene(0x5BE, |mut scene| {
+        scene.open(1);
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        scene.silent = true;
+        let stood = |scene: &Scene<'_, '_>| {
+            let client = scene.driver.client();
+            let session = (client.session_epoch(), client.state());
+            (scene.driver.record(), session, scene.hellos.len())
+        };
+        let (before, carried) = (stood(&scene), scene.net.borrow().carried());
+        assert!(before.0.up(), "premise: the policy's record reads up");
+        let now = scene.now();
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(1), asked, &[], 40_000);
+        let get = scene.submit(key(1), Request::Get, &[], 40_000);
+        let terminal = scene.end(invalidate, 1);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::OwnerUnavailable, None, None),
+            "the spent request numbers refuse it unsent"
+        );
+        assert_eq!(terminal.decided_us, now, "in the turn that offered it");
+        assert_eq!(scene.take(invalidate), Taken::Gone, "its one terminal");
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            Some(now),
+            "the get beside it is admitted"
+        );
+        assert_eq!(
+            (stood(&scene), scene.net.borrow().carried()),
+            (before, carried),
+            "the refusal sends nothing and shows the session policy nothing"
+        );
+        scene.round();
+        let mut toward_owner = Vec::new();
+        scene.net.borrow_mut().retain(1, |bytes| {
+            let header = Message::decode(0, 1, 0, bytes).header;
+            toward_owner.extend(header.map(|header| header.kind));
+            true
+        });
+        assert!(
+            toward_owner.contains(&Kind::Get) && !toward_owner.contains(&Kind::Invalidate),
+            "the get's frame stands toward the owner and no INVALIDATE: {toward_owner:?}"
+        );
+        assert_eq!(stood(&scene), before, "no opening followed the refusal");
+        scene.silent = false;
+        let terminal = scene.end(get, 100);
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint),
+            (Outcome::Missing, Some(0)),
+            "the client still serves"
+        );
+        assert_eq!(scene.driver.counters().late_results, 0);
+        scene.drain();
+    });
+}
+
 /// What `asked` left where it waits for engine room to its deadline, `wait_us` behind its submit: its terminal, and the refusals for room counted from its submit through the turn that ended it: the engine's own for receive room and for a request slot, which the engine counts at each refused offer of a get and at none of a put, and then the driver's for each, which count a get once under a cause and no put. Under a silent owner four gets hold the engine's four request slots; `asked`, submitted behind them, is pending and unadmitted behind each turn ahead of its deadline while the four hold their slots, a premise held ahead of the return. Where `cancelled`, the operation takes the caller's cancel behind the last of those turns, so the cancel stands on it, with no turn between, when the next turn comes. That turn, the first at or after the deadline, then ends the operation and stamps it with its own time, and the driver sent no datagram and no PUT BEGIN for it.
 fn still_waiting_at_its_deadline(
     asked: Request,

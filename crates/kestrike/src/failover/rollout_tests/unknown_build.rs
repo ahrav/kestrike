@@ -303,7 +303,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
     let mut world = World::new();
     world.hosts.get_mut(&host(1)).unwrap().digest = None;
     let rows = [logged(&world, 8, 2), logged(&world, 7, 1)];
-    let mut gate = Gate::new(Bounds::new(hosts, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(hosts, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild(rows, [], None, world.now_us).unwrap();
     let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);
@@ -318,7 +318,7 @@ fn restored_beside_a_host_with_no_build(hosts: u32) -> (World, Gate, [Action; 2]
 /// long as the row: once host 1's row is abandoned, host 2's row is refused `Stale` for host 1's build.
 #[test]
 fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the_progress_bound() {
-    let (mut world, gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
+    let (mut world, mut gate, [other, unverified]) = restored_beside_a_host_with_no_build(1);
     let answers = [other, unverified].map(|row| gate.deliverable(row.id, &world.observation()));
     assert_eq!(answers, [Err(Reason::HostCap), Err(Reason::Stale)]);
 

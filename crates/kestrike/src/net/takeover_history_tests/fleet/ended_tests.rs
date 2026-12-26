@@ -544,7 +544,7 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
         let rows = with_row(&both, ("producer-missing", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let halt = read.round("wave-halted").expect("the gate's halt");
-        assert!((574..=575).contains(&halt), "the gate halted at {halt}");
+        assert!((576..=577).contains(&halt), "the gate halted at {halt}");
         assert_eq!(read.parked, vec![Held::new(); 60]);
         let halted = (State::Halted, Some("ProgressUnverified"));
         assert_eq!(gate_end(&silent.report), halted);
