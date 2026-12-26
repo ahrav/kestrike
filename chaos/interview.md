@@ -170,7 +170,8 @@ and its adoption.
   fences are under A5.
   Agreed at: the request, as chaos-contract settles it in KTD4.
 - **A5. Fences.** The campaign runs as the worker's Unix user, with the
-  worker's instance role and the GitHub login of the owner. It must be unable to
+  worker's instance role and the installation of a GitHub App on this repository. It
+  must be unable to
   reach the live fleets' object storage and compute resources, to create a paid
   resource and to push a workflow file. Each of the four has a fence row with a probe
   and a refused receipt under `chaos/receipts/fences/`. The two fleet probes reach no
