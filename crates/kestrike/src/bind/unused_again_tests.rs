@@ -1093,7 +1093,7 @@ fn a_pause_that_did_not_pass_refuses_under_the_listing_s_label_with_no_further_t
             );
             assert_eq!(
                 (pauses, ran.get()),
-                (vec![(0, LISTING_PAUSE)], listing[0].1),
+                (vec![(0, Duration::from_secs(10))], listing[0].1),
                 "{label}, the pause passed: {passed}: (pauses, rounds that listed a new process)"
             );
         }
@@ -1122,7 +1122,7 @@ fn a_kernel_whose_wait_ends_at_once_refuses_the_bind_under_the_listing_s_label()
         } else {
             Bound {
                 asked: vec!["rings-listing"],
-                paused: LISTING_PAUSE,
+                paused: Duration::from_secs(10),
                 ..granted(0)
             }
         };
@@ -1137,6 +1137,7 @@ fn a_kernel_whose_wait_ends_at_once_refuses_the_bind_under_the_listing_s_label()
 
 struct Sessions {
     inner: FakeMetadata,
+    asked: Mutex<Vec<Instant>>,
     ends: Mutex<Instant>,
     ended: AtomicBool,
     opened: AtomicU32,
@@ -1152,6 +1153,7 @@ impl Metadata for Sessions {
     }
 
     fn cover(&self, until: Instant) -> io::Result<()> {
+        self.asked.lock().unwrap().push(until);
         let mut ends = self.ends.lock().unwrap();
         if *ends >= until {
             return Ok(());
@@ -1221,9 +1223,11 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
     for (name, volume, left, refuses, (refusal, opened)) in rows {
         let fixture = Rc::new(Fixture::new(4096));
         let binder = new_binder(&fixture);
+        let began = binder.kernel.clock.get();
         let sessions = Rc::new(Sessions {
             inner: FakeMetadata::new(),
-            ends: Mutex::new(binder.kernel.clock.get() + left),
+            asked: Mutex::new(Vec::new()),
+            ends: Mutex::new(began + left),
             ended: AtomicBool::new(false),
             opened: AtomicU32::new(0),
             refuses,
@@ -1261,6 +1265,16 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
             if volume { (1, 2 * ROUNDS) } else { (0, 0) },
             "premise: {name}: (checks made again, rounds that listed a new process)"
         );
+        let waited = if volume {
+            Duration::from_secs(10)
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(
+            *sessions.asked.lock().unwrap(),
+            [began + waited + Duration::from_secs(300)],
+            "{name}: the instants the bind asked its session to last until"
+        );
         let moved = refusal.is_none();
         let driver = |kernel: &str| Some(if moved { "vfio-pci" } else { kernel }.to_owned());
         assert_eq!(
@@ -1285,5 +1299,30 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
             "{name}: (the bind, sessions opened, the session in hand has ended, no driver write, \
              the record, the controller's driver, the ENI's driver)"
         );
+    }
+}
+
+#[test]
+fn a_controller_whose_function_left_behind_a_check_s_grant_refuses_as_not_found() {
+    for second_check in [false, true] {
+        let fixture = Rc::new(Fixture::new(4096));
+        let gone = Rc::clone(&fixture);
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if second_check {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+        steps.push_back((
+            SECOND_READING,
+            Box::new(move || {
+                fs::remove_dir_all(gone.host.pci(BDF)).unwrap();
+                fs::remove_dir_all(gone.host.sys.join("class/nvme/nvme1")).unwrap();
+            }),
+        ));
+        let left = bound(&fixture, steps);
+        let expected = Bound {
+            driver: None,
+            ..refused(BindError::Identity(IdentityError::NotFound), 0)
+        };
+        assert_eq!(left, expected, "in the bind's second check: {second_check}");
     }
 }

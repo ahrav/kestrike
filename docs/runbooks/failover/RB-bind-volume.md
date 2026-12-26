@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -76,13 +76,21 @@ controller's `driver_override` and the controller's address to the `unbind` file
 process or the count again.
 
 The tool compares the logical block size and the size that the count read with those the second check resolved,
-and refuses with `Changed` on a difference, ahead of every driver write. From ahead of the second check's last
-resolution it holds the directory of the controller's PCI function open (`Binder::preflight`). It writes
-`driver_override` through that directory, so the write reaches the function that the check resolved or fails,
-and behind its bind to `vfio-pci` it refuses with `Changed` unless the controller's address still names that
-directory. The `unbind` and `bind` files of a driver take an address: a function that takes the controller's
-address between the override's write and the unbind can lose its kernel driver to the tool, which then fails at
-its `bind` step or refuses with `Changed`, and returns the function at the address to `nvme` in its rollback.
+and refuses with `Changed` on a difference, ahead of every driver write. The comparison stands behind a count
+that ended: a count that refuses answers its own refusal. A size that grows behind the count's read is recorded
+as the count read it, and an attach under that record refuses it (the item on a grown volume in step 3's
+Deviation). From ahead of the second check's last
+resolution the tool holds the directory of the controller's PCI function open (`Binder::preflight`). It writes
+`driver_override` through that directory, so the write reaches the function that the check resolved or fails.
+Behind its bind to `vfio-pci`, and once more ahead of its return, it refuses with `Changed` unless the
+controller's address still names that directory. The rollback of a bind that fails writes to the controller
+only while its address names that directory: where the address names another function or none, the rollback
+writes nothing there, the tool prints `Unrestored` with `Changed` as its second code, and the record stays.
+One limit stands: the `unbind` and `bind` files of a driver take an address. A function that takes the
+controller's address between the tool's write of the override and its write of the unbind, two calls that
+follow each other, and that `nvme` holds by then, loses that driver to the tool's unbind. The tool then fails
+at its `bind` step, or refuses with `Changed` where that function's own override names `vfio-pci`. Its rollback
+writes nothing to that function, which stays off `nvme` until it is bound again.
 
 The count does not judge:
 

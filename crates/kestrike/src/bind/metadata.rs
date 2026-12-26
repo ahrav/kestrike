@@ -170,15 +170,15 @@ impl Metadata for Imds {
     /// `cover` propagates errors from `Session::open` and returns
     /// `InvalidInput` if the new session ends before `until`.
     fn cover(&self, until: Instant) -> io::Result<()> {
-        let mut session = self.session.write().unwrap_or_else(PoisonError::into_inner);
-        if session.ends >= until {
+        let ends = (self.session.read().unwrap_or_else(PoisonError::into_inner)).ends;
+        if ends >= until {
             return Ok(());
         }
         let opened = Session::open(self.endpoint, self.limits, self.ttl_seconds)?;
         if opened.ends < until {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        *session = opened;
+        *self.session.write().unwrap_or_else(PoisonError::into_inner) = opened;
         Ok(())
     }
 }

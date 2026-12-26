@@ -377,8 +377,10 @@ impl From<GroupError> for BindError {
 #[derive(Clone, Copy)]
 enum VfioUnbind<'g> {
     /// Any: a failed bind restores the devices it moved itself, under the
-    /// device locks it still holds.
-    Moved,
+    /// device locks it still holds. Given a `HeldDirectory` for a device,
+    /// each write of the restore requires that the device's address still
+    /// names that directory, and the restore returns `Changed` otherwise.
+    Moved(Option<&'g HeldDirectory>),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String]),
 }
@@ -387,7 +389,7 @@ impl VfioUnbind<'_> {
     fn allows(self, bdf: &str, driver: &str) -> bool {
         driver == VFIO
             && match self {
-                Self::Moved => true,
+                Self::Moved(_) => true,
                 Self::Guarded(guarded) => guarded.iter().any(|held| *held == bdf),
             }
     }
@@ -1068,7 +1070,10 @@ impl<K: Kernel> Binder<K> {
         let function = self.host.pci(&controller.bdf);
         let function = (self.host.kernel(&function))
             .and_then(HeldDirectory::open)
-            .map_err(|_| BindError::Identity(IdentityError::Attribute("device")))?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Identity(IdentityError::NotFound),
+                _ => BindError::Identity(IdentityError::Attribute("device")),
+            })?;
         // A device event can fall inside a granted check, so the request
         // must still resolve to the same controller while the claim is held.
         if self.host.resolve(device).map_err(BindError::Identity)? != controller {
@@ -1124,6 +1129,10 @@ impl<K: Kernel> Binder<K> {
     /// read to start its own pair and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
+    }
+
+    fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {
+        fs::metadata(self.host.pci(bdf)).is_ok_and(|now| function.is(&now).unwrap_or(false))
     }
 
     /// # Errors
@@ -1624,7 +1633,7 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
-        moved: &mut Vec<String>,
+        moved: &mut Vec<(String, Option<HeldDirectory>)>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
@@ -1655,8 +1664,9 @@ impl<K: Kernel> Binder<K> {
             if geometry != (controller.sector_size, controller.capacity) {
                 return Err(BindError::Changed);
             }
-            moved.push(controller.bdf.clone());
-            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some((claim, function)))?;
+            moved.push((controller.bdf.clone(), Some(function)));
+            let held = moved.last().and_then(|(_, held)| held.as_ref());
+            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim), held)?;
         } else {
             self.cover_session(session)?;
         }
@@ -1668,8 +1678,14 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            moved.push(bdf.clone());
-            self.move_to_vfio(&bdf, ENA_DRIVER, None)?;
+            moved.push((bdf.clone(), None));
+            self.move_to_vfio(&bdf, ENA_DRIVER, None, None)?;
+        }
+        let left = |(bdf, held): &(String, Option<HeldDirectory>)| {
+            (held.as_ref()).is_some_and(|held| !self.names(bdf, held))
+        };
+        if moved.iter().any(left) {
+            return Err(BindError::Changed);
         }
         Ok(())
     }
@@ -1776,42 +1792,43 @@ impl<K: Kernel> Binder<K> {
         &self,
         bdf: &str,
         driver: &str,
-        held: Option<(File, HeldDirectory)>,
+        claim: Option<File>,
+        function: Option<&HeldDirectory>,
     ) -> Result<(), BindError> {
-        let (claim, function) = held.unzip();
         let address = self.host.pci(bdf);
-        let directory = function.as_ref().map(HeldDirectory::anchored);
+        let directory = function.map(HeldDirectory::anchored);
         let attribute = directory.as_deref().unwrap_or(&address);
         self.write("override", bdf, attribute.join("driver_override"), VFIO)?;
         self.write("unbind", bdf, self.host.unbind_file(driver), bdf)?;
         drop(claim);
         self.write("bind", bdf, self.host.bind_file(VFIO), bdf)?;
         self.expect("bind", bdf, VFIO, Some(VFIO))?;
-        let named = |function: &HeldDirectory| {
-            fs::metadata(&address).is_ok_and(|now| function.is(&now).unwrap_or(false))
-        };
         match function {
-            Some(function) if !named(&function) => Err(BindError::Changed),
+            Some(function) if !self.names(bdf, function) => Err(BindError::Changed),
             _ => Ok(()),
         }
     }
 
     /// Restores the recorded devices whose address is in `moved`, under the
     /// device locks the bind holds, the ENI with its network state.
-    fn restore_moved(&self, mappings: &Mappings, moved: &[String]) -> Result<(), BindError> {
-        let nvme = mappings
-            .nvme
-            .as_ref()
-            .filter(|n| moved.contains(&n.bdf))
-            .map_or(Ok(()), |n| {
+    fn restore_moved(
+        &self,
+        mappings: &Mappings,
+        moved: &[(String, Option<HeldDirectory>)],
+    ) -> Result<(), BindError> {
+        let held = |bdf: &String| {
+            let found = moved.iter().find(|(moved, _)| moved == bdf);
+            found.map(|(_, held)| VfioUnbind::Moved(held.as_ref()))
+        };
+        let nvme = (mappings.nvme.as_ref())
+            .and_then(|n| Some((n, held(&n.bdf)?)))
+            .map_or(Ok(()), |(n, unbind)| {
                 let (driver, original) = (&n.original_driver, n.original_override.as_deref());
-                self.restore(&n.bdf, driver, original, VfioUnbind::Moved)
+                self.restore(&n.bdf, driver, original, unbind)
             });
-        let eni = mappings
-            .eni
-            .as_ref()
-            .filter(|e| moved.contains(&e.eni.bdf))
-            .map_or(Ok(()), |e| self.restore_eni(e, VfioUnbind::Moved));
+        let eni = (mappings.eni.as_ref())
+            .and_then(|e| Some((e, held(&e.eni.bdf)?)))
+            .map_or(Ok(()), |(e, unbind)| self.restore_eni(e, unbind));
         nvme.and(eni)
     }
 
@@ -2200,15 +2217,27 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let override_file = self.host.pci(bdf).join("driver_override");
+        let held = match unbind {
+            VfioUnbind::Moved(held) => held,
+            VfioUnbind::Guarded(_) => None,
+        };
+        let override_file = held.map_or_else(
+            || self.host.pci(bdf).join("driver_override"),
+            |held| held.anchored().join("driver_override"),
+        );
+        let written = |step, path, value: &str| {
+            if held.is_some_and(|held| !self.names(bdf, held)) {
+                return Err(BindError::Changed);
+            }
+            self.write(step, bdf, path, value)
+        };
         let refuse = || {
             // A failed bind's own `vfio-pci` override goes back to the recorded one before the refusal.
-            if matches!(unbind, VfioUnbind::Moved)
+            if matches!(unbind, VfioUnbind::Moved(_))
                 && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
             {
-                self.write(
+                written(
                     "override",
-                    bdf,
                     override_file.clone(),
                     original_override.unwrap_or("\n"),
                 )?;
@@ -2222,19 +2251,19 @@ impl<K: Kernel> Binder<K> {
             if !unbind.allows(bdf, &driver) {
                 return refuse();
             }
-            self.write("unbind", bdf, self.host.unbind_file(&driver), bdf)?;
+            written("unbind", self.host.unbind_file(&driver), bdf)?;
         }
         match self.host.driver_link(bdf) {
             Some(None) => {
-                self.write("override", bdf, override_file.clone(), original_driver)?;
-                self.write("bind", bdf, self.host.bind_file(original_driver), bdf)?;
+                written("override", override_file.clone(), original_driver)?;
+                written("bind", self.host.bind_file(original_driver), bdf)?;
             }
             Some(Some(driver)) if driver == original_driver => {}
             // Another actor bound the device after the unbind, or its driver cannot be read.
             _ => return refuse(),
         }
         let recorded = original_override.unwrap_or("\n");
-        self.write("override", bdf, override_file, recorded)?;
+        written("override", override_file, recorded)?;
         self.expect("restore", bdf, original_driver, original_override)
     }
 
