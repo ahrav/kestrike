@@ -10648,8 +10648,13 @@ fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
 /// directory listed the leaf is excluded; with the program's directory unlisted the walk
 /// cannot hold a reached file to its name, and with `crates/apart` unlisted the classification
 /// cannot tell the included file from a reached one under another spelling. A reader that
-/// opens those files and never lists their directories excludes the leaf in both. Under a user
-/// who lists a directory of mode 0311 the case returns behind its control.
+/// opens those files and never lists their directories excludes the leaf in both. A path
+/// attribute can open its target through a directory that its `..` leaves again:
+/// `blind/step/../../safe.rs` opens `safe.rs` beside the module by way of `blind`. With `blind`
+/// listed the leaf is excluded; with it unlisted the walk cannot hold the name `step` to a
+/// spelling, and the stop stands. A reader that holds the target's place to its listings, and
+/// not each name the load traverses, excludes the leaf. Under a user who lists a directory of
+/// mode 0311 the case returns behind its control.
 #[test]
 fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop() {
     use std::os::unix::fs::PermissionsExt;
@@ -10659,13 +10664,13 @@ fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop
         "#[path = \"../../{LEAF}\"]\nmod held;\n#[path = \"../../crates/apart/spare.rs\"]\nmod beside;\n"
     );
     written(&root, &[("package/src/k.rs", kernel.as_str())]);
-    let scope = || {
-        let read = |path: &str| read_decoded(&root, path);
-        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+    let scope = |root: &Path| {
+        let read = |path: &str| read_decoded(root, path);
+        let scope = scope_files(&root.join("package"), root, &read, root, &package_sources)
             .expect("the classification completes");
         (scope.excluded().to_vec(), scope.stop().map(str::to_owned))
     };
-    assert_eq!(scope(), (vec![LEAF.to_owned()], None), "the control");
+    assert_eq!(scope(&root), (vec![LEAF.to_owned()], None), "the control");
     let stop = line_of_stop(SHIM_PLACE, super::BINARY);
     for unlisted in ["crates/kestrike/program", "crates/apart"] {
         let directory = Listable(root.join(unlisted));
@@ -10675,10 +10680,30 @@ fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop
             eprintln!("skipped: this user lists a directory of mode 0311");
             return;
         }
-        let found = scope();
+        let found = scope(&root);
         drop(directory);
         assert_eq!(found, (vec![], Some(stop.clone())), "{unlisted}");
     }
+    let detour = format!("{PROGRAM}#[path = \"blind/step/../../safe.rs\"]\nmod safe;\n");
+    let changes = [
+        (MODULE, detour.as_str()),
+        ("../program/safe.rs", ""),
+        ("../program/blind/step/keep", ""),
+    ];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
+    let kernel = format!("#[path = \"../../{LEAF}\"]\nmod held;\n");
+    written(&root, &[("package/src/k.rs", kernel.as_str())]);
+    let listed = (vec![LEAF.to_owned()], None);
+    assert_eq!(scope(&root), listed, "a detour through a listed directory");
+    let directory = Listable(root.join("crates/kestrike/program/blind"));
+    fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o311)).expect("the mode is set");
+    let found = scope(&root);
+    drop(directory);
+    assert_eq!(
+        found,
+        (vec![], Some(stop)),
+        "a detour through an unlisted directory"
+    );
 }
 
 /// A path attribute of a reached file whose target leaves the checkout ends the classification
