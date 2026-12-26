@@ -24,6 +24,9 @@ use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 /// The boot ID of the fixtures' host and of the inventory [`mappings`] makes, in the kernel's form of one, so a start over them lays a mark of the boot that a later boot can tell stale.
 pub(super) const BOOT: &str = "3d9a51c4-7e02-4b68-9f1d-c05e8a2b6f47";
 
+/// The well-formed ID of another boot than [`BOOT`].
+pub(super) const OTHER_BOOT: &str = "9c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
+
 pub(super) fn mappings(volume: bool) -> Mappings {
     Mappings {
         instance: "i-0123456789abcdef0".into(),

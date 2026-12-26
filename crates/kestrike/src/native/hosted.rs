@@ -185,10 +185,12 @@
 //!   network function in reach, as the runtime's THE BOOT IS MARKED
 //!   AHEAD OF THE ARENA states. A start that cannot lay its mark ends
 //!   unstarted, at 1. A park, an end by a signal, a held release and an
-//!   unwind each leave the mark. A lift that fails leaves it too: the
+//!   unwind each leave the mark. A lift that fails can leave it too, at
+//!   its name or at the name its removal took the entry aside to: the
 //!   start then ends at 1 with a line that names the reboot, behind an
-//!   end record that reads the release as it ran, and holds no word of
-//!   the mark.
+//!   end record that reads the release as it ran and holds no word of
+//!   the mark, so `stop` and `check` answer from that record as they do
+//!   behind a lifted mark.
 //! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
 //!   first count until its end line is written or its wait for that line
 //!   has ended, on its starter's thread, so the service manager's
@@ -2035,10 +2037,10 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
-    // MARK: a lift that failed leaves the mark, and the start ends at 1 whatever its record reads.
+    // MARK: a lift that failed can leave the mark, and the start ends at 1 whatever its record reads.
     if let Some(refused) = &seen.unlifted {
         unsaid.push(format!(
-            "the mark of the boot stands in the mappings' directory: {refused}; reboot the host before the next start"
+            "the mark of the boot was not lifted from the mappings' directory: {refused}; reboot the host before the next start"
         ));
     }
     Ran {
@@ -2146,14 +2148,6 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     notify: Option<&OsStr>,
     streams: Streams,
 ) -> u8 {
-    let _serving = match Serving::try_installed() {
-        Ok(serving) => serving,
-        Err(error) => {
-            // The refused start's locks are given back ahead of its line.
-            drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
-        }
-    };
     let Locked {
         kind,
         words,
@@ -2162,7 +2156,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         mappings,
         locks: (lock, own),
     } = locked;
-    // RECORDS: the lock of the mappings' directory goes to the start's polling thread, the one thread that holds it from here on. A share of that lock stays with the starter, so the process keeps the lock to its exit whatever the polling thread gives back, and so does a handle of its own of the state directory, whose records the starter writes.
+    // RECORDS: the lock of the mappings' directory goes to the start's polling thread, the one thread that holds it from here on. A share of that lock stays with the starter, so the process keeps the lock to its exit whatever the polling thread gives back, and so does a handle of its own of the state directory, whose records the starter writes. Both are taken ahead of the guard, so the guard stays the last thing that can refuse the start ahead of its first count.
     let kept = lock.share().and_then(|share| {
         let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
         Ok((share, state.shared()?))
@@ -2173,6 +2167,14 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
             // The refused start's locks are given back ahead of its line.
             drop((lock, own));
             return failed(format_args!("the start's locks: {error}"));
+        }
+    };
+    let _serving = match Serving::try_installed() {
+        Ok(serving) => serving,
+        Err(error) => {
+            // The refused start's locks are given back ahead of its line.
+            drop((lock, own, share));
+            return failed(format_args!("SIGTERM: {error}"));
         }
     };
     let _kept = std::mem::ManuallyDrop::new((share, own));
@@ -2305,12 +2307,6 @@ fn stoppable() -> std::io::Result<()> {
         0 => Ok(()),
         refused => Err(std::io::Error::from_raw_os_error(refused)),
     }
-}
-
-/// [`admitted_on`] on the running host, as the program's start calls it.
-#[cfg(test)]
-pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
-    admitted_on(&Host::system(), words, wait)
 }
 
 /// What stands ahead of a start over the process's native stages: the two

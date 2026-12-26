@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::super::bringup::{self, ReleaseStage};
 use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
-use super::super::super::dataplane_tests::{BOOT, mappings};
+use super::super::super::dataplane_tests::{BOOT, OTHER_BOOT, mappings};
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
@@ -15,9 +15,6 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 
 /// The mark's name in the mappings' directory.
 const MARK: &str = "cell-unstopped";
-
-/// The well-formed ID of another boot than the fixtures' own.
-const OTHER: &str = "9c1f0e2d-3b4a-4c5d-8e6f-7a8b9c0d1e2f";
 
 /// What a refusal by a mark of the running boot, or by one that holds no boot's ID, names.
 const REBOOT: &str = "reboot the host before the next start";
@@ -132,7 +129,7 @@ fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-#[should_panic(expected = "refused as the mappings'")]
+#[should_panic(expected = "refused as the mappings': None")]
 fn negative_control_a_start_that_reads_no_mark_comes_up_in_a_boot_its_directory_is_marked_for() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
@@ -153,7 +150,7 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
     refused_by(BOOT, "the running boot's ID", None);
     refused_by("no boot's id", "no boot's ID", None);
     let bound = Bound::new("mark-stale");
-    std::fs::write(bound.root.join(MARK), OTHER).expect("the case's own directory");
+    std::fs::write(bound.root.join(MARK), OTHER_BOOT).expect("the case's own directory");
     let scene = Scripted::new();
     let runtime = scene.public(bound.config()).0;
     let runtime = runtime.expect("another boot's mark is stale, and the start comes up");
@@ -244,7 +241,7 @@ fn a_start_that_ends_ahead_of_its_arena_leaves_no_mark_and_a_corrected_start_com
     let bound = Bound::new("mark-early");
     let entry = bound.root.join("mappings");
     let mut earlier = mappings(false);
-    earlier.boot = OTHER.into();
+    earlier.boot = OTHER_BOOT.into();
     earlier.write(&entry).expect("the case's own inventory");
     let scene = Scripted::new();
     let stale = scene.public(bound.config()).0;

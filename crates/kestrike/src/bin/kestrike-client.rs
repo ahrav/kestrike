@@ -96,7 +96,10 @@
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
 //! end with its network function out of reach. A start that cannot lay
-//! its mark, or cannot lift it, exits 1. Keep no other file in
+//! its mark, or cannot lift it, exits 1. Where the lift failed, the `end`
+//! record holds no word of the mark, so `stop` and `check` answer from
+//! that record as they do behind a lifted mark, and the start's own line
+//! names the reboot. Keep no other file in
 //! `<bind dir>` under that name or under a name that opens with it.
 //!
 //! `--shard <number>`, required, is the shard number the client's one slot
@@ -548,8 +551,8 @@
 //! answer. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
 //! function. Where the release of such a start held, it ends at 1 and
-//! `held` names the stage; else its word's own criterion and the record's
-//! publication decide its status.
+//! `held` names the stage; else its word's own criterion, the record's
+//! publication and the lift of its mark of the boot decide its status.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
