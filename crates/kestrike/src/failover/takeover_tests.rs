@@ -4824,6 +4824,131 @@ fn control_a_standby_named_behind_the_compare_and_swap_leaves_the_takeover_compl
     assert_eq!(shard_now(&store), last);
 }
 
+/// A store that holds [`shard_record`] under the owner's fence mark, over coverage pages that A's tenure fenced
+/// with one interval it acknowledged on page 1.
+fn fenced_by_the_owner() -> Shared {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    restart_tests::acknowledged_on_page_1(&store, restart_tests::own_session(&shard_record()));
+    store
+}
+
+/// The same-host restart that follows a takeover refused at its last read for a lowered page count refuses that
+/// count behind its read of the local record, with no flip and its read tenure, the takeover's own, as the
+/// recovery hint, no device command and no write to the store, so no bump takes an `E`. Page 1 holds A's fence and
+/// an interval A acknowledged. The restart reads the lowered record as its first, so a count held only to the
+/// record a run's own write committed passes it. The restart runs twice over a takeover of its own: through the
+/// client the takeover ran through, and through a new client with an empty watermark log.
+#[test]
+fn the_restart_behind_a_takeover_refused_for_a_lowered_page_count_refuses_before_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::restart::Check as Rerun;
+    for fresh in [false, true] {
+        let store = fenced_by_the_owner();
+        let mut taking = client(&store);
+        let lowered = Some(restart_tests::one_page_fewer as Replace);
+        let (result, card) = taken_over_through(&store, &mut taking, lowered);
+        let refused = restart_tests::refused_at(0, result);
+        assert_eq!(
+            refused.check,
+            Check::Records(StoreError::Successor(SuccessorRule::Pages))
+        );
+        let path = takeover(Target::of(&shard_record()), c_host());
+        let Next::Restart(restart) = path.next(&refused) else {
+            panic!("the next step is C's same-host restart");
+        };
+        let pages = || restart_tests::both_fences(&store);
+        let before = (stored(&store), restart_tests::writes(&store), pages());
+        let mut rerun = if fresh { client(&store) } else { taking };
+        let mut device = Card::new(c_pair(), &card.reservation);
+        let held = restart_tests::refused_at(0, restart.run(&mut rerun, &stored_c(), &mut device));
+        assert!(
+            matches!(held.check, Rerun::Coverage(FenceRefused::Fencing(_))),
+            "a new client: {fresh}: {:?}",
+            held.check
+        );
+        assert_eq!(
+            (held.flip, held.recovery),
+            (None, Some(own_target())),
+            "a new client: {fresh}"
+        );
+        assert!(
+            device.log.is_empty(),
+            "a new client: {fresh}: no device command: {:?}",
+            device.log
+        );
+        assert_eq!(
+            (stored(&store), restart_tests::writes(&store), pages()),
+            before,
+            "a new client: {fresh}: no bump and no other write is sent"
+        );
+    }
+}
+
+/// A takeover whose first read of the shard record already returns a page count lowered from two to one, over a
+/// page 1 that holds A's fence and an interval A acknowledged, refuses in its step 1: no read of the host-local
+/// record, no compare-and-swap, no device command and no recovery tenure, so its next step is a stop. A count held
+/// only to the record the takeover's own write committed has no earlier record to hold this read to, and completes
+/// over one page.
+#[test]
+fn a_takeover_over_a_page_count_lowered_below_a_written_page_refuses_before_its_compare_and_swap() {
+    let store = fenced_by_the_owner();
+    rewrite(&store, restart_tests::one_page_fewer);
+    let before = (
+        stored(&store),
+        restart_tests::writes(&store),
+        restart_tests::both_fences(&store),
+    );
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let result = path.run(&mut client(&store), &local, &mut card);
+    let refused = restart_tests::refused_at(0, result);
+    assert!(
+        matches!(refused.check, Check::Coverage(FenceRefused::Fencing(_))),
+        "{:?}",
+        refused.check
+    );
+    assert_eq!(refused.recovery, None);
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        (
+            stored(&store),
+            restart_tests::writes(&store),
+            restart_tests::both_fences(&store)
+        ),
+        before,
+        "no compare-and-swap and no page write is sent"
+    );
+}
+
+/// Control of the page count's check: the same takeover over a count lowered while page 1 still stands empty at
+/// its first version, so that no tenure fenced it and none acknowledged an invalidation under the higher count,
+/// completes at the lowered count, with page 0 fenced under its session and page 1 as it was created. A check
+/// that refused wherever a page stands past the count would refuse it.
+#[test]
+fn control_a_takeover_over_a_lowered_page_count_whose_next_page_is_unwritten_completes() {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    rewrite(&store, restart_tests::one_page_fewer);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let taken_over = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect("the takeover completes over a count whose next page is unwritten");
+    assert_eq!(taken_over.session().target(), own_target());
+    assert_eq!(card.log, FULL);
+    assert_eq!(
+        restart_tests::both_fences(&store),
+        [taken_over.session().get(), 0]
+    );
+    assert_eq!(
+        *taken_over.read().value(),
+        restart_tests::one_page_fewer(taken(&shard_record(), c_host()))
+    );
+}
+
 /// C's live entry in `volume` set to `kind`.
 fn c_entry_as(volume: &mut VolumeRecord, kind: EventKind) {
     let at = volume.live(c_host()).unwrap();

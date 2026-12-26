@@ -2,10 +2,11 @@
 //! record and preempts another host's recorded holder, then reaches its fencing boundary at the bumped tenure.
 
 use super::tests::{
-    ARM, Card, Fault, Plant, below_the_empty_page, both_fences, fences, holder, host,
-    named_later_at, named_later_of, one_page_fewer, own, past_limit, past_the_limit, refused_at,
-    restart, sample, shard_now, shard_record, standby_host, standby_pair, store as seeded,
-    suffix_only, volume_id, volume_record, with_plant, with_standby, writes,
+    ARM, Card, Fault, Plant, acknowledged_on_page_1, below_the_empty_page, both_fences, fences,
+    holder, host, named_later_at, named_later_of, one_page_fewer, own, own_session, past_limit,
+    past_the_limit, refused_at, restart, sample, shard_now, shard_record, standby_host,
+    standby_pair, store as seeded, suffix_only, volume_id, volume_record, with_plant, with_standby,
+    writes,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -773,6 +774,54 @@ fn control_a_standby_named_behind_the_bump_leaves_the_lineage_restart_complete()
     let last = designated(bumped_over(named()));
     assert_eq!(*restarted.read().value(), last);
     assert_eq!(shard_now(&store), last);
+}
+
+/// The rerun that follows a lineage restart refused at its last read for a lowered page count refuses that count
+/// behind its read of the local record, with no flip and its read tenure, the bumped one, as the recovery hint, no
+/// device command and no write to the store, so no bump takes an `E`. Page 1 holds the fence of the tenure at
+/// `E = 4` and an interval it acknowledged. The rerun reads the lowered record as its first, so a count held only
+/// to the record a run's own write committed passes it. The rerun runs twice over a restart of its own: through
+/// the client that restart ran through, and through a new client with an empty watermark log.
+#[test]
+fn the_rerun_behind_a_lineage_restart_refused_for_a_lowered_page_count_refuses_before_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    for fresh in [false, true] {
+        let store = seeded(named(), handed());
+        acknowledged_on_page_1(&store, own_session(&shard_record(4)));
+        let mut running = client(&store);
+        let lowered = Some(one_page_fewer as Replace);
+        let (result, card) = restarted_through(&store, &mut running, lowered);
+        let refused = refused_at(0, result);
+        assert_eq!(
+            refused.check,
+            Check::Lineage(Lineage::Reread(StoreError::Successor(SuccessorRule::Pages)))
+        );
+        let before = (stored(&store), writes(&store), both_fences(&store));
+        let mut rerun = if fresh { client(&store) } else { running };
+        let mut device = Card::new();
+        device.entries = card.entries.clone();
+        let held = refused_at(0, restart().run(&mut rerun, &sample(), &mut device));
+        assert!(
+            matches!(held.check, Check::Coverage(FenceRefused::Fencing(_))),
+            "a new client: {fresh}: {:?}",
+            held.check
+        );
+        assert_eq!(
+            (held.flip, held.recovery),
+            (None, Some(Target::of(&shard_record(6)))),
+            "a new client: {fresh}"
+        );
+        assert!(
+            device.log.is_empty(),
+            "a new client: {fresh}: no device command: {:?}",
+            device.log
+        );
+        assert_eq!(
+            (stored(&store), writes(&store), both_fences(&store)),
+            before,
+            "a new client: {fresh}: no bump and no other write is sent"
+        );
+    }
 }
 
 /// A Register, a lineage preempt, a Report #2 command or a Report #2 whose bytes fail the parse in the arm holds

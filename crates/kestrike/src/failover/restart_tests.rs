@@ -223,7 +223,7 @@ pub(crate) fn one_page_fewer(record: ShardRecord) -> ShardRecord {
 }
 
 /// The session of `record`'s own tenure, `g * 2^32 + 2E`.
-fn own_session(record: &ShardRecord) -> u64 {
+pub(crate) fn own_session(record: &ShardRecord) -> u64 {
     crate::net::ownership::session_of(record.generation.get() as u32, 2 * record.attempts)
 }
 
@@ -282,6 +282,32 @@ pub(crate) fn refused_at<R>(at: usize, result: Result<Restarted, R>) -> R {
             "row {at}: the sequence completes over the replaced record {:?}",
             completed.read().value()
         ),
+    }
+}
+
+/// Writes the fence `session` onto both coverage pages of the fixture shard, and with it onto page 1 one interval
+/// of a key that lives on page 1 under a count of two pages, by a client of its own: the pages as a tenure of
+/// `session` left them once it fenced both and acknowledged one INVALIDATE of that key.
+pub(crate) fn acknowledged_on_page_1(store: &Shared, session: u64) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, encode_entries, page_of};
+    let mut key = [0; 32];
+    key[0] = 1;
+    let two = std::num::NonZeroU16::new(2).unwrap();
+    assert_eq!(page_of(&key, two), 1, "premise: the key lives on page 1");
+    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+    let mut writer = client(store);
+    for (page, entries) in [(0, Vec::new()), (1, encode_entries(&[(key, interval)]))] {
+        let read = writer
+            .read::<CoveragePage>(Key::Page(shard(), page))
+            .unwrap();
+        let fenced = CoveragePage {
+            fence: session,
+            entries,
+            ..read.value().clone()
+        };
+        writer.replace(&read, fenced).unwrap();
     }
 }
 
@@ -3705,6 +3731,68 @@ pub(crate) fn named_at_the_slot_count() -> ShardRecord {
         cut: 5,
         ..shard_record(2)
     }
+}
+
+/// The restart's record at `E = 4` over coverage pages that the tenure at `E = 3` fenced, with one interval that
+/// tenure acknowledged on page 1, and the count of those pages then lowered from two to one by a writer outside
+/// the host.
+fn lowered_below_a_written_page() -> (Shared, ShardRecord) {
+    let store = store(shard_record(4), volume_record());
+    acknowledged_on_page_1(&store, own_session(&shard_record(3)));
+    crate::failover::takeover::tests::rewrite(&store, one_page_fewer);
+    (store, one_page_fewer(shard_record(4)))
+}
+
+/// A restart whose first read of the shard record already returns a page count lowered from two to one, over a
+/// page 1 that holds an earlier tenure's fence and an interval it acknowledged, refuses behind its read of the
+/// local record: no device command, no bump and no page write, with no flip and the read tenure as the recovery
+/// hint. A count held only to the record a run's own write committed has no earlier record to hold this read to,
+/// and completes over one page.
+#[test]
+fn a_restart_over_a_page_count_lowered_below_a_written_page_refuses_before_its_bump() {
+    let (store, lowered) = lowered_below_a_written_page();
+    let before = (writes(&store), both_fences(&store));
+    let mut card = Card::new();
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    let refused = refused_at(0, result);
+    assert!(
+        matches!(refused.check, Check::Coverage(FenceRefused::Fencing(_))),
+        "{:?}",
+        refused.check
+    );
+    assert_eq!(
+        (refused.flip, refused.recovery),
+        (None, Some(Target::of(&lowered)))
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        (writes(&store), both_fences(&store)),
+        before,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), lowered, "the record is unchanged");
+}
+
+/// Control of the page count's check: the same restart over a count lowered while page 1 still stands empty at its
+/// first version, so that no tenure fenced it and none acknowledged an invalidation under the higher count,
+/// completes at the lowered count, with page 0 fenced under its session and page 1 as it was created. A check
+/// that refused wherever a page stands past the count would refuse it.
+#[test]
+fn control_a_restart_over_a_lowered_page_count_whose_next_page_is_unwritten_completes() {
+    let store = store(shard_record(4), volume_record());
+    crate::failover::takeover::tests::rewrite(&store, one_page_fewer);
+    let mut card = Card::new();
+    let restarted = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect("the restart completes over a count whose next page is unwritten");
+    assert_eq!(restarted.session().target(), Target::of(&shard_record(5)));
+    assert_eq!(card.log, FULL);
+    assert_eq!(both_fences(&store), [restarted.session().get(), 0]);
+    assert_eq!(
+        *restarted.read().value(),
+        one_page_fewer(shard_record(5)),
+        "the restart returns the record its bump committed, at the lowered count"
+    );
 }
 
 /// A restart whose host-local record retains a refusal reissues that refusal's flip over a shard record that one of

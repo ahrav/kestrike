@@ -114,6 +114,7 @@ fn a_shared_restart_and_takeover_issue_the_store_requests_of_the_base_and_return
         [
             "read volume",
             "read shard",
+            "read page 2",
             "read volume",
             "write shard E=5 named=true",
             "read volume",
@@ -151,6 +152,7 @@ fn a_shared_restart_and_takeover_issue_the_store_requests_of_the_base_and_return
         [
             "read shard",
             "read volume",
+            "read page 2",
             "write shard E=5 named=true",
             "read volume",
             "read shard",
