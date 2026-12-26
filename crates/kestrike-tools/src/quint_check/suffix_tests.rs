@@ -816,20 +816,6 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
     bound(&replay(), ("tombLost", FAMILY, super::MODEL));
 }
 
-/// Refuses a count of driven steps for the trace `name` other than its steps ahead of the first recorded action
-/// the replay leaves out.
-fn drives(name: &str, declared: &Integer, taken: &[String]) -> Result<(), String> {
-    let own = ["complete", "evict", "fill", "land", "replace", "seal"];
-    let left_out = |action: &String| !own.contains(&action.as_str());
-    let given = taken.iter().position(left_out).unwrap_or(taken.len());
-    if *declared == Integer::from(given) {
-        return Ok(());
-    }
-    Err(format!(
-        "{name}: the declaration drives {declared} steps and the trace gives {given}"
-    ))
-}
-
 /// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
 fn taken(name: &str) -> Vec<String> {
     let written = source_text(&source().join(".."), &format!("{FIXTURES}/{name}.itf.json"));
@@ -839,8 +825,10 @@ fn taken(name: &str) -> Vec<String> {
     states[1..].iter().map(action).collect()
 }
 
-/// The declared counts follow from the committed traces, 130 of their 369 steps, and one above the count a trace
-/// gives is refused. The judge takes the replay's report of those 130 steps and no report of another count.
+/// The declared counts of driven steps are those the committed traces give, 130 of their 369 steps: a declaration
+/// whose driven count departs from its trace's leading steps of the replay's own actions, by one or by more, fails
+/// here under the trace's name. The judge takes the replay's report of those 130 steps and no report of another
+/// count.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
@@ -848,13 +836,13 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
     let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
     let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(steps.len(), declared.traces().len());
+    let own = ["complete", "evict", "fill", "land", "replace", "seal"];
+    let left_out = |action: &String| !own.contains(&action.as_str());
     for (trace, driven) in declared.traces().iter().zip(&steps) {
-        assert_eq!(drives(trace.name(), driven, &taken(trace.name())), Ok(()));
+        let taken = taken(trace.name());
+        let leading = taken.iter().position(left_out).unwrap_or(taken.len());
+        assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(
-        drives("tombLost", &Integer::from(4usize), &taken("tombLost")).unwrap_err(),
-        "tombLost: the declaration drives 4 steps and the trace gives 3"
-    );
     assert_eq!(Integer::sum(&steps), Some(Integer::from(130usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
