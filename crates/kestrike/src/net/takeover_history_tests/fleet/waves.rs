@@ -250,7 +250,6 @@ pub(crate) struct WaveLog {
     /// Each deploy phase that read an admitted restart's shard held or refused on its host and left its gate short of
     /// a `RestartRefused` halt: the round, the zone and the shard.
     pub(crate) unhalted: Vec<(u64, u16, u32)>,
-    pub(crate) refused: Vec<RefusedCommand>,
     /// Each transfer the deploy phase admitted, in the planned handoff.
     pub(crate) transfers: Vec<Transfer>,
     /// Each change of the exit status the reports the loop read show for a transfer's shard on its outgoing host:
@@ -363,6 +362,7 @@ pub(crate) struct Waves {
     /// The handoff fault cell's hook, which the duty stores share.
     pub(super) fault: super::handoff_faults::FaultHook,
     log: Rc<RefCell<WaveLog>>,
+    pub(super) refused: Rc<RefCell<Vec<RefusedCommand>>>,
 }
 
 impl Waves {
@@ -1217,7 +1217,7 @@ impl<'c> Fleet<'c> {
         }
         for decision in &outcome.decisions {
             if let Decision::Refused(reason) = decision {
-                log.refused.push(RefusedCommand {
+                self.waves.refused.borrow_mut().push(RefusedCommand {
                     round,
                     zone: zone.0,
                     reason: *reason,

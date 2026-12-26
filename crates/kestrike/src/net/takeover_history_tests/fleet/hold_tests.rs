@@ -7,20 +7,30 @@ const H5: u64 = 1006;
 const S3: u32 = hosts::HANDED as u32 + 1;
 
 fn played(config: &Config, draining: &[u64], held: Option<(u64, Option<u64>)>) -> Report {
+    traced(config, draining, held).0
+}
+
+fn traced(
+    config: &Config,
+    draining: &[u64],
+    held: Option<(u64, Option<u64>)>,
+) -> (Report, Vec<waves::RefusedCommand>) {
     refuse_armed_controls();
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
     fleet.draining = draining.to_vec();
     fleet.zone_hold = held;
     fleet.alarms.scripted = true;
+    let refused = fleet.waves.refused.clone();
     let _guards = super::guards(config);
     let report = fleet.play_script(draws).expect("a run inside the limits");
+    let refused = refused.take();
     let log = &report.alarm_log;
     let sealed = (log.unsealed, log.unsealable);
     assert_eq!(sealed, (0, 0), "the writers seal every record");
-    let refused = alarms::inputs(log).1;
-    assert_eq!(refused, 0, "the readers accept every sealed record");
-    report
+    let unread = alarms::inputs(log).1;
+    assert_eq!(unread, 0, "the readers accept every sealed record");
+    (report, refused)
 }
 
 fn failed_rules(report: &Report) -> Vec<&'static str> {
@@ -95,7 +105,7 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
 {
     for root in [1, 2, 3] {
         let config = Config::planned_handoff(root);
-        let report = played(&config, &[H0], Some((5, Some(150))));
+        let (report, refused) = traced(&config, &[H0], Some((5, Some(150))));
         let plain = played(&config, &[H0], None);
         assert_eq!(report.credit(), plain.credit(), "root {root}");
         assert_eq!(failed_rules(&report), failed_rules(&plain), "root {root}");
@@ -103,7 +113,7 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
         let log = &report.waves;
         assert_eq!(log.admitted, [(150, 1, H0, S3)], "root {root}");
         let under_hold = (State::Held, Some(Reason::OperatorHold));
-        let refusals: Vec<Reason> = (log.refused.iter())
+        let refusals: Vec<Reason> = (refused.iter())
             .filter(|row| row.zone == 1 && row.round < 150 && row.outcome == under_hold)
             .map(|row| row.reason)
             .collect();
@@ -112,8 +122,7 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
                 && refusals
                     .iter()
                     .all(|reason| *reason == Reason::OperatorHold),
-            "root {root}: {:?}",
-            log.refused
+            "root {root}: {refused:?}"
         );
         let held = (log.states.iter()).any(|(round, zone, state, reason)| {
             let named = reason.as_deref() == Some("OperatorHold");
@@ -157,7 +166,18 @@ fn a_wave_admits_no_restart_under_the_operator_s_hold_and_runs_to_done_once_it_c
         let before = first_admission(&plain, zone);
         assert!(before.is_some_and(|round| round < 200), "zone {zone}");
         assert_eq!(first_admission(&held, zone), Some(200), "zone {zone}");
+        let held_by_operator = (held.waves.states.iter()).any(|(round, of, state, reason)| {
+            let named = reason.as_deref() == Some("OperatorHold");
+            *of == zone && *round < 200 && *state == State::Held && named
+        });
+        assert!(held_by_operator, "zone {zone}: {:?}", held.waves.states);
     }
+    let sealed = (published(&held).iter())
+        .any(|status| gate_of(status) == ("held", "operator-hold") && status.operator);
+    assert!(
+        sealed,
+        "a sealed status names the hold as the gate's reason"
+    );
     assert_eq!(waves::checked(&held), None);
     assert_eq!(held.waves.admitted.len(), plain.waves.admitted.len());
     let rounds = |report: &Report| -> Vec<u64> {
