@@ -472,7 +472,7 @@ pub(crate) const DECLINED: [Candidate; 52] = [
         ),
     },
     Candidate {
-        function: "Mappings::published_in",
+        function: "Mappings::staged_in",
         file: "bind/mappings.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` while another open file holds the lock of the write's unnamed \

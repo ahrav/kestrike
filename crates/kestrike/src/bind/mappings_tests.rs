@@ -2047,6 +2047,26 @@ fn a_path_write_leaves_the_empty_stage_of_a_write_in_progress_and_that_write_pub
 }
 
 #[test]
+fn a_renewal_returns_a_file_that_holds_no_lock() {
+    use super::held_directory::HeldDirectory;
+    let dir = scratch("renewed-lock");
+    let path = dir.join("record");
+    Mappings::write_bytes(&path, b"a record").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let read = fs::File::open(&path).unwrap();
+    let name = (std::ffi::OsStr::new("record"), super::STAGING_SUFFIX);
+    let renewed = Mappings::renewed_in(&held, name, b"a record", &read);
+    let free = fs::File::open(&path).unwrap().try_lock().is_ok();
+    let renewed = renewed.map(drop).map_err(|error| error.to_string());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (renewed, free),
+        (Ok(()), true),
+        "(the renewal, a lock request on the record's name while the renewal's file is open)"
+    );
+}
+
+#[test]
 fn a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte() {
     crate::exact_child::run(
         "bind::mappings_tests::a_path_write_that_clears_a_leftover_returns_while_standard_error_takes_no_byte",

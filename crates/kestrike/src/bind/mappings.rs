@@ -1766,6 +1766,7 @@ impl Mappings {
     ) -> io::Result<File> {
         let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
+        file.unlock()?;
         Self::settled(directory, Self::installed(directory, name, &file))?;
         Ok(file)
     }
