@@ -21,12 +21,14 @@ use kestrike::failover::rollout::Family;
 const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
-  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared
 ";
 
 #[path = "../src/scratch.rs"]
@@ -81,6 +83,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
 {
     let formats = [
         version::reads(Family::RecordHeader),
+        version::reads(Family::RecoveryBlock),
         version::reads(Family::Mappings),
     ];
     for asked in ["--version", "-V"] {
@@ -602,7 +605,7 @@ mod volume {
             [
                 "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
                 "  exit 1: a record failed, no record found, or the root slots read and none whole",
-                "  exit 2: a usage, open, size, read or write error",
+                "  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared",
             ]
         );
 
@@ -812,6 +815,7 @@ mod volume {
         let unseen = closing(&stdout)[2];
         for words in [
             "no index",
+            "steps over the units of a record that reads valid",
             "lost its header",
             "a whole older record that reads valid",
             "replaced or freed",
@@ -822,6 +826,56 @@ mod volume {
             assert!(unseen.contains(words), "unseen: lacks {words:?}: {unseen}");
         }
         assert_eq!(status, Some(0), "{stdout}");
+    }
+
+    #[test]
+    fn the_root_read_takes_whole_the_recovery_block_versions_the_version_answer_declares() {
+        use kestrike::failover::rollout::{Family, FormatSet};
+        const PREVIOUS: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range.block");
+        const SEALED: &[u8] =
+            include_bytes!("../src/storage/recovery/fixtures/root-sealed-1.block");
+        let (low, high) = FormatSet::current().versions(Family::RecoveryBlock).reads;
+        assert_eq!(
+            (low, high),
+            (0x8004, 0x8005),
+            "premise: the two encodings this build reads"
+        );
+        let mut inside = 0;
+        for (name, root) in [
+            ("atomic", ROOT_A),
+            ("sealed", SEALED),
+            ("previous", PREVIOUS),
+        ] {
+            let version = u32::from(u16::from_le_bytes([root[8], root[9]]));
+            let mut image = root.to_vec();
+            image.resize(ROOTS, 0);
+            image.extend_from_slice(&golden());
+            let (status, stdout) = scanned(&format!("declared-{name}"), &image, None);
+            let roots = closing(&stdout)[1];
+            let declared = (low..=high).contains(&version);
+            inside += u32::from(declared);
+            assert_eq!(
+                roots.starts_with("roots: slot A at 0 whole block format "),
+                declared,
+                "{name}, version {version:#06x}: {roots}"
+            );
+            assert_eq!(
+                roots.starts_with(&format!(
+                    "roots: slot A at 0 version {version:#06x} of another encoding"
+                )),
+                !declared,
+                "{name}, version {version:#06x}: {roots}"
+            );
+            assert_eq!(
+                status,
+                Some(if declared { 0 } else { 1 }),
+                "{name}: {stdout}"
+            );
+        }
+        assert_eq!(
+            inside, 2,
+            "the atomic and the sealed fixture lie in the declared range"
+        );
     }
 
     #[test]
@@ -871,6 +925,989 @@ mod volume {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// When the stdout pipe holds `room` bytes, the scan can write more report bytes only after the case reads
+/// from `report`.
+struct Held {
+    child: std::process::Child,
+    report: std::io::PipeReader,
+    room: usize,
+}
+
+impl Held {
+    fn start(args: &[&OsStr]) -> Self {
+        use std::os::fd::AsRawFd;
+        let (report, write) = std::io::pipe().unwrap();
+        // SAFETY: `write` is an open pipe end this function owns, and the request takes one integer.
+        let room = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) };
+        assert!(room >= 4096, "premise: the pipe's size can be set: {room}");
+        let child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(args)
+            .stdout(write)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            report,
+            room: room as usize,
+        }
+    }
+
+    fn begun(&mut self) {
+        use std::os::fd::AsRawFd;
+        let mut ready = libc::pollfd {
+            fd: self.report.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one live `pollfd` that names an open pipe end, and the count is 1.
+        let polled = unsafe { libc::poll(&mut ready, 1, 60_000) };
+        if polled != 1 || ready.revents & libc::POLLIN == 0 {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            panic!("the scan wrote no line of its report in 60 seconds: {polled}");
+        }
+    }
+
+    fn holds(&self, report: &str, line: &str) {
+        let at = report
+            .find(line)
+            .expect("the report at rest holds the line");
+        assert!(
+            at > self.room + 2 * 8192,
+            "premise: the scan stands ahead of {line:?} until the case reads its pipe: the line starts at \
+             byte {at} of the report, behind the pipe's {} bytes and two fills of the writer's buffer",
+            self.room
+        );
+    }
+
+    fn drained(self) -> (Option<i32>, String, String) {
+        use std::io::Read;
+        let Self {
+            child, mut report, ..
+        } = self;
+        let mut stdout = String::new();
+        report.read_to_string(&mut stdout).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        (output.status.code(), stdout, stderr)
+    }
+
+    fn closed(self) -> (Option<i32>, String) {
+        let Self { child, report, .. } = self;
+        drop(report);
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+}
+
+fn many() -> Vec<u8> {
+    golden().repeat(512)
+}
+
+#[test]
+fn a_write_refused_at_a_record_s_line_ends_the_scan_there_ahead_of_the_records_behind_it() {
+    let dir = scratch("refused-line");
+    let image = dir.join("many.img");
+    fs::write(&image, many()).unwrap();
+    let whole = scan(&image);
+    let whole = String::from_utf8_lossy(&whole.stdout);
+    let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
+    held.holds(&whole, &format!("\nrecord at {} ", 400 * UNIT));
+    held.begun();
+    let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    cut.set_len((400 * UNIT + 108) as u64).unwrap();
+    let (ended, stderr) = held.closed();
+    assert_eq!(
+        stderr,
+        format!("kestrike-inspect: writing the report of {image:?}: Broken pipe (os error 32)\n"),
+        "the scan ends at the line its output refused: a scan that drops that error reads on into the cut \
+         record and ends with that read's error"
+    );
+    assert_eq!(ended, Some(2));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_read_of_a_record_s_chunk_table_exits_2_behind_the_lines_of_the_records_before_it() {
+    let dir = scratch("table-read");
+    let image = dir.join("many.img");
+    fs::write(&image, many()).unwrap();
+    let whole = scan(&image);
+    let whole = String::from_utf8_lossy(&whole.stdout);
+    assert_eq!(
+        whole
+            .lines()
+            .filter(|line| line.starts_with("record at "))
+            .count(),
+        512,
+        "premise: the image at rest holds 512 records"
+    );
+    let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
+    held.holds(&whole, &format!("\nrecord at {} ", 400 * UNIT));
+    held.begun();
+    let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    cut.set_len((400 * UNIT + 108) as u64).unwrap();
+    let (ended, stdout, stderr) = held.drained();
+    assert_eq!(
+        stderr,
+        format!("kestrike-inspect: reading {image:?}: failed to fill whole buffer\n"),
+        "the record at unit 400 keeps its 108 fixed bytes and loses its chunk table"
+    );
+    assert_eq!(ended, Some(2));
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        whole.lines().take(401).collect::<Vec<_>>(),
+        "the image line and the 400 records ahead of the cut one, and no line for it or behind it"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+mod opened {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    use sha2::{Digest, Sha256};
+
+    use super::{Held, UNIT, golden, inspect, many, scan, scratch, status};
+
+    const GOLDEN_SHA256: &str = "5e9b3084c604ac1a3c5d660306225733b2cea51db785ea72e85b42aa0bc047ac";
+
+    fn digits(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn named(image: &Path, compared: &str) -> String {
+        let meta = fs::metadata(image).unwrap();
+        let device = meta.dev();
+        format!(
+            "image {image:?}: regular file, device {}:{} inode {}, {} bytes; {compared}",
+            libc::major(device),
+            libc::minor(device),
+            meta.ino(),
+            meta.len()
+        )
+    }
+
+    fn stated(image: &Path, digest: &str) -> (Option<i32>, String, String) {
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ]);
+        (
+            status(&output),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_image_line_names_the_opened_file_and_says_whether_a_stated_digest_was_compared() {
+        let dir = scratch("opened-digest");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        assert_eq!(
+            digits(&golden()),
+            GOLDEN_SHA256,
+            "premise: the digest `sha256sum` printed for the fixture padded to one unit"
+        );
+        let plain = scan(&image);
+        let stdout = String::from_utf8_lossy(&plain.stdout).into_owned();
+        assert_eq!(status(&plain), Some(0), "{stdout}");
+        assert_eq!(
+            stdout.lines().next(),
+            Some(named(&image, "nothing compared").as_str()),
+            "with no stated value the line names the opened file and compares nothing"
+        );
+        let (ended, compared, stderr) = stated(&image, GOLDEN_SHA256);
+        assert_eq!(ended, Some(0), "{stderr}");
+        assert_eq!(
+            compared.lines().next(),
+            Some(named(&image, &format!("sha256 {GOLDEN_SHA256} as stated")).as_str())
+        );
+        assert_eq!(
+            compared.lines().skip(1).collect::<Vec<_>>(),
+            stdout.lines().skip(1).collect::<Vec<_>>(),
+            "the stated digest changes the image line alone"
+        );
+        assert_eq!(fs::read(&image).unwrap(), golden());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_of_another_digest_ends_2_with_both_digests_ahead_of_every_line() {
+        let dir = scratch("opened-other");
+        let image = dir.join("other.img");
+        let mut bytes = golden();
+        bytes[UNIT - 1] ^= 1;
+        fs::write(&image, &bytes).unwrap();
+        assert_eq!(
+            status(&scan(&image)),
+            Some(0),
+            "premise: the changed padding byte leaves the record valid"
+        );
+        let (ended, stdout, stderr) = stated(&image, GOLDEN_SHA256);
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image reads sha256 {} and --sha256 states {GOLDEN_SHA256}\n",
+                digits(&bytes)
+            )
+        );
+        assert_eq!(stdout, "", "no line stands ahead of the comparison");
+        assert_eq!(ended, Some(2));
+        assert_eq!(fs::read(&image).unwrap(), bytes);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_cut_short_ends_2_under_the_whole_image_s_digest() {
+        let dir = scratch("opened-cut");
+        let whole = golden().repeat(8);
+        let cut = &whole[..5 * UNIT];
+        let image = dir.join("cut.img");
+        fs::write(&image, cut).unwrap();
+        let plain = scan(&image);
+        let report = String::from_utf8_lossy(&plain.stdout).into_owned();
+        assert!(
+            status(&plain) == Some(0)
+                && report
+                    .contains("scanned [0, 20480) read-only: 5 units, 5 records found, 5 valid"),
+            "premise: with no stated digest the cut copy gives a complete report at exit 0: {report}"
+        );
+        let (ended, stdout, stderr) = stated(&image, &digits(&whole));
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image reads sha256 {} and --sha256 states {}\n",
+                digits(cut),
+                digits(&whole)
+            )
+        );
+        assert_eq!((ended, stdout.as_str()), (Some(2), ""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_pointed_at_another_image_behind_its_digest_ends_2_and_its_line_names_that_image() {
+        let dir = scratch("opened-link");
+        let (proven, other) = (dir.join("proven.img"), dir.join("other.img"));
+        fs::write(&proven, golden()).unwrap();
+        fs::write(&other, golden().repeat(2)).unwrap();
+        let link = dir.join("image");
+        std::os::unix::fs::symlink("proven.img", &link).unwrap();
+        let (ended, stdout, stderr) = stated(&link, GOLDEN_SHA256);
+        assert_eq!(
+            ended,
+            Some(0),
+            "premise: the link names the proven image: {stderr}"
+        );
+        let proven_line = named(&proven, &format!("sha256 {GOLDEN_SHA256} as stated"))
+            .replace(&format!("{proven:?}"), &format!("{link:?}"));
+        assert_eq!(stdout.lines().next(), Some(proven_line.as_str()));
+
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("other.img", &link).unwrap();
+        let (ended, stdout, stderr) = stated(&link, GOLDEN_SHA256);
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {link:?}: the image reads sha256 {} and --sha256 states {GOLDEN_SHA256}\n",
+                digits(&golden().repeat(2))
+            ),
+            "the digest is of the file the scan opened, whatever the name was proven to be"
+        );
+        assert_eq!((ended, stdout.as_str()), (Some(2), ""));
+        let plain = scan(&link);
+        let report = String::from_utf8(plain.stdout).unwrap();
+        let other_line =
+            named(&other, "nothing compared").replace(&format!("{other:?}"), &format!("{link:?}"));
+        assert_eq!(
+            report.lines().next(),
+            Some(other_line.as_str()),
+            "the image line holds the device and inode of the file the link opens"
+        );
+        assert_ne!(
+            fs::metadata(&proven).unwrap().ino(),
+            fs::metadata(&other).unwrap().ino()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_grows_behind_its_digest_ends_2_with_both_lengths_and_no_closing_line() {
+        let dir = scratch("opened-grows");
+        let image = dir.join("many.img");
+        let bytes = many();
+        fs::write(&image, &bytes).unwrap();
+        let digest = digits(&bytes);
+        let (ended, whole, stderr) = stated(&image, &digest);
+        assert!(
+            ended == Some(1) && whole.ends_with("\n") && whole.contains("\nmapper: "),
+            "premise: the image at rest gives a complete report, at exit 1 since records fill its root area: {stderr}"
+        );
+        let args: [&OsStr; 4] = [
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ];
+        let mut held = Held::start(&args);
+        held.holds(&whole, "\nscanned ");
+        held.begun();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&image)
+            .and_then(|mut image| image.write_all(&golden()))
+            .unwrap();
+        let (ended, stdout, stderr) = held.drained();
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image's length moved from {} to {} bytes behind its digest\n",
+                bytes.len(),
+                bytes.len() + UNIT
+            )
+        );
+        assert_eq!(ended, Some(2));
+        assert!(
+            whole.starts_with(&stdout) && !stdout.contains("\nscanned "),
+            "the lines written are the report's first lines, and no closing line follows them"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_rewritten_in_place_behind_its_digest_ends_2_with_no_closing_line() {
+        let dir = scratch("opened-rewritten");
+        let image = dir.join("many.img");
+        let bytes = many();
+        fs::write(&image, &bytes).unwrap();
+        let digest = digits(&bytes);
+        let (ended, whole, stderr) = stated(&image, &digest);
+        assert!(
+            ended == Some(1) && whole.contains("\nmapper: "),
+            "premise: the image at rest gives a complete report: {stderr}"
+        );
+        let at_open = fs::metadata(&image).unwrap();
+        let args: [&OsStr; 4] = [
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--sha256".as_ref(),
+            digest.as_ref(),
+        ];
+        let mut held = Held::start(&args);
+        held.holds(&whole, "\nscanned ");
+        held.begun();
+        let last = (bytes.len() - 1) as u64;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let writer = fs::OpenOptions::new().write(true).open(&image).unwrap();
+            std::os::unix::fs::FileExt::write_all_at(&writer, &[1], last).unwrap();
+            let now = fs::metadata(&image).unwrap();
+            if (now.mtime(), now.mtime_nsec()) != (at_open.mtime(), at_open.mtime_nsec()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "premise: a rewrite moves the file's modification time"
+            );
+        }
+        assert_eq!(fs::metadata(&image).unwrap().len(), at_open.len());
+        let (ended, stdout, stderr) = held.drained();
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-inspect: {image:?}: the image's modification or change time moved behind its digest\n"
+            ),
+            "the rewritten byte is padding behind the last record, so every record still reads valid: a \
+             scan that holds the length alone reports the stated digest over other bytes"
+        );
+        assert_eq!(ended, Some(2));
+        assert!(
+            whole.starts_with(&stdout) && !stdout.contains("\nscanned "),
+            "{stdout}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stated_serial_over_a_file_ends_2_with_that_cause() {
+        let dir = scratch("opened-serial");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let output = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--serial".as_ref(),
+            "vol0123456789abcdef0".as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "kestrike-inspect: {image:?}: --serial states a device's serial and the image is a regular file\n"
+            )
+        );
+        assert_eq!(
+            (status(&output), output.stdout.as_slice()),
+            (Some(2), &b""[..])
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stated_value_outside_its_form_or_given_twice_or_beside_the_other_is_a_usage_error() {
+        let dir = scratch("opened-usage");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let upper = GOLDEN_SHA256.to_uppercase();
+        let long = "a".repeat(21);
+        let cases: [(&[&str], &str); 12] = [
+            (
+                &["--sha256", &GOLDEN_SHA256[1..]],
+                "--sha256 needs 64 hexadecimal digits in lowercase",
+            ),
+            (
+                &["--sha256", &upper],
+                "--sha256 needs 64 hexadecimal digits in lowercase",
+            ),
+            (&["--sha256"], "--sha256 needs a value"),
+            (
+                &["--sha256", GOLDEN_SHA256, "--sha256", GOLDEN_SHA256],
+                "--sha256 is given twice",
+            ),
+            (
+                &["--serial", ""],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", &long],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol 0"],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol=0"],
+                "--serial needs 1 to 20 printable characters, no space or =",
+            ),
+            (
+                &["--serial", "vol0", "--serial", "vol0"],
+                "--serial is given twice",
+            ),
+            (
+                &["--serial", "vol0", "--sha256", GOLDEN_SHA256],
+                "--serial and --sha256 are given together",
+            ),
+            (
+                &["--sha256", GOLDEN_SHA256, "--range", "0:4096"],
+                "--sha256 and --range are given together",
+            ),
+            (
+                &["--range", "0:4096", "--range", "0:4096"],
+                "--range is given twice",
+            ),
+        ];
+        for (words, refusal) in cases {
+            let mut args: Vec<&OsStr> = vec!["--image".as_ref(), image.as_os_str()];
+            args.extend(words.iter().map(OsStr::new));
+            let output = inspect(&args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.starts_with(&format!(
+                    "kestrike-inspect: {refusal}; give --image <path> "
+                )),
+                "{words:?}: {stderr}"
+            );
+            assert_eq!(
+                (status(&output), output.stdout.as_slice()),
+                (Some(2), &b""[..]),
+                "{words:?}"
+            );
+        }
+        let twice = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--image".as_ref(),
+            image.as_os_str(),
+        ]);
+        assert!(
+            String::from_utf8_lossy(&twice.stderr)
+                .starts_with("kestrike-inspect: --image is given twice; give --image <path> "),
+            "{twice:?}"
+        );
+        assert_eq!(status(&twice), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+mod streams {
+    use std::ffi::OsStr;
+    use std::fs::{self, File, OpenOptions};
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+
+    use super::{golden, scratch, status};
+
+    fn appending(path: &Path) -> File {
+        OpenOptions::new().append(true).open(path).unwrap()
+    }
+
+    fn launched(image: &Path, more: &[&str], out: Stdio, err: Stdio) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(["--image".as_ref(), image.as_os_str()])
+            .args(more.iter().map(OsStr::new))
+            .stdout(out)
+            .stderr(err)
+            .output()
+            .unwrap()
+    }
+
+    fn refusal(stream: &str, image: &Path) -> String {
+        format!(
+            "kestrike-inspect: {stream} is the image {image:?}: the scan writes no line to its image\n"
+        )
+    }
+
+    #[test]
+    fn a_standard_output_that_is_the_image_ends_2_ahead_of_every_write() {
+        let dir = scratch("streams-output");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        fs::hard_link(&image, dir.join("second-name.img")).unwrap();
+        let both_ways = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&image)
+                .unwrap()
+        };
+        let cases: [(&str, File); 3] = [
+            (
+                "opened for reading and writing, as `1<>` opens it",
+                both_ways(),
+            ),
+            ("opened for appending, as `>>` opens it", appending(&image)),
+            (
+                "opened by another name of the same inode",
+                appending(&dir.join("second-name.img")),
+            ),
+        ];
+        for (name, out) in cases {
+            let output = launched(&image, &[], out.into(), Stdio::piped());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                refusal("standard output", &image),
+                "{name}"
+            );
+            assert_eq!(status(&output), Some(2), "{name}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{name}: the image keeps its bytes and its length"
+            );
+        }
+        let report = dir.join("report");
+        let beside = launched(
+            &image,
+            &[],
+            File::create(&report).unwrap().into(),
+            Stdio::piped(),
+        );
+        assert_eq!(
+            status(&beside),
+            Some(0),
+            "a report sent to a file beside the image is written: {beside:?}"
+        );
+        assert!(fs::read_to_string(&report).unwrap().starts_with("image "));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_standard_error_that_is_the_image_ends_2_with_its_line_on_standard_output() {
+        let dir = scratch("streams-error");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        for words in [&[][..], &["--bogus"][..], &["--range", "0:1:2"][..]] {
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: the line goes to the stream that is not the image"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{words:?}: no line reached the image, a refused word's among them"
+            );
+        }
+        let other = dir.join("other.img");
+        fs::write(&other, golden()).unwrap();
+        let ahead: [&[&OsStr]; 2] = [
+            &["--bogus".as_ref(), "--image".as_ref(), image.as_os_str()],
+            &[
+                "--image".as_ref(),
+                other.as_os_str(),
+                "--image".as_ref(),
+                image.as_os_str(),
+            ],
+        ];
+        for words in ahead {
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args(words)
+                .stdout(Stdio::piped())
+                .stderr(appending(&image))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: a word behind `--image` in any place of a refused command line is held"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(fs::read(&image).unwrap(), golden(), "{words:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanned_image_is_the_word_behind_an_image_word_in_a_name_s_place() {
+        let dir = scratch("streams-place");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .current_dir(&dir)
+            .args(["--serial", "--image", "--image", "golden.img"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "kestrike-inspect: \"golden.img\": --serial states a device's serial and the image is a regular file\n",
+            "the first `--image` is the value of `--serial`: a scan that takes the word behind it opens a \
+             file named `--image`"
+        );
+        assert_eq!(status(&output), Some(2));
+        let held = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args([
+                "--serial".as_ref(),
+                "--image".as_ref(),
+                "--image".as_ref(),
+                image.as_os_str(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(appending(&image))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&held.stdout),
+            refusal("standard error", &image)
+        );
+        assert_eq!(status(&held), Some(2));
+        let misplaced = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args([
+                "--range".as_ref(),
+                "--image".as_ref(),
+                image.as_os_str(),
+                "0:4096".as_ref(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&misplaced.stderr).contains("; give --image <path> "),
+            "{misplaced:?}"
+        );
+        assert_eq!(
+            (status(&misplaced), misplaced.stdout.as_slice()),
+            (Some(2), &b""[..]),
+            "`--image` in the place of the range's value is no image word: a scan that takes the word \
+             behind it reports the file under the range `0:4096`"
+        );
+        assert_eq!(fs::read(&image).unwrap(), golden());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_named_images_on_the_two_streams_take_no_line_either_way() {
+        let dir = scratch("streams-two-images");
+        let (first, second) = (dir.join("first.img"), dir.join("second.img"));
+        fs::write(&first, golden()).unwrap();
+        fs::write(&second, golden()).unwrap();
+        for (out, err) in [(&first, &second), (&second, &first)] {
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args([
+                    "--image".as_ref(),
+                    first.as_os_str(),
+                    "--image".as_ref(),
+                    second.as_os_str(),
+                ])
+                .stdout(appending(out))
+                .stderr(appending(err))
+                .output()
+                .unwrap();
+            assert_eq!(status(&output), Some(2));
+            assert_eq!(
+                (fs::read(&first).unwrap(), fs::read(&second).unwrap()),
+                (golden(), golden()),
+                "each stream is one of the two named images, so the refusal has no stream: a guard that \
+                 compares one image at a time writes the line for the first into the second"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stream_that_is_an_image_the_scan_cannot_open_takes_no_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("streams-unopened");
+        let image = dir.join("write-only.img");
+        fs::write(&image, golden()).unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o200)).unwrap();
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let privileged = unsafe { libc::geteuid() } == 0;
+        assert!(
+            fs::File::open(&image).is_err() || privileged,
+            "premise: a user without the capability to pass file modes cannot open the image for reading"
+        );
+        for words in [&[][..], &["--bogus"][..]] {
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: an image the caller may write and not read is held by its name's device \
+                 and inode"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+        }
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            golden(),
+            "neither the refusal of the open nor a usage line reached the image"
+        );
+
+        let locked = dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let inside = locked.join("inside.img");
+        fs::write(&inside, golden()).unwrap();
+        let err = appending(&inside);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let unread = fs::metadata(&inside).is_err();
+        let output = launched(&inside, &[], Stdio::piped(), err.into());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        let expected = match unread {
+            true => format!(
+                "kestrike-inspect: standard error is a file that could not be compared with the image \
+                 {inside:?}: the scan writes no line to it\n"
+            ),
+            false => refusal("standard error", &inside),
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "a name whose lookup is refused names an image the scan cannot tell from a file stream"
+        );
+        assert_eq!(status(&output), Some(2));
+        assert_eq!(fs::read(&inside).unwrap(), golden());
+
+        let absent = dir.join("absent.img");
+        let report = dir.join("errors");
+        let output = launched(
+            &absent,
+            &[],
+            Stdio::piped(),
+            fs::File::create(&report).unwrap().into(),
+        );
+        assert_eq!(status(&output), Some(2));
+        assert!(
+            fs::read_to_string(&report)
+                .unwrap()
+                .starts_with(&format!("kestrike-inspect: opening {absent:?}: ")),
+            "a name that names no file is no stream: the refusal of its open is written"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_answer_is_held_from_a_stream_that_is_the_image() {
+        let dir = scratch("streams-version");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        let premise = launched(&image, &["--serial", "-V"], Stdio::piped(), Stdio::piped());
+        assert!(
+            String::from_utf8_lossy(&premise.stdout).starts_with("kestrike-inspect "),
+            "premise: `-V` in a value's place answers the version: {premise:?}"
+        );
+        for words in [&["--serial", "-V"][..], &["--version"][..]] {
+            let output = launched(&image, words, appending(&image).into(), Stdio::piped());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                refusal("standard output", &image),
+                "{words:?}"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: the answer's complaint of an unrecorded revision stays out of the image"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(fs::read(&image).unwrap(), golden(), "{words:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_standard_streams_that_are_the_image_end_2_with_no_line() {
+        let dir = scratch("streams-both");
+        let image = dir.join("golden.img");
+        fs::write(&image, golden()).unwrap();
+        for words in [&[][..], &["--bogus"][..]] {
+            let output = launched(
+                &image,
+                words,
+                appending(&image).into(),
+                appending(&image).into(),
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+            assert_eq!(
+                fs::read(&image).unwrap(),
+                golden(),
+                "{words:?}: neither stream took a line"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn clock_writer_prints_no_record_for_a_refused_command_line_or_a_process_that_ended() {
+    let run = |words: &[&str]| {
+        let mut args: Vec<&OsStr> = vec![OsStr::new("clock-writer")];
+        args.extend(words.iter().map(OsStr::new));
+        let output = inspect(&args);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.stdout, b"", "{words:?}: {said}");
+        (status(&output), said)
+    };
+    for (words, sentence) in [
+        (&[][..], "--pid is required"),
+        (&["--pid"][..], "--pid needs a value"),
+        (&["--pid", "0"][..], "--pid needs a process id above zero"),
+        (&["--pid", "+7"][..], "--pid needs a process id above zero"),
+        (&["--pid", "07"][..], "--pid needs a process id above zero"),
+        (
+            &["--pid", "4294967295"][..],
+            "--pid needs a process id above zero",
+        ),
+        (&["--pid", "7", "--pid", "7"][..], "--pid is given twice"),
+        (
+            &["--pid", "7", "--record", "x"][..],
+            "unknown argument --record",
+        ),
+    ] {
+        let (ended, said) = run(words);
+        assert_eq!(ended, Some(2), "{words:?}: {said}");
+        assert_eq!(
+            said,
+            format!(
+                "kestrike-inspect: clock-writer: {sentence}; give clock-writer --pid <n> [--segment <path>]\n"
+            ),
+            "{words:?}"
+        );
+    }
+    let mut child = Command::new("true").spawn().expect("the child starts");
+    let ended = child.id().to_string();
+    child.wait().unwrap();
+    let dir = scratch("clock-writer");
+    let segment = dir.join("shm0");
+    fs::write(&segment, [0; 80]).unwrap();
+    let (status, said) = run(&["--pid", &ended, "--segment", segment.to_str().unwrap()]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.starts_with(&format!(
+            "kestrike-inspect: clock-writer: process {ended} is not opened: "
+        )),
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clock_writer_prints_the_record_of_a_process_that_maps_and_locks_its_segment() {
+    use std::os::fd::AsRawFd;
+
+    use sha2::{Digest, Sha256};
+
+    let dir = scratch("clock-writer-record");
+    let segment = dir.join("shm0");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&segment)
+        .unwrap();
+    file.set_len(80).unwrap();
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` owns `fd` for the call's duration.
+    assert_eq!(unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let access = libc::PROT_READ | libc::PROT_WRITE;
+    // SAFETY: the call maps the 80 bytes of `file` at an address the kernel chooses, and no reference is made
+    // into the mapping.
+    let mapped = unsafe { libc::mmap(std::ptr::null_mut(), 80, access, libc::MAP_SHARED, fd, 0) };
+    assert_ne!(mapped, libc::MAP_FAILED);
+    let pid = std::process::id().to_string();
+    let words = ["clock-writer", "--pid", &pid, "--segment"].map(OsStr::new);
+    let output = inspect(&[&words[..], &[segment.as_os_str()]].concat());
+    // SAFETY: `mapped` is the 80-byte mapping made above, which nothing else holds.
+    assert_eq!(unsafe { libc::munmap(mapped, 80) }, 0);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(0), "{said}");
+    assert_eq!(said, "");
+
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = fs::read_to_string("/proc/self/stat").unwrap();
+    let (_, fields) = stat.rsplit_once(')').unwrap();
+    let start = fields.split(' ').nth(20).unwrap();
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let euid = unsafe { libc::geteuid() };
+    let meta = file.metadata().unwrap();
+    let digest: String = Sha256::digest(fs::read(std::env::current_exe().unwrap()).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "clock-writer boot={} pid={pid} euid={euid} start={start} dev={} ino={} sha256={digest}\n",
+            boot.trim_end(),
+            meta.dev(),
+            meta.ino()
+        )
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1550,6 +2587,15 @@ mod clock_probe {
             )
         );
         let (read_3, waited) = read_3.rsplit_once(" waited-ms=").expect("the time waited");
+        let (waited, writer) = match waited.split_once(" writer=") {
+            Some((waited, writer)) => (waited, Some(writer)),
+            None => (waited, None),
+        };
+        assert_eq!(writer.is_some(), cfg!(target_arch = "aarch64"), "{stdout}");
+        assert!(
+            writer.is_none_or(|word| !word.is_empty() && !word.contains(' ')),
+            "{stdout}"
+        );
         assert!(
             !waited.is_empty() && waited.bytes().all(|byte| byte.is_ascii_digit()),
             "{stdout}"
@@ -1562,6 +2608,40 @@ mod clock_probe {
         format!(
             "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged readings=1"
         )
+    }
+
+    #[test]
+    fn a_segment_no_wait_changes_ends_a_wait_at_its_first_reading_and_reads_unblocked() {
+        let fixture = Fixture::new("settled");
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        let waiting = settings_but("--wait-ms", "60000");
+        let mut unbounded = settings();
+        let at = unbounded
+            .iter()
+            .position(|word| *word == "--wait-ms")
+            .unwrap();
+        unbounded.splice(at..at + 2, [OsStr::new("--no-wait-bound")]);
+        for (at, byte, read_1, read_2, cause) in [
+            (72, 0, "readable", "equal", "DisruptionSupportOff"),
+            (12, 3, "unreadable", "unjudged", "Unsupported"),
+        ] {
+            let mut changed = segment();
+            changed[at] = byte;
+            fs::write(fixture.segment(), changed).unwrap();
+            let expected = [
+                format!("read=1 {read_1}"),
+                format!("read=2 {read_2}"),
+                untrusted(cause),
+            ];
+            let output = probe(&fixture, &waiting);
+            assert_eq!(reads_waiting(&fixture, &output, 1, "60000"), expected);
+            let paths = (fixture.segment(), fixture.marker());
+            let output = probe(&fixture, &unbounded);
+            assert_eq!(
+                reads_at((&paths.0, &paths.1), &output, 1, "no-wait-bound"),
+                expected
+            );
+        }
     }
 
     /// With neither file the reader's two inputs are absent for its life: read 1 and read 2 read unreadable, read
@@ -1806,10 +2886,8 @@ mod clock_probe {
         }
     }
 
-    /// A run takes one reading and waits for none where an input did not open at the reader's construction,
-    /// however long the wait it is given: with neither file, and with the marker device alone. On AArch64 the
-    /// same holds over a whole segment and its marker, where the reader trusts no reading. A run that waited
-    /// would take further readings, a pause apart, and print their count.
+    /// If either input fails to open at reader construction, the run takes one reading and returns immediately,
+    /// regardless of `--wait-ms`.
     #[test]
     fn a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait() {
         let fixture = Fixture::new("no-wait");
@@ -1818,10 +2896,6 @@ mod clock_probe {
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
-        if cfg!(target_arch = "aarch64") {
-            fs::write(fixture.segment(), segment()).unwrap();
-            assert_eq!(third(&probe(&fixture, &words)), untrusted("NoWriterUpdate"));
-        }
     }
 
     /// A report that cannot be written ends 2 and says so on standard error, so the run does not end 1 as an
@@ -2074,11 +3148,7 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let floor = untrusted("NoWriterUpdate");
-        let third = if cfg!(target_arch = "x86_64") {
-            floor.replacen("read=3 ", "read=3 blocked ", 1)
-        } else {
-            floor.clone()
-        };
+        let third = floor.replacen("read=3 ", "read=3 blocked ", 1);
         assert_eq!(
             no_bound(&probe(&fixture, &words)),
             [

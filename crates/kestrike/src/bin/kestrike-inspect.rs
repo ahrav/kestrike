@@ -1,7 +1,8 @@
 //! ```text
-//! kestrike-inspect --image <path> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
+//! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
@@ -27,24 +28,32 @@
 //! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//!
+//! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
+//! the opened image differs from the stated value, and when a file's length changes between its digest
+//! and the scan's end.
 
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::bind::Host;
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Window, inspect};
+use kestrike::storage::{
+    Crc32c, Node, Opened, Stated, Target, Window, Withheld, inspect, withheld,
+};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 2] = [
+const FORMATS: [Format; 3] = [
     Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::RecoveryBlock, Access::Reads),
     Format::Family(Family::Mappings, Access::Reads),
 ];
 
@@ -129,7 +138,7 @@ mod clock_probe {
     use std::time::{Duration, Instant};
 
     use kestrike::storage::portable::{
-        DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
@@ -311,6 +320,8 @@ mod clock_probe {
         /// What the reader's two inputs gave behind this reading: whether a snapshot stands, and what the marker
         /// device gives beside it.
         pub(super) inputs: SegmentV2Inputs,
+        pub(super) writer: ClockWriter,
+        pub(super) settled: bool,
     }
 
     /// The reading a run stands on with its two observations, the count of readings it took, and the time from the
@@ -332,7 +343,6 @@ mod clock_probe {
     /// What decides how long a run takes readings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Wait {
-        /// Whether the target is one on which the reader can trust a reading: x86-64 alone.
         pub(super) ordered: bool,
         /// Whether the segment and the marker device both opened at the reader's construction.
         pub(super) opened: bool,
@@ -343,12 +353,9 @@ mod clock_probe {
         pub(super) bound: Option<Duration>,
     }
 
-    /// The wait of a run with `words` on the target `arch`, whose reader says whether both inputs `opened` at its
-    /// construction: the width and the bound are the words', the bound in milliseconds, and x86-64 is the one
-    /// target on which the reader can trust a reading.
     pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
         Wait {
-            ordered: arch == "x86_64",
+            ordered: matches!(arch, "x86_64" | "aarch64"),
             opened,
             max_uncertainty_ns: words.max_uncertainty_ns,
             bound: words.wait_ms.map(Duration::from_millis),
@@ -387,6 +394,7 @@ mod clock_probe {
         while wait.ordered
             && wait.opened
             && !stands(&taken.observed.reading)
+            && !taken.observed.settled
             && taken.waited < bound
         {
             pause(PAUSE.min(bound - taken.waited));
@@ -417,7 +425,12 @@ mod clock_probe {
     /// read 3 blocked: the third line opens with the word `blocked` ahead of the reading's members, which are what
     /// the one sample showed and pass nothing, and the status is 1 whatever they are.
     pub(super) fn report(taken: &Taken, wait: &Wait) -> (String, u8) {
-        let Observed { reading, inputs } = &taken.observed;
+        let Observed {
+            reading,
+            inputs,
+            writer,
+            settled,
+        } = &taken.observed;
         let read_1 = if inputs.snapshot {
             "readable"
         } else {
@@ -446,10 +459,15 @@ mod clock_probe {
         } else {
             taken.waited.as_millis()
         };
-        let blocked = wait.bound.is_none() && wait.ordered && wait.opened;
+        let settled_failure = *settled && matches!(reading.trust, Trust::Untrusted(_));
+        let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled_failure;
         let verdict = if blocked { "blocked " } else { "" };
+        let recorded = match writer {
+            ClockWriter::Target => String::new(),
+            writer => format!(" writer={writer}"),
+        };
         let lines = format!(
-            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
+            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}{recorded}\n",
             reading.earliest, reading.latest, taken.readings,
         );
         let passes = inputs.snapshot
@@ -635,6 +653,8 @@ mod clock_probe {
             Observed {
                 reading,
                 inputs: reader.inputs(),
+                writer: reader.writer(),
+                settled: reader.settled(&reading),
             }
         };
         let taken = take(&wait, observe, elapsed, pause);
@@ -642,6 +662,98 @@ mod clock_probe {
         out.write_all(lines.as_bytes())?;
         out.flush()?;
         Ok(status)
+    }
+}
+
+mod clock_writer {
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::AsFd;
+    use std::path::{Path, PathBuf};
+    use std::process::ExitCode;
+    use std::time::Instant;
+
+    use kestrike::storage::portable::{DEFAULT_SEGMENT, inspect_writer};
+
+    const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Words {
+        pub(super) pid: u32,
+        pub(super) segment: PathBuf,
+    }
+
+    pub(super) fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+        let (mut pid, mut segment) = (None, None);
+        while let Some(arg) = args.next() {
+            let name = arg
+                .to_str()
+                .ok_or_else(|| format!("unknown argument {}", arg.display()))?;
+            let value = args.next().ok_or_else(|| format!("{name} needs a value"));
+            let given = match name {
+                "--pid" => {
+                    let text = value?;
+                    let digits = text.to_str().filter(|text| {
+                        !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit())
+                    });
+                    let parsed = digits.and_then(|text| text.parse::<u32>().ok());
+                    let parsed = parsed.filter(|pid| i32::try_from(*pid).is_ok());
+                    pid.replace(parsed.ok_or("--pid needs a process id above zero")?)
+                        .is_some()
+                }
+                "--segment" => segment.replace(PathBuf::from(value?)).is_some(),
+                _ => return Err(format!("unknown argument {name}")),
+            };
+            if given {
+                return Err(format!("{name} is given twice"));
+            }
+        }
+        Ok(Words {
+            pid: pid.ok_or("--pid is required")?,
+            segment: segment.unwrap_or_else(|| PathBuf::from(DEFAULT_SEGMENT)),
+        })
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the word runs on an operator's host and on no simulated path: it counts its wait for the daemon's mapping on the host's monotonic clock and pauses between two looks"
+    )]
+    pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let start = Instant::now();
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let said = |status: u8, sentence: String| {
+            let _ = writeln!(io::stderr(), "kestrike-inspect: clock-writer: {sentence}");
+            ExitCode::from(status)
+        };
+        let words = match words(args) {
+            Ok(words) => words,
+            Err(message) => return said(2, format!("{message}; {USAGE}")),
+        };
+        let record = match inspect_writer(
+            Path::new("/proc"),
+            words.pid,
+            &words.segment,
+            || start.elapsed(),
+            std::thread::sleep,
+        ) {
+            Ok(record) => record,
+            Err(sentence) => return said(1, sentence),
+        };
+        let written = io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(File::from)
+            .and_then(|mut out| {
+                out.write_all(format!("{record}\n").as_bytes())?;
+                out.flush()
+            });
+        match written {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => said(2, format!("writing the record: {error}")),
+        }
     }
 }
 
@@ -688,7 +800,7 @@ mod bind_words {
         Ok(values)
     }
 
-    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+    pub(super) fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
         value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
     }
 
@@ -908,12 +1020,14 @@ mod format_words {
     }
 }
 
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
-  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error";
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
 
 /// `refused` returns status 2 even when writing to stderr fails.
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
@@ -927,6 +1041,14 @@ fn usage(message: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let scanning = !matches!(
+        words.first().and_then(|word| word.to_str()),
+        Some("bind-record" | "bind-starts" | "clock-probe")
+    );
+    let image = match scanning.then(|| images(&words)).transpose() {
+        Ok(image) => image.flatten(),
+        Err(code) => return code,
+    };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
     }
@@ -953,86 +1075,142 @@ fn main() -> ExitCode {
             args.next();
             format_words::set(args)
         }
-        _ => scan(args),
+        Some("clock-writer") => {
+            args.next();
+            clock_writer::run(args)
+        }
+        _ => scan(args, image),
     }
 }
 
+struct Words {
+    range: Option<(u64, u64)>,
+    stated: Option<Stated>,
+}
+
+fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+    let names = ["--image", "--range", "--serial", "--sha256"];
+    let [_image, range, serial, sha256] = bind_words::options(names, args)?;
+    let range = match range {
+        None => None,
+        Some(value) => Some(
+            bind_words::text("--range", &value)?
+                .split_once(':')
+                .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+                .ok_or("--range needs <start>:<end> byte offsets")?,
+        ),
+    };
+    let stated = match (serial, sha256) {
+        (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
+        (Some(serial), None) => {
+            let serial = serial.to_str().and_then(Stated::serial);
+            Some(serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?)
+        }
+        (None, Some(digest)) => {
+            let digest = digest.to_str().and_then(Stated::sha256);
+            Some(digest.ok_or("--sha256 needs 64 hexadecimal digits in lowercase")?)
+        }
+        (None, None) => None,
+    };
+    if range.is_some() && stated.as_ref().is_some_and(Stated::is_digest) {
+        return Err("--sha256 and --range are given together".to_owned());
+    }
+    Ok(Words { range, stated })
+}
+
+fn apart(named: &[(String, Target)]) -> Result<(), ExitCode> {
+    let reason = |name: &str, stream: io::Result<OwnedFd>| {
+        let node = stream
+            .and_then(|stream| File::from(stream).metadata())
+            .map(|stream| Node::of(&stream));
+        let held = |node| {
+            named
+                .iter()
+                .find_map(|(shown, target)| Some((shown, withheld(*target, node)?)))
+        };
+        match node.map(held) {
+            Ok(None) => None,
+            Ok(Some((shown, Withheld::Image))) => Some(format!(
+                "{name} is the image {shown}: the scan writes no line to its image"
+            )),
+            Ok(Some((shown, why))) => Some(format!(
+                "{name} {why} {shown}: the scan writes no line to it"
+            )),
+            Err(error) => Some(format!("{name}: {error}")),
+        }
+    };
+    let out = reason("standard output", io::stdout().as_fd().try_clone_to_owned());
+    let err = reason("standard error", io::stderr().as_fd().try_clone_to_owned());
+    if (out.is_some() || err.is_some()) && kestrike::soak::limits_as_errors().is_err() {
+        return Err(ExitCode::from(2));
+    }
+    match (out, err) {
+        (None, None) => return Ok(()),
+        (Some(out), None) => {
+            let _ = refused(format_args!("{out}"));
+        }
+        (None, Some(err)) => {
+            let _ = writeln!(io::stdout(), "kestrike-inspect: {err}");
+        }
+        (Some(_), Some(_)) => {}
+    }
+    Err(ExitCode::from(2))
+}
+
+type Read = Result<Opened, (&'static str, io::Error)>;
+
+fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
+    let (mut image, mut named) = (None, Vec::new());
+    for (at, word) in args.iter().enumerate() {
+        let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
+            continue;
+        };
+        let path = Path::new(path);
+        // `Debug` escapes the bytes a path holds that are not UTF-8, so the
+        // message names the path exactly.
+        let shown = format!("{path:?}");
+        // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
+        // the file-type check below refuses it. Reads of a regular file or a
+        // block device are unaffected by the flag.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let target = Target::of(match &file {
+            Ok(file) => file.metadata(),
+            Err(_) => std::fs::metadata(path),
+        });
+        named.push((shown.clone(), target));
+        if at % 2 == 0 && image.is_none() {
+            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
+                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
+            });
+            image = Some((shown, opened));
+        }
+    }
+    apart(&named)?;
+    Ok(image)
+}
+
 /// The image scan over `args`, the command line behind the program's name.
-fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let (mut image, mut range) = (None::<PathBuf>, None);
-    while let Some(arg) = args.next() {
-        let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
-        };
-        if !matches!(name, "--image" | "--range") {
-            return usage(&format!("unknown argument {name}"));
-        }
-        let Some(value) = args.next() else {
-            return usage(&format!("{name} needs a value"));
-        };
-        let text = || {
-            value
-                .to_str()
-                .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
-        };
-        let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
-            "--range" => text().and_then(|text| {
-                match text
-                    .split_once(':')
-                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-                {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
-                    None => Err(usage("--range needs <start>:<end> byte offsets")),
-                }
-            }),
-            _ => unreachable!("the name check above admits only these two"),
-        };
-        if let Err(code) = parsed {
-            return code;
-        }
-    }
-    let Some(path) = image else {
+    let words = match words(args) {
+        Ok(words) => words,
+        Err(message) => return usage(&message),
+    };
+    let Some((shown, opened)) = image else {
         return usage("--image is required");
     };
-    // `Debug` escapes the bytes a path holds that are not UTF-8, so the
-    // message names the path exactly.
-    let shown = format!("{path:?}");
-    // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
-    // the file-type check below refuses it. Reads of a regular file or a
-    // block device are unaffected by the flag.
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) => return refused(format_args!("opening {shown}: {error}")),
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err((step, error)) => return refused(format_args!("{step} {shown}: {error}")),
     };
-    match file.metadata().map(|meta| meta.file_type()) {
-        Ok(kind) if kind.is_file() || kind.is_block_device() => {}
-        Ok(_) => {
-            return refused(format_args!(
-                "sizing {shown}: not a regular file or block device"
-            ));
-        }
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    }
-    let len = match file.seek(SeekFrom::End(0)) {
-        Ok(len) => len,
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    };
-    let (start, end) = range.unwrap_or((0, len));
+    let len = opened.identity().bytes();
+    let (start, end) = words.range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
         Ok(window) => window,
         Err(error) => {
@@ -1041,6 +1219,14 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
+    let compared = match &words.stated {
+        None => "nothing compared".to_owned(),
+        Some(stated) => match opened.differs(stated) {
+            Ok(None) => format!("{stated} as stated"),
+            Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
+            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+        },
+    };
     let mut out = match io::stdout().as_fd().try_clone_to_owned() {
         Ok(out) => BufWriter::new(File::from(out)),
         Err(error) => return refused(format_args!("standard output: {error}")),
@@ -1048,9 +1234,18 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
-    let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
-        .and_then(|report| emit(&report).map(|()| report));
+    let identity = opened.identity();
+    let result = emit(&format_args!("image {shown}: {identity}; {compared}"))
+        .and_then(|()| inspect(opened.file(), window, Crc32c::detect(), |f| emit(&f)))
+        .and_then(|report| match &words.stated {
+            Some(_) => Ok((report, opened.moved()?)),
+            None => Ok((report, None)),
+        });
+    let result = match result {
+        Ok((_, Some(differs))) => return refused(format_args!("{shown}: {differs}")),
+        Ok((report, None)) => emit(&report).map(|()| report),
+        Err(error) => Err(error),
+    };
     let result = result.and_then(|report| {
         out.flush()
             .inspect_err(|_| output_failed = true)
@@ -1085,7 +1280,7 @@ mod clock_probe_tests {
     use std::time::Duration;
 
     use kestrike::storage::portable::{
-        DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
     };
     use kestrike::storage::{ClockScale, Trust, Untrusted};
 
@@ -1122,6 +1317,8 @@ mod clock_probe_tests {
         Observed {
             reading,
             inputs: PASSING,
+            writer: ClockWriter::Target,
+            settled: false,
         }
     }
 
@@ -1133,7 +1330,12 @@ mod clock_probe_tests {
     /// One reading with the observations `inputs`, taken at the run's start.
     fn once_over(inputs: SegmentV2Inputs, reading: Reading) -> Taken {
         Taken {
-            observed: Observed { reading, inputs },
+            observed: Observed {
+                reading,
+                inputs,
+                writer: ClockWriter::Target,
+                settled: false,
+            },
             readings: 1,
             waited: Duration::ZERO,
             late: false,
@@ -1193,6 +1395,115 @@ mod clock_probe_tests {
             "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 1);
+    }
+
+    #[test]
+    fn read_3_ends_in_the_reader_s_word_of_its_writer_on_a_host_that_rests_on_a_record() {
+        use kestrike::storage::portable::RecordRefusal;
+        let over = |reading: Reading, writer: ClockWriter| {
+            let taken = Taken {
+                observed: Observed {
+                    reading,
+                    inputs: PASSING,
+                    writer,
+                    settled: false,
+                },
+                readings: 1,
+                waited: Duration::ZERO,
+                late: false,
+            };
+            report(&taken, &numeric())
+        };
+        let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
+        let third = "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0";
+        for (writer, member) in [
+            (ClockWriter::Target, ""),
+            (ClockWriter::NoRecord, " writer=no-record"),
+            (
+                ClockWriter::RecordRefused(RecordRefusal::Boot),
+                " writer=record-refused:boot",
+            ),
+            (ClockWriter::Unseen, " writer=unseen"),
+            (ClockWriter::Unaudited, " writer=unaudited"),
+            (ClockWriter::Gone, " writer=gone"),
+        ] {
+            assert_eq!(
+                over(unordered, writer),
+                (format!("{third}{member}\n"), 1),
+                "{writer:?}"
+            );
+        }
+        let (lines, status) = over(trusted(WIDTH), ClockWriter::Admitted);
+        assert!(
+            lines.ends_with(" width=inside readings=1 waited-ms=0 writer=admitted\n"),
+            "{lines}"
+        );
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn a_wait_ends_at_once_behind_a_reading_that_no_wait_changes() {
+        let wait = waiting(Duration::from_millis(35));
+        let run = |settled: bool| {
+            let clock = Cell::new(Duration::ZERO);
+            let pauses = Cell::new(0);
+            let taken = take(
+                &wait,
+                || Observed {
+                    reading: Reading::untrusted(Untrusted::UnorderedWriter),
+                    inputs: PASSING,
+                    writer: ClockWriter::Unaudited,
+                    settled,
+                },
+                || clock.get(),
+                |pause| {
+                    pauses.set(pauses.get() + 1);
+                    clock.set(clock.get() + pause);
+                },
+            );
+            (taken.readings, pauses.get(), report(&taken, &wait).1)
+        };
+        assert_eq!(run(true), (1, 0, 1));
+        assert_eq!(run(false), (5, 4, 1), "a reading a wait can change");
+        let unbounded = Wait {
+            bound: None,
+            ..wait
+        };
+        let unbound = |reading: Reading, settled: bool| {
+            let observed = Observed {
+                settled,
+                writer: ClockWriter::Unaudited,
+                ..passing(reading)
+            };
+            let taken = Taken {
+                observed,
+                readings: 1,
+                waited: Duration::ZERO,
+                late: false,
+            };
+            report(&taken, &unbounded)
+        };
+        let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
+        let (lines, status) = unbound(unordered, false);
+        assert!(
+            lines.contains("\nread=3 blocked trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        let (lines, status) = unbound(unordered, true);
+        assert!(
+            lines.contains("\nread=3 trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        for settled in [false, true] {
+            let (lines, status) = unbound(trusted(WIDTH), settled);
+            assert!(
+                lines.contains("\nread=3 blocked trust=trusted "),
+                "settled {settled}: {lines}"
+            );
+            assert_eq!(status, 1, "settled {settled}");
+        }
     }
 
     /// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
@@ -1439,6 +1750,8 @@ mod clock_probe_tests {
         let first = Observed {
             reading: Reading::untrusted(Untrusted::NoSnapshot),
             inputs: inputs(false, MarkerRead::Unjudged),
+            writer: ClockWriter::Target,
+            settled: false,
         };
         let retry = passing(trusted(WIDTH));
         let clock = Cell::new(Duration::ZERO);
@@ -1557,9 +1870,7 @@ mod clock_probe_tests {
         assert_eq!(given.segment, Path::new("/a"));
         assert_eq!(given.marker, Path::new("/b"));
         assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
-        // The run's wait is the words' own: the bound in milliseconds, the width, what the reader says of its two
-        // inputs, and x86-64 as the one target on which a wait applies.
-        for (arch, ordered) in [("x86_64", true), ("aarch64", false)] {
+        for (arch, ordered) in [("x86_64", true), ("aarch64", true), ("riscv64", false)] {
             for opened in [true, false] {
                 assert_eq!(
                     wait(&defaults, opened, arch),
@@ -1596,18 +1907,14 @@ mod clock_probe_tests {
     /// ahead of the first reading and the three reads behind the last: at each sample of the run's clock, the first
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
-    fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
-        let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
+    fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_and_aarch64() {
+        let (waited, counts): (&[Duration], &str) =
+            (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25");
         for (arch, marker, opened, expected, counts) in [
+            ("x86_64", "/dev/null", "both-opened", waited, counts),
+            ("aarch64", "/dev/null", "both-opened", waited, counts),
             (
-                "x86_64",
-                "/dev/null",
-                "both-opened",
-                waited,
-                "readings=4 waited-ms=25",
-            ),
-            (
-                "aarch64",
+                "riscv64",
                 "/dev/null",
                 "both-opened",
                 &[][..],
@@ -1661,12 +1968,24 @@ mod clock_probe_tests {
                 "{arch} {marker}: the first line stands alone from the first reading to the last"
             );
             assert_eq!(
-                String::from_utf8(out.into_inner()).unwrap(),
+                writerless(&String::from_utf8(out.into_inner()).unwrap()),
                 format!(
                     "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
                 )
             );
         }
+    }
+
+    /// The host architecture determines the expected `writer` suffix even when a test supplies a different `Standing.arch`. AArch64 hosts require the suffix; `writerless` strips it before comparison.
+    fn writerless(report: &str) -> String {
+        let body = report
+            .strip_suffix('\n')
+            .expect("a report ends in a line feed");
+        let cut = body
+            .rfind(" writer=")
+            .filter(|at| !body[*at + 1..].contains([' ', '\n']));
+        assert_eq!(cut.is_some(), cfg!(target_arch = "aarch64"), "{report}");
+        format!("{}\n", &body[..cut.unwrap_or(body.len())])
     }
 
     /// The first line of a run that is given `time_ns`, over two inputs that give nothing, on a target where the run
@@ -1910,11 +2229,10 @@ mod clock_probe_tests {
                     |_| panic!("one reading is followed by no pause"),
                 )
                 .unwrap();
-                let blocked =
-                    bound == "no-wait-bound" && arch == "x86_64" && opened == "both-opened";
+                let blocked = bound == "no-wait-bound" && opened == "both-opened";
                 let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
-                    String::from_utf8(out).unwrap(),
+                    writerless(&String::from_utf8(out).unwrap()),
                     format!(
                         "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}"
                     ),
@@ -2068,9 +2386,12 @@ mod clock_probe_tests {
                 );
                 assert_eq!(status, u8::from(!inside || blocked), "{out}");
             } else {
+                let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
-                    lines[3],
-                    "read=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0"
+                    writerless(&format!("{}\n", lines[3])),
+                    format!(
+                        "read=3 {verdict}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+                    )
                 );
                 assert_eq!(status, 1);
             }

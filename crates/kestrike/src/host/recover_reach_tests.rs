@@ -3056,3 +3056,111 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         assert_eq!(medium(&control), 0, "{clock_unwinds}");
     }
 }
+
+#[test]
+fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fires_fresh_refused_alone()
+ {
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::report::alarm_tests::{
+        catalog, entry_rows, fired_on_entries, row, window_of,
+    };
+    use crate::failover::report::{
+        Ended, Phase, RecordedRole, RecoveryOutcome, RecoveryStatus, VolumeEntry,
+    };
+    use crate::storage::SpdkAttachError;
+    let refusal = SpdkAttachError::Authority(AdmissionError::Unattached);
+    for reach in reaches() {
+        let record = single(fresh_tests::shard_record(0), reach);
+        let store = fresh_store(record);
+        let arena = arena_with(16, 9);
+        let gate = HostGate::qualified();
+        let own = fresh_tests::own();
+        let start = || {
+            let device = media(MEDIA);
+            let (disk, control) = disk_over(&device, Some(reach), own);
+            let log = fresh_tests::Log::default();
+            let mut local = fresh_tests::records(&log);
+            let refused = refusal.clone();
+            let fencer = single_fencer(
+                &gate,
+                &mapped_at(reach),
+                (
+                    super::fencer::Admitted(move |_| Ok((disk, own, compared()))),
+                    Box::new(move |_| Err(refused.clone())),
+                ),
+                &arena,
+            )
+            .expect("a single-reach mapping");
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            let recovery = recover(
+                &gate,
+                (Role::Fresh, Reached::of(&record, execution_bytes())),
+                (&inputs(), &[]),
+                Sources {
+                    client: &mut client(&store),
+                    local: &mut local,
+                    plane: &mut fresh_tests::plane(),
+                    refusals: &mut Refusals::default(),
+                },
+                fencer,
+                Box::new(ZeroClock),
+                (&mut status, 0),
+            );
+            let exit = ended(recovery);
+            assert_eq!(medium(&control), 0, "{reach:?}: no medium command");
+            assert_eq!(shard_now(&store), record, "{reach:?}: E stays 0");
+            (exit, status.recovery(0))
+        };
+        let (exit, part) = start();
+        assert_eq!(
+            start(),
+            (exit.clone(), part),
+            "{reach:?}: the next start refuses alike"
+        );
+        assert_eq!(
+            (exit.clone(), part.kind, part.outcome, part.check, part.next),
+            (
+                Exit::Rerun(Rerun::Unactivated),
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Driver),
+                Some(RecoveryNext::Stop)
+            ),
+            "{reach:?}: the refused admission reruns and reads driver with next stop"
+        );
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            recovery: part,
+            phase: Some(Phase::Starting),
+            ended: Some(Ended::from(&exit)),
+            ..VolumeEntry::unobserved(fresh_tests::holder().volume, shard())
+        };
+        let (counted, timed) = entry_rows();
+        let longest = counted.iter().map(|id| window_of(id)).max();
+        let longest = longest.expect("a counted row");
+        let history = vec![entry; longest + 1];
+        let fired: Vec<(&str, usize)> = (counted.iter())
+            .map(|id| (id.as_str(), fired_on_entries(id, &history)))
+            .filter(|(_, count)| *count != 0)
+            .collect();
+        assert_eq!(
+            fired,
+            [("fresh-refused", 1)],
+            "{reach:?}: the rows that count reports, over {} reports of the refusal",
+            longest + 1
+        );
+        let timed: Vec<(&str, &str)> = (timed.iter())
+            .map(|(id, signal)| (id.as_str(), signal.as_str()))
+            .collect();
+        assert_eq!(
+            timed,
+            [("store-unknown-rate", "entries.store.unknown")],
+            "{reach:?}: the one timed row reads a store count, which the entry holds unchanged"
+        );
+        assert_eq!(
+            row(&catalog(), "fresh-refused")["runbook"],
+            "RB-blocker",
+            "the row's runbook"
+        );
+    }
+}

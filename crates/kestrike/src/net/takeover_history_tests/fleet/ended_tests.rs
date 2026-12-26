@@ -11,12 +11,12 @@ const FORMS: [Ended; 2] = [Ended::Removed, Ended::Unheld];
 const DONE: &[&str] = &["report", "register", "lineage", "report"];
 const ONE_REPORT: &[&str] = &["report"];
 
-struct Row {
-    case: Case,
-    report: Report,
+pub(super) struct Row {
+    pub(super) case: Case,
+    pub(super) report: Report,
 }
 
-fn armed(config: &Config, case: Case) -> Row {
+pub(super) fn armed(config: &Config, case: Case) -> Row {
     CASE.with(|armed| *armed.borrow_mut() = Some(case));
     let report = run(config);
     let case = CASE.with(|armed| armed.borrow_mut().take());
@@ -147,6 +147,8 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
         "hold-device",
         "owner-attach-ended",
         "owner-stalled",
+        "producer-missing",
+        "shard-blocked",
         "shard-silent",
     ];
     for root in ROOTS {
@@ -157,15 +159,18 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let commands = if ends { ONE_REPORT } else { DONE };
                 let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
 
-                let row = armed(&Config::settle(root), case_of(form, Some((0, lead))));
+                let detached = |cell| Case {
+                    rerun: Some(hosts::HELD_RERUN_ROUNDS),
+                    ..case_of(form, Some((cell, lead)))
+                };
+                let alarms = [&narrow[..], page].concat();
+                let row = armed(&Config::settle(root), detached(0));
                 let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
-                let alarms = [&narrow[..], &["producer-missing"], page].concat();
                 judge(&row, &wide(refusal, commands), parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
 
-                let row = armed(&Config::settle(root), case_of(form, Some((3, lead))));
+                let row = armed(&Config::settle(root), detached(3));
                 let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
-                let alarms = [&narrow[..], page].concat();
                 judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
             }

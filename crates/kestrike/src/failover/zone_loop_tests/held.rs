@@ -62,7 +62,7 @@ fn fixture() -> Fixture {
     let mut fixture = Fixture::new(6, 1);
     fixture.waiting = true;
     warm(&mut fixture, 12);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let record = record(&fixture);
     assert_eq!(
         (record.owner, record.standby),
@@ -370,4 +370,68 @@ fn a_parked_owner_s_unheld_entry_leaves_the_survey_as_with_no_owner_entry() {
     let report = owner.report.as_ref().unwrap();
     assert_eq!(report.entries.len(), 1, "the loop holds the entry");
     assert!(!lists_standby(report, 1, volume(1)), "no standby credit");
+}
+
+#[test]
+fn a_held_restart_s_sealed_refusal_raises_its_blocker_and_plans_the_steps_of_a_run_with_no_owner_entry()
+ {
+    use crate::failover::restart::{Check, Driver, Failed, Lineage};
+    use crate::storage::page_coverage::FenceRefused;
+    use crate::storage::store::StoreError;
+    let read = record(&fixture());
+    let absent = run(0, 2, &[], &[]);
+    let steps = |run: &Run| run.tick.survey.plan().steps.clone();
+    let failed = Failed(None);
+    let device = Blocker::DeviceFailureHold;
+    let holder = Blocker::RecordedHolderHold;
+    let rows = [
+        ("first-report", Check::FirstReport(failed), device),
+        ("driver", Check::Driver(Driver::KernelBinding), device),
+        (
+            "bump unavailable",
+            Check::Bump(StoreError::Unavailable),
+            device,
+        ),
+        (
+            "coverage",
+            Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+            device,
+        ),
+        (
+            "lineage preempt",
+            Check::Lineage(Lineage::Preempt(failed)),
+            device,
+        ),
+        ("recorded holder", Check::RecordedHolder, holder),
+        ("unfenced", Check::Unfenced, holder),
+    ];
+    for (name, check, blocker) in rows {
+        let last = crate::host::agent::tests::refused_final(
+            &read,
+            crate::host::link::tests::run(7),
+            check,
+        );
+        let entry = last.entry.expect("the refusal's entry");
+        assert_eq!(
+            entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(entry),
+            "{name}"
+        );
+        let reported = run(0, 2, &[entry], &[]);
+        assert_eq!(
+            row(&reported),
+            (ShardState::Protected, Some(blocker)),
+            "{name}"
+        );
+        assert_eq!(class(&reported.tick, Class::Blocked), 1, "{name}");
+        assert_eq!(
+            steps(&reported),
+            steps(&absent),
+            "{name}: the entry plans no step of its own"
+        );
+        assert!(
+            !reported.wrote && !absent.wrote,
+            "{name}: the blocker writes no store key"
+        );
+    }
 }

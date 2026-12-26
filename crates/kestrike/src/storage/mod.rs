@@ -1238,6 +1238,10 @@ pub use maintain::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use mapping::{Region, RetainedMapping};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use os::serialize_after_sample;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use os::serialize_before_sample;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use owner::{PlacementReport, PoolReport, Storage};
@@ -1264,9 +1268,10 @@ pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use record::{
-    Crc32c, Finding, HeaderMismatch, Image, RecordConfig, RecordConfigError, RecordIdentity,
-    RecordLayout, Report, RunningCrc, ValidRecordConfig, Verdict, Window, WindowError, ZeroRun,
-    ZeroRuns, inspect,
+    Crc32c, Differs, Finding, HeaderMismatch, Identity, Image, Node, Opened, RecordConfig,
+    RecordConfigError, RecordIdentity, RecordLayout, Report, RunningCrc, Sha256Value, Stated,
+    Target, ValidRecordConfig, Verdict, Window, WindowError, Withheld, ZeroRun, ZeroRuns, inspect,
+    withheld,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
