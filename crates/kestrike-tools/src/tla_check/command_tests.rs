@@ -5,7 +5,7 @@ use crate::paths::tests::{Scratch, names_in};
 use crate::tla_check::recorded_support::{hex, member, object_of, rows, text_of};
 use crate::tla_check::run::new_file;
 use crate::tla_check::run::tests::{
-    Reader, directory, end_holder, failing_close, hold_clock, java, java_pid, plant_sources,
+    directory, end_holder, failing_close, hold_clock, holder_end, java, java_pid, plant_sources,
     printed_line, reaped,
 };
 
@@ -268,7 +268,7 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         let held = fault == "held version output";
         if held {
             arguments[1] = string(
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\n/usr/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\nexec 3>\"$KESTRIKE_TLC_STAMPS/holder.end\"\n/usr/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
             );
         }
         let Invocation {
@@ -282,34 +282,26 @@ fn jar_and_version_limits_stop_before_the_result_record() {
                 scratch.0.clone().into_os_string(),
             ));
         }
-        let hold =
-            held.then(|| hold_clock(reaped(scratch.0.join("java.pid")), [Duration::ZERO; 2]));
+        let short = Duration::from_millis(500);
+        let hold = held.then(|| {
+            (
+                hold_clock(reaped(scratch.0.join("java.pid")), move |_| short / 2),
+                holder_end(&scratch.0.join("holder.end")),
+            )
+        });
         let cases = available();
         let facts = Facts {
             jar_bound: if fault == "jar" { 4 } else { JAR_BOUND },
-            version_limit: if fault == "jar" {
-                VERSION_LIMIT
-            } else {
-                Duration::from_millis(500)
-            },
+            version_limit: if fault == "jar" { VERSION_LIMIT } else { short },
             ..made_facts(&cases, &env)
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let start = std::time::Instant::now();
         let code = command(&scratch.0, &args, &facts, &mut out, &mut err);
         let spent = start.elapsed();
-        if let Some(hold) = hold {
-            end_holder(&scratch.0.join("holder.pid"), &scratch.0);
-            assert!(
-                hold.seen().is_some(),
-                "the supervisor reaped java ahead of the count"
-            );
-            assert_eq!(
-                hold.past(Reader::Capture, Duration::from_millis(500)),
-                hold.read_by(Reader::Capture),
-                "no end of file is observed in time"
-            );
-            assert!(hold.past(Reader::Supervisor, Duration::from_millis(500)) > 0);
+        if let Some((hold, end)) = hold {
+            end_holder(&scratch.0.join("holder.pid"), &scratch.0, &end);
+            hold.ended_at(short);
         }
         assert_eq!(code, 1);
         assert!(spent < Duration::from_secs(4));
@@ -1004,37 +996,53 @@ impl Write for Interrupting<'_> {
 #[test]
 fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
     let records = rows("command_recorded.json", DOCUMENT);
-    for at in [None, Some("PASS last "), Some("encoded")] {
+    for at in [None, Some("PASS last "), Some("encoding"), Some("encoded")] {
         let scratch = Scratch::new("tlc-publication-cutoff");
         let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
         let interrupt = std::sync::Arc::new(process::Interrupt::new());
         let available = available();
+        let unwritten: fn(File) -> io::Result<()> = |_| panic!("an interrupted run wrote");
         let facts = Facts {
             interrupt: Some(&interrupt),
+            close: if at.is_some() {
+                unwritten
+            } else {
+                crate::fixtures::close
+            },
             ..made_facts(&available, &env)
         };
-        let encoded = at == Some("encoded");
+        let hooked = matches!(at, Some("encoding" | "encoded"));
         let behind = at == Some("PASS last ");
-        if encoded {
+        if hooked {
             let recorded = std::sync::Arc::clone(&interrupt);
-            ENCODED.with(|slot| {
+            let hook = if at == Some("encoding") {
+                &ENCODING
+            } else {
+                &ENCODED
+            };
+            hook.with(|slot| {
                 *slot.borrow_mut() = Some(Box::new(move || recorded.record(libc::SIGINT)));
             });
         }
         if behind {
-            ENCODED.with(|slot| *slot.borrow_mut() = Some(Box::new(|| ())));
+            ENCODING.with(|slot| *slot.borrow_mut() = Some(Box::new(|| ())));
         }
         let mut out = Interrupting {
             written: Vec::new(),
-            at: at.filter(|_| !encoded),
+            at: at.filter(|_| !hooked),
             interrupt: &interrupt,
         };
         let mut err = Vec::new();
         let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
-        let pending = ENCODED.with(|slot| slot.borrow_mut().take()).is_some();
+        let pending = ENCODING.with(|slot| slot.borrow_mut().take()).is_some();
         assert_eq!(
             pending, behind,
             "{at:?}: an interrupt behind the last verdict stops the run ahead of the encode"
+        );
+        let unread = ENCODED.with(|slot| slot.borrow_mut().take()).is_some();
+        assert!(
+            !unread,
+            "{at:?}: the run reads the record behind the encode"
         );
         for case in ["first", "later", "last"] {
             assert!(
@@ -1444,15 +1452,8 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
     }
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let _unlocked = Unlocked(&locked);
-    // SAFETY: `geteuid` is valid to call from any thread and returns the process's effective user ID by value.
-    let refused = unsafe { libc::geteuid() } != 0;
-    if refused {
-        assert_eq!(
-            fs::metadata(locked.join("tlc.jar")).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied,
-            "a directory of mode 0 refuses the lookup to this user"
-        );
-    }
+    let refused = fs::metadata(locked.join("tlc.jar"))
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
     let usage = |line: &str| (2, format!("{USAGE}\ntla-check: error: {line}\n"));
     let absent = usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar");
     let os = |path: &Path, error: &str| (1, format!("tla-check: {}: {error}\n", path.display()));
@@ -1618,19 +1619,15 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
         "TLA_TOOLS_JAR".into(),
         OsStr::from_bytes(b"made\0.jar").into(),
     ));
-    cases.push((
+    let nul_case = (
         "a TLA_TOOLS_JAR that holds a NUL byte reads as absent",
         given(&["--workers".as_ref(), "0".as_ref()]),
         absent.clone(),
-    ));
+    );
     let available = available();
     let (top_names, tla_names) = (names_in(top), names_in(&top.join("tla")));
-    for (label, args, (exit, stderr)) in cases {
-        let environ = if label.starts_with("a TLA_TOOLS_JAR") {
-            &nul
-        } else {
-            &env
-        };
+    let rows = cases.into_iter().map(|case| (case, &env));
+    for ((label, args, (exit, stderr)), environ) in rows.chain([(nul_case, &nul)]) {
         let facts = made_facts(&available, environ);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = command(top, &args, &facts, &mut out, &mut err);
@@ -2165,7 +2162,7 @@ fn a_scratch_parent_is_kept_as_written_only_where_its_text_is_one_dot() {
 #[test]
 fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent_passes_to_the_next()
  {
-    let parents = || ["/first", "/second"].map(PathBuf::from);
+    let parents = || ["/first", "/second", "/third"].map(PathBuf::from);
     let refused = |parent: &Path| {
         let error = io::Error::from_raw_os_error(libc::EACCES);
         temp_dir::TempDirError::Create(crate::ownership::PathError::new(parent, error))
@@ -2179,7 +2176,11 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         }
     });
     assert_eq!(made.unwrap(), Path::new("/second/made"));
-    assert_eq!(asked, parents());
+    assert_eq!(
+        asked,
+        parents()[..2],
+        "the search ends at its first directory"
+    );
     asked.clear();
     let drawn = first_made(parents(), |parent| {
         asked.push(parent.to_owned());
@@ -2217,10 +2218,132 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         "{none:?}"
     );
     let none = unmade(none);
+    assert!(matches!(none, RunFailure::Io(_)), "{none:?}");
     assert_eq!(
         (none.class(), none.to_string().as_str()),
-        ("OSError", "temporary output: no usable temporary directory")
+        (
+            "OSError",
+            "No usable temporary directory found in ['/first', '/second', '/third']"
+        )
     );
+}
+
+#[test]
+fn a_failed_read_of_the_jar_names_the_resolved_jar() {
+    let records = rows("command_recorded.json", DOCUMENT);
+    let scratch = Scratch::new("tlc-jar-read");
+    let Invocation { env, output, .. } = placed(&scratch.0, &records[0].arguments);
+    let unread = "/proc/self/mem";
+    let jar = fs::canonicalize(unread).unwrap();
+    let args = ["--jar", unread, "--case", "first", "--output"].map(OsString::from);
+    let args = [args.as_slice(), &[output.into_os_string()]].concat();
+    let available = available();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(
+        &scratch.0,
+        &args,
+        &made_facts(&available, &env),
+        &mut out,
+        &mut err,
+    );
+    let refused = format!(
+        "tla-check: {}: Input/output error (os error 5)\n",
+        jar.display()
+    );
+    assert_eq!((code, String::from_utf8(err).unwrap()), (1, refused));
+}
+
+fn deep(root: &Path, levels: usize) -> PathBuf {
+    (0..levels).fold(root.to_path_buf(), |path, _| path.join("d"))
+}
+
+#[test]
+fn an_output_behind_nineteen_hundred_absent_ancestors_is_made_on_a_small_stack() {
+    let scratch = Scratch::new("tlc-deep");
+    let held = File::open(&scratch.0).unwrap();
+    let root = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let output = deep(&root, 1900);
+    assert!(output.as_os_str().len() < 4096);
+    let asked = output.clone();
+    let made = std::thread::Builder::new()
+        .stack_size(128 << 10)
+        .spawn(move || created(&asked, 0o700))
+        .unwrap()
+        .join();
+    let stands = output.is_dir();
+    let (mut emptied, mut cleaned) = (output.as_path(), true);
+    while emptied != root {
+        let removed = fs::remove_dir(emptied);
+        cleaned &= !removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
+        emptied = emptied.parent().unwrap();
+    }
+    assert!(matches!(made, Ok(Ok(()))), "{made:?}");
+    assert!(stands && cleaned, "made {stands}, removed {cleaned}");
+}
+
+#[test]
+fn an_output_that_steps_back_out_of_a_missing_name_is_refused_and_makes_nothing() {
+    let scratch = Scratch::new("tlc-stepped");
+    for (spelled, refused_at) in [
+        ("b/../b", "b/.."),
+        ("a/../b", "a/.."),
+        ("a/b/../../c", "a/b/../.."),
+        ("a/../b/c", "a/.."),
+        ("b/..", "b/.."),
+        ("a/b/..", "a/b/.."),
+    ] {
+        for mode in [0o700, 0o777] {
+            let refused = created(&scratch.0.join(spelled), mode).unwrap_err();
+            assert_eq!(refused.path(), scratch.0.join(refused_at), "{spelled}");
+            assert_eq!(refused.error().kind(), io::ErrorKind::NotFound, "{spelled}");
+            assert!(names_in(&scratch.0).is_empty(), "{spelled}");
+        }
+    }
+    directory(&scratch.0.join("a"));
+    created(&scratch.0.join("a/../b/c"), 0o700).unwrap();
+    assert!(scratch.0.join("b/c").is_dir());
+    let taken = created(&scratch.0.join("a/.."), 0o700).unwrap_err();
+    assert_eq!(taken.path(), scratch.0.join("a/.."));
+    assert_eq!(taken.error().kind(), io::ErrorKind::AlreadyExists);
+}
+
+#[test]
+fn an_occupied_output_is_refused_at_each_mode() {
+    let scratch = Scratch::new("tlc-occupied");
+    let file = scratch.0.join("file");
+    new_file(&file, b"").unwrap();
+    for mode in [0o700, 0o777] {
+        for taken in [scratch.0.as_path(), file.as_path()] {
+            let refused = created(taken, mode).unwrap_err();
+            assert_eq!(refused.path(), taken, "{mode:o}");
+            assert_eq!(refused.error().kind(), io::ErrorKind::AlreadyExists);
+        }
+    }
+}
+
+#[test]
+fn an_ancestor_that_stands_as_a_directory_is_accepted_and_a_failed_status_read_is_reported() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("tlc-standing");
+    let top = &scratch.0;
+    let (file, dangling, looped) = (top.join("file"), top.join("dangling"), top.join("loop"));
+    new_file(&file, b"").unwrap();
+    symlink(top.join("gone"), &dangling).unwrap();
+    symlink(&looped, &looped).unwrap();
+    let exists = || Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    let code = |parent: &Path, made| {
+        let refused: PathError = standing(parent, made).unwrap_err();
+        assert_eq!(refused.path(), parent);
+        refused.error().raw_os_error()
+    };
+    assert!(standing(top, exists()).is_ok());
+    assert!(standing(&file, Ok(())).is_ok());
+    assert_eq!(code(&file, exists()), None);
+    assert_eq!(code(&dangling, exists()), None);
+    assert_eq!(code(&looped, exists()), Some(libc::ELOOP));
+    let denied = Err(io::Error::from_raw_os_error(libc::EACCES));
+    assert_eq!(code(top, denied), Some(libc::EACCES));
 }
 
 thread_local! {
@@ -2230,6 +2353,17 @@ thread_local! {
 
 pub(super) fn encoded() {
     if let Some(hook) = ENCODED.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+thread_local! {
+    static ENCODING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn encoding() {
+    if let Some(hook) = ENCODING.with(|slot| slot.borrow_mut().take()) {
         hook();
     }
 }

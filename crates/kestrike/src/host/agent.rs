@@ -18,7 +18,7 @@
 //!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
-//!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
+//!   The bit is host-wide.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
 //!   silent or declared and the declarations of fewer than [`SELF_SUSPECT`] hosts stand at the standby's detector
@@ -110,12 +110,14 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 
 /// The restart grace, 60 s.
 pub const RESTART_GRACE_US: u64 = 60_000_000;
+pub const PROGRESS_US: u64 = 10 * RESTART_GRACE_US;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
 // The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
     assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
+const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -252,9 +254,9 @@ struct Received {
 }
 
 impl Received {
-    /// A status is fresh for [`STALE_US`] after its arrival.
-    fn fresh_at(&self, now: u64) -> bool {
-        now.saturating_sub(self.at) <= STALE_US
+    /// A status is fresh for `stale_us` after its arrival.
+    fn fresh_at(&self, now: u64, stale_us: u64) -> bool {
+        now.saturating_sub(self.at) <= stale_us
     }
 }
 
@@ -308,6 +310,8 @@ pub struct Agent {
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
+    /// A received status stays fresh for this many microseconds.
+    stale_us: u64,
     /// The time of the last turn, and zero before the first.
     turned_at: u64,
     /// The shards, each with its record's active volume, that the last sync lists with this host owner and a
@@ -411,6 +415,7 @@ impl Agent {
             },
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
+            stale_us: STALE_US,
             turned_at: 0,
             standby_named: Vec::new(),
             unreported: Vec::new(),
@@ -672,7 +677,10 @@ impl Agent {
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);
-                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                    let kept = own.recovery.outcome != Some(RecoveryOutcome::Refused)
+                        || self.nominates(&own, now, inputs.clock, healthy);
+                    own.recovery.age_us =
+                        (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
                 let entry = VolumeEntry {
                     phase: Some(status.phase),
@@ -730,6 +738,15 @@ impl Agent {
             Ok(report) => out.report = Some(report),
             Err(refusal) => out.seal_refused = Some(refusal),
         }
+    }
+
+    fn nominates(&self, entry: &VolumeEntry, now: u64, clock: Clock, healthy: bool) -> bool {
+        self.kept.iter().any(|kept| {
+            let nominated = &kept.nominated;
+            nominated.shard == entry.shard
+                && held_tenure(nominated.nomination.target) == entry.tenure
+                && self.watch.stands(nominated, now, clock, healthy)
+        })
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
@@ -1010,8 +1027,9 @@ impl Agent {
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
+        let stale_us = self.stale_us;
         (self.statuses.iter())
-            .filter(move |kept| kept.fresh_at(now))
+            .filter(move |kept| kept.fresh_at(now, stale_us))
             .map(|kept| &kept.status)
     }
 
@@ -1019,6 +1037,7 @@ impl Agent {
     /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
     /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
     /// set another.
+    /// `healthy` applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1066,9 +1085,15 @@ impl Agent {
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
     /// while it is still fresh.
+    /// [`Agent::healthy`] applies the silence check to a parked status that [`Agent::unheld_park`] identifies.
     #[cfg(test)]
     pub(crate) fn set_restart_grace(&mut self, grace_us: u64) {
         self.grace_us = grace_us;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_stale(&mut self, stale_us: u64) {
+        self.stale_us = stale_us;
     }
 
     fn keep(&mut self) {
@@ -1108,6 +1133,7 @@ impl Agent {
     ) {
         let h = self.h;
         let (watch, statuses, roles) = (&self.watch, &self.statuses, &self.roles);
+        let stale_us = self.stale_us;
         for kept in &mut self.kept {
             if kept.sent_at.is_some_and(|at| now < at.saturating_add(h)) {
                 continue;
@@ -1125,7 +1151,7 @@ impl Agent {
                 continue;
             };
             let standby = statuses.iter().find(|received| {
-                received.fresh_at(now)
+                received.fresh_at(now, stale_us)
                     && received.status.shard == witness.shard
                     && roles.contains(&(witness.shard, received.status.volume))
                     && received.status.phase == Phase::Standby
@@ -1181,10 +1207,13 @@ impl Agent {
         let listed = |received: &&Received| {
             planted || (self.roles).contains(&(received.status.shard, received.status.volume))
         };
-        let fresh = || (self.statuses.iter()).filter(|received| received.fresh_at(now));
+        let fresh =
+            || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
+        let grace = self.grace();
         let entries: Vec<_> = (fresh().filter(listed))
             .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))
+            .filter(|entry| healthy || entry.report_age_us <= grace)
             .take(beat::MAX_ENTRIES)
             .collect();
         let pending =
@@ -1236,7 +1265,7 @@ impl Agent {
         }
         let mut serving = std::mem::take(&mut self.serving);
         serving.clear();
-        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now));
+        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now, self.stale_us));
         serving.extend(
             fresh
                 .filter(|kept| kept.status.phase == Phase::Serving)

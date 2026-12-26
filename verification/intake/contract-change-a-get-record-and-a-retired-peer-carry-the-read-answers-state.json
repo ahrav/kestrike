@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-get-record-and-a-retired-peer-carry-the-read-answers-state",
+  "kind": "contract-change",
+  "changed": "Two items of crates/kestrike/src/net/serve.rs that verification/models/links.json cites. ServeCore::get, cited for the actions Admit and Refuse of tla/Identity.tla, builds the record of a fresh GET with one more field, the time of the last PARKED answer queued for the request's read, which starts at zero; the admission, its guards, each refusal and what a refusal settles are as before. ServeCore::retire_peer, cited for the action Replace of tla/Identity.tla and the action Lose of tla/Recovery.tla, also clears the retired peer's pacing turn, the byte that says whether a request frame of the peer is owed the next pacing token behind a read's answer; it ends the peer's GETs and empties its reply ring as before. The four rows record the items' new digests. No invariant of verification/obligations.json changes through these items, and no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The pairing of the four rows stands. The notes of Admit and Refuse state that ServeCore::get admits a fresh GET through Namespace::admit while its live GET records stand below the read-backed count, and that the owner settles a refused identity through Namespace::settle where that function acts: on a free binding it retains the refusal row, and under a held one it records the refused generation. The notes of Replace and Lose state that ServeCore::retire_peer ends the retired peer's GETs and drops its queued replies before they are sent. The change touches none of these statements: the new field and the pacing turn are state of the transfer and of the send order, which neither model holds, and no admission, refusal or retirement reads them."
+  }
+}

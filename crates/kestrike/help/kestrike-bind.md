@@ -390,7 +390,10 @@ wait. Behind the bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
-the exit status is the bind's.
+the exit status is the bind's. From ahead of its first check a bind or
+a release ignores a hangup, `SIGINT` and `SIGTERM`, so it ends by its
+own outcome, also behind a lost session, and a kill alone ends it
+sooner.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
@@ -713,11 +716,13 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, below an entry that is no directory or named with a
-trailing separator, denied permission at its open, `fstat` or read, not
-UTF-8, owned by another user than root or writable by others, or whose line
-the parser refuses, while another error of its open, `fstat` or read
-prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
+follows, a directory or another entry that is no regular file, below an entry that is no
+directory or named with a trailing separator, denied permission at its
+open, file system type read, `fstat` or read, not UTF-8, owned by another
+user than root or writable by others, or whose line the parser refuses,
+while another error of its open, file system type read, `fstat` or read
+prints `Manifest("file")` alone and a manifest on a file system type
+outside the list prints `Manifest("file system")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Request` for more
@@ -776,7 +781,8 @@ lines:
   state directory the tool could not create prints the error of its
   creation.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
-  could not be opened or read (`file`), grants its group or other users
+  could not be opened or read (`file`), stands on a file system type
+  outside the list above (`file system`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
   a line with no `=` (`line`) or a key other than the four (`key`), holds
   a `kernel`, `config_sha256` or `patch` line that is absent, repeated,
