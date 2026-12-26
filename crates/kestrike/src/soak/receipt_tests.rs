@@ -3706,11 +3706,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
-            // A forked child can keep the receipt's open file description alive after the writer closes its
-            // descriptor. Once both writes complete, release the lock before opening the same inode again.
-            if first && second {
-                lock.unlock().unwrap();
-            }
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),
