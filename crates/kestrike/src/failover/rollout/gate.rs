@@ -15,6 +15,7 @@
 //!   view that lists every shard record of the zone ([`Inputs::inventory`]). On any other view the gate refuses
 //!   with [`Reason::Store`] an action that every other check admits: the move's host is in flight, and a shard
 //!   record that the view omits can name that host and the action's host as its owner and standby.
+//!   The gate admits an action beside a host in flight by an unreleased action when no report names the omitted shard.
 //! - NAMED: a volume once named under a shard the view omits stays named until the view lists the shard or the
 //!   volume ends. A held report names a volume ([`named`]), and the gate keeps each named `(shard, volume)` across
 //!   ticks, so an entry that leaves the reports ends no naming. A tick releases a kept pair only when it judges
@@ -3615,6 +3616,9 @@ impl Gate {
     /// the wave whose checks pass. Of the resumed actions it admits the first retry whose checks pass
     /// ([`Gate::retry`]). When none passes it answers the refusal of the first, and no wave candidate is read while a
     /// resumed action waits for its retry.
+    /// When `unpaired` holds and the first retry answers `Verifying`, `advance` returns `Held` with `Reason::Store`.
+    /// When `self.wave` is `None` and an unreleased action remains, `advance` returns `Held` with `Reason::Store` if
+    /// `withholds` holds and `Verifying` otherwise.
     fn advance(
         &mut self,
         observation: &Observation<'_>,
@@ -3748,6 +3752,7 @@ impl Gate {
     /// resumed in place as well, each one's retry is refused for the other and neither is released, so the hold
     /// stands, with the hold-alarm timer running, until one of the two is released on its evidence or by an
     /// `Abandon`.
+    /// `Gate::advance` returns `Held` with `Reason::Store` when `unpaired` holds and `retry` answers `Verifying`.
     fn retry(
         &mut self,
         at: usize,

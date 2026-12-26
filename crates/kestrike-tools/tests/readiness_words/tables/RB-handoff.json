@@ -876,7 +876,7 @@
   {"case": "a_committed_handoff_holds_a_moved_referral_until_the_gate_reads_held_with_moved",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "57"},
+   "equals": "58"},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
@@ -993,5 +993,13 @@
    "document": "crates/kestrike/src/failover/rollout_tests/wide.rs",
    "region": [{"after": "fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_stored_format() {"}, {"before": "\n}\n"}],
    "order": ["let refused = tick(&mut idle, &mut world, vec![command.clone()]);",
-             "[Decision::Refused(Reason::Incompatible)],"]}
+             "[Decision::Refused(Reason::Incompatible)],"]},
+  {"case": "a_committed_copy_beside_a_standing_move_waits_for_its_host_moved",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "2", "field": "Retry or reconcile"}],
+   "in": ["A resend, like the first copy, leaves only while the gate reads the action deliverable (`Gate::deliverable`), so a standing move outside the gate can withhold either (step 3's Deviation)."]},
+  {"case": "a_committed_copy_beside_a_standing_move_waits_for_its_host_moved",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["A standing move outside the gate holds a copy as well, a first one and a resend alike: while the gate's list shows a move and its view holds no verified inventory of the zone's shard records, the gate withholds the copy `store` where every other check admits it ([RB-wave](RB-wave.md) step 4 states that rule, its end at the `HostMoved` of each standing move, and that it stops no progress bound)."]}
 ]}

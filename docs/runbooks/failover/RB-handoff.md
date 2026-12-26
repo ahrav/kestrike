@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -312,6 +312,7 @@
   `{directory_lock}` to another holder reads `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** a delivery error leaves the action in the gate, which resends the same operation under a
   new sequence (UNKNOWN-DELIVERY); do not submit a second handoff for the shard.
+  A resend, like the first copy, leaves only while the gate reads the action deliverable (`Gate::deliverable`), so a standing move outside the gate can withhold either (step 3's Deviation).
   A resend follows a read, never elapsed time alone. Where the Deviation has the responder wait and send again,
   the resend follows a read that shows the end of what the refusal waits for, or, behind `Refused` with
   `spacing`, the rest of `{wave_spacing_us}` since the earlier admission on the owner host; where no read shows
@@ -524,7 +525,7 @@
   one the owner did not take. A copy also waits while the tick's volume listing holds no row of the shard's active
   volume that reads whole and shows the target's instance (`standby_ready` in `failover/rollout/gate.rs`): a row
   that cannot be read holds it `control-plane` and a row without the instance `enrolling`, so a zone whose listing
-  stays unread holds every copy, and its wave, for as long. So the request counts as sent and in transit: send no second `Handoff` for the
+  stays unread holds every copy, and its wave, for as long. A standing move outside the gate holds a copy as well, a first one and a resend alike: while the gate's list shows a move and its view holds no verified inventory of the zone's shard records, the gate withholds the copy `store` where every other check admits it ([RB-wave](RB-wave.md) step 4 states that rule, its end at the `HostMoved` of each standing move, and that it stops no progress bound). So the request counts as sent and in transit: send no second `Handoff` for the
   shard (step 2's Retry or reconcile), send an `Abandon` only under [RB-wave](RB-wave.md) step 7's proofs, and
   read the shard record before any other act. The state ends when the owner's entry for the shard at the admitted tenure names the action's id,
   which this step then watches, or when a shard-record read names a tenure later than step 2's `(g, E)`.
