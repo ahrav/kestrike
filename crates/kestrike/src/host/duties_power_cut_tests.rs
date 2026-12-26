@@ -3743,7 +3743,7 @@ fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_ever
 #[test]
 fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a_third_pair_opens_warm()
  {
-    let returned = made((tight_rekeyed, tight_third), true, || tight_sweep(PLAIN));
+    let returned = made((tight_third, tight_rekeyed), true, || tight_sweep(PLAIN));
     unmarked("a third pair", &returned);
     assert_eq!((warm_cuts(&returned), returned.cuts), (31, 31));
     let publications = "publications 1";
