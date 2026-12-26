@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -80,8 +80,10 @@
   `Provisioning` is short of retired. The alarm `volume-unnamed` reads that count, and its runbook
   [RB-volume-unnamed](RB-volume-unnamed.md) retires the volume and then releases each receipt that a loss judged
   beside it latched (CORRELATED-HOLD in `failover/loss.rs`). The pending receipt of the volume's own shard can be
-  one of them: a shard's own volumes are its active volume and the volume its pending receipt records (`judge`
-  in `failover/zone_loop/observe.rs`), so the volume counts beside that shard's loss and the loop latches the
+  one of them: a shard's own volumes are its active volume, the volume its pending receipt records and, while
+  that receipt reads `Issued`, the one volume whose `Provisioning` record names the shard (`judge` in
+  `failover/zone_loop/observe.rs`), so the volume counts beside that shard's loss once the receipt reads other
+  than `Issued`, and the loop latches the
   receipt held (`hold_due` in `failover/zone_loop/plan.rs`). That runbook's global abort stops it for a volume
   whose record read retired before its own retirement began, so this runbook leaves the retirement of such a
   volume to it.
