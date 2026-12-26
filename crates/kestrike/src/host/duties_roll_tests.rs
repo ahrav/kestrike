@@ -1942,17 +1942,17 @@ pub(crate) fn rolling_cycles(
 
 #[test]
 fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation() {
-    let lines = crate::host::serve::tests::inline(|| rolling_cycles(1..=2, 2))
+    let lines = crate::host::serve::tests::inline(|| rolling_cycles(7..=8, 2))
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
 const PINNED: [&str; 3] = [
-    "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
-     placement 1; early 0; fills 31; removals 31; checks 36; identity 8ecf8ec25a4ac5d1",
-    "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 30; removals 30; checks 36; identity 89a4d72bbbd34b5d",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 61; removals 61; checks 72",
+    "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
+     placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
+    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 1; \
+     placement 0; early 0; fills 28; removals 29; checks 36; identity f049f58204dd9e76",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 2; placement 1; early 0; fills 44; removals 46; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

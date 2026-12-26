@@ -386,8 +386,6 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
-// The record writer's create-only form has its callers in tests and in the lab build's provision.
-#[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
@@ -531,14 +529,20 @@ pub(crate) use mappings::{
 };
 pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{
-    Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
-    sweep, sweep_at,
+    Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unsynced};
+pub(crate) use mappings::{Unconfirmed, Undecoded, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
 pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
+
+/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
+/// accepts the spelling.
+pub fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -> Option<T> {
+    let number: T = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let spelled = digits.first().is_some_and(u8::is_ascii_digit);
+    (spelled && number.to_string().as_bytes() == digits).then_some(number)
+}

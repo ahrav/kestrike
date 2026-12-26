@@ -570,6 +570,55 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
     Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
 }
 
+/// `StoreLabel` represents the soak store's label state for a shared-reach volume. Under `Unstated`, every valid root
+/// passes the ownership check. Under `Unrecorded`, only roots from sessions that [`committed`] recognizes pass
+/// the check. Under `Nothing`, every valid root fails it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreLabel {
+    Unstated,
+    Unrecorded,
+    Nothing,
+    Pending(FormatId),
+    Committed(FormatId),
+}
+
+/// Whether `root` is a session that the store of `session` committed in an earlier run: the same generation and
+/// an even epoch from 2 to below the epoch of `session`.
+fn committed(session: u64, root: u64) -> bool {
+    let (epoch, own) = (root as u32, session as u32);
+    root >> 32 == session >> 32 && epoch.is_multiple_of(2) && (2..own).contains(&epoch)
+}
+
+/// Whether `kept` owns every valid root of the pair, or `None` for a pair with no valid root. `Pending` and
+/// `Committed` own a root of their format ID, and `Unrecorded` owns a root whose generation is [`committed`].
+fn owned(a: &Probed, b: &Probed, session: &Session, kept: StoreLabel) -> Option<bool> {
+    let mut roots = [a, b].into_iter().filter_map(valid).peekable();
+    roots.peek()?;
+    Some(roots.all(|(format, root)| match kept {
+        StoreLabel::Unstated => true,
+        StoreLabel::Unrecorded => committed(session.get(), root.generation),
+        StoreLabel::Nothing => false,
+        StoreLabel::Pending(id) | StoreLabel::Committed(id) => *format == id,
+    }))
+}
+
+/// Applies the store's label to `decided`, the cold decision over the same pair. A refusal other than
+/// `StaleSession` stands. A valid root that `kept` does not own yields `OtherDevice`, except that `Unrecorded`
+/// keeps a `StaleSession` refusal.
+pub(crate) fn decide_kept(
+    decided: Decision,
+    (a, b): (&Probed, &Probed),
+    session: &Session,
+    kept: StoreLabel,
+) -> Decision {
+    let stale = decided == Decision::Refused(MetadataOutcome::StaleSession);
+    match (decided, owned(a, b, session, kept)) {
+        (Decision::Refused(_), _) if !stale || kept == StoreLabel::Unrecorded => decided,
+        (_, Some(false)) => Decision::Refused(MetadataOutcome::OtherDevice),
+        _ => decided,
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {

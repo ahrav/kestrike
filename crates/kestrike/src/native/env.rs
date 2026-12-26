@@ -471,6 +471,9 @@ pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
         use std::io::Write;
+        if !super::write_signals_blocked() {
+            return;
+        }
         let mut error = std::io::stderr().lock();
         // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
         unsafe { flockfile(stderr) };

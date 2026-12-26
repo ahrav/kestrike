@@ -926,6 +926,30 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
+    /// Reads `key` as [`Client::read`] does and calls `admits` on the record after the watermark check and
+    /// before the log write. The client withdraws with [`Alarm::Log`] while `admits` runs because any mark
+    /// the read raised exists in memory alone (WATERMARK). If `admits` returns `Err(e)`, the client remains
+    /// withdrawn with that alarm, and the call returns `Ok(Err(e))`.
+    ///
+    /// # Errors
+    ///
+    /// `read_one` can return a `StoreError` before `admits` runs. After `admits` succeeds, `settle_one` can
+    /// return a `StoreError` while recording a raised watermark.
+    pub(crate) fn read_where<R: Tracked, E>(
+        &mut self,
+        key: Key,
+        admits: impl FnOnce(&R) -> Result<(), E>,
+    ) -> Result<Result<Read<R>, E>, StoreError> {
+        let (read, raised) = self.read_one(key)?;
+        let alarm = self.alarm;
+        self.withdraw(Alarm::Log);
+        if let Err(refused) = admits(read.value()) {
+            return Ok(Err(refused));
+        }
+        self.alarm = alarm;
+        self.settle_one(Ok((read, raised))).map(Ok)
+    }
+
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
     /// log write after the last read; the results return after that write completes. It is [`Client::read_until`]
     /// under a caller that refuses no result. Once a result withdraws the client, every later key returns

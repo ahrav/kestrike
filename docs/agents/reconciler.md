@@ -498,7 +498,10 @@ unread, the loop starts that volume's debt: the host of that attach event
 owes one attachment slot until the debt's evidence or its bound ends it,
 or until a later read of the shard's records shows no pending receipt that
 names the volume. A tick that takes longer
-than `tick_us` is named on standard error with its duration, the same
+than `tick_us` is named on standard
+error with its duration, unless the run ends in that tick ahead of the
+line, at a withdrawn store client, a failed publish or a failed clock
+read for the tick's end. That duration is the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts outside the listing gap of the
 previous one is named on standard error
@@ -945,16 +948,32 @@ shard.
 | 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. |
 | 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy with its digest. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
 
+One more status ends a start of any command ahead of the command's own
+first instruction. The executable holds the cache crate's native layer,
+whose CPU check (`crates/spdk-sys/src/lib.rs`, under "CPU check") compares
+the host's CPU with a set of features of the executable's native install.
+On a host whose CPU lacks one, the process prints one line on standard
+error and exits 126:
+`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
+The features stand under the kernel's names for them in the `Features`
+line of `/proc/cpuinfo`. The same file is refused at every start on that
+host. The remedy is the service on a host whose CPU has those features,
+or an executable built for that host's CPU;
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+states the cores the tree holds an install record for and the host on
+which no build helps.
+
 Under the unit the service manager names an ended run's exit in the
 journal, as
 `kestrike-reconciler.service: Main process exited, code=exited, status=2/INVALIDARGUMENT`.
 `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are its names for
-the numbers 2, 3 and 4, and `FAILURE` for 1. The words carry no cause of
+the numbers 2, 3 and 4, and `FAILURE` for 1; it has none for 126, whose
+line reads `status=126/n/a`. The words carry no cause of
 their own: the cause is the program's line ahead of that one, and the
 table above gives each number's meaning. `systemctl status` and
 `systemctl show` hold an ended run's exit status and `InvocationID` only on
-an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
-it; a unit that is installed, not enabled and stopped reads
+an enabled unit or on one that ended `failed`, as exit 2, 3, 4 or 126
+leaves it; a unit that is installed, not enabled and stopped reads
 `inactive (dead)` with neither, and that journal line is the one read of
 its last run's end.
 
@@ -974,7 +993,7 @@ so is a `null` in place of any field's value.
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
 | `report_period_us` | The host report producers' sealing period. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
 
 Every other field of `ZoneConfig` in
@@ -1919,7 +1938,7 @@ it shows neither that the evaluator accepted the status, since a tick
 whose seal failed writes `status.json` and no sealed status, nor whether
 a firing already stood. Read the unit's state and its journal first, as
 step 1 of `docs/runbooks/failover/RB-control-plane.md` does, for every row:
-behind an exit 2 or 4 of the unit's last run with no status line of a
+behind an exit 2, 4 or 126 of the unit's last run with no status line of a
 later run, read no `status.json`. The
 columns read this way:
 
@@ -2032,8 +2051,10 @@ in it. A tick whose reads all answered prints no such line.
   `AccessDeniedException` for a role without `dynamodb:GetItem`,
   `ProvisionedThroughputExceededException` or `ThrottlingException` for a
   throttle, `ResourceNotFoundException` for a name under which the store
-  found no table at that read and `ExpiredTokenException` for credentials
-  the store read as expired; or `Unsent`, a
+  found no table at that read, `ExpiredTokenException` for credentials
+  the store read as expired, and `InvalidSignatureException` or
+  `UnrecognizedClientException` for a request whose signature, date or
+  key the store refused; or `Unsent`, a
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
@@ -2378,16 +2399,20 @@ others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new
 path.
 
-The unit restarts the service after every exit except 2, 3 and 4, which
-need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A restart follows the run's end by 75 s
+The unit restarts the service after every exit except 2, 3, 4 and 126,
+which need an operator: a configuration or state directory to repair, a
+withdrawn store client to diagnose, or an executable built for another CPU
+than the host's, which needs another host or another build. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
 on a new executable, run that executable's `verdict` over the installed
 configuration as the service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
-unit at that restart, so correct the value first; `verdict` makes one
+unit at that restart, so correct the value first; exit 126 with the CPU
+check's line ([Exit codes](#exit-codes)) says that the executable is built
+for another CPU than this host's, and the unit would stop on it as well;
+`verdict` makes one
 provider read, and it compares no input with the state directory. A
 `verdict` that loads does not show that `run` will load. `verdict` opens
 the configuration file, the directory file and the status key file through
@@ -2443,7 +2468,7 @@ adds one keeps it above what a run takes:
   inside a refresh and up to four lookup threads while lookups are in
   flight, so at most nineteen. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
-  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
   no helper thread stays out of `complete=`. The runs measured printed no
   line for it: their build preceded the tick's line for a failed read
@@ -2543,7 +2568,8 @@ Each of the run's three clients, the store's and the two EC2 listings',
 keeps the most recent answer that holds an address. A request takes the
 kept addresses while they are younger than 30 s and waits for no lookup.
 From an age of 5 s, a request also starts one lookup that renews them,
-on a helper thread, one at a time for each client. So a tick at the
+on a helper thread, one at a time for each client. So in the steady
+case, where each request finds an answer younger than 30 s, a tick at the
 default `tick_us` of 10 s whose requests to a client end within 5 s runs
 one lookup for that client, at any number of shards, and that lookup has
 about 20 s to answer before the kept answer ends at 30 s. A renewal that
@@ -2575,8 +2601,8 @@ then fails with no request sent. So:
   connection behind a renewal that answers the new address goes there.
 
 The connections to the store and to EC2 are TLS, and the run accepts a
-certificate only where one of its trust anchors signs it and it names
-the endpoint. A request that
+certificate only where the chain that the server sends leads from it to
+one of the run's trust anchors, and it names the endpoint. A request that
 takes a kept address makes the same check, since the kept answer
 supplies the address alone. Where the network path answers for the
 endpoint with a certificate of a private authority, as a proxy that
@@ -2601,9 +2627,9 @@ What a failure of the name service or of the path reads as:
   - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
     `InvalidData`: the peer answered with something other than TLS.
     `UnexpectedEof`: the peer closed the connection.
-  - `unknown-issuer`: the TLS handshake ended at a certificate that no
-    trust anchor of the build signs. Its `kind` reads `InvalidData`, as
-    does that of each cause below.
+  - `unknown-issuer`: the TLS handshake ended at a certificate whose
+    chain, as the server sent it, leads to no trust anchor of the build.
+    Its `kind` reads `InvalidData`, as does that of each cause below.
   - `expired`, `not-valid-yet`: the TLS handshake ended at a certificate
     whose dates do not hold the host's wall clock. A host whose clock is
     wrong reads a sound certificate so.
@@ -2616,8 +2642,10 @@ What a failure of the name service or of the path reads as:
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
-  step. A `TimedOut` names the step in which the call's one deadline ran
-  out, and the steps ahead of it drew on the same deadline.
+  step. A `TimedOut` names the step that reported the timeout, which at
+  `connect` can be one address's share of the time left, so read
+  `elapsed` for how long the call ran; the steps ahead of it drew on the
+  same deadline.
 - Under a run a failed listing names the step in its line, as
   `tick <n>: instances: DescribeInstanceStatus failed at Connect (step: lookup) after <time>: <kind>`,
   with the steps and kinds above.
@@ -2627,7 +2655,8 @@ What a failure of the name service or of the path reads as:
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,
-  prints `tick N took ... us, longer than tick_us`.
+  prints `tick N took ... us, longer than tick_us`, unless the run ends in
+  that tick ahead of the line ([Tick timing](#tick-timing)).
 
 Two reads on the reconciler's host tell these apart from a store or a
 provider that fails. Make each a few times, since one answer in many can
@@ -2635,13 +2664,17 @@ be the slow one, with the shell variable `region` set to the configured
 `region` and `service` to the endpoint that the failed line names:
 `dynamodb` for a line of the store, `DescribeTable` at a start and
 `GetItem` under a run, and `ec2` for a listing's line,
-`DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`:
+`DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`.
+The block is one command: where `service` or `region` is unset, the shell
+prints that variable's name with `parameter null or not set` and runs
+neither read.
 
 ```sh
-endpoint="${service:?}.${region:?}.amazonaws.com"
-time getent ahosts "$endpoint"
-openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
-  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+endpoint="${service:?}.${region:?}.amazonaws.com" && {
+  time getent ahosts "$endpoint"
+  openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+    </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+}
 ```
 
 The first asks the host's name service through the C library, as the
