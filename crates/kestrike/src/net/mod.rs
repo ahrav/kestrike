@@ -108,6 +108,9 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+mod block_cipher;
+#[cfg(test)]
+mod block_cipher_tests;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
@@ -331,6 +334,9 @@ mod permit_tests;
 mod poll_alternation_tests;
 #[cfg(test)]
 mod poll_time_tests;
+mod poly_tag;
+#[cfg(test)]
+mod poly_tag_tests;
 #[cfg(test)]
 mod prepare_ttl_tests;
 mod put;
@@ -564,6 +570,7 @@ pub use packet::{
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
+pub use poly_tag::PolyKey;
 pub use put::{PutConfig, PutReport};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
