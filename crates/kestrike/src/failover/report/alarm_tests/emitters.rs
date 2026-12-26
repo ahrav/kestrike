@@ -892,6 +892,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            judged: None,
         }
     }
 }
@@ -1218,6 +1219,13 @@ fn the_status_builder_gives_the_status_rows() {
             refusals(None, Refused::Schema)
         ),
         controls::report_schema()
+    );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
     );
     let stale = |serving| {
         let mut entry = super::controls::owner();

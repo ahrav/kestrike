@@ -30,7 +30,7 @@ use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::plan::refuses;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -64,12 +64,16 @@ thread_local! {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
-        let mut silent = BTreeSet::new();
+    pub(super) fn silent(
+        &mut self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
-            return silent;
+            return (silent, stalled);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
@@ -113,10 +117,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(HostEvidence::Unknown) => unjudged(host),
             _ => false,
         };
+        let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
-                    stands((owner_of(run.owner, false), run.owner))
+                    (lost(run.owner) || stands((owner_of(run.owner, false), run.owner)))
                         && stands((verdict(run.standby), run.standby))
                 });
                 if !kept {
@@ -153,18 +158,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
             }
-            let tenure = held_tenure(Target::of(&records.record));
-            let serves = records.entries.iter().any(|(host, entry)| {
-                *host == holder
-                    && entry.volume == volume
-                    && entry.phase == Some(Phase::Serving)
-                    && tenure.is_some()
-                    && entry.tenure == tenure
-                    && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
-            });
-            let owner = owner_of(holder, serves);
+            let owner = owner_of(holder, owner_serves(records));
+            let orphaned = lost(holder) && live(standby);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
+                _ if orphaned => {}
                 (owner, named)
                     if run.is_some() && stands((owner, holder)) && stands((named, standby)) =>
                 {
@@ -189,7 +187,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 stood_us: now_us,
             };
             runs.insert(held.shard, stood);
-            if past {
+            if past && orphaned {
+                stalled.insert(held.shard);
+            } else if past {
                 silent.insert(held.shard);
             }
         }
@@ -202,11 +202,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         };
         self.reports.retain_waits(named);
-        silent
+        (silent, stalled)
     }
 
     pub(super) fn forget_runs(&mut self, host: Host) {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
     }
+}
+
+pub(super) fn owner_serves(records: &ShardRecords) -> bool {
+    let (holder, volume) = (records.record.owner, records.record.active);
+    let tenure = held_tenure(Target::of(&records.record));
+    records.entries.iter().any(|(host, entry)| {
+        *host == holder
+            && entry.volume == volume
+            && entry.phase == Some(Phase::Serving)
+            && tenure.is_some()
+            && entry.tenure == tenure
+            && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+    })
 }

@@ -66,7 +66,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. |
+| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -351,7 +351,13 @@ names the member at fault as a path from the index's top.
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point, and a change of
+  of this list states for an entry point, a change of the owner supervisor's
+  unit file `crates/kestrike-aws/kestrike-owner@.service` revises
+  RB-activation, whose step 1 states that unit's settings, raises its
+  revision and changes the rows of the word table
+  `crates/kestrike-tools/tests/readiness_words/tables/owner-unit.json`, which
+  pairs the unit's lines with the sentences that quote them, in the same
+  change, and a change of
   `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
   RB-bind-volume and raises its revision in the same change. So does a
   change of the bind unit `crates/kestrike/kestrike-bind.service`, whose

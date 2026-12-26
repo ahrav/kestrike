@@ -1238,6 +1238,12 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         self.ring as u32
     }
 
+    /// Each datagram a receive took off the queue toward this end's side: one written into a slot and one that found no posted buffer alike. The count is the side's: every end of the side reads it.
+    fn rx_drawn(&self) -> u64 {
+        let report = self.net.borrow().report(self.side);
+        report.delivered + report.missed
+    }
+
     fn reclaim(&mut self) {
         let side = self.side;
         crate::instrument::unmeasured(|| {
@@ -1344,4 +1350,21 @@ impl<'a> LinkEnd<'a> {
         }
         Ok(count)
     }
+}
+
+/// Holds a transport whose count of drawn frames stands at `drawn` to [`Datagrams::rx_drawn`]: the count reads `drawn`, and a receive into no slot, a reclaim and a send of no datagram each leave it there. Where that receive reaches the transport's draw, as the native transport's does, a count of the last call's draw reads zero behind it.
+#[track_caller]
+pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
+    transport: &mut D,
+    pool: &PacketPool<'a>,
+    drawn: u64,
+) {
+    assert_eq!(transport.rx_drawn(), drawn, "the frames drawn so far");
+    // What each call returns is its scene's to judge. The count is read behind each call, so one that fell behind the receive and came back at the reclaim is seen.
+    let _ = transport.receive(pool, &mut [], &mut []);
+    assert_eq!(transport.rx_drawn(), drawn, "a receive into no slot");
+    transport.reclaim();
+    assert_eq!(transport.rx_drawn(), drawn, "a reclaim");
+    let _ = transport.send(&[]);
+    assert_eq!(transport.rx_drawn(), drawn, "a send of no datagram");
 }

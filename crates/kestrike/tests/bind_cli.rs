@@ -16,6 +16,9 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
+
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
@@ -109,7 +112,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
-        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator,",
+        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator, opened with a device, an inode or a mount ID that the tool could not read, denied permission at its open, file system type read, `fstat` or read,",
+        "`write-combining manifest <file>: Manifest(\"<what>\")`: the manifest could not be opened or read (`file`), stands on a file system type outside the list above (`file system`), grants its group or other users write permission (`mode`), has another owner than root (`owner`), holds a line with no `=` (`line`) or a key other than the four (`key`), holds a `kernel`, `config_sha256` or `patch` line that is absent, repeated, empty or holds a `=`, or holds a `module=` line the parser refuses (`module`).",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
@@ -830,6 +834,16 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
             }
         }
     }
+}
+
+#[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-bind"),
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

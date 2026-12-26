@@ -21,11 +21,11 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
-use crate::directory::{self, DirectoryError, LayoutFile, Object};
+use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
 use crate::state::{LockedState, StateError};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 64 << 10;
 
 /// A validated configuration with the status key it names.
@@ -132,7 +132,6 @@ impl Service {
             attach_window_us,
             zone: _,
             name: _,
-            replacement: _,
             directory: _,
             controller: _,
             fresh_periods: _,
@@ -353,7 +352,6 @@ macro_rules! config_file {
             directory: PathBuf,
             report_period_us: u64,
             owner: Object<OwnerFile>,
-            replacement: Object<LayoutFile>,
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
             host_hold: Option<Object<FractionFile>>,
@@ -365,7 +363,6 @@ macro_rules! config_file {
                     zone: _,
                     name: _,
                     owner: _,
-                    replacement: _,
                     directory: _,
                     controller: _,
                     report_period_us: _,
@@ -552,13 +549,11 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         report_period: o.report_period,
         clock_error: o.clock_error,
     };
-    let replacement = parsed.replacement.0.layout();
     let mut config = ZoneConfig::defaults(
         zone,
         parsed.name.clone(),
         directory.shards().len(),
         owner,
-        replacement,
         parsed.directory.clone(),
         parsed.report_period_us,
         // The service opens no deploy phase and no deploy controller calls its loop.

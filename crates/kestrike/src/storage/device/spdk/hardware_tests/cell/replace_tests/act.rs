@@ -234,7 +234,7 @@ fn a_volume_named_by_its_id_changes_the_generation_through_the_store_s_step_on_a
         assert_eq!((next.owner, next.reach, next.label), (held.owner, reach, None));
         let written = volume(&setup, reached.b.1).unwrap();
         let smallest = Layout {
-            units: 16,
+            units: 24,
             slots: 3,
             slot_units: 2,
             entries: 1,

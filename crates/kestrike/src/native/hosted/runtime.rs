@@ -976,7 +976,7 @@ impl<P: Platform> CallerStage<P> for Timed {
 /// A transport's reclaim in its two halves: the cleanup that returns what the device finished, and the service with the recovery.
 type Halves<D> = (fn(&mut D), fn(&mut D));
 
-/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
+/// A transport on loan to the driver. The driver takes its transport by value and drops it where its build refuses, and the bring-up's release needs the port back whatever that build answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
 ///
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the first at once, the cleanup that returns what the device finished, and the body makes the second, the service that can recover the port.
 ///
@@ -1153,6 +1153,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         self.transport.borrow().rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.transport.borrow().rx_drawn()
+    }
+
     /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
         self.owed.set(true);
@@ -1206,6 +1210,10 @@ impl<'a> Datagrams<'a> for Silent {
         self.rx_ring
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, _: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1254,6 +1262,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
 
     fn rx_ring(&self) -> u32 {
         self.transport.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.transport.rx_drawn()
     }
 
     fn reclaim(&mut self) {

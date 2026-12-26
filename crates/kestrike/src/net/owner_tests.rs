@@ -19,7 +19,7 @@ use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
 use super::fetch::{Decider, FetchConfig, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
-use super::link::{Faults, LinkEnd, Net, network};
+use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
     Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
     TurnSources, lookup_status, read_status, refusal_status,
@@ -314,6 +314,12 @@ impl<'a> Datagrams<'a> for Mux<'a> {
             .chain(&self.strangers)
             .map(Datagrams::rx_ring)
             .sum()
+    }
+
+    /// The sum of its links' counts, each link a side of its own, which holds a lease the swallow dropped.
+    fn rx_drawn(&self) -> u64 {
+        let links = self.ends.iter().chain(&self.strangers);
+        links.map(Datagrams::rx_drawn).sum()
     }
 
     fn reclaim(&mut self) {
@@ -2130,7 +2136,9 @@ fn drain_with_last(last: usize) {
 
 /// A burst's lookahead covers only GETs that parse: datagrams whose kind
 /// byte says GET but that fail to parse, from a peer or from a source
-/// outside the peer list, hint no index line, and each is dropped.
+/// outside the peer list, hint no index line, and each is dropped. The
+/// multiplexer's count of drawn frames holds its stranger's link with its
+/// peer's.
 #[test]
 fn a_burst_of_unparseable_gets_prepares_no_lookup() {
     use super::frame::{KEY_AT, KIND_AT, Kind};
@@ -2198,6 +2206,10 @@ fn a_burst_of_unparseable_gets_prepares_no_lookup() {
         (5, 0, 0),
         "every datagram is dropped, and an unparseable GET adds no hint"
     );
+    // Read where the two links have handed back different numbers: the peer's three GETs more than the stranger's.
+    let handed = |net: &Rc<RefCell<Net<'_>>>| net.borrow().report(1).delivered;
+    let drawn = handed(&peer_net) + handed(&stranger_net);
+    assert_eq!(owner.transport().rx_drawn(), drawn, "both links' draws");
     assert_eq!(
         turn(&mut owner, 3, &stranger_net),
         (5, 0, 0),
@@ -3351,7 +3363,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once. Over the read path of the short span and a budget that carries a charge, a reply ring below the peer cap is refused with joins on by its own refusal, ahead of the geometry's, and the budget stands as it stood.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once. Over the read path of the short span and a budget that carries a charge, a reply ring below the peer cap is refused with joins on by its own refusal, ahead of the geometry's, and the budget stands as it stood. Over the same read path a lookup work of 45 is refused with the least work of that storage's table of two records, 2 + 14 + 15 * 2 = 46, ahead of the geometry's refusal as well.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3475,6 +3487,18 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
             peer_followers: 2
         }
     );
+    assert_eq!(budget, charged);
+    let super::owner::Refused {
+        bundle, transport, ..
+    } = *refused;
+    let short = OwnerConfig {
+        lookup_work: 45,
+        ..OWNER
+    };
+    let refused = Owner::start(short, bundle, keys, transport, &receive, &mut budget)
+        .err()
+        .unwrap();
+    assert_eq!(refused.error, OwnerError::LookupWork { minimum: 46 });
     assert_eq!(budget, charged);
 }
 
@@ -4006,7 +4030,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off; 260 with no PUT is refused as well. That refusal stands behind the follower caps' and the `ParkedAnswers` refusal and ahead of the reply ring's floor; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4242,6 +4266,119 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             "a ring of {replies} under {follow:?}"
         );
     }
+    // The lookup work against the fill table, each row a start over a stack of its own whose one shard keeps 256 fill records under an index of depth one: the least work start admits with joins on is 256 + 14 + 15 * 2 = 300, the least miss and the least join over that table. A work of 260 is refused with that least work, and so is 299; 300 starts. With joins off start compares neither value. The refusal stands behind the follower caps' and the `ParkedAnswers` refusal, and ahead of the `ReplyRing` refusal: the last row's ring of one entry meets its peer cap of one and lies below its floor of two.
+    let (table, least) = (256, 300);
+    let refused = Some(OwnerError::LookupWork { minimum: least });
+    let rows = [
+        (260, OWNER.follow, OWNER.serve, refused),
+        (least - 1, OWNER.follow, OWNER.serve, refused),
+        (least, OWNER.follow, OWNER.serve, None),
+        (260, FollowConfig::OFF, OWNER.serve, None),
+        (
+            260,
+            FollowConfig {
+                wake: 0,
+                ..OWNER.follow
+            },
+            OWNER.serve,
+            Some(OwnerError::Followers),
+        ),
+        (
+            260,
+            OWNER.follow,
+            ONE_REPLY_RING.serve,
+            Some(OwnerError::ParkedAnswers {
+                replies: 1,
+                peer_followers: 2,
+            }),
+        ),
+        (260, joins(1, 1), ONE_REPLY_RING.serve, refused),
+    ];
+    let start_over_table = |config: OwnerConfig| {
+        let storage = crate::storage::owner_fixture::storage_filling(4, table);
+        let receive_write = super::put_tests::attach_floor(&storage);
+        let buffers = crate::storage::volume_fixture::arena_with(8, receive_write);
+        let started = charged_over(&storage, &buffers, config, 1 << 26);
+        started.err().map(|(error, _)| error)
+    };
+    for (lookup_work, follow, serve, refusal) in rows {
+        let config = OwnerConfig {
+            lookup_work,
+            follow,
+            serve,
+            ..OWNER
+        };
+        assert_eq!(
+            start_over_table(config),
+            refusal,
+            "a lookup work of {lookup_work} over {table} fill records under {follow:?} and a ring of {}",
+            serve.replies
+        );
+    }
+    // A PUT cap of zero leaves the refusal as it is: a local fill can use a table that holds records, so start holds the lookup work to the table with no PUT as well.
+    let putless = OwnerConfig {
+        lookup_work: 260,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    assert_eq!(
+        start_over_table(putless),
+        refused,
+        "a lookup work of 260 over {table} fill records with no PUT"
+    );
+}
+
+/// An owner whose fill table holds no record joins nothing, so its start holds the lookup work to no join. Over an index of depth one whose one shard keeps no fill record, an owner with joins on and no PUT starts at the least proved miss, 11 + 15 * 2 = 41 steps, and under that work answers a GET of an absent key `Missing` with no join counted as out of work.
+#[test]
+fn an_owner_over_an_empty_fill_table_starts_at_the_least_miss_and_answers_missing() {
+    const MISS: usize = 11 + 15 * 2;
+    let config = OwnerConfig {
+        lookup_work: MISS,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    assert!(config.follow.followers > 0, "premise: joins are on");
+    let tableless = || crate::storage::owner_fixture::storage_filling(4, 0);
+    let buffers = arena(8);
+    let started = charged_over(&tableless(), &buffers, config, 1 << 26);
+    assert_eq!(
+        started.err().map(|(error, _)| error),
+        None,
+        "a lookup work of {MISS} over a fill table of no record"
+    );
+    let storage = tableless();
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let transport = Mux::new(vec![owner_end]);
+    let (mut owner, control) = start_over(config, &storage, &buffers, &receive, &[], transport);
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let absent = client
+        .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| clients[0].outcome(absent).is_some(),
+    );
+    assert_eq!(client.outcome(absent), Some(Outcome::Missing));
+    let report = owner.report().parked;
+    assert_eq!((report.joined, report.work_exhausted), (0, 0));
 }
 
 /// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
@@ -5443,6 +5580,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.0.reclaim();
     }
@@ -5566,6 +5707,9 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
         turn_once(&mut client, &mut owner, &net, &control, turn);
         turn += 1;
     }
+    // The owner's transport gives each datagram the link handed its multiplexer for the opening.
+    let drawn = net.borrow().report(1).delivered;
+    rx_drawn_stands(owner.transport_mut(), &receive, drawn);
     let running = client
         .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
@@ -7142,6 +7286,17 @@ fn charged(
     batch_max: usize,
     budget: usize,
 ) -> Result<(usize, usize), (OwnerError, Option<usize>)> {
+    let storage = crate::storage::owner_fixture::storage_windowed(batch_max, 4);
+    charged_over(&storage, &arena(8), config, budget)
+}
+
+/// [`charged`] over `storage`, whose volume attaches over `buffers`.
+fn charged_over(
+    storage: &Storage<TestPlatform>,
+    buffers: &BufferArena<TestPlatform>,
+    config: OwnerConfig,
+    budget: usize,
+) -> Result<(usize, usize), (OwnerError, Option<usize>)> {
     let receive = pool();
     let keys = Keys {
         principals: &PRINCIPALS,
@@ -7149,9 +7304,7 @@ fn charged(
         epoch: 1,
         put: &[],
     };
-    let storage = crate::storage::owner_fixture::storage_windowed(batch_max, 4);
-    let buffers = arena(8);
-    let Device { volume, .. } = Device::new(&storage, &buffers);
+    let Device { volume, .. } = Device::new(storage, buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
@@ -7198,11 +7351,17 @@ fn charged(
 /// owner; one byte short refuses it with the budget unchanged and returns
 /// the bundle and the transport, over which a second start charges the same
 /// bytes, for each capacity. An allowance of exactly `AHEAD` charges what
-/// the fixture's larger one does.
+/// the fixture's larger one does. Each owner starts with joins off: the
+/// window's charge reads no follower cap, and start admits an allowance
+/// this low only where no join spends it.
 #[test]
 fn start_charges_the_receive_window_from_its_capacity() {
     use crate::storage::AHEAD;
-    const { assert!(OWNER.lookup_work > AHEAD) };
+    const OFF: OwnerConfig = OwnerConfig {
+        follow: FollowConfig::OFF,
+        ..OWNER
+    };
+    const { assert!(OFF.lookup_work > AHEAD) };
     let scalar = |config: OwnerConfig| OwnerConfig {
         lookup_work: AHEAD - 1,
         ..config
@@ -7220,21 +7379,21 @@ fn start_charges_the_receive_window_from_its_capacity() {
         );
     };
     let cases = [
-        (OWNER, 8, 8),
-        (OWNER, 4, 4),
-        (OWNER, 2, 2),
-        (OWNER, 1, 0),
-        (OWNER, 0, 0),
-        (OwnerConfig { batch: 4, ..OWNER }, 8, 4),
-        (OwnerConfig { batch: 2, ..OWNER }, 8, 2),
-        (OwnerConfig { batch: 2, ..OWNER }, 2, 2),
-        (OwnerConfig { batch: 2, ..OWNER }, 1, 0),
-        (OwnerConfig { batch: 2, ..OWNER }, 0, 0),
-        (scalar(OWNER), 8, 0),
+        (OFF, 8, 8),
+        (OFF, 4, 4),
+        (OFF, 2, 2),
+        (OFF, 1, 0),
+        (OFF, 0, 0),
+        (OwnerConfig { batch: 4, ..OFF }, 8, 4),
+        (OwnerConfig { batch: 2, ..OFF }, 8, 2),
+        (OwnerConfig { batch: 2, ..OFF }, 2, 2),
+        (OwnerConfig { batch: 2, ..OFF }, 1, 0),
+        (OwnerConfig { batch: 2, ..OFF }, 0, 0),
+        (scalar(OFF), 8, 0),
         (
             OwnerConfig {
                 lookup_work: AHEAD,
-                ..OWNER
+                ..OFF
             },
             8,
             8,
@@ -7281,19 +7440,26 @@ fn start_charges_the_receive_window_from_its_capacity() {
     }
 }
 
+/// The parked table is the whole difference between an owner's charge with joins on and with joins off, at a receive limit equal to the batch of eight and at a limit of two, where the window holds two of the batch's eight key and tag pairs: a charge by the batch under joins on would pass the first and fail the second.
 #[test]
 fn start_charges_the_parked_table_only_with_joins_on() {
     let off = OwnerConfig {
         follow: FollowConfig::OFF,
         ..OWNER
     };
-    let (on, _) = charged(OWNER, 8, 1 << 26).unwrap();
-    let (off_charge, _) = charged(off, 8, 1 << 26).unwrap();
     let peers = u16::try_from(PRINCIPALS.len()).unwrap();
     let table =
         super::parked::Parked::<TestPlatform>::bytes(OWNER.follow, OWNER.request_slots, peers);
     assert!(table > 0);
-    assert_eq!(on - off_charge, table, "joins off charge no parked table");
+    for batch_max in [8, 2] {
+        let (on, _) = charged(OWNER, batch_max, 1 << 26).unwrap();
+        let (off_charge, _) = charged(off, batch_max, 1 << 26).unwrap();
+        assert_eq!(
+            on - off_charge,
+            table,
+            "joins off charge no parked table at a receive limit of {batch_max}"
+        );
+    }
     assert_eq!(
         super::parked::Parked::<TestPlatform>::bytes(FollowConfig::OFF, OWNER.request_slots, peers),
         0
@@ -9286,7 +9452,8 @@ fn a_later_links_call_error_keeps_the_earlier_links_datagrams() {
 /// An empty receive leaves an armed swallow pending on its multiplexer,
 /// the unarmed multiplexer keeps its lease, and the armed multiplexer's
 /// next receive that fills a slot drops that lease, so its owner's
-/// `received` falls one short of what its link delivered.
+/// `received` falls one short of what its link delivered while its count of
+/// drawn frames holds the dropped lease.
 #[test]
 fn an_armed_swallow_stays_with_its_multiplexer() {
     let (storage, other_storage) = (storage(8), storage(8));
@@ -9327,6 +9494,8 @@ fn an_armed_swallow_stays_with_its_multiplexer() {
         before,
         "the armed multiplexer dropped the lease"
     );
+    let drawn = owner.transport().rx_drawn();
+    assert_eq!(drawn, 1, "the multiplexer drew the lease it dropped");
 }
 
 /// More runs wait at a turn's start than the one write command the turn allows: two opened by local fills between two polls, or one and two that the volume holds when the owner starts over it. Each fill's two-unit segment fills a run of a two-unit join alone.
