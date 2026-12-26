@@ -40,5 +40,6 @@ mod unlisted_standby;
 mod unnamed_spare;
 mod unserved;
 mod unserved_end;
+mod unserved_page;
 mod wide_record;
 pub(crate) mod world;

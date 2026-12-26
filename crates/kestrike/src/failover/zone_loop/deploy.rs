@@ -111,9 +111,9 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::Host;
-use crate::failover::report::{ExitStatus, HostReport};
-use crate::failover::rollout::grade::target;
+use crate::failover::records::{Host, VolumeId};
+use crate::failover::report::{ExitStatus, HostReport, VolumeEntry};
+use crate::failover::rollout::grade::{target, transfer_entries};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
@@ -243,23 +243,31 @@ impl Deploy {
 }
 
 fn answered(view: &ZoneView, action: &Action) -> bool {
-    exit_of(view, action).is_some()
-}
-
-fn exiting(view: &ZoneView, action: &Action) -> bool {
-    exit_of(view, action).is_some_and(|status| !matches!(status, ExitStatus::Resumed(_)))
-}
-
-fn exit_of(view: &ZoneView, action: &Action) -> Option<ExitStatus> {
     let (shard, ..) = action.shard;
     let report = (view.hosts.iter())
         .find(|host| host.entry.host == action.host)
-        .and_then(|host| host.report.as_deref())?;
-    let exits = (report.entries.iter())
-        .filter(|entry| entry.shard == shard)
-        .filter_map(|entry| entry.exit);
-    let mut named = exits.filter(|exit| exit.operation == action.id);
-    named.next().map(|exit| exit.status)
+        .and_then(|host| host.report.as_deref());
+    report.is_some_and(|report| {
+        let mut exits = (report.entries.iter())
+            .filter(|entry| entry.shard == shard)
+            .filter_map(|entry| entry.exit);
+        exits.any(|exit| exit.operation == action.id)
+    })
+}
+
+fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
+    let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
+    let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
+    let Some(report) = read.and_then(|host| host.report.as_deref()) else {
+        return false;
+    };
+    let exits = |entry: &VolumeEntry| {
+        entry.exit.is_some_and(|exit| {
+            exit.operation == action.id && !matches!(exit.status, ExitStatus::Resumed(_))
+        })
+    };
+    let mut entries = transfer_entries(report, action, Some(active)).peekable();
+    entries.peek().is_some() && !entries.any(exits)
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
@@ -771,17 +779,17 @@ pub(super) fn status(
 /// The shards of the gate's unreleased transfers whose record still names the outgoing owner at the admitted tenure,
 /// less each whose owner reads lost with its named standby absent, lost, or holding a live attach of the active
 /// volume with no enrolled pair ([`Need::Fresh`]).
-pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeSet<Shard> {
+pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeMap<Shard, Host> {
     let (Some(deploy), Ok(view)) = (deploy, observation.zone.as_ref()) else {
-        return BTreeSet::new();
+        return BTreeMap::new();
     };
     let reads = |host, verdict| {
         (view.hosts.iter()).any(|view| view.entry.host == host && view.verdict == verdict)
     };
     let lost = |host| reads(host, HostEvidence::Lost);
     (deploy.gate.unreleased())
-        .filter(|action| matches!(action.kind, ActionKind::Transfer { .. }))
         .filter_map(|action| {
+            let to = target(action)?;
             let (shard, generation, attempts) = action.shard;
             let records = records(view, shard)?;
             let record = &records.record;
@@ -792,10 +800,10 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
             let live = |host| reads(host, HostEvidence::Live);
             let unserved = need == Some(Need::Standby)
-                || target(action).is_some_and(|to| record.standby != Some(to))
+                || record.standby != Some(to)
                 || displaced(records, slot, live).is_some();
-            let undelivered = unserved && live(action.host) && !exiting(view, action);
-            (standing && need != Some(Need::Fresh) && !undelivered).then_some(shard)
+            let undelivered = unserved && idle(view, action, record.active);
+            (standing && need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })
         .collect()
 }
