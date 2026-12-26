@@ -5732,6 +5732,7 @@
             "storage::device::spdk::quiet::tests::a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape",
             "storage::device::spdk::quiet::tests::a_function_whose_config_cannot_be_opened_is_refused_at_its_open",
             "storage::device::spdk::quiet::tests::a_function_with_function_level_reset_is_refused_at_its_shape",
+            "storage::device::spdk::quiet::tests::a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the_shape",
             "storage::device::spdk::quiet::tests::a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write",
             "storage::device::spdk::quiet::tests::a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written",
             "storage::device::spdk::quiet::tests::a_refusal_s_line_names_each_step_by_its_number_in_the_table_and_its_words",

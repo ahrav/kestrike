@@ -634,6 +634,14 @@ fn a_capability_list_that_loops_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(looping, LEFT);
 }
 
+/// Step 2: the walk's two other ends short of the list's end. A first pointer into the header, and a first entry whose id reads all ones while its next pointer leads to the fixture's PCI Express capability, whose function-level-reset bit reads clear. A walk that took the pointer for the list's end, or that followed the entry's pointer, would read "no function-level reset" and go on to the device file's open.
+#[test]
+fn a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the_shape() {
+    refuses_at_an_unread_shape(|config| config[0x34] = 0x20, LEFT);
+    let unread: fn(&mut [u8]) = |config| config[0x40..0x42].copy_from_slice(&[0xff, 0x50]);
+    refuses_at_an_unread_shape(unread, LEFT);
+}
+
 /// Steps 2, 4 and 7: a read of the function's configuration space that fails is refused at the step that made it and is taken for no value. A shape that cannot be read is no shape without function-level reset, so the device file is not opened behind it, and a command register that cannot be read is no quiet one.
 #[test]
 fn a_failed_read_of_the_configuration_space_is_refused_at_its_step() {
