@@ -27,8 +27,9 @@ pub(super) const BUDGET: usize = 1 << 23;
 
 /// The times a writer with no write in flight tries again behind a submit the table refused: eight, a working
 /// value. Each try stands in the round behind the refused one, which the writer's loop runs a turn later, so
-/// the eight take eight turns of the side's clock, 10 microseconds each as a side on hardware asks them, far
-/// inside the window and a minute a holder waits for its fence.
+/// the eight take eight turns of the side's clock. A side on hardware asks 10 microseconds of a turn: 80
+/// microseconds asked in all, against the 30 seconds a form gives its writer at the least. The turn's real
+/// length is the host's, and no case measures it.
 pub(super) const RETRIES: usize = 8;
 
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind

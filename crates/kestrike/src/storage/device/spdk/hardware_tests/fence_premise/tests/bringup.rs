@@ -246,8 +246,8 @@ pub(super) fn blocks_the_file_size_signal() -> bool {
 /// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
 /// the process's file size limit, and the bring-up runs on a thread of its own that starts with the file size
 /// signal at its default action and unblocked: there a write past the limit ends the process. The bring-up
-/// passes both diagnostics and returns its driver with the signal blocked on its
-/// thread, the driver stops clean, and the file took no byte.
+/// passes both diagnostics and returns its driver with the signal blocked on its thread, the driver stops
+/// clean, and the file took no byte.
 #[test]
 fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
     in_child(

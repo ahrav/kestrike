@@ -98,12 +98,12 @@ impl<'a, 'l> Incarnations<'a, 'l, Spdk> for OnVolume<'a, 'l> {
     }
 }
 
-/// The earlier incarnation of one trial of the restart's form, over `written`, its bring-up. It attaches under
-/// the recorded pair, which the
-/// case's start took through `recorded_pair`, ahead of its environment's start, and the side holds, opens its
-/// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
-/// behind its first completed write it ends as [`ended`] states. An incarnation whose first step failed, or
-/// whose trials' regions do not lie whole on the volume, writes nothing and ends the same way.
+/// The earlier incarnation of one trial of the restart's form, over `written`, its bring-up under the recorded
+/// pair, which the case's start took through `recorded_pair`, ahead of its environment's start, and the side
+/// holds. It opens its medium behind a Report that shows that pair holding, and writes as the holder does. The
+/// trial's seeded time behind its first completed write it ends as [`ended`] states. An incarnation whose
+/// first step failed, or whose trials' regions do not lie whole on the volume, writes nothing and ends the
+/// same way.
 ///
 /// Returns the error of the shared proven stop where it failed, as [`ended`] does. A bring-up that failed is
 /// returned the same way, as the trial's fault, with no write attempted: the stop behind it may have failed

@@ -295,9 +295,9 @@ pub(super) fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
 
 impl<'p> Side<'p> {
     /// Opens the side `name` of `form` with a new nonce: opens the inputs' record directory, once, and creates
-    /// the side's record through that descriptor, with the
-    /// form, nonce, seed, `boot`, both clocks, each pair of `pairs` as key and host identifier, the inputs, the
-    /// budget of writes a trial and the stated limits in its header, and sends its lines to `lines`.
+    /// the side's record through that descriptor, with the form, nonce, seed, `boot`, both clocks, each pair of
+    /// `pairs` as key and host identifier, the inputs, the budget of writes a trial and the stated limits in its
+    /// header, and sends its lines to `lines`.
     ///
     /// # Panics
     ///

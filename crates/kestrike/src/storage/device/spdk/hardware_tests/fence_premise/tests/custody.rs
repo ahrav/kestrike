@@ -1,10 +1,10 @@
 //! The stop's custody and the trial's credit, without hardware: what holds a case to its proven stop where an
 //! output refuses a line or takes none, and what keeps a trial that the fence did not cover alone from reading
 //! `counted`. The cases of a start that is not alone on one test thread, of the start's block of the file size
-//! signal, of a side's line that its output does
-//! not take, of the stop's prints where standard error refuses them, of the holder's wait behind a meeting,
-//! of a meeting that holds a controller's event or another ending that the fence did not give, of such an
-//! ending on a write set up behind the meeting, and of a finish under a watchdog that expired.
+//! signal, of a side's line that its output does not take, of the stop's prints where standard error refuses
+//! them, of the holder's wait behind a meeting, of a meeting that holds a controller's event or another ending
+//! that the fence did not give, of such an ending on a write set up behind the meeting, and of a finish under a
+//! watchdog that expired.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
