@@ -10940,12 +10940,13 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
             "the local INVALIDATE joins the held wire entry"
         );
         let mut acknowledged = Vec::new();
-        while scene.owner.cover_waits() {
+        for _ in 0..=super::owner::INVALIDATIONS / 64 {
             scene
                 .owner
                 .cover_pending(&mut client, &mut acknowledged, 0)
                 .unwrap();
         }
+        assert!(!scene.owner.cover_waits());
         assert_eq!(
             acknowledged
                 .iter()

@@ -155,8 +155,9 @@ pub(super) fn key(n: u8) -> [u8; 32] {
 
 /// Each `u16` input yields a distinct key; `wide_key(n)` equals `key(n as u8)` when `n < 256`.
 pub(super) fn wide_key(n: u16) -> [u8; 32] {
-    let mut key = key(n as u8);
-    key[1] = (n >> 8) as u8;
+    let [low, high] = n.to_le_bytes();
+    let mut key = key(low);
+    key[1] = high;
     key
 }
 
