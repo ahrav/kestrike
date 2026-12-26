@@ -4489,14 +4489,15 @@ fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
     (stub, record)
 }
 
-/// A space, tab or line feed in `root` splits the `-I` path, so `record` fails its include-root check.
+/// A space, tab or line feed in `root` puts a second word, or a byte outside a word, into an answer of
+/// the stand-in `pkg-config`, so `record` stops at the reader's refusal of that answer.
 #[track_caller]
 fn split_at_a_blank(root: &Path, stderr: &str) -> bool {
     if !root.to_string_lossy().contains([' ', '\t', '\n']) {
         return false;
     }
     assert!(
-        stderr.contains("install.sh: the install's flags open with -I"),
+        stderr.contains("native-install: pkg-config ") && stderr.contains(" (row A"),
         "{stderr}"
     );
     true
