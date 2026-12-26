@@ -45,13 +45,11 @@
 //!   comparison alone.
 //!
 //! The covers that wait and the count of requests are the driver's own books of what the calls returned. The request
-//! that a fencing awaits and its own count of steps are read nowhere.
-//!
-//! Four numbers stand under an offset: a page starts at version 1 where the model starts at 0, the store counts one
-//! commit more of a page than the model, the one that created it, a fence is compared as its tenure's place among the
-//! sessions, and an unfenced page has no known value where the model holds the empty page. A tenure's mark for a
-//! re-read is compared while the tenure is live, since the model leaves it standing behind a withdrawal, where no
-//! action reads it; [`LEFT`] names each state where one stands.
+//! that a fencing awaits and its own count of steps are read nowhere. Four numbers stand under an offset: a page starts
+//! at version 1 where the model starts at 0, the store counts one commit more of a page than the model, the one that
+//! created it, a fence is compared as its tenure's place among the sessions, and an unfenced page has no known value
+//! where the model holds the empty page. A tenure's mark for a re-read is compared while the tenure is live, since the
+//! model leaves it standing behind a withdrawal, where no action reads it; [`LEFT`] names each state where one stands.
 //!
 //! On these traces the model and the client differ at two places, which [`RULED`] names; the replay holds the client
 //! to the model's set less the one pair named there. The model marks a page for a re-read at a coverage write's
@@ -175,17 +173,15 @@ const INTERVALS: usize = 4;
 /// The fence that stands for each of the model's: none, and the session of each tenure.
 static FENCES: LazyLock<[u64; 3]> = LazyLock::new(|| [0, session(1).get(), session(2).get()]);
 
-/// How the replay drives the client: as the table of the module doc says, or with the one departure of a control.
+/// How the replay drives the client: as the table of the module doc says, or with the one departure of a control. An
+/// `invalidate`, a `reread` or a `saturate` step makes no call, or a tenure's admissible fills are asked of its
+/// coverage without the fencing's gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Driver {
     Faithful,
-    /// An `invalidate` step makes no call.
     CoverDropped,
-    /// A `reread` step makes no call.
     RereadDropped,
-    /// A `saturate` step makes no call.
     SaturationDropped,
-    /// A tenure's admissible fills are asked of its coverage, without the fencing's gate.
     GateDropped,
 }
 
@@ -1319,21 +1315,27 @@ fn a_ruled_difference_that_does_not_show_fails_at_its_state() {
     assert_eq!(held.err().unwrap(), format!("state 11: {REREADS}"));
 }
 
-/// A page that holds an entry twice, past its cap of one, reads as no value of the model's.
+/// A write that holds its entry twice, past the page's cap of one, reads as no value of the model's and fails as the
+/// request's write, where the same write with the entry once agrees.
 #[test]
 fn a_page_that_repeats_an_entry_reads_as_no_model_value() {
     let version = CacheVersion(1);
     let entry = (object(1), Interval::new(version, version).unwrap());
-    let read = |held: usize| {
+    let sent = |held: usize| {
+        let cut = edited("rereadAfterCondition", |trace| cut(trace, 14));
+        let mut replay = driven("rereadAfterCondition", &cut, Driver::Faithful).unwrap();
         let value = CoveragePage {
-            fence: 0,
+            fence: FENCES[1],
             entries: encode_entries(&[entry; 2][..held]),
             saturated: false,
         };
-        Page::of(&value, Version::FIRST).entries
+        let (expect, value) = (Version::new(3).unwrap(), value.encode());
+        let write = Write::Exact { expect, value };
+        let _ = replay.requests.write(&Key::Page(shard(), 0), &write);
+        replay.wrote(5)
     };
-    assert_eq!(read(1), [(1, 1)].into());
-    assert_eq!(read(2), [(-1, -1), (1, 1)].into());
+    assert_eq!(sent(1), Ok(()));
+    assert_eq!(sent(2), Err("write of request 5".into()));
 }
 
 /// A trace that ends behind a cover's apply and ahead of its reply agrees to its end. One that gives a fence request a
