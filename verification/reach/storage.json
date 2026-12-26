@@ -716,6 +716,7 @@
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Scale","sites":[["storage/volume/next_start.rs","Volume::admit_start","struct"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Clock","sites":[["storage/volume/next_start.rs","clock_admits","struct"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Record","sites":[["storage/volume/next_start.rs","Volume::admit_start","call"]],"state":"unmeasured"},
+{"enum":"storage::volume::next_start::StartRefusal","variant":"Uncounted","sites":[["storage/volume/next_start.rs","Volume::admit_start","struct"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Named","sites":[["storage/volume/next_start.rs","Volume::admit_restart","path"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"PageCap","sites":[["storage/volume/next_start.rs","Volume::admit_restart","path"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Load","sites":[["storage/volume/next_start.rs","Volume::admit_start","value"]],"state":"unmeasured"},
