@@ -239,6 +239,31 @@ fn a_new_branch_pushed_by_a_url_is_refused_for_a_new_record_with_an_absolute_pat
 }
 
 #[test]
+fn origin_main_bounds_the_guard_s_history_in_a_clone_of_the_project_alone() {
+    let fx = Fixture::new();
+    let start = contract(&fx);
+    let record = ("chaos/runs/old/run.json", PLACED);
+    let held = fx.commit(&[record, ("crates/other.rs", "the destination's branch\n")]);
+    fx.git(&["checkout", "-q", "--detach", &start]);
+    let main = fx.commit(&[record]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    let head = fx.commit(&[("crates/plain.rs", "a new branch\n")]);
+    fx.git(&[
+        "config",
+        "remote.origin.url",
+        "https://mirror.example/elsewhere",
+    ]);
+    let run = pushed_to(&fx, "fork", &[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = failed(record.0, &main, HOSTED);
+    assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
+    fx.clear();
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    let run = pushed_to(&fx, "fork", &[(&head, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+#[test]
 fn a_new_ref_reads_the_records_of_commits_only_another_remote_holds() {
     let fx = Fixture::new();
     // Besides `other`, a remote named `origin/fork` holds the commit, and its refs lie under `origin`'s.
