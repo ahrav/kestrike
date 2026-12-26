@@ -233,7 +233,7 @@ use crate::failover::zone_loop::plan::{
     names_other_spare, next_generation, pending, resumes, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
-use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, LoopClock, Witness};
+use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
@@ -483,7 +483,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
         budget: &mut Budget<'_>,
-        effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane + Provider),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -576,7 +576,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target, host): (Shard, Target, Option<Host>),
         (receipt, volume, beside): (&Receipt, VolumeId, usize),
         budget: &mut Budget<'_>,
-        effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane + Provider),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -1473,7 +1473,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         (displaced, spare): (VolumeId, (VolumeId, Host)),
         budget: &mut Budget<'_>,
-        effects: &mut (impl Attacher + ControlPlane + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
             let Some(held) = records(tick.view, shard) else {
@@ -1526,17 +1526,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue, idle } => {
-                let barred_us = effects.read_us();
                 let bound = |id: &InstanceId| witness.bound(id.as_str()).is_some();
                 let mut batch: Vec<InstanceId> = due.into_iter().filter(bound).collect();
-                let unclocked = barred_us.is_none() && !batch.is_empty();
                 let uncalled = batch.len() > budget.calls_left();
-                batch.truncate(if unclocked { 0 } else { budget.calls_left() });
-                let unwritten = !batch.is_empty() && !budget.spend_write();
-                if unwritten {
-                    batch.clear();
+                batch.truncate(budget.calls_left());
+                let mut unspent = uncalled.then_some(Reason::Budget);
+                if !batch.is_empty() {
+                    let ahead = budget.in_tick().err();
+                    let refused =
+                        ahead.or_else(|| (!budget.spend_write()).then_some(Reason::Budget));
+                    if refused.is_some() {
+                        (unspent, batch) = (refused, Vec::new());
+                    }
                 }
-                let spent = uncalled || unwritten;
                 let mark = (!batch.is_empty() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
@@ -1564,9 +1566,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if let Some(ended) = &ended {
                     self.fence_barred(ended.witness());
                 }
-                let unspent = spent.then_some(Reason::Budget);
-                let (mut replied, mut unspent, mut moved, mut aged) =
-                    (None, unspent, None, unclocked);
+                let (mut replied, mut moved) = (None, None);
                 for (instance, ended) in batch.into_iter().zip(ended.iter().cycle()) {
                     let witness = ended.witness();
                     let Some(bound) = witness.bound(instance.as_str()) else {
@@ -1574,10 +1574,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     };
                     if let Err(error) = self.reconciler.barred_stands(gate, ended) {
                         moved = Some(error);
-                        break;
-                    }
-                    if !self.within_tick(barred_us, effects) {
-                        aged = true;
                         break;
                     }
                     let ahead_us = match budget.spend_call() {
@@ -1601,7 +1597,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
                     _ if let Some(refused) = refused => refused,
-                    _ if aged => Verdict::Wait(Reason::Moved),
                     (_, _, Some(reason)) => Verdict::Wait(reason),
                     _ => Verdict::Wait(idle),
                 };

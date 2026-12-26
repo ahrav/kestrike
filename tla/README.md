@@ -1294,8 +1294,9 @@ The model abstracts these things, and each bounds what a pass shows:
     its flip a further settle period: 310 and 610 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
-    `ZoneLoop::promote` reads the loop's clock (`LoopClock`) ahead of the
-    barrier and ahead of each request, and sends none from a tick on. A thread
+    `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the
+    barrier and ahead of each request, and sends none from a tick past its
+    survey's time on. A thread
     that stands still between that last read and the send is held by no check,
     and the request's one deadline starts just before its send
     (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).

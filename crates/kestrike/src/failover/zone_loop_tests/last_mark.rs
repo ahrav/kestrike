@@ -12,7 +12,7 @@ use crate::failover::report::VolumeEntry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Unreachable, Witness,
+    AttachReply, Attacher, Delivery, DetachReply, RequestSink, Unreachable, Witness,
 };
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Key, Outcome as Written, Refusal, Tracked, Write};
@@ -321,12 +321,6 @@ impl Provider for PeerCalls {
 impl RequestSink for PeerCalls {
     fn deliver(&mut self, _: Host, _: &[u8; REQUEST_LEN]) -> Delivery {
         unreachable!("the peer's loop holds no deploy gate")
-    }
-}
-
-impl LoopClock for PeerCalls {
-    fn read_us(&mut self) -> Option<u64> {
-        self.0.borrow_mut().fixture.world.read_us()
     }
 }
 

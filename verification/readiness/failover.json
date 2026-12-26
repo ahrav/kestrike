@@ -6,7 +6,7 @@
   "hardware_profiles_sha256": "735990d42d5d3fc9e3161917234455b3c938502ef1f7fe362d91d999daba26ae",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "0abdf026d764679c1b5a016cccea75c5e06fcdf54500ddc87ccc414a174f4f89",
-  "runbooks_sha256": "f0d29eb102a7226de685143195e0265e1ca7a0c9b107011ee4da1e612fceea44",
+  "runbooks_sha256": "3e753bef2332d77fd591cf279e0748acc29c10a5e4b2961e45e32132078f19e8",
   "alarms_sha256": null
  },
  "kinds": [

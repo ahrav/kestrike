@@ -898,8 +898,8 @@ Abandon(l) ==
 \* The next tick, once every loop has surveyed, the attach's admission has
 \* followed the binder's write-back and an admitted attach has a tick left to
 \* take effect in. One tick can pass between a barrier and the detach requests
-\* behind it: `ZoneLoop::promote` starts each less than a tick behind its
-\* barrier's start on the loop's clock (`LoopClock`), and that time can cross
+\* behind it: `ZoneLoop::promote` starts each less than a tick past its
+\* survey's time on the loop's clock (`Budget::in_tick`), and that time can cross
 \* into the next tick. The clock stops at `MaxTime`, and surveys go on there.
 Tick ==
     /\ \A l \in Loops : \/ done[l]

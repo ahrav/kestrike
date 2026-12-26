@@ -133,10 +133,6 @@ pub enum AttachReply {
     Unknown,
 }
 
-pub trait LoopClock {
-    fn read_us(&mut self) -> Option<u64>;
-}
-
 /// The loop relies on the provider to create at most one attachment per volume and instance pair across repeated or
 /// concurrent requests. For an attached pair, the provider returns `AlreadyListed` or `Accepted`. The client reports
 /// `Unknown` when the outcome is uncertain, including after a timeout.

@@ -338,15 +338,15 @@ blocked for a host that lacks one of the three conditions of its Pass.
   within it. A listing that returns after its deadline needs no check: the owner drops it. The reconcilers: one
   reconciler runs in a zone at a time, since each loop tracks only its own requests in its process memory
   (`failover/zone_loop/actuate.rs`, RECORD-SETTLED).
-  One order holds where two loops overlap all the same, and where a loop starts after another ended. A detach of the
-  loss attempt or of the reclaim starts less than one tick behind a reading of its loop's clock ahead of its witness,
-  or is not sent (`ZoneLoop::within_tick` in `failover/zone_loop/reclaim.rs`). A host whose earlier entry on the
-  volume closed takes a new entry one tick and `detach_settle_us` behind the survey that follows the loop's first one
-  that finds the entry gone (`ZoneLoop::detach_reaches`, same file). So the detach of one loop takes no attachment
-  that another loop made since, under REQUEST-SETTLE below.
-  The overlap stays forbidden for what that order leaves out. An attach request has no bound on its start, so one of
-  a second loop can attach an instance again behind the two listings that a gone entry or a fence's mark rests on. An
-  instance that such a request attaches, and a detach takes again between two surveys, starts no wait. A thread that
+  One order holds where two loops overlap all the same, and where a loop starts after another ended. A detach starts
+  on a clock reading less than one tick past its survey's time, or is not sent (CALL-IN-TICK, same file), and its
+  witness is read behind that time. A host whose earlier entry on the volume closed takes a new entry one tick and
+  `detach_settle_us` behind the survey that follows the loop's first one that finds the entry gone
+  (`ZoneLoop::detach_reaches` in `failover/zone_loop/reclaim.rs`). So the detach of one loop takes no attachment that
+  another loop made since, under REQUEST-SETTLE below and one `{config}` for both loops.
+  The overlap stays forbidden for what that order leaves out. An attach request of a second loop can act up to one
+  tick behind the second of the two listings that a gone entry or a fence's mark rests on, and attaches the instance
+  again. An instance that it attaches, and a detach takes again between two surveys, starts no wait. A thread that
   stands still between its last clock reading and its request sends that request late. Each loop spaces its own
   requests and holds its own budgets alone. The write-back that settles a fence's last write covers one loop at a
   time (`ZoneLoop::settle_marks`).

@@ -265,7 +265,7 @@ use crate::failover::zone_loop::plan::{
 use crate::failover::zone_loop::reclaim::{Fresh, Marks, NO_ENTRY, relisted_steps, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Elapsed, LoopClock, RequestSink,
+    AttachRefusal, AttachReply, Attacher, Elapsed, RequestSink,
 };
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -1022,7 +1022,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         mut clock: impl Elapsed,
-        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
@@ -1980,7 +1980,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         step: Step,
         budget: &mut Budget<'_>,
-        effects: &mut (impl Attacher + ControlPlane + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>, Option<Reclaim>) {
         let zone = self.bounds.config().zone;
         let view = tick.view;

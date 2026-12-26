@@ -13,9 +13,7 @@
 //!   repeat request at least `detach_settle_us` after its previous detach request for the same volume and instance,
 //!   an unknown reply included. A listing that holds an unreadable identifier and omits the instance gives
 //!   `Wait(Unlisted)`. Both witnesses read the directory's peers, and a live or paired host whose directory rows
-//!   name the instance blocks both witnesses regardless of ownership. `detach` reads its clock ahead of the witness
-//!   and again immediately before the request. It sends the request when less than `tick_us` lies between the two
-//!   readings, and otherwise waits `Moved`.
+//!   name the instance blocks both witnesses regardless of ownership.
 //!   A tick that exhausts its budget skips the marked owner's `Detach` step.
 //! - RELEASE-SETTLED: `release_attach` keeps the first whole survey listing that omits the instance and is taken at
 //!   least `detach_settle_us` after this loop's last attach or detach request for the entry returned, and calls
@@ -71,9 +69,7 @@ use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
     Step, flip_awaits, hold_due, marked, nominated, owner_serves, peers, pending, takes_mark,
 };
-use crate::failover::zone_loop::sources::{
-    Attacher, DetachReply, ListedVolume, LoopClock, Witness,
-};
+use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, Version, WatermarkLog};
 
@@ -909,12 +905,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         last.is_some_and(|last| now_us.saturating_sub(last.at_us) < settle_us)
     }
 
-    pub(super) fn within_tick(&self, from_us: Option<u64>, clock: &mut impl LoopClock) -> bool {
-        let since = from_us.zip(clock.read_us());
-        let since = since.and_then(|(from, now)| now.checked_sub(from));
-        since.is_some_and(|since| since < self.bounds.config().tick_us)
-    }
-
     pub(super) fn detach(
         &mut self,
         gate: &StandbyGate,
@@ -922,7 +912,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         shard: Shard,
         host: Host,
         budget: &mut Budget<'_>,
-        effects: &mut (impl Attacher + ControlPlane + LoopClock),
+        effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -943,7 +933,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let peers = tick.view.directory.peers();
-        let read_us = effects.read_us();
         let deposed = match fenced {
             true => match self.deposed(gate, tick, &record, host, &peers) {
                 Ok(witness) => Some(witness),
@@ -1019,9 +1008,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (self.fencing(tick, fenced, entry, reason), None);
             }
             Err(verdict) => return (verdict, None),
-        }
-        if !self.within_tick(read_us, effects) {
-            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
         let ahead_us = match budget.spend_shared_call() {
             Ok(ahead_us) => ahead_us,

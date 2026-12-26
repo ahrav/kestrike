@@ -136,7 +136,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
-     "symbol": "pub(super) fn within_tick",
+     "symbol": "pub(super) fn detach_reaches",
      "sha256": null
     },
     {

@@ -1,7 +1,7 @@
 {
   "id": "contract-change-zone-loop-attach-reclaim-one-rebind",
   "kind": "contract-change",
-  "changed": "An attach entry for an instance whose earlier entry closed waits one tick and the settle time behind the survey that follows the loop's first one that finds that entry gone, in every loop. It had waited behind this loop's own detach request alone, and behind a new loop's first survey. Each detach of the reclaim goes out less than a tick behind the clock reading ahead of its witness, or not at all. A designation waits for the same count where the instance listed ahead of the loop's attach request.",
+  "changed": "An attach entry for an instance whose earlier entry closed waits one tick and the settle time behind the survey that follows the loop's first one that finds that entry gone, in every loop. It had waited behind this loop's own detach request alone, and behind a new loop's first survey. A designation waits for the same count where the instance listed ahead of the loop's attach request.",
   "property_action": {
     "action": "added",
     "place": "obligation",

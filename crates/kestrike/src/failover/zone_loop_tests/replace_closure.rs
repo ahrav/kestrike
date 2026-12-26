@@ -38,7 +38,7 @@ use super::super::super::super::takeover_fence::{
     FRESH_US, fenced_cell, free_host, marked, nominated_tick,
 };
 use super::super::super::super::takeover_set::attach;
-use super::super::super::super::world::{DetachFault, Event, ListingHook, World};
+use super::super::super::super::world::{DetachFault, Event, ListingHook, Standing, World};
 use super::super::super::{Lost, flipped, lost_zone, named, open_with, peer, receipt, record_of};
 use super::super::{bumped, count_reads, same_volume_takeover};
 use super::{
@@ -421,15 +421,11 @@ fn a_flip_at_each_place_stands_and_the_displaced_volume_takes_no_new_tenure() {
     }
 }
 
-#[test]
-fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached() {
-    let (mut cell, lost, _) = barrier_due();
-    flips(&mut cell, &lost, "the attempt");
-    assert_eq!(cell.shard(1).standby, None);
+fn serves_first(cell: &Cell) {
     bumped(cell.store());
     fence(cell.store(), 1);
     let (active, owner) = (cell.shard(1).active, cell.shard(1).owner);
-    plant_record(&cell, active, |held| {
+    plant_record(cell, active, |held| {
         let pair = Pair {
             key: held.attach_key(owner).unwrap(),
             ..crate::failover::evidence_tests::pair(0x33, 3, 3)
@@ -441,6 +437,14 @@ fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_tha
             attach,
         });
     });
+}
+
+#[test]
+fn a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached() {
+    let (mut cell, lost, _) = barrier_due();
+    flips(&mut cell, &lost, "the attempt");
+    assert_eq!(cell.shard(1).standby, None);
+    serves_first(&cell);
     let successors = settles(&mut cell, "behind the flip");
     assert_eq!(successors, []);
     assert_ne!(cell.shard(1).active, lost.active);
@@ -1115,7 +1119,8 @@ fn a_loop_that_stands_still_behind_its_barrier_while_another_hands_the_shard_ove
     });
     let active = ahead.borrow().shard(1).active;
     *after.borrow_mut() = Some((Key::Volume(active), stands_still));
-    let ran = stalled.actuate(&gate, &survey, now_us, &mut seen);
+    let clock = Standing(now_us, seen.clock.clone());
+    let ran = stalled.actuate(&gate, &survey, clock, &mut seen);
     assert!(ran.is_ok());
     assert!(after.borrow().is_none(), "the standstill");
     assert_eq!(detaches(&seen), 0, "a detach behind the handover");
@@ -1311,27 +1316,27 @@ fn late_detach(ends: impl FnOnce(&mut Cell, VolumeId)) {
 
 #[test]
 fn a_step_whose_clock_fails_to_read_leaves_no_fence_mark_that_a_restarted_loop_waits_on() {
-    let (mut cell, lost, standby) = barrier_due();
-    let clock = cell.fixture.world.clock.clone();
-    let reading = clock.take();
-    let step = turn(&mut cell);
-    assert_eq!(step.detaches, []);
-    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)));
-    assert_eq!(receipt(&cell, 1).unwrap().fence, None);
-    assert!(cell.volume(1).live(standby).is_some(), "no end");
-    clock.set(reading);
-    cell.restart();
-    let owner = instance(lost.owner.get());
-    cell.fixture.world.detach(lost.active, owner);
-    let mut rounds = 0..ROUNDS;
-    loop {
-        assert!(rounds.next().is_some(), "the awaited flip holds the fence");
-        cell.fixture.world.volume(lost.active, unvalued());
-        if round(&mut cell) == Some(standby) {
-            break;
+    for stood in [None, Some(TICK_US)] {
+        let (mut cell, lost, standby) = barrier_due();
+        cell.fixture.world.clock.set(stood);
+        let step = turn(&mut cell);
+        assert_eq!(step.detaches, []);
+        assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Overrun)));
+        assert_eq!(receipt(&cell, 1).unwrap().fence, None);
+        assert!(cell.volume(1).live(standby).is_some(), "no end");
+        cell.restart();
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.detach(lost.active, owner);
+        let mut rounds = 0..ROUNDS;
+        loop {
+            assert!(rounds.next().is_some(), "the awaited flip holds the fence");
+            cell.fixture.world.volume(lost.active, unvalued());
+            if round(&mut cell) == Some(standby) {
+                break;
+            }
         }
+        assert!(lists(&cell, lost.active, standby));
     }
-    assert!(lists(&cell, lost.active, standby));
 }
 
 #[test]

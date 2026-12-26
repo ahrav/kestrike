@@ -198,9 +198,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   it stands behind the request of any reconciler of the zone. No new entry of the shard is written ahead of that
   start, and one written later refuses where the receipt moved behind the survey that planned it.
   Ahead of each detach the fence reads the receipt, the shard record and last the displaced volume's record again,
-  each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock: the last reading ahead
-  of a request stands less than one tick behind the reading ahead of the barrier, and a step without the first
-  reading writes no fence mark, ends no entry and sends nothing. No check holds a thread that stands still between
+  each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock (`Budget::in_tick`): the
+  last reading ahead of a request stands less than one tick past the survey's time, so less than one tick behind the
+  barrier's first write, and a step without such a reading ahead of the barrier writes no fence mark, ends no entry
+  and sends nothing. No check holds a thread that stands still between
   that last reading and its request.
   Six limits stand on this order. That a request acts on no attachment made behind those two listings is the row
   REQUEST-SETTLE of `docs/storage-assumptions.md`, which counts from the request's start, so it holds a request that a
@@ -217,14 +218,15 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
   operator.
   The reclaim's detach, of an ended or a gone entry's instance, stands in the same order against the next attachment
-  of that instance. It starts less than one tick behind a reading of the reconciler's clock that stands ahead of its
-  witness, or is not sent (`ZoneLoop::within_tick`). A host whose earlier entry on the volume closed takes a new entry
+  of that instance. It starts on a clock reading less than one tick past its survey's time, or is not sent
+  (`Budget::in_tick`), and its witness is read behind that time. A host whose earlier entry on the volume closed takes a new entry
   one tick and a settle time behind the start of the survey that follows the one that found the entry gone, by the
   same count, in each reconciler and behind each restart. So a request of any
   reconciler acts ahead of the new attachment under REQUEST-SETTLE. Where the volume's listing shows the instance
   ahead of the reconciler's own attach request, the host takes no role until that count has passed again. Two cases
-  stay outside: an attach request of another reconciler has no bound on its start, and an instance that such a
-  request attaches and a detach takes again between two surveys starts no count.
+  stay outside: an attach request of another reconciler can act up to one tick behind the second of the two listings
+  that a gone entry rests on, and an instance that it attaches and a detach takes again between two surveys starts no
+  count.
   The gate that actuates the loss route stays closed outside tests and the lab. The change that opens it cites the case
   that runs both orders of the third write and the takeover's compare-and-swap
   (`docs/runbooks/failover/RB-activation.md`, step 2).

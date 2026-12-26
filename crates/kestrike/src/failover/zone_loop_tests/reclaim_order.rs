@@ -5,7 +5,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 
 use super::super::super::super::super::actuate::{Loop, census_of, plant_stored};
-use super::super::super::super::super::takeover_fence::{fenced_cell, plant_gone};
+use super::super::super::super::super::takeover_fence::plant_gone;
 
 const SPAN_US: u64 = TICK_US + SETTLE_US;
 
@@ -101,7 +101,7 @@ fn detaches(cell: &mut Cell, mut survey: Survey, host: Host) -> (Outcome, usize)
     let from = cell.fixture.world.events().len();
     let outcomes = cell.actuate(&survey);
     cell.fixture.world.faults.detach.clear();
-    cell.fixture.world.clock.set(Some(0));
+    cell.stall_us = Some(0);
     let own = outcomes.into_iter().find(|of| detach_of(host)(&of.step));
     (
         own.expect("the detach step"),
@@ -109,17 +109,10 @@ fn detaches(cell: &mut Cell, mut survey: Survey, host: Host) -> (Outcome, usize)
     )
 }
 
-fn clock_reads(cell: &mut Cell, at: Option<u64>) {
-    let clock = cell.fixture.world.clock.clone();
-    let then = Box::new(move || clock.set(at));
-    let active = cell.shard(1).active;
-    cell.fixture.world.faults.listed = Some(ListingHook(active, then));
-}
-
 fn detaches_beside(cell: &mut Cell, second: &mut Loop, reply: DetachFault, host: Host) -> Late {
     let survey = beside(cell, second);
     assert!(survey.plan().steps.iter().any(detach_of(host)));
-    clock_reads(cell, Some(TICK_US - 1));
+    cell.stall_us = Some(TICK_US - 1);
     cell.fixture.world.faults.detach.push_back(reply);
     std::mem::swap(&mut cell.zone, second);
     let (_, sent) = detaches(cell, survey, host);
@@ -159,100 +152,21 @@ fn becomes_owner(cell: &mut Cell, host: Host, road: Road, mut late: Option<Late>
 #[test]
 fn a_loop_that_stood_still_behind_its_witness_takes_no_device_of_the_next_owner() {
     for road in ROADS {
-        for in_the_witness in [false, true] {
-            let case = format!("{road:?} in the witness {in_the_witness}");
-            let (mut cell, host, survey) = detach_due();
-            let mut second = second_of(&cell);
-            beside(&mut cell, &mut second);
-            let stood = Some(9 * SETTLE_US);
-            if in_the_witness {
-                let clock = cell.fixture.world.clock.clone();
-                let key = Key::Volume(cell.shard(1).active);
-                let then: Peer = Box::new(move || clock.set(stood));
-                cell.faults.borrow_mut().before = Some((key, then));
-            } else {
-                clock_reads(&mut cell, stood);
-            }
-            let faults = &mut cell.fixture.world.faults;
-            faults.detach.push_back(DetachFault::Lingers);
-            let (own, sent) = detaches(&mut cell, survey, host);
-            cell.zone = second;
-            returns(&mut cell, host);
-            becomes_owner(&mut cell, host, road, None, &case);
-            (0..sent).for_each(|_| takes_device(&mut cell, host));
-            assert!(holds_device(&cell, host), "{case}: the new owner's device");
-            assert_eq!(own.verdict, Verdict::Wait(Reason::Moved), "{case}");
-            cell.clean();
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
-    Ended,
-    Relisted,
-    Deposed,
-}
-
-fn due_under(held: Held) -> (Cell, Host, Survey) {
-    match held {
-        Held::Ended => detach_due(),
-        Held::Relisted => {
-            let (mut cell, host, _) = detach_due();
-            cell.run_until(80, |cell| is_gone(cell, host));
-            let active = cell.shard(1).active;
-            cell.fixture.world.attach(active, instance(host.get()));
-            let survey = cell.planned(detach_of(host));
-            (cell, host, survey)
-        }
-        Held::Deposed => {
-            let (mut cell, owner) = fenced_cell();
-            let standby = cell.shard(1).standby.unwrap();
-            cell.lose(owner.get());
-            for _ in 0..ROUNDS / 7 {
-                let survey = nominated_survey(&mut cell, standby);
-                if survey.plan().steps.iter().any(detach_of(owner)) {
-                    return (cell, owner, survey);
-                }
-                drop(nominated_tick(&mut cell, standby, FRESH_US));
-            }
-            panic!("no detach of the lost owner");
-        }
-    }
-}
-
-#[test]
-fn a_reclaim_detach_is_sent_less_than_a_tick_behind_the_reading_ahead_of_its_witness() {
-    let first = Some(5 * TICK_US);
-    let readings = [
-        ("no time passed", first, first, 1),
-        ("under a tick", first, Some(6 * TICK_US - 1), 1),
-        ("a tick", first, Some(6 * TICK_US), 0),
-        (
-            "a clock behind its reading",
-            first,
-            Some(5 * TICK_US - 1),
-            0,
-        ),
-        ("no second reading", first, None, 0),
-        ("no first reading", None, first, 0),
-    ];
-    for held in [Held::Ended, Held::Relisted, Held::Deposed] {
-        for (case, ahead, behind, requests) in readings {
-            let case = format!("{held:?}: {case}");
-            let (mut cell, host, survey) = due_under(held);
-            cell.fixture.world.clock.set(ahead);
-            clock_reads(&mut cell, behind);
-            let (own, sent) = detaches(&mut cell, survey, host);
-            assert_eq!(sent, requests, "{case}");
-            let verdict = match sent {
-                0 => Verdict::Wait(Reason::Moved),
-                _ => Verdict::Advance,
-            };
-            assert_eq!(own.verdict, verdict, "{case}");
-            let key = (cell.shard(1).active, instance(host.get()));
-            assert_eq!(cell.zone.detached.contains_key(&key), sent == 1, "{case}");
-        }
+        let case = format!("{road:?}");
+        let (mut cell, host, survey) = detach_due();
+        let mut second = second_of(&cell);
+        beside(&mut cell, &mut second);
+        cell.stall_us = Some(9 * SETTLE_US);
+        let faults = &mut cell.fixture.world.faults;
+        faults.detach.push_back(DetachFault::Lingers);
+        let (own, sent) = detaches(&mut cell, survey, host);
+        cell.zone = second;
+        returns(&mut cell, host);
+        becomes_owner(&mut cell, host, road, None, &case);
+        (0..sent).for_each(|_| takes_device(&mut cell, host));
+        assert!(holds_device(&cell, host), "{case}: the new owner's device");
+        assert_eq!(own.verdict, Verdict::Wait(Reason::Overrun), "{case}");
+        cell.clean();
     }
 }
 
@@ -557,4 +471,21 @@ fn a_first_entry_goes_out_on_the_tick_behind_its_slot_and_a_returning_host_s_beh
     assert_eq!(kept.host, host, "its slot stands");
     let later_us = entry_us(&mut cell, host);
     assert_eq!(later_us, back_us, "a host that was away longer");
+}
+
+#[test]
+fn a_host_that_a_lost_volume_bound_takes_its_first_entry_on_the_next_volume_with_no_wait() {
+    let (mut cell, lost, standby) = barrier_due();
+    let next = cell.shard(1).spare.unwrap().1;
+    let others = (1..=cell.fixture.hosts).filter_map(Host::new);
+    let others = others.filter(|other| ![next, standby].contains(other));
+    others.for_each(|other| cell.drain(other));
+    while !flipped(&cell, &lost) {
+        round(&mut cell);
+    }
+    serves_first(&cell);
+    let served_us = cell.now_us;
+    assert_eq!(cell.volume(1).latest(standby), None, "no entry there");
+    let first_us = entry_us(&mut cell, standby);
+    assert_eq!(first_us, served_us + TICK_US, "behind its slot");
 }
