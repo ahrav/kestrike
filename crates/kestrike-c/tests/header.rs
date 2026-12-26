@@ -25,7 +25,8 @@
 //! ladder case holds the four numbers of the fetch ladder to the engine's
 //! own constants, as each of the two compilers reads them from the header. The
 //! members case reads the comment ahead of a put's record for each member's
-//! name. The
+//! name. The statuses case checks each header wire status number against
+//! its engine `Status` name. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -427,6 +428,18 @@ fn unnamed(header: &str, record: &str) -> Result<Vec<String>, String> {
     Ok(members.map(named).filter(lacking).collect())
 }
 
+fn listed(header: &str) -> Vec<(u16, String)> {
+    let comment = header.split_once("Each row pairs a completion's wire `status` number");
+    let comment = comment.and_then(|(_, behind)| behind.split_once("*/"));
+    let row = |line: &str| {
+        let mut words = line.trim_start_matches(" *").split_whitespace();
+        let (number, name) = (words.next()?.parse().ok()?, words.next()?);
+        let named = words.next().is_none() && name.chars().all(|c| c.is_ascii_alphabetic());
+        named.then(|| (number, name.to_owned()))
+    };
+    comment.map_or_else(Vec::new, |(rows, _)| rows.lines().filter_map(row).collect())
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod interface {
@@ -434,8 +447,9 @@ mod interface {
 
     use super::{
         FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, probe, program, scripted, shipped, unbudgeted, unnamed,
+        exported, include, ladder, listed, probe, program, scripted, shipped, unbudgeted, unnamed,
     };
+    use kestrike::net::Status;
 
     /// The crate's root, as the checkout under test holds it: read where the
     /// header is read, so the rule judges the root of the library the other
@@ -547,6 +561,14 @@ mod interface {
         assert_eq!(unnamed(&header, "kestrike_put"), Ok(Vec::new()));
     }
 
+    #[test]
+    fn the_header_s_list_of_wire_statuses_is_the_engine_s_own() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        let engine = |number| Some((number, format!("{:?}", Status::from_wire(number)?)));
+        let engine: Vec<(u16, String)> = (0..=u16::MAX).filter_map(engine).collect();
+        assert_eq!(listed(&header), engine);
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -579,6 +601,8 @@ mod interface {
     /// mappings' path counts its NUL prints two numbers that differ.
     /// `unnamed` counts a member name only in the comment preceding
     /// `kestrike_put`.
+    /// Renaming a header status row changes the name `listed` reads from that
+    /// row.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -774,5 +798,10 @@ mod interface {
             1,
         );
         assert_eq!(unnamed(&more, "kestrike_put"), Ok(vec!["held".to_owned()]));
+
+        let row = " *    3  Contended\n";
+        assert!(header.contains(row), "the header states `{row}`");
+        let renamed = listed(&header.replacen(row, " *    3  Planted\n", 1));
+        assert_eq!(renamed.get(2), Some(&(3, "Planted".to_owned())));
     }
 }

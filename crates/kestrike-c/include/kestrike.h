@@ -928,6 +928,39 @@ typedef struct kestrike_put {
 } kestrike_put;
 
 /*
+ * Each row pairs a completion's wire `status` number with its engine name.
+ *
+ *    1  Missing
+ *    2  Expired
+ *    3  Contended
+ *    4  LeasePressure
+ *    5  ObjectPressure
+ *    6  ReceivePressure
+ *    7  RequestPressure
+ *    8  RetransmissionPressure
+ *    9  StoragePressure
+ *   10  ReadOpsPressure
+ *   11  TooLarge
+ *   12  ClockUnavailable
+ *   13  Closed
+ *   14  DeviceError
+ *   15  Short
+ *   16  IntegrityError
+ *   17  TimedOut
+ *   18  Cancelled
+ *   19  OwnerUnavailable
+ *   20  SessionMismatch
+ *   21  ConflictingRequest
+ *   22  CounterExhausted
+ *   23  InvalidRequest
+ *   24  UnknownOutcome
+ *   25  InProgress
+ *   26  PermissionDenied
+ *   27  AttemptExhausted
+ *   28  ConflictingData
+ */
+
+/*
  * One request's completion: its one answer.
  *
  * `outcome` is a KESTRIKE_OUTCOME_* value. `bytes` points to a complete

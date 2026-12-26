@@ -7952,6 +7952,7 @@
             "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
             "interface::the_header_s_fetch_ladder_numbers_are_the_engine_s_own",
             "interface::each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record",
+            "interface::the_header_s_list_of_wire_statuses_is_the_engine_s_own",
             "interface::the_first_program_stays_alive_or_ends_as_the_header_s_table_asks",
             "interface::control_each_check_fails_on_its_planted_defect"
           ]
