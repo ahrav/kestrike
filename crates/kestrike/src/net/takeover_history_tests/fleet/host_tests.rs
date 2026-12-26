@@ -5022,10 +5022,17 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     assert_eq!(held(true, &holder, own(earlier)), Verdict::Pass);
     let boot = host_loss.shards[0].recoveries[0].tenure;
     let (_, versions) = &host_loss.evidence.histories[0];
-    let named = versions
-        .iter()
-        .find(|version| (version.generation.get(), u64::from(version.attempts) * 2) == own(boot))
-        .expect("a version that names the boot tenure");
+    let names = |version: &ShardRecord| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == own(boot)
+    };
+    let first = versions.iter().position(names);
+    let first = first.expect("a version that names the boot tenure");
+    let named = &versions[first];
+    let stored = &host_loss.evidence.shard_versions[0].1;
+    let met = stored[first];
+    let moved = versions.iter().position(|version| !names(version));
+    let moved = stored[moved.expect("a version that names a later tenure")];
+    assert!(!stored.contains(&u64::MAX));
     let mut volumes = host_loss.evidence.volume_histories.iter();
     let (_, history) = volumes
         .find(|(volume, _)| *volume == named.active)
@@ -5038,37 +5045,38 @@ fn an_unscripted_duty_exit_fails_the_credit_by_name() {
     let look = look.expect("the fence's end of the owner's attach").0;
     let attached = history.iter().find(|version| !ended(version));
     let attached = attached.expect("the owner's live attach").0;
+    assert!(!history.iter().any(|(version, _)| *version == u64::MAX));
     let left = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
-    let fenced = |exit: &crate::host::Exit, look: Option<u64>, named: (u64, u64)| {
-        let mut report = host_loss.clone();
-        let records = super::ExitRecords {
-            fenced: look,
-            ..seen(named, false, own(boot))
+    let fenced =
+        |exit: &crate::host::Exit, (version, look): (u64, Option<u64>), named: (u64, u64)| {
+            let mut report = host_loss.clone();
+            let records = super::ExitRecords {
+                version: Some(version),
+                fenced: look,
+                ..seen(named, false, own(boot))
+            };
+            report.duties.exits.push((1, boot, exit.clone(), records));
+            report.credit()
         };
-        report.duties.exits.push((1, boot, exit.clone(), records));
-        report.credit()
-    };
     assert_eq!(
-        fenced(&holder, Some(look), own(boot)),
+        fenced(&holder, (met, Some(look)), own(boot)),
         Verdict::Pass,
         "a fenced tenure's recorded-holder exit"
     );
-    assert_eq!(
-        fenced(&left, Some(look), own(boot)),
-        Verdict::Pass,
-        "a fenced tenure's withdrawal"
-    );
-    for (exit, look, named) in [
-        (&unwound, Some(look), own(boot)),
-        (&holder, Some(attached), own(boot)),
-        (&left, Some(attached), own(boot)),
-        (&holder, None, own(boot)),
-        (&holder, Some(look), later),
+    for (exit, read, named) in [
+        (&left, (met, Some(look)), own(boot)),
+        (&unwound, (met, Some(look)), own(boot)),
+        (&holder, (met, Some(attached)), own(boot)),
+        (&holder, (met, None), own(boot)),
+        (&holder, (met, Some(look)), later),
+        (&holder, (met, Some(u64::MAX)), own(boot)),
+        (&holder, (u64::MAX, Some(look)), own(boot)),
+        (&holder, (moved, Some(look)), own(boot)),
     ] {
         assert_eq!(
-            fenced(exit, look, named).rule(),
+            fenced(exit, read, named).rule(),
             Some(hosts::DUTY_EXIT),
-            "{exit:?} {look:?} {named:?}"
+            "{exit:?} {read:?} {named:?}"
         );
     }
     assert_eq!(

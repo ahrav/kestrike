@@ -1145,12 +1145,16 @@ fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_att
 }
 
 #[test]
-fn a_withdrawn_exit_is_the_fence_s_where_its_turn_met_the_owner_s_attach_ended() {
+fn a_withdrawn_exit_of_a_tenure_whose_attach_ended_is_no_exit_of_the_fence() {
     let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
     assert_eq!(hosts::DUTY_EXIT, unscripted);
     use crate::host::{Exit, Rerun};
     let withdrawn = || Exit::Rerun(Rerun::Withdrawn);
-    assert_eq!(exit_judged(withdrawn(), true, false), None);
+    assert_eq!(
+        exit_judged(withdrawn(), true, false),
+        Some(hosts::DUTY_EXIT),
+        "a withdrawal behind the end of the attach"
+    );
     assert_eq!(
         exit_judged(withdrawn(), false, false),
         Some(hosts::DUTY_EXIT),

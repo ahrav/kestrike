@@ -2333,12 +2333,16 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
                 let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
-                let fenced = (*exit == holder || *exit == withdrawn)
+                let fenced = *exit == holder
                     && records.named == Some((tenure.g, tenure.a))
-                    && records.fenced.is_some_and(|look| {
-                        let versions =
-                            paired(report, *at).map_or(&[][..], |(versions, _)| versions);
-                        super::oracles::ended_at(&report.evidence, versions, *tenure, look)
+                    && (records.version.zip(records.fenced)).is_some_and(|(met, look)| {
+                        let (versions, stored) = paired(report, *at).unwrap_or_default();
+                        let read = stored.iter().position(|&version| version == met);
+                        let read = read.and_then(|read| versions.get(read));
+                        read.is_some_and(|read| {
+                            let read = std::slice::from_ref(read);
+                            super::oracles::ended_at(&report.evidence, read, *tenure, look)
+                        })
                     });
                 let scripted = regression || foreign || planned || handed || rolled || fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
