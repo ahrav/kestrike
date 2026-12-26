@@ -990,6 +990,75 @@ fn a_count_on_a_serving_owner_issues_no_command_and_no_store_request() {
     assert_eq!(left.exit, Exit::Stopped);
 }
 
+/// A count visits 16 of the harness's 64 slots a turn and ends three turns after its first call.
+const WALK_US: u64 = (64 / 16 - 1) * crate::host::serve::loop_tests::ROUND_US;
+
+fn rolled_under_lowered_caps(large: bool) -> (Requested, Vec<u64>, Option<bool>) {
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let removed = Rc::new(Cell::new(None::<bool>));
+    let removal = Rc::clone(&removed);
+    let probe = move |turn: Turn<'_, '_>| {
+        NOW.set(turn.now);
+        if turn.duties.start_refused() == Some(ONE_ABOVE) && removal.get().is_none() {
+            let mut budget = crate::storage::WorkBudget::new(1 << 20);
+            let key = crate::storage::warm_sim::object_key(super::LARGE);
+            removal.set(Some(turn.owner.invalidate(&key, 4, &mut budget).is_ok()));
+        }
+    };
+    let tenure = || {
+        requested_with(
+            (warm(), restart_request, never),
+            Answer::Commit,
+            Built::BOTH,
+            super::super::roll_tests::deadline(),
+            |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                duties.set_composing(Box::new(Next {
+                    all: vec![lowered_caps()],
+                    at: Rc::default(),
+                }));
+            },
+            move |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                duties.roll_due |= !large || super::LARGE_FILLED.get() == Some(true);
+            },
+        )
+    };
+    let fill = large.then_some((opened as Due, 5000));
+    let left = under_serving_caps(|| {
+        with_cell(&super::LARGE_FILL, fill, || {
+            with_cell(&STOP_AT, Some(4_000), || probed(probe, tenure))
+        })
+    });
+    let checks = CHECKS.with(|checks| checks.borrow().clone());
+    (left, checks, removed.get())
+}
+
+#[test]
+fn a_bound_roll_under_a_lowered_cap_starts_within_the_count_s_turns_and_one_refused_for_a_member_starts_a_view_period_behind_its_removal()
+ {
+    let view = super::super::tests::TEST_VIEW_US;
+    let (left, checks, removed) = rolled_under_lowered_caps(false);
+    assert_eq!(removed, None, "a check that named a member");
+    let [uncounted, admitted, _withdrawal] = checks[..] else {
+        panic!("the uncounted check, the admitted one and the withdrawal's: {checks:?}");
+    };
+    assert_eq!(admitted - uncounted, WALK_US, "{checks:?}");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+
+    let (left, checks, removed) = rolled_under_lowered_caps(true);
+    assert_eq!(removed, Some(true), "the member's removal");
+    let [uncounted, refused, again, admitted, _withdrawal] = checks[..] else {
+        panic!("two checks ahead of the removal, two behind it and the withdrawal's: {checks:?}");
+    };
+    assert_eq!(refused - uncounted, WALK_US, "{checks:?}");
+    assert_eq!(again - refused, view, "{checks:?}");
+    assert_eq!(admitted - again, WALK_US, "{checks:?}");
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
 #[test]
 fn a_next_clock_bound_below_the_width_of_the_next_start_s_reading_is_refused_where_its_own_start_holds_on_the_clock()
  {
