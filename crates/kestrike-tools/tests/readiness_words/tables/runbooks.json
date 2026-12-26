@@ -3107,7 +3107,7 @@
              "Self::AlreadyBound { state_dir, requested_volume, } => { write!( f, \"AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind\" )?; if let Some(volume) = requested_volume { write!(f, \" of volume {volume:?}\")?; } f.write_str(\" was not performed\") }": 1,
              "Ok(_) => { return Err(BindError::AlreadyBound { state_dir: self.state_dir.clone(), requested_volume: request.device.map(|device| device.volume.to_owned()), }); }": 1,
              "checkpoint::step(\"consultRecords\", \"\", || { self.check_unrecorded(lock, &bdfs, request.others) })?;": 1,
-             "checkpoint::step(\"releaseConsult\", \"\", || { self.check_unrecorded(lock, &bdfs, others) })?;": 1,
+             "checkpoint::step(\"releaseConsult\", \"\", || { self.check_unrecorded(&lock, &bdfs, others) })?;": 1,
              "let own = lock.directory().metadata().map_err(io)?; let name = OsStr::new(MAPPINGS_NAME); for state_dir in others { let held = HeldDirectory::open(state_dir)": 1,
              "let consistent = if guest_iommu { !no_iommu } else { no_iommu && posture.allow_no_iommu };": 1,
              "let parameter = sys.join(\"module/vfio/parameters/enable_unsafe_noiommu_mode\");": 1,

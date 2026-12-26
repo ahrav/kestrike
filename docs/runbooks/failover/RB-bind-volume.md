@@ -354,7 +354,9 @@ A reboot returns each bound device to its kernel driver and keeps the record in 
 keeps. The unit `crates/kestrike/kestrike-bind.service` binds those devices again at each boot, by one run of
 `kestrike-bind --earlier-boot` with the options of the bind. That run binds only over the record of an earlier
 boot of this instance that names the devices of its command (`Binder::bind_earlier` in `bind/binder.rs`), for
-each kind, `ebs`, `nvme` and `hdd`, and with the ENI where the record names one. It makes every check of a bind.
+each kind, `ebs`, `nvme` and `hdd`, and with the ENI where the record names one. It makes every check of a bind,
+and it finds each device by its identity, as every bind does: a controller that came back at another address
+than the record's binds.
 The record stands until the bind's own record takes its name, so a run that refuses leaves a record of the
 earlier boot for the next run, and `kestrike-bind --help` states the one moment in which a cut leaves none.
 
@@ -448,20 +450,19 @@ prints the lines of step 3's Expected invariant, each `driver:` line ending in `
   - `EarlierRecord(Devices)`: the record of the earlier boot names other devices than `/etc/kestrike/bind.env`.
     Where the file is wrong, correct it and start the unit by hand as below; otherwise escalate to
     `{escalation_owner}` with the journal.
-  - `Mappings(Boot)`: the record failed a condition of the clear, and its cause line names the boot ID's form
-    or the device with the PCI IDs and the driver the run read. A device it read as absent is a volume that was
-    attached later than the unit waited, or a controller that stands at another address than the record's.
-    Where step 1's first block names the controller at the recorded address on `nvme`, start the unit by hand as
-    below; otherwise escalate to `{escalation_owner}` with the journal, since neither the unit nor a release
-    clears a record whose address holds no such device.
-  - `identity: not-found`: no controller on `nvme` carries the serial of the command, as where a stop of the
-    instance replaced an instance storage disk, whose serial is another. The unit binds no other serial than
-    its file's, and the record of the earlier boot stands. Escalate to `{escalation_owner}` with the journal: the
-    release of that record, the bind of the new disk and the file's new serial are that escalation's to rule.
+  - `Mappings(Boot)`: the record's boot ID or the host's is not of the kernel's form, as its cause line
+    states. Escalate to `{escalation_owner}` with the journal.
+  - `identity: not-found`: no controller on `nvme` carries the serial of the command. The volume was attached
+    later than the unit waited, it is not attached, or a stop of the instance replaced an instance storage
+    disk, whose serial is another. Where step 1's first block names the volume's controller on `nvme`, start
+    the unit by hand as below. The unit binds no other serial than its file's, and the record of the earlier
+    boot stands: for a disk of another serial, and for a volume that stays away, escalate to
+    `{escalation_owner}` with the journal. The release of that record, the bind of the new disk and the file's
+    new serial are that escalation's to rule.
   - `identity: in-use device=<name>` and `Identity(OpenFile("<namespace>"))`: a process held the namespace, and
     the run wrote no driver attribute. Step 3's Deviation states each line, and step 2's read, by an operator,
     names the holder.
-  - A first line that ends `; device now <device>`: a driver step or a record step failed. Start the unit in no
+  - A first line that holds `; device now`: a driver step or a record step failed. Start the unit in no
     way, and escalate to `{escalation_owner}` with the journal.
   - Any other first line: step 3's Deviation states it for a volume of kind `ebs`, and `kestrike-bind --help`
     for each kind. Where that item's act is to run step 2 and step 3 again, the act here is step 2's read and a

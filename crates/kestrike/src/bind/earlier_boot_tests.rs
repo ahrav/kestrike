@@ -23,6 +23,7 @@ const OTHER_VOLUME: &str = "vol-0fedcba9876543210";
 const OTHER_ENI: &str = "eni-0fedcba9876543210";
 const OTHER_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
 const UNBIND: &str = "nvme/unbind=0000:00:1f.0";
+const EMPTY_BDF: &str = "0000:00:1d.0";
 
 fn boot_id(fixture: &Fixture, boot: &str) {
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
@@ -415,5 +416,36 @@ fn device_events_in_every_try_keep_the_earlier_record_and_the_next_call_binds() 
     assert_eq!(
         (cleared.as_str(), mappings.boot.as_str()),
         (BOOT, LATER_BOOT)
+    );
+}
+
+#[test]
+fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    rebooted(&fixture, &binder, (true, false));
+    let path = mappings_path(&binder.state_dir);
+    let mut moved = Mappings::read(&path).expect("premise: the record of the earlier boot reads");
+    let recorded = moved
+        .nvme
+        .as_mut()
+        .expect("premise: the record names the volume");
+    recorded.bdf = EMPTY_BDF.to_owned();
+    fs::remove_file(&path).unwrap();
+    moved.write(&path).unwrap();
+    assert!(
+        !fixture.host.pci(EMPTY_BDF).exists(),
+        "premise: the recorded address holds no device"
+    );
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+    let (cleared, mappings) = earlier(&binder, &request).expect("the bind by the serial");
+    assert_eq!(
+        (
+            cleared.as_str(),
+            mappings.nvme.as_ref().map(|nvme| nvme.bdf.as_str()),
+            observed(&fixture, BDF).0.as_deref()
+        ),
+        (BOOT, Some(BDF), Some(VFIO))
     );
 }

@@ -1176,7 +1176,7 @@ impl<K: Kernel> Binder<K> {
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<Rebound, BindError> {
-        let (_, _, earlier) = self.released(request.others, lock, Some(request))?;
+        let earlier = self.earlier_record(request, lock)?;
         let refusal = match self.bound(request, lock, true, read, asked) {
             Ok(mappings) => return Ok((earlier.boot, mappings)),
             Err(refusal) => refusal,
@@ -1198,6 +1198,28 @@ impl<K: Kernel> Binder<K> {
             Err(error) => return Err(unkept(error)),
         }
         Err(refusal)
+    }
+
+    fn earlier_record(
+        &self,
+        request: &BindRequest<'_>,
+        lock: &OwnerLock,
+    ) -> Result<Mappings, BindError> {
+        let record =
+            checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
+        let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
+        match record.check_current(&instance, &boot) {
+            Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
+            Err(MappingsError::Boot) => {}
+            Err(error) => return Err(BindError::Mappings(error)),
+        }
+        if !names(&record, request) {
+            return Err(BindError::EarlierRecord(EarlierRecord::Devices));
+        }
+        if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
+            return Err(BindError::EarlierBoot(EarlierBoot::BootId));
+        }
+        Ok(record)
     }
 
     fn bound(
@@ -2078,12 +2100,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                let released = self.released(others, &lock, None);
-                drop(lock);
-                (
-                    released.map(|(released, digest, _)| (released, digest)),
-                    kept,
-                )
+                (self.released(others, lock), kept)
             }
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
@@ -2092,9 +2109,8 @@ impl<K: Kernel> Binder<K> {
     fn released(
         &self,
         others: &[PathBuf],
-        lock: &OwnerLock,
-        only: Option<&BindRequest<'_>>,
-    ) -> Result<(Released, String, Mappings), BindError> {
+        lock: OwnerLock,
+    ) -> Result<(Released, String), BindError> {
         let (mappings, record_sha256) =
             checkpoint::step("readRecord", "", || lock.mappings_digested())
                 .map_err(BindError::Mappings)?;
@@ -2104,14 +2120,6 @@ impl<K: Kernel> Binder<K> {
             Err(MappingsError::Boot) => true,
             Err(error) => return Err(BindError::Mappings(error)),
         };
-        if let Some(request) = only {
-            if !earlier {
-                return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot));
-            }
-            if !names(&mappings, request) {
-                return Err(BindError::EarlierRecord(EarlierRecord::Devices));
-            }
-        }
         if earlier && !(formed_boot_id(&mappings.boot) && formed_boot_id(&boot)) {
             return Err(BindError::EarlierBoot(EarlierBoot::BootId));
         }
@@ -2145,7 +2153,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(lock, &bdfs, others)
+            self.check_unrecorded(&lock, &bdfs, others)
         })?;
         let released = match earlier {
             true => {
@@ -2158,9 +2166,6 @@ impl<K: Kernel> Binder<K> {
                 Released::Restored
             }
         };
-        if only.is_some() {
-            return Ok((released, record_sha256, mappings));
-        }
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
         let discarded = checkpoint::step("unlink", "", || {
@@ -2172,7 +2177,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         });
         drop(locks);
-        discarded.map(|()| (released, record_sha256, mappings))
+        discarded.map(|()| (released, record_sha256))
     }
 
     /// The caller must hold each recorded device's lock throughout

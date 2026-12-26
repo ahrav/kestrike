@@ -958,14 +958,17 @@ alone. Ahead of every lock of a device and with the record kept, it
 refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
 holds no record, as ahead of a first bind and behind a release, with
 `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
-with `EarlierRecord(Devices)` where the record names other devices.
-Under one hold of the state directory's lock the tool then holds the
-record to the conditions under which the release above clears one, with
-the release's refusals, and binds as a bind without the option does,
-with every check. A bind with the option reads the record as a release
-does, so each refusal of that read and of those conditions carries the
-two lines a release prints for it, and `EarlierRecord` carries two of
-its own. The record of the earlier boot stands until the bind's own
+with `EarlierRecord(Devices)` where the record names other devices. It
+refuses with `Mappings(Boot)`, as a release does, where the record's
+boot ID or the host's is not of the kernel's form. It reads no device at
+the addresses the record names. Under one hold of the state directory's
+lock it binds as a bind without the option does, with every check, and
+that bind finds each device by its identity: a controller that came back
+at another address binds, and a device that is absent or on another
+driver refuses as at every bind. A bind with the option reads the record
+as a release does, so each refusal of that read carries the two lines a
+release prints for it, and `EarlierRecord` carries two of its own. The
+record of the earlier boot stands until the bind's own
 record takes its name at the bind's `mappings` step, ahead of the first
 driver write, so a bind that refuses ahead of that step leaves it byte
 for byte. A bind that refuses behind that step removes its own record
