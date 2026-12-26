@@ -5648,28 +5648,40 @@ fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_firs
 /// stands, and the next open refuses the store for the page as before.
 #[test]
 fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan() {
-    use crate::storage::store::OWNER_ERRNO;
+    use crate::storage::store::{OWNER_ERRNO, READ_ERRNO};
 
-    let (state, mut lock) = shardless("reset-plan-lookup");
-    let store = state.join(STORE_DIR);
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    plant_first_page(&store, &[0xff; 64], 0o600);
-    let stood = [names(&store), names(&state)];
-    OWNER_ERRNO.set(Some(libc::ENOENT));
-    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
-    assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
-    let ended = ended.unwrap_err();
-    assert!(
-        ended.contains("its first coverage page \"page-1-0\"")
-            && ended.contains("so nothing is removed"),
-        "{ended}"
-    );
-    assert!(!removal, "the refused plan reached no removal");
-    assert_eq!([names(&store), names(&state)], stood, "every entry stands");
-    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
-    assert!(refused.contains("soak store: Refused(Unsent)"), "{refused}");
-    drop(lock);
-    remove(&state);
+    for (case, fault, errno) in [
+        ("reset-plan-lookup", &OWNER_ERRNO, libc::ENOENT),
+        ("reset-plan-read", &READ_ERRNO, libc::EIO),
+    ] {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(&store, &[0xff; 64], 0o600);
+        let stood = [names(&store), names(&state)];
+        fault.set(Some(errno));
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        assert_eq!(fault.take(), None, "{case}: the look's load took the fault");
+        let ended = ended.unwrap_err();
+        assert!(
+            ended.contains("its first coverage page \"page-1-0\"")
+                && ended.contains("so nothing is removed"),
+            "{case}: {ended}"
+        );
+        assert!(!removal, "{case}: the refused plan reached no removal");
+        assert_eq!(
+            [names(&store), names(&state)],
+            stood,
+            "{case}: every entry stands"
+        );
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(
+            refused.contains("soak store: Refused(Unsent)"),
+            "{case}: {refused}"
+        );
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// With a version-4 watermark, the reset refuses the plan for `page-1-0` before the first removal.
