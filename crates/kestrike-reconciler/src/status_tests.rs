@@ -316,11 +316,9 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
             read,
             ..context(StoreAlarm::Clear)
         };
-        let mut rendered = document(&status(), &part(), &context);
-        (
-            rendered["directory_read"].take(),
-            rendered["directory_version"].take(),
-        )
+        let rendered = document(&status(), &part(), &context);
+        let member = |name: &str| rendered.get(name).expect(name).clone();
+        (member("directory_read"), member("directory_version"))
     };
     let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
     let host = Host::new(12).unwrap();
