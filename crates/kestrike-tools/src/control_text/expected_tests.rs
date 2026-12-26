@@ -1175,8 +1175,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
 /// an attribute and its `fn` as the end of the run. The read rests on what this case holds: no
 /// Rust source below `crates` of this checkout holds such a byte, and a root or a module file
-/// that those sources name is such a source, since no `#[path]` attribute of theirs names
-/// another file and no link to a directory stands there. The read also takes the interpreter
+/// that those sources name is such a source or one of the reach tool's, since the `#[path]`
+/// attributes of theirs that leave `crates` are the two of [`REACH_TOOL_MODULES`], and no link
+/// to a directory stands there. The case scans the reach tool's sources by the same rules. The read also takes the interpreter
 /// line of an included file for a line of its root, so the case holds that no Rust source there
 /// but the root of a crate opens with one. The reader masks a root with its interpreter line,
 /// which the compiler discards, so the case also holds that no root's interpreter line opens a
@@ -1207,8 +1208,21 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
     let crates = super::recorded_tests::checkout().join("crates");
     let (read, held) = unread_sources(&crates);
     assert!(read > 0, "no source was read below {}", crates.display());
+    let modules = REACH_TOOL_MODULES.map(|module| {
+        format!("kestrike-tools/tests/reach_paths.rs: #[path = \"../../../{REACH_TOOL}/{module}\"]")
+    });
+    assert_eq!(held, modules);
+    let tool = crates.with_file_name(REACH_TOOL);
+    let (read, held) = unread_sources(&tool);
+    assert!(read > 0, "no source was read below {}", tool.display());
     assert_eq!(held, [] as [String; 0]);
 }
+
+/// The directory of the reach tool's sources, from the top of the checkout.
+const REACH_TOOL: &str = "verification/reach/tool/src";
+
+/// The sources of the reach tool that `reach_paths` of the tools' test target compiles as its modules.
+const REACH_TOOL_MODULES: [&str; 2] = ["cfg.rs", "source.rs"];
 
 /// The judgment of the case above names each thing it rests on the absence of. A carriage
 /// return that a line comment runs through and one that ends a file are named with the file and
