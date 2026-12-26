@@ -2926,7 +2926,7 @@ impl Host {
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
     /// the whole file system, so an entry that no mount
     /// [covers](Self::shown) is absent at the corresponding path in `own`.
-    fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<u64> {
+    pub(super) fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<u64> {
         let (_, named) = self.placed(mounts, base)?;
         let relative =
             |at: &str| unescaped(at).map(|at| at.strip_prefix("/").unwrap_or(&at).to_owned());
