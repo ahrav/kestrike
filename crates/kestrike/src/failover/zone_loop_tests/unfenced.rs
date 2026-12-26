@@ -156,7 +156,7 @@ fn a_new_shard_counts_once_its_first_owner_reads_lost_and_not_while_the_owner_li
     assert_ne!(cell.shard(1).owner, first);
     create_unstarted(&mut cell, 2, first);
     assert_eq!(cell.shard(2).attempts, 0);
-    assert_eq!(cell.volume(2).shard, None);
+    assert_eq!(cell.volume(2).shard, Some(shard(2)));
     assert!(receipt(&cell, 2).is_none());
     for _ in 0..8 {
         let (tick, _) = round(&mut cell);
