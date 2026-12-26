@@ -822,6 +822,25 @@ fn check_names_the_descriptors_directory_where_it_does_not_resolve_at_a_read_ope
     assert_eq!(check(&kind), Ok(()));
 }
 
+#[test]
+fn check_names_a_kept_file_whose_read_open_is_denied() {
+    if rustix::process::geteuid().is_root() {
+        println!("skipped: root opens a file of mode 0");
+        return;
+    }
+    let scratch = Scratch::new("kind-receipt-denied");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let seed = seed_of(&kind);
+    fs::set_permissions(&seed, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        check(&kind),
+        Err(format!("{}: PermissionDenied", seed.display()))
+    );
+    fs::set_permissions(&seed, Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(check(&kind), Ok(()));
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Staged {
     names: Vec<String>,
