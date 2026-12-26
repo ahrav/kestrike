@@ -667,7 +667,7 @@ fn outranked_roots(unit: u32, stale: Slot) -> Media {
     store
 }
 
-/// With `Committed(FORMAT)`, a cold open scans all candidate positions before writing RESET to both slots, lower-generation `OTHER` slot first. With `Pending(FORMAT)`, the open reads only the two nominal slots, returns `FormatMismatch`, and preserves the medium. At unit 4096 with `Committed(FORMAT)`, a verified root at byte 16,384 takes precedence over RESET: the open preserves the medium and returns `OtherDevice` for `OTHER` or `FormatMismatch` for `FORMAT`.
+/// With `Committed(FORMAT)`, a cold open scans all candidate positions before writing RESET to both slots, lower-generation `OTHER` slot first. With `Pending(FORMAT)`, the open reads only the two nominal slots, returns `FormatMismatch`, and preserves the medium. At unit 4096 with `Committed(FORMAT)`, a verified root at byte 16,384 takes precedence over RESET: the open preserves the medium and returns `FormatMismatch` for `OTHER` and for `FORMAT`.
 #[test]
 fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_first_behind_the_other_positions()
  {
@@ -701,10 +701,7 @@ fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_fi
             );
         }
     }
-    for (format, ended) in [
-        (OTHER, MetadataOutcome::OtherDevice),
-        (FORMAT, MetadataOutcome::FormatMismatch),
-    ] {
+    for format in [OTHER, FORMAT] {
         let store = outranked_roots(4096, Slot::A);
         let root = atomic_root(16_384, format, Slot::B);
         store.borrow_mut()[16_384..32_768].copy_from_slice(&root);
@@ -715,7 +712,7 @@ fn a_lower_root_of_another_id_beside_the_committed_label_s_root_is_reset_over_fi
                 Labeled::Committed(FORMAT),
                 None
             )),
-            refused(ended, &every_block(4096)),
+            refused(MetadataOutcome::FormatMismatch, &every_block(4096)),
             "a root of {format:?} at byte 16,384"
         );
     }

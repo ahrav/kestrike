@@ -7139,7 +7139,7 @@ fn a_nominal_slot_beside_a_matching_root_ends_unsupported_on_another_version_and
                     "a valid root of another format ID under the area's prefix that ties the matching root",
                     Some(Ordering::Equal),
                     |_| {},
-                    refused(MetadataOutcome::OtherDevice),
+                    refused(MetadataOutcome::FormatMismatch),
                 ),
                 (
                     "a valid root of another format ID under the area's prefix, one generation above the matching root",
