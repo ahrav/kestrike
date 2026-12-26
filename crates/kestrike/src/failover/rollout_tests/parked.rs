@@ -84,6 +84,66 @@ fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_take
     assert_eq!(read, cases);
 }
 
+/// The handoff of shard 1 to host 3 is admitted and sent, and the record then names host 3 owner at the tenure the
+/// transfer writes, one attempt up. Host 3's fresh report holds its owner entry there with the serving state
+/// `Serving`, served reads and no recovery kind, under `phase`. A planned transfer writes that tenure unactivated
+/// and its target serves only from its own bump, so service on it happened by a takeover, and a park behind it
+/// leaves that state as its witness. The gate halts as a takeover under the phase parked and held as under none,
+/// keeps the slot, and refuses a first move of a host that owns nothing and stands by for another owner alone.
+#[test]
+fn a_target_that_served_at_the_tenure_the_transfer_wrote_and_then_parked_halts_as_a_takeover_and_refuses_a_first_move()
+ {
+    let takeover = Reason::Takeover;
+    let phases = [Some(Phase::Parked), Some(Phase::Held), None];
+    let read = phases.map(|phase| {
+        let mut world = ownerless();
+        for at in [4, 5] {
+            world.records.remove(&shard(at));
+            world.entries.remove(&shard(at));
+            world.states.remove(&shard(at));
+        }
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        taken_over_by_target(&mut world);
+        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        let entry = world.entry(1);
+        (entry.recovery, entry.phase) = (Recovery::UNAVAILABLE, phase);
+        assert_eq!(
+            (entry.serving, entry.served),
+            (Some(Serving::Serving), Some(10))
+        );
+        let graded = grade(&action, &world.observation(), &bounds());
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        let ticked = (ticked.state, ticked.reason, gate.halt());
+        world.later(1);
+        let moved = tick(&mut gate, &mut world, vec![host_move(4)]);
+        let recorded = gate.host_moves().count();
+        (
+            phase,
+            graded,
+            ticked,
+            gate.unreleased().count(),
+            moved.decisions,
+            recorded,
+        )
+    });
+    let halted = (State::Halted, Some(takeover), Some(takeover));
+    let refused = vec![Decision::Refused(Reason::Halted)];
+    assert_eq!(
+        read,
+        phases.map(|phase| (
+            phase,
+            Grade::Unhealthy(takeover),
+            halted,
+            1,
+            refused.clone(),
+            0
+        ))
+    );
+}
+
 /// The controls of the parked and held rows, here and in the tables of `gate` and `host_move`: an owner entry that
 /// reports no phase, as a writer that sets none seals it, or the serving phase reads as its serving state does. A
 /// move of the standby's host is accepted, a restart of a host that stands by for the entry's shard is admitted, a
