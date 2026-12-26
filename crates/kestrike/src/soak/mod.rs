@@ -63,6 +63,8 @@ mod second_failure_tests;
 #[cfg(test)]
 mod stepped;
 pub(crate) mod store;
+#[cfg(test)]
+mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 

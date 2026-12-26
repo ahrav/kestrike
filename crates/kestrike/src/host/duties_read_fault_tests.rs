@@ -5,7 +5,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::capture_tests::{CaptureDuties, owe_each_slot, policy_every, published, shard_record};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
@@ -503,6 +503,9 @@ fn live<'w>(
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
+            if plan.period_us != super::step_tests::NEVER {
+                owe_each_slot(&mut duties);
+            }
             tick_fills(storage, now);
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
