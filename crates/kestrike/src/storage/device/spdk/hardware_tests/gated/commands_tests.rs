@@ -3989,11 +3989,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         owner.contains("Given::read(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
-    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
         "Given::read(&instant::crash_words(var))",
-        "Cased(binder, crash)",
+        "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",

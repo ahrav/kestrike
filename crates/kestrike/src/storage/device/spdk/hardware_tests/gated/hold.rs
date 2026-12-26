@@ -2368,6 +2368,10 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
+    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
+        self.inner.single(rig)
+    }
+
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).
     fn laid(&mut self, layout: &Layout) {
         self.inner.laid(layout);

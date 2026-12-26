@@ -1,0 +1,410 @@
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
+}
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::{Child, Stdio};
+
+use serde_json::Value;
+
+use super::super::super::super::gated::authority::based;
+use super::super::super::super::gated::commands::crash_alone;
+use super::super::super::super::gated::crash::Signals;
+use super::super::super::super::gated::instants::{Given, line};
+use super::super::super::commands::Owner;
+use super::super::super::exercise::record_name;
+use super::super::super::inputs::{Base, Reader};
+use super::super::super::measure::{Steps, clock_us};
+use super::super::super::owner::FORM;
+use super::super::super::owner_tests::Scratch;
+use super::super::super::state;
+use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
+use super::super::{Binder, Host, spawn_quiet, spawned};
+use super::gated::{
+    ByRecord, Crashing, Lined, Noted, OWNER_CASE, PROCESS, Process, recording, started_at,
+    wait_status,
+};
+use super::{Local, SERIAL, VOLUME};
+
+const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const OTHER_BOOT: &str = "fedcba98-7654-3210-fedc-ba9876543210";
+
+fn base(dir: &Path) -> Base {
+    Base {
+        run: "run-1".to_owned(),
+        cycle: 7,
+        ..based(dir.to_path_buf())
+    }
+}
+
+struct Sleeper(Child);
+
+impl Sleeper {
+    fn started() -> Self {
+        let mut command = system_tool("sleep").expect("the sleep tool");
+        command
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        let mut quiet = spawn_quiet();
+        let child = spawned(&mut quiet, command.stdout(Stdio::null())).expect("a sleeping child");
+        Self(child)
+    }
+
+    fn process(&self, base: &Base, ordinal: u64) -> Process {
+        let pid = self.0.id();
+        Process {
+            form: FORM,
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+            boot: BOOT.to_owned(),
+            pid,
+            started: started_at(Path::new("/proc"), pid).expect("the child's start time"),
+        }
+    }
+
+    fn runs(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct NoUnits;
+
+impl Units for NoUnits {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(Vec::new())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        panic!("the kill stops {unit} through no unit command");
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn killed(base: &Base, unit: &str, noted: &RefCell<Noted>) -> Result<(), String> {
+    let mut units = ByRecord {
+        units: NoUnits,
+        base: base.clone(),
+        boot: Some(BOOT.to_owned()),
+        proc: Path::new("/proc"),
+        noted,
+    };
+    let limit = clock_us().expect("the clock") + 10_000_000;
+    units.kill(unit, limit)
+}
+
+#[test]
+fn kill_ends_the_one_recorded_process_and_reads_the_signal_that_ended_it() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut owner = Sleeper::started();
+    let mut bystander = Sleeper::started();
+    let process = owner.process(&base, 3);
+    assert_eq!(process.lodged(&base.state), Ok(()));
+    let noted = RefCell::new(Noted::default());
+    assert_eq!(killed(&base, &unit_name(&base, 3), &noted), Ok(()));
+    let status = owner.0.wait().expect("the owner's exit");
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(
+        bystander.runs(),
+        "the signal went to the recorded process alone"
+    );
+    let noted = noted.into_inner();
+    assert!(!noted.unsignalled);
+    let text = String::from_utf8(noted.lines).expect("the line");
+    let stated = text
+        .strip_prefix("\nPROCESS ")
+        .and_then(|line| line.strip_suffix('\n'));
+    let stated: Value = serde_json::from_str(stated.expect("one PROCESS line")).unwrap();
+    assert_eq!(stated["unit"], "run-1-7-3");
+    assert_eq!(stated["pid"], owner.0.id());
+    assert_eq!(stated["signal"], "SIGKILL");
+    assert_eq!(stated["wait_status"], libc::SIGKILL);
+}
+
+#[test]
+fn a_process_record_that_is_missing_foreign_malformed_or_of_another_start_takes_no_signal() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut owner = Sleeper::started();
+    let gone = {
+        let mut ended = Sleeper::started();
+        let process = ended.process(&base, 0);
+        let _ = ended.0.kill();
+        let _ = ended.0.wait();
+        process
+    };
+    let own = |ordinal: u64| owner.process(&base, ordinal);
+    let padded = |ordinal: u64| format!(" {}", line(&own(ordinal)));
+    let widened = |ordinal: u64| {
+        let mut value = serde_json::to_value(own(ordinal)).unwrap();
+        value["group"] = Value::from(1);
+        format!("{value}\n")
+    };
+    let rows: [(u64, Option<String>, &str, &str); 9] = [
+        (10, None, "is missing", "no record"),
+        (
+            11,
+            Some(line(&Process {
+                run: "run-2".to_owned(),
+                ..own(11)
+            })),
+            "another form, run, cycle or ordinal",
+            "another run",
+        ),
+        (
+            12,
+            Some(line(&Process {
+                cycle: 8,
+                ..own(12)
+            })),
+            "another form, run, cycle or ordinal",
+            "another cycle",
+        ),
+        (
+            13,
+            Some(line(&own(14))),
+            "another form, run, cycle or ordinal",
+            "another ordinal",
+        ),
+        (15, Some("process\n".to_owned()), "is no record", "no JSON"),
+        (16, Some(padded(16)), "is no record", "a padded line"),
+        (17, Some(widened(17)), "other members", "a member more"),
+        (
+            18,
+            Some(line(&Process {
+                started: own(18).started + 1,
+                ..own(18)
+            })),
+            "started at another time",
+            "another start time",
+        ),
+        (
+            19,
+            Some(line(&Process {
+                boot: OTHER_BOOT.to_owned(),
+                ..own(19)
+            })),
+            "another boot",
+            "another boot",
+        ),
+    ];
+    for (ordinal, text, refusal, arm) in rows {
+        if let Some(text) = text {
+            let name = record_name(PROCESS, ordinal);
+            state::lodged_first(&base.state, &name, text.as_bytes()).expect(arm);
+        }
+        let noted = RefCell::new(Noted::default());
+        let refused = killed(&base, &unit_name(&base, ordinal), &noted).expect_err(arm);
+        assert!(refused.contains(refusal), "{arm}: {refused}");
+        let noted = noted.into_inner();
+        assert!(noted.unsignalled && noted.lines.is_empty(), "{arm}");
+    }
+    let ended = Process {
+        ordinal: 20,
+        ..gone
+    };
+    assert_eq!(ended.lodged(&base.state), Ok(()));
+    let noted = RefCell::new(Noted::default());
+    let refused = killed(&base, &unit_name(&base, 20), &noted).expect_err("a process that ended");
+    assert!(
+        refused.contains(&format!("the process {}", ended.pid)),
+        "{refused}"
+    );
+    assert!(noted.into_inner().unsignalled);
+    assert!(
+        owner.runs(),
+        "no refusal signalled the process the records name"
+    );
+}
+
+#[test]
+fn a_unit_of_another_name_than_the_cycle_s_takes_no_signal() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut owner = Sleeper::started();
+    assert_eq!(owner.process(&base, 3).lodged(&base.state), Ok(()));
+    for unit in [
+        "run-2-7-3",
+        "run-1-8-3",
+        "run-1-7-+3",
+        "run-1-7-03",
+        "run-1-7-",
+    ] {
+        let noted = RefCell::new(Noted::default());
+        let refused = killed(&base, unit, &noted).expect_err(unit);
+        assert!(
+            refused.contains("is no unit of this cycle"),
+            "{unit}: {refused}"
+        );
+        assert!(noted.into_inner().unsignalled, "{unit}");
+    }
+    assert!(owner.runs());
+}
+
+#[test]
+fn the_kernel_s_report_of_an_ended_process_is_read_for_the_recorded_start_alone() {
+    let scratch = Scratch::new();
+    let stat = |state: &str, started: u64, status: i32| {
+        let zeros = |count: usize| vec!["0"; count].join(" ");
+        let text = format!(
+            "41 (a) b) {state} {} {started} {} {status}\n",
+            zeros(18),
+            zeros(29)
+        );
+        let dir = scratch.path().join("41");
+        let _ = std::fs::create_dir(&dir);
+        std::fs::write(dir.join("stat"), text).expect("the stat file");
+    };
+    stat("Z", 77, 9);
+    assert_eq!(started_at(scratch.path(), 41), Some(77));
+    assert_eq!(wait_status(scratch.path(), 41, 77), Some(9));
+    assert_eq!(wait_status(scratch.path(), 41, 78), None, "another start");
+    assert_eq!(wait_status(scratch.path(), 42, 77), None, "no such process");
+    stat("S", 77, 9);
+    assert_eq!(
+        wait_status(scratch.path(), 41, 77),
+        None,
+        "a process that runs"
+    );
+}
+
+#[test]
+fn the_process_s_line_stands_ahead_of_what_kill_prints() {
+    let noted = RefCell::new(Noted::default());
+    noted.borrow_mut().lines.extend(b"\nPROCESS {}\n");
+    let mut out = Lined(&noted, Vec::new());
+    out.write_all(b"\nKILL {}\n").unwrap();
+    out.write_all(b"\nRELEASE {}\n").unwrap();
+    assert_eq!(out.1, b"\nPROCESS {}\n\nKILL {}\n\nRELEASE {}\n");
+}
+
+fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let named: HashMap<String, String> = (pairs.iter())
+        .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
+        .collect();
+    move |name| named.get(name).map(OsString::from)
+}
+
+const NVME: [(&str, &str); 2] = [
+    (VOLUME, "vol-0a1b2c3d4e5f60718"),
+    (SERIAL, "AWS1F2E3D4C5B6A7980"),
+];
+
+fn local(state: &Path) -> Local {
+    let binder = Binder::new(Host::system(), state.to_owned());
+    Local::worded(&var(&NVME), binder, "nvme").expect("the kind's owner")
+}
+
+#[test]
+fn the_start_s_owner_hands_its_unit_the_crash_s_words_behind_the_kind_s_and_names_this_owner_case()
+{
+    let scratch = Scratch::new();
+    let instant = [("INSTANT", "payload-write-outstanding")];
+    let crash = Given::read(&var(&instant)).expect("a crash's instant");
+    let plain = Owner::passed(&local(scratch.path()));
+    let names = Owner::read_names(&local(scratch.path()));
+    let owner = Crashing(Box::new(local(scratch.path())), crash);
+    let passed = owner.passed();
+    assert_eq!(passed[..plain.len()], plain[..], "the kind's words first");
+    let word = (
+        "KESTRIKE_CELL_INSTANT".to_owned(),
+        "payload-write-outstanding".to_owned(),
+    );
+    assert_eq!(passed[plain.len()..], [word]);
+    let read = owner.read_names();
+    assert_eq!(read[..names.len()], names[..]);
+    assert!(read[names.len()..].contains(&"KESTRIKE_CELL_INSTANT".to_owned()));
+    assert_eq!(
+        owner.case(),
+        "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner"
+    );
+    assert_eq!(owner.case(), OWNER_CASE);
+    assert_eq!(owner.state_dir(), scratch.path());
+}
+
+#[test]
+fn a_word_of_a_state_of_the_write_path_is_refused_and_a_crash_s_word_passes() {
+    let refused = crash_alone(&var(&[("INSTANT", "segment-write")])).unwrap_err();
+    assert!(refused.starts_with("KESTRIKE_CELL_INSTANT: "), "{refused}");
+    assert!(refused.contains("the network-disk kind alone"), "{refused}");
+    let control = [("ARM", "control"), ("INSTANT", "segment-write")];
+    assert_eq!(
+        crash_alone(&var(&control)),
+        Ok(()),
+        "the control arm reads no state"
+    );
+    for word in [
+        "payload-write-outstanding",
+        "suffix-write-outstanding",
+        "streaming",
+    ] {
+        assert_eq!(crash_alone(&var(&[("INSTANT", word)])), Ok(()), "{word}");
+    }
+    assert_eq!(crash_alone(&var(&[])), Ok(()));
+    assert!(crash_alone(&var(&[("INSTANT", "no-such-word")])).is_err());
+}
+
+#[test]
+fn the_owner_records_its_own_process_once_ahead_of_its_tenure() {
+    let scratch = Scratch::new();
+    let owner = local(scratch.path());
+    let words = [("RUN", "run-1"), ("CYCLE", "7"), ("ORDINAL", "3")];
+    assert_eq!(recording(&var(&words), &owner, Some(BOOT)), Ok(()));
+    let read = Process::read(scratch.path(), &base(scratch.path()), 3).expect("the record");
+    let pid = std::process::id();
+    assert_eq!((read.pid, read.boot.as_str()), (pid, BOOT));
+    assert_eq!(Some(read.started), started_at(Path::new("/proc"), pid));
+    let again = recording(&var(&words), &owner, Some(BOOT)).unwrap_err();
+    assert!(again.starts_with("cell-process.3: "), "{again}");
+    let unread = recording(&var(&words), &owner, None).unwrap_err();
+    assert_eq!(unread, "the host's boot id is unreadable");
+    let unnumbered = [("RUN", "run-1"), ("CYCLE", "7")];
+    assert!(recording(&var(&unnumbered), &owner, Some(BOOT)).is_err());
+}
+
+#[test]
+fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
+    let source = include_str!("gated.rs");
+    let (_, run) = source.split_once("\nfn run(").unwrap();
+    let (run, _) = run.split_once("\n}\n").unwrap();
+    let steps = [
+        "let _labelled = labelled(",
+        "command(&|name| std::env::var_os(name))",
+    ];
+    let places = steps.map(|step| run.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the label is held across the command: {places:?}"
+    );
+    for entry in [
+        "run(\"prepare\", prepare_command);",
+        "run(\"start\", start_command);",
+        "run(\"owner\", owner_command);",
+        "run(\"fill\", fill_command);",
+        "run(\"kill\", kill_command);",
+        "run(\"reuse\", reuse_command);",
+        "run(\"check\", check_command);",
+    ] {
+        assert_eq!(source.matches(entry).count(), 1, "{entry}");
+    }
+    assert_eq!(source.matches("systemctl").count(), 0);
+    assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
+    assert_eq!(source.matches("libc::kill").count(), 0);
+}

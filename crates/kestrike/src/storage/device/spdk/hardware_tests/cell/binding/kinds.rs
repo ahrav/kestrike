@@ -11,6 +11,12 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
 
+#[cfg(test)]
+mod gated;
+
+#[cfg(test)]
+mod gated_tests;
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;

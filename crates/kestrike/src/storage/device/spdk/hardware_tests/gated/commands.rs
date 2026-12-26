@@ -48,7 +48,7 @@ const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
-pub(super) fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
     2
 }
@@ -1310,6 +1310,31 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    start_with(var, &networked)
+}
+
+fn networked(
+    var: Var<'_>,
+    binder: Binder,
+    _: Option<&str>,
+    crash: Given,
+) -> Result<Box<dyn Owner>, String> {
+    worded(var, Cased(binder, crash))
+}
+
+pub(crate) type Crashed<'k> =
+    &'k dyn Fn(Var<'_>, Binder, Option<&str>, Given) -> Result<Box<dyn Owner>, String>;
+
+pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
+    match instant::worded(var)? {
+        instant::Word::State(_) => Err(instant::refused(STATE_ON_ONE_HOST)),
+        instant::Word::Unset | instant::Word::Crash => Ok(()),
+    }
+}
+
+const STATE_ON_ONE_HOST: &str = "a state of the write path is read on the network-disk kind alone";
+
+pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
@@ -1319,9 +1344,10 @@ fn start_command(var: Var<'_>) -> i32 {
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let host = Host::system();
-    start_under(
+    start_kinded(
         var,
         (0, (own_euid(), &host)),
+        kinded,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
@@ -1358,6 +1384,16 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
+    start_kinded(var, caller, &networked, units, launch)
+}
+
+pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    kinded: Crashed<'_>,
+    units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
+    launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
+) -> i32 {
     let var: Var<'_> = &instant::observed(var);
     let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
@@ -1365,7 +1401,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
-    let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
+    let kind = |binder: Binder, word: Option<&str>| kinded(var, binder, word, crash);
     commands::start_by(
         var,
         caller,

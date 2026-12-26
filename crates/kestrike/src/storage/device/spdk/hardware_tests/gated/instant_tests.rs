@@ -259,7 +259,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
     assert_eq!(named(&seen), Ok(None), "the same value: no state");
     assert_eq!(reads.get(), 1, "the variable is read once");
     let source = include_str!("commands.rs");
-    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_under<"] {
+    for command in ["pub(crate) fn owner_under(", "pub(crate) fn start_kinded<"] {
         let (_, body) = source.split_once(command).unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         let steps = [
@@ -753,17 +753,22 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
 #[test]
 fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_latch() {
     let source = include_str!("commands.rs");
-    let command = &source[source.find("\nfn start_command(").unwrap()..];
+    let command = &source[source.find("\npub(crate) fn start_with(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    assert_eq!(command.matches("start_under(").count(), 1, "{command}");
+    assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
-    let worded_start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
+    let worded_start = &source[source.find("\nfn networked(").unwrap()..];
     let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
-    let kind = "|binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash))";
+    let kind = "worded(var, Cased(binder, crash))";
     assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
     assert_eq!(worded_start.matches("Cased(").count(), 1, "{worded_start}");
+    for start in ["\nfn start_command(", "\npub(crate) fn start_under<"] {
+        let start = &source[source.find(start).unwrap()..];
+        let start = &start[..start.find("\n}\n").unwrap()];
+        assert_eq!(start.matches("&networked").count(), 1, "{start}");
+    }
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));

@@ -3319,19 +3319,7 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
         Reader(var).stop_base()?;
         let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
-            let reads = (
-                super::super::cell::measure::kernel_read,
-                super::super::cell::measure::unrecorded_read,
-            );
-            let timed: Clock<'_> = (&mut clock_us, limit);
-            let settled = commands::settled_on(&binder, serial, None, timed, reads);
-            let refused = settled.0.1.as_ref().err().cloned();
-            let (freed, held) = commands::released_by(settled, line);
-            let answer = match freed {
-                true => Ok(()),
-                false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
-            };
-            (answer, held)
+            released_into(&binder, serial, limit, line)
         })
     };
     let units = Systemd::new(base.limit_s);
@@ -3344,6 +3332,27 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
         custody,
         &mut Printed,
     )
+}
+
+pub(crate) fn released_into(
+    binder: &dyn commands::Owner,
+    serial: &str,
+    limit: u64,
+    line: &mut Vec<u8>,
+) -> (Result<(), String>, Option<(u64, u64)>) {
+    let reads = (
+        super::super::cell::measure::kernel_read,
+        super::super::cell::measure::unrecorded_read,
+    );
+    let timed: Clock<'_> = (&mut clock_us, limit);
+    let settled = commands::settled_on(binder, serial, None, timed, reads);
+    let refused = settled.0.1.as_ref().err().cloned();
+    let (freed, held) = commands::released_by(settled, line);
+    let answer = match freed {
+        true => Ok(()),
+        false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
+    };
+    (answer, held)
 }
 
 /// `identified` makes the one read of the identity record that `kill_run` makes under the lifecycle lock: the
@@ -3438,6 +3447,24 @@ pub(crate) fn kill_run<S: Signals, R>(
     units: S,
     clock: &mut dyn FnMut() -> Option<u64>,
     own: impl FnOnce() -> Result<R, String>,
+    custody: (Option<&str>, bool),
+    out: &mut dyn Write,
+) -> i32
+where
+    R: FnOnce(&str, u64, &mut Vec<u8>) -> (Result<(), String>, Option<(u64, u64)>),
+{
+    kill_by(base, held, units, clock, (compared, own), custody, out)
+}
+
+pub(crate) fn kill_by<S: Signals, R>(
+    base: &Base,
+    held: &std::fs::File,
+    units: S,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    (compared, own): (
+        impl FnOnce(&Path, Option<&str>) -> Result<(), String>,
+        impl FnOnce() -> Result<R, String>,
+    ),
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32

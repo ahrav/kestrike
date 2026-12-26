@@ -7658,7 +7658,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
     let source = include_str!("commands.rs");
     let composed = [
         ("pub(crate) fn owner_under(", "commands::owner_by("),
-        ("pub(crate) fn start_under<", "commands::start_by("),
+        ("pub(crate) fn start_kinded<", "commands::start_by("),
     ];
     for (command, cell_s) in composed {
         let (_, body) = source.split_once(command).unwrap();

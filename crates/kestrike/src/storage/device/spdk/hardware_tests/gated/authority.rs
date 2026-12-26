@@ -411,7 +411,7 @@ pub(crate) fn prepared(
     prepared_by(var, caller, out, &placed)
 }
 
-pub(super) fn prepare_command(var: Var<'_>) -> i32 {
+pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     prepared(var, caller, &mut Printed)
 }

@@ -418,7 +418,7 @@ pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardReco
     client.read::<ShardRecord>(Key::Shard(shard)).unwrap()
 }
 
-fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
+pub(super) fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
     seeded_with(setup, |shard, _| change(shard), (true, volume));
 }
 
@@ -967,7 +967,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
     // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
     // connect: the count of the whole statement is the count of `Fencer::new(` there.
-    let handed_on = "device:Device{connect,arena,clock:&turns,single:None,},";
+    let handed_on = "device:Device{connect,arena,clock:&turns,single,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);

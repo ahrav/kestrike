@@ -3900,4 +3900,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk {
         self.inner.unwrap(disk)
     }
+
+    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
+        self.inner.single(rig)
+    }
 }
