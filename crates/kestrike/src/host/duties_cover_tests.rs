@@ -1458,6 +1458,7 @@ fn a_page_write_waits_for_the_adoption_of_a_listing() {
 const CALL_US: u64 = 10_000;
 const SLOW_VIEW_US: u64 = 1_000_000;
 const SLOW_DEADLINE_US: u64 = SLOW_VIEW_US / 10;
+const PACED_PAGE_CAP: u32 = 65_536;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Answers {
@@ -1564,8 +1565,9 @@ struct Paced {
 fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
     use crate::host::serve::loop_tests::ROUND_CAP;
     use crate::storage::gate_fixture::{bounds_of, limits};
-    use crate::storage::store_tests::PAGES;
+    use crate::storage::store_tests::{PAGE_CAP, PAGES};
     PAGES.with(|count| count.set(pages));
+    PAGE_CAP.with(|cap| cap.set(PACED_PAGE_CAP));
     ROUND_CAP.with(|cap| cap.set((run_us + 5_000_000) / ROUND_US));
     let periods = super::Periods::new(
         &bounds_of(limits()),
@@ -1642,6 +1644,7 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
                     let at = held.iter().position(|(held, _)| held == entry).unwrap();
                     waits.push(now - held.swap_remove(at).1);
                     let page = page_of(&entry.0, count);
+                    assert!(!stored(&shared, page).saturated, "page {page} is saturated");
                     assert!(stored_covers(&shared, page, *entry), "page {page}");
                 }
                 let ended = opened.is_some_and(|from| now >= from + run_us);
