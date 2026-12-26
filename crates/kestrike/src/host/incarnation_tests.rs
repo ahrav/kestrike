@@ -3217,7 +3217,7 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
     let judged = |serving: &Serving| {
         let unlimited = EngineBudget::unlimited();
-        unserved(serving, &inputs().bounds(), unlimited, false)
+        unserved(serving, &inputs().bounds(), unlimited, (false, true))
     };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
