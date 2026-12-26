@@ -1818,7 +1818,7 @@ fn an_abandoned_canary_admits_no_other_shard_of_its_release_and_another_release_
 
 /// The standby of shard 1 takes it over at the tenure one above the handoff's: owner 3, attempts raised by one, no
 /// standby, serving there with a takeover recovery.
-fn taken_over_by_target(world: &mut World) {
+pub(super) fn taken_over_by_target(world: &mut World) {
     let record = world.records.get_mut(&shard(1)).unwrap();
     record.owner = host(3);
     record.attempts += 1;

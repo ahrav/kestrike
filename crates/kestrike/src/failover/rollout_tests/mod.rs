@@ -9,7 +9,7 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata, Phase,
     RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry,
     Withdrawal, WriterId,
 };
@@ -33,6 +33,7 @@ mod handover;
 mod host_move;
 mod landed;
 mod operator_hold;
+mod parked;
 mod refused;
 mod release;
 mod reopen;
