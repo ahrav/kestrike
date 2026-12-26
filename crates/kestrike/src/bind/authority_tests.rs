@@ -4528,13 +4528,21 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
-    for through_the_lock in [false, true] {
-        let at = format!("an entry gone ahead of the unlink, through the lock: {through_the_lock}");
+    let gone = [false, true]
+        .map(|through_the_lock| (through_the_lock, None))
+        .into_iter()
+        .chain([(true, Some(libc::EIO))]);
+    for (through_the_lock, errno) in gone {
+        let at = format!(
+            "an entry gone ahead of the unlink, through the lock: {through_the_lock}, unlink errno: {errno:?}"
+        );
         local.hold(&own).unwrap();
         fs::write(&path, planted).unwrap();
         let mut gone = Some(path.clone());
         SCRIPT.set(Some(Script {
-            outcomes: vec![],
+            outcomes: (errno.into_iter())
+                .map(|errno| (RecordStep::Unlink, Scripted::Errno(errno)))
+                .collect(),
             reached: vec![],
             observe: Box::new(move |step| {
                 if step == RecordStep::Unlink
@@ -4549,6 +4557,11 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             false => local.release_hold(&own),
         };
         let script = SCRIPT.take().unwrap();
+        assert!(
+            script.outcomes.is_empty(),
+            "{at}: the scripted fault was consumed: {:?}",
+            script.outcomes
+        );
         let steps: Vec<_> = script
             .reached
             .into_iter()
@@ -4571,7 +4584,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         assert_eq!(
             steps,
             [&unlinked[..], &WRITE[..]].concat(),
-            "{at}: the kernel's unlink finds no entry, the probe reads the name absent, and the write-back runs"
+            "{at}: the unlink fails over a name that holds no entry, the probe reads the name absent, and the write-back runs"
         );
         assert_eq!(local.held(&own), Ok(true), "{at}");
         assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
