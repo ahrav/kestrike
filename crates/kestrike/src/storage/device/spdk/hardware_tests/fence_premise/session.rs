@@ -390,11 +390,20 @@ impl<'p> Side<'p> {
     }
 }
 
+/// The refusal of [`take`] on a trial behind the run's first whose first Report shows nobody holding.
+const UNFENCED: &str = "the first Report shows nobody holding behind a trial this run recorded: no issuer \
+                        holds the reservation or has fenced, and the side takes nothing";
+
 /// The holder's first step of a trial: it reads the table and takes the reservation, by an Acquire where nobody
 /// holds and by the hand-back where `issuer` holds, a Preempt-and-Abort of the issuer's key with no write
 /// outstanding, which is no counted fence. It then opens its medium as [`held`] does. A first Report that shows
 /// the side's own pair holding is another table: a trial starts from the table the cell cleared or the issuer's
 /// fence left, and a form that starts under a reservation its pair holds opens its medium by [`held`] alone.
+///
+/// The Acquire is the run's first trial's alone. Where the side's record already holds a trial of this run, the
+/// table a trial starts from is the one the issuer's fence left, so a first Report that shows nobody holding
+/// there shows that no issuer holds the reservation or has fenced: the step is refused at that Report, with no
+/// reservation command and no write behind it, and the trial reads `failure`.
 ///
 /// # Errors
 ///
@@ -409,6 +418,7 @@ pub(super) fn take<D: Disk>(
     let seen = side.report(table, trial, "first")?;
     let taking = match seen.holding(&bounds) {
         Holding::One(holder) if holder == issuer => seen.preempt_of(issuer, own, &bounds)?,
+        Holding::Nobody if side.record.trials() > 0 => return Err(UNFENCED.to_owned()),
         Holding::Nobody => ReservationCommand::Acquire { current: own.key },
         other => return Err(format!("the first Report shows another table: {other:?}")),
     };

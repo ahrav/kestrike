@@ -837,6 +837,86 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     assert_eq!(stamped, Some((side.nonce, 1, 36)));
 }
 
+/// The hand-back's control, with no issuer: a trial behind the run's first whose first Report shows nobody
+/// holding is refused at that Report. Both fences are scripted as the device's answers alone: the writes at the
+/// device end with the preempt's abort status, the table is cleared, as where no issuer holds or has fenced,
+/// and the word on the trial stands in the record directory, so the holder is admitted to its second trial.
+/// That trial takes nothing: its one command is its first Report, it sets up no write, its line holds the
+/// refusal and reads `failure`, and the side ends at a status other than 0. A step that answered the empty
+/// table with an Acquire would write the second region, meet the second scripted fence and read `counted`.
+#[test]
+fn a_trial_behind_the_first_that_meets_a_table_nobody_holds_is_refused_at_its_first_report() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.inputs.trials = 2;
+    let mut table = rig.table(holder, 2);
+    let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
+    let filed = |trial: u32| {
+        let word = Handoff {
+            trial,
+            seed: 9,
+            holders: vec![side.nonce],
+            issuer: 0x15,
+            read: Word::Counted,
+        };
+        let file = rig.dir.join(Handoff::file_name(word.issuer, trial));
+        (file, format!("{}\n", word.line()))
+    };
+    let mut said = [filed(0), filed(1)].into_iter();
+    let mut fences = [20 * MS, 5_100 * MS].into_iter().peekable();
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if fences.peek().is_some_and(|at| now > *at) && !ready.is_empty() {
+            fences.next();
+            for write in ready {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            let mut cleared = registry.borrow_mut();
+            cleared.entries.clear();
+            cleared.rtype = 0;
+            if let Some((file, line)) = said.next() {
+                std::fs::write(file, line).unwrap();
+            }
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(owed.is_none(), "no command of either trial is owed");
+    assert!(!side.end(), "a refused trial ends the side unclean");
+    let (_, lines) = rig.record("holder");
+    let [_, first, admitted, second, end] = lines.as_slice() else {
+        panic!("a header, a trial, an admitted line, the refused trial and an end: {lines:?}");
+    };
+    assert_eq!(
+        (&first["word"], &admitted["admitted"]["trial"]),
+        (&json!("counted"), &json!(1))
+    );
+    let refusal = "the first Report shows nobody holding behind a trial this run recorded: no issuer holds \
+                   the reservation or has fenced, and the side takes nothing";
+    assert_eq!(
+        (&second["word"], &second["fault"]),
+        (&json!("failure"), &json!(refusal))
+    );
+    let shown = second["reports"].as_array().expect("the trial's Reports");
+    assert_eq!(shown.len(), 1, "the first Report and none behind it");
+    assert_eq!(
+        (&shown[0]["step"], &shown[0]["registrants"]),
+        (&json!("first"), &json!([]))
+    );
+    assert_eq!(
+        (&second["notes"], &second["writes"]["rows"]),
+        (&json!([]), &json!([]))
+    );
+    // The first trial's four commands, then the second trial's Report and no other command.
+    let log = &rig.registry.borrow().log;
+    let reports: Vec<bool> = log.iter().map(|command| command.is_report()).collect();
+    assert_eq!(reports, [true, false, false, true, true]);
+    // The second region, nine units into the volume, took no write.
+    let unwritten = rig.pace.devices[0].device(9 * UNIT as usize, BLOCK);
+    assert_eq!(Stamp::at(&unwritten, 0), None);
+    let counts = json!(["counted=1", "apart=0", "landing=0", "failure=1"]);
+    assert_eq!(end["counts"], counts);
+}
+
 /// The holder starts no further trial behind a landing. Of a run of two trials the first trial's fence is
 /// scripted past the twentieth millisecond: one of its two writes at the device ends with the preempt's abort
 /// status and the other with success in the same poll, so the round that meets the fence replaces the success,

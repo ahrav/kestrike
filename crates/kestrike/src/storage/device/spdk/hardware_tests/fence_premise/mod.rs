@@ -9,7 +9,9 @@
 //! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
 //! the next trial, no sooner than the window and five seconds later and only behind the issuer's word on the
-//! trial just ended. Its stop follows its last trial the same way: no sooner than the window and five seconds
+//! trial just ended. It takes it back from the issuer alone: a trial behind the run's first whose first Report
+//! shows nobody holding is refused at that Report, with no reservation command and no write behind it, and
+//! reads `failure`. Its stop follows its last trial the same way: no sooner than the window and five seconds
 //! behind its last meeting, and only behind the issuer's word on that trial, or behind the word's margin where
 //! none comes. The stop writes a controller disable, and a reset of the deposed host inside the issuer's window
 //! would be a second act on the write attempts the fence is to end, so a run with no landing would speak for

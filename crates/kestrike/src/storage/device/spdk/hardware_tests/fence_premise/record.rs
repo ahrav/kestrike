@@ -250,6 +250,11 @@ impl Record {
         }
     }
 
+    /// The count of trials the side recorded so far in this run.
+    pub(super) fn trials(&self) -> usize {
+        self.words.len()
+    }
+
     /// The record's file: the stem and `.jsonl`; the stem's own dots are part of its name.
     fn path(stem: &Path) -> PathBuf {
         let mut path = stem.as_os_str().to_owned();
