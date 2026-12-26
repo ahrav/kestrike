@@ -9,9 +9,9 @@
 //!   names the marker the command was given. The unit it writes ends inside the exercise's bytes, below that block.
 //!   The open of the node is exclusive, as the product's bind opens it: the kernel refuses it while a mount, a swap
 //!   area or another holder claims the disk or one of its partitions.
-//! - ONE-UNIT: a run writes one unit of 4,096 bytes, once, under the state directory's owner lock and with no unit
-//!   of the cycle active. The unit passed the product's reader ahead of the write. A refusal ahead of the write
-//!   leaves the volume and the state directory's records as they stood.
+//! - ONE-UNIT: a run writes one unit of 4,096 bytes, once, under the state directory's lifecycle lock and its owner
+//!   lock and with no unit of the cycle active. The unit passed the product's reader ahead of the write. A refusal
+//!   ahead of the write leaves the volume and the state directory's records as they stood.
 //! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it.
@@ -723,10 +723,14 @@ pub(crate) fn damage_command(var: Var<'_>) -> i32 {
 }
 
 /// `damaging` damages one unit of the cell's volume at rest, in the directory that its hold of the state directory
-/// pins, and prints `DAMAGE` with the record it published.
+/// pins, and prints `DAMAGE` with the record it published. It takes the state directory's lifecycle lock ahead of
+/// the owner lock and holds it to the record's publication. A start holds the lifecycle lock from ahead of its
+/// start record to behind its bind and frees the owner lock ahead of that bind, so under the owner lock alone a
+/// run could write beside a start that then recovers over the unit.
 ///
-/// It exits 2 for a state directory it cannot hold, and 1 for every other refusal and failure, each with its
-/// reason on the error stream and no line. A record stands behind a print that failed and behind no other of them.
+/// It exits 2 for a state directory it cannot hold and for a lifecycle lock that another command holds, and 1 for
+/// every other refusal and failure, each with its reason on the error stream and no line. A record stands behind
+/// a print that failed and behind no other of them.
 pub(super) fn damaging(
     exercise: &Exercise,
     owner: u32,
@@ -741,7 +745,16 @@ pub(super) fn damaging(
     };
     let mut exercise = exercise.clone();
     exercise.base.state = commands::pinned(&hold);
+    let cycle = match commands::lifecycle(&exercise.base.state) {
+        Ok(cycle) => cycle,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return usage(commands::BUSY),
+        Err(error) => {
+            told(format_args!("{}: {:?}", commands::LIFECYCLE, error.kind()));
+            return 1;
+        }
+    };
     let record = damaged(&exercise, given, (units, clock), open);
+    drop(cycle);
     let printed = record.and_then(|record| {
         let unprinted = |error: io::Error| format!("standard output: {:?}", error.kind());
         tagged(out, "DAMAGE", line(&record).trim_end()).map_err(unprinted)

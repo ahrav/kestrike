@@ -176,6 +176,8 @@ impl Laid {
             assert_eq!((namespace, serial), ("nvme1n1", own.as_str()));
             let start = OwnerLock::acquire(self.cycle.dir());
             assert!(start.is_err(), "the command holds a start off the volume");
+            let other = commands::lifecycle(self.cycle.dir());
+            assert!(other.is_err(), "the command holds the lifecycle lock");
             let mut options = std::fs::OpenOptions::new();
             let file = options.read(true).write(true).open(path);
             Ok(Volume::over(file.unwrap()))
@@ -486,6 +488,39 @@ fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
     let path = laid.volume(&good);
     assert_eq!(laid.damage(&path, (block, MARKER), &mut idle()).0, 0);
     refused(&mut laid, &good, block, &mut idle(), "behind a record");
+}
+
+/// The state directory's entries by name, each regular file with its bytes.
+fn entries(dir: &Path) -> Vec<(std::ffi::OsString, Option<Vec<u8>>)> {
+    let entry = |entry: std::io::Result<std::fs::DirEntry>| {
+        let entry = entry.unwrap();
+        let regular = entry.file_type().unwrap().is_file();
+        let bytes = regular.then(|| std::fs::read(entry.path()).unwrap());
+        (entry.file_name(), bytes)
+    };
+    let mut entries = Vec::from_iter(std::fs::read_dir(dir).unwrap().map(entry));
+    entries.sort();
+    entries
+}
+
+/// A start holds the lifecycle lock while it binds the volume, with the owner lock free and no unit active yet.
+/// `damage` takes the lifecycle lock first: while another command holds it, the run ends as a start, a fill or a
+/// check does there, and writes nothing.
+#[test]
+fn damage_is_busy_and_writes_nothing_while_another_command_holds_the_lifecycle_lock() {
+    let mut laid = Laid::small();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    let path = laid.volume(&marker(MARKER));
+    let block = (Kind::BlockHeader, MARKER);
+    let other = commands::lifecycle(laid.cycle.dir()).unwrap();
+    let ahead = (laid.bytes(&path), entries(laid.cycle.dir()));
+    assert_eq!(laid.damage(&path, block, &mut idle()), (2, String::new()));
+    let behind = (laid.bytes(&path), entries(laid.cycle.dir()));
+    assert!(behind == ahead, "a busy run wrote");
+    drop(other);
+    assert_eq!(laid.damage(&path, block, &mut idle()).0, 0);
 }
 
 /// `ruled` holds the `RESULT` of a `check` that exits 0 to `ok`, the kind of its open and its reason code.
