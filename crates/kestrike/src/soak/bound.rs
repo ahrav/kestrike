@@ -62,8 +62,8 @@ pub(super) enum OperatorInputError {
     Missing(&'static str),
     /// Numeric parsing fails, or the value falls outside the range [`Input::bound`] states.
     Invalid(Input),
-    /// A window must exceed `KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US`. When the sum
-    /// reaches `u64::MAX`, a larger window requires more than 64 bits.
+    /// A window must exceed `max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT +
+    /// KESTRIKE_CLOCK_ERROR_US`. When the sum reaches `u64::MAX`, a larger window requires more than 64 bits.
     Sum,
 }
 impl std::fmt::Display for OperatorInputError {
@@ -72,7 +72,7 @@ impl std::fmt::Display for OperatorInputError {
             Self::Missing(name) => write!(f, "missing {name}"),
             Self::Invalid(input) => write!(f, "invalid {}: {}", input.name(), input.bound()),
             Self::Sum => f.write_str(
-                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists",
+                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists",
             ),
         }
     }
@@ -128,7 +128,7 @@ impl Input {
             }
             Self::Retries => "a count of 1 to 4294967295",
             Self::Window => {
-                "microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
+                "microseconds of the boot clock above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
             }
             Self::ClockError => "0 to 18446744073709551615 microseconds of the boot clock",
         }
@@ -1882,8 +1882,7 @@ mod operator_input_tests {
                 Err(OperatorInputError::Missing(missing))
             );
         }
-        // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
-        // belief past the next Report's deadline.
+        // A window of 110 equals the bound `max(P_report, T_report) + T_report + tau` (100 + 10 + 0).
         for (input, value) in [
             (Input::Retries, "0"),
             (Input::Window, "0"),
@@ -1935,6 +1934,43 @@ mod operator_input_tests {
         assert_eq!(retries("4294967295"), Ok(u32::MAX));
         let refused = Err(OperatorInputError::Invalid(Input::Retries));
         assert_eq!(retries("4294967296"), refused);
+    }
+
+    /// A `KESTRIKE_T_REPORT` above `KESTRIKE_REPORT_PERIOD_US` counts twice toward the bound the window must exceed.
+    #[test]
+    fn a_window_at_or_below_the_renewal_bound_is_refused_through_the_operator_inputs() {
+        let served = |period: u64, deadline: u64, clock_error: u64, window: u64| {
+            operator_serving(move |field| match field {
+                "KESTRIKE_REPORT_PERIOD_US" => Ok(period.to_string()),
+                "KESTRIKE_T_REPORT" => Ok(deadline.to_string()),
+                "KESTRIKE_CLOCK_ERROR_US" => Ok(clock_error.to_string()),
+                "KESTRIKE_SERVING_WINDOW_US" => Ok(window.to_string()),
+                field => fixture(field),
+            })
+            .map(|bounds| bounds.window())
+        };
+        let refused = Err(OperatorInputError::Invalid(Input::Window));
+        // The period is the larger: 300 + 200 + 7.
+        assert_eq!(served(300, 200, 7, 507), refused);
+        assert_eq!(served(300, 200, 7, 508), Ok(508));
+        // The deadline is the larger and counts twice: 300 + 300 + 7.
+        assert_eq!(served(200, 300, 7, 508), refused);
+        assert_eq!(served(200, 300, 7, 607), refused);
+        assert_eq!(served(200, 300, 7, 608), Ok(608));
+        // A period of 1 s, a deadline of 2 s and a clock error of 1 ms: 2,000,000 + 2,000,000 + 1,000.
+        assert_eq!(served(1_000_000, 2_000_000, 1_000, 4_001_000), refused);
+        assert_eq!(
+            served(1_000_000, 2_000_000, 1_000, 4_001_001),
+            Ok(4_001_001)
+        );
+        // A period of 1 ms, a deadline of 2 ms and a clock error of 1 us: 2,000 + 2,000 + 1.
+        assert_eq!(served(1_000, 2_000, 1, 3_002), refused);
+        assert_eq!(served(1_000, 2_000, 1, 3_900), refused);
+        // `2 * KESTRIKE_T_REPORT` passes `u64::MAX` while the period plus the deadline fits.
+        assert_eq!(
+            served(1, 1 << 63, 0, u64::MAX),
+            Err(OperatorInputError::Sum)
+        );
     }
 
     #[test]
