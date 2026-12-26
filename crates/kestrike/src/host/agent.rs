@@ -14,10 +14,52 @@
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
-//!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
+//!   silent past the restart grace, or has no status in the agent's table for longer than the restart grace since
+//!   the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
-//!   silence rules judge it by its phase and its receipt time.
+//!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
+//!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
+//!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
+//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   Silence counts on the agent's clock from the receipt of the role's last status that renewed the silence
+//!   clock. A status of a served tenure ([`Status::served`]: the phase `Serving` with a tenure) renews its row's
+//!   silence clock. The agent resets the shard's start count to zero at such a status when its last sync names
+//!   this host as the shard's owner with the status's volume active. A served status that another status replaces
+//!   in the cell before the agent's take leaves the count unchanged. The agent counts each incarnation of a
+//!   volume once, for the shard its statuses name. It counts the incarnation at a status it accepts while its last
+//!   sync names this host as that shard's owner with that volume active. It also counts the volume's newest
+//!   incarnation at a sync that newly names this host as owner of that shard-volume pair. Each shard has one
+//!   count across its volumes. The agent drops a shard's count when an accepted sync names another owner for the
+//!   shard or lists no record of it. A refused sync, a change of the record's volume or attempt count and a new
+//!   attachment of the volume preserve the count.
+//!   Incarnation numbers order the starts of one volume; agent receipt times
+//!   measure silence. An unserved status renews the clock while the count is at most [`UNSERVED_STARTS`], and a
+//!   `Starting` status renews it only as the first status of its incarnation, whatever exit label it carries.
+//!   Every other status keeps the receipt its role's row already counts from, or else the anchor of its role's
+//!   wait for a status. A replayed status, a row that returns after a sync dropped it and a start on
+//!   another volume of the shard therefore leave a spent count spent. From the ninth start on, the host reads
+//!   unhealthy one restart grace after the last receipt that renewed the clock, until a `Serving` status arrives.
+//!   Under the supervisor's working backoff of 1 s doubling to 8 s ([`supervise`](super::supervise)), the eighth
+//!   start follows the first by 39 s when each start ends at once and by 95 s when each runs for 8 s. If the
+//!   eighth start's first status is the last renewal, the silence deadline falls 99 s or 155 s after the first
+//!   start's status, respectively. If each of eight starts publishes `Starting` alone and follows the previous
+//!   one by one restart grace, the silence deadline falls eight restart graces after the agent receives the first
+//!   start's status. The agent keeps the count in memory, so a restarted agent counts from zero and
+//!   can renew the clock for eight more starts. If the agent keeps sending heartbeats and restarts before each
+//!   restart grace expires, its host's bit stays true.
+//!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
+//!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
+//!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
+//!   a parked process can take up to about 3.7 s between publications when the role read uses both store requests'
+//!   full deadlines and one publish attempt is refused; the restart grace is 60 s. Past the exemption the row's
+//!   silence counts from the same clock: a final `Parked` or `Closing` row that renewed the clock stays within
+//!   the restart grace through 60 s after its receipt and exceeds it one microsecond later. If `Starting`
+//!   remains the latest published status after a park, the same restart grace applies to the `Starting` row.
+//!   From the ninth start on, a `Parked` or `Closing` receipt keeps the row's silence anchor. Between two such
+//!   receipts more than [`STALE_US`] apart, the row reads silent from the end of its exemption to the next
+//!   receipt. During that stretch, the silent row makes the heartbeat's health bit false if the last sync names
+//!   this host as owner and a standby on another host. A peer declares the host after `D` windows, at least two,
+//!   whose heartbeats all carry a false bit, and one heartbeat with a true bit resets that count.
 //!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
@@ -101,8 +143,7 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
-    held_tenure, producer_missing,
+    Phase, RecordedRole, SealError, VolumeEntry, Writer, held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{HostProjection, Projection};
@@ -112,6 +153,8 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 pub const RESTART_GRACE_US: u64 = 60_000_000;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
+/// Statuses from the first `UNSERVED_STARTS` consecutive unserved starts renew the silence clock.
+pub const UNSERVED_STARTS: u32 = 8;
 // The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
@@ -247,6 +290,10 @@ impl Outputs {
 struct Received {
     status: Status,
     at: u64,
+    /// `since` anchors the volume's silence grace period. A status that renews the clock sets it to its receipt
+    /// time. Any other status keeps the row's value, else the start of its role's wait for a first status, else
+    /// its receipt time.
+    since: u64,
     /// The process published the status after the agent's previous turn. This field records that turn's timestamp,
     /// or zero on the agent's first turn.
     published_after: u64,
@@ -257,6 +304,14 @@ impl Received {
     fn fresh_at(&self, now: u64) -> bool {
         now.saturating_sub(self.at) <= STALE_US
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Newest {
+    volume: VolumeId,
+    incarnation: Incarnation,
+    shard: Shard,
+    accounted: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -359,7 +414,8 @@ pub struct Agent {
     latched: Vec<Status>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
-    newest: Vec<(VolumeId, Incarnation)>,
+    newest: Vec<Newest>,
+    starts: Vec<(Shard, u32)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
@@ -434,6 +490,7 @@ impl Agent {
             build,
             latched: Vec::new(),
             newest: Vec::new(),
+            starts: Vec::new(),
             synced: None,
         })
     }
@@ -692,6 +749,10 @@ impl Agent {
         let credited = tests::early_credit();
         #[cfg(not(test))]
         let credited = false;
+        #[cfg(test)]
+        let held_credited = tests::held_credit();
+        #[cfg(not(test))]
+        let held_credited = false;
         let ended_early = |entry: &VolumeEntry| {
             let stands = matches!(
                 entry.phase,
@@ -705,8 +766,8 @@ impl Agent {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
-                        && !entry.held_unsent()
-                        && !entry.held_load()
+                        && (held_credited || !entry.held_unsent())
+                        && (held_credited || !entry.held_load())
                         && !ended_early(entry)
                 })
             }))
@@ -810,8 +871,8 @@ impl Agent {
     fn receive(&mut self, statuses: &[Status], now: u64) {
         for status in statuses {
             // INCARNATION-ORDER: a status of an incarnation below the volume's newest is a predecessor's late one.
-            let newest = (self.newest.iter()).position(|&(volume, _)| volume == status.volume);
-            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
+            let newest = (self.newest.iter()).position(|kept| kept.volume == status.volume);
+            let older = newest.is_some_and(|at| status.incarnation < self.newest[at].incarnation);
             #[cfg(test)]
             let older = older && !tests::unordered(older);
             if older {
@@ -835,10 +896,24 @@ impl Agent {
             if earlier || fell {
                 continue;
             }
-            match newest {
-                Some(at) => self.newest[at].1 = status.incarnation,
-                None => self.newest.push((status.volume, status.incarnation)),
-            }
+            let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
+            let run = match newest {
+                Some(at) => {
+                    let kept = &mut self.newest[at];
+                    kept.accounted &= !first;
+                    (kept.incarnation, kept.shard) = (status.incarnation, status.shard);
+                    at
+                }
+                None => {
+                    self.newest.push(Newest {
+                        volume: status.volume,
+                        incarnation: status.incarnation,
+                        shard: status.shard,
+                        accounted: false,
+                    });
+                    self.newest.len() - 1
+                }
+            };
             match status.tenure {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
                 // the last tenure's status: a replay of that status then reads as the same sample. It alone can
@@ -869,17 +944,75 @@ impl Agent {
                 }
             }
             // The row is built behind the checks, so a status they drop is copied nowhere.
+            let role = (status.shard, status.volume);
+            let renews = self.renews(status, first, run);
+            #[cfg(test)]
+            let renews = renews || tests::unbounded(!renews);
+            let since = match renews {
+                true => now,
+                false => {
+                    let row = (self.statuses.iter())
+                        .find(|kept| (kept.status.shard, kept.status.volume) == role);
+                    let waited = (self.unreported.iter())
+                        .find(|&&(shard, volume, _)| (shard, volume) == role);
+                    row.map(|kept| kept.since)
+                        .or(waited.map(|&(.., since)| since))
+                        .unwrap_or(now)
+                }
+            };
             let received = Received {
                 status: *status,
                 at: now,
+                since,
                 published_after: self.turned_at,
             };
             match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
-                Some(kept) => *kept = received,
+                Some(kept) => {
+                    let left = (kept.status.shard, kept.status.volume);
+                    if left != role && self.standby_named.contains(&left) {
+                        self.unreported.push((left.0, left.1, kept.since));
+                    }
+                    *kept = received;
+                }
                 None => self.statuses.push(received),
             }
-            let role = (status.shard, status.volume);
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
+        }
+    }
+
+    fn renews(&mut self, status: &Status, first: bool, run: usize) -> bool {
+        let role = (status.shard, status.volume);
+        let owner = (self.owned.as_ref()).is_some_and(|owned| owned.contains(&role));
+        if status.served() {
+            if owner {
+                self.newest[run].accounted = true;
+                (self.starts).retain(|&(counted, _)| counted != status.shard);
+            }
+            return true;
+        }
+        let count = match owner {
+            true => self.count(run),
+            false => (self.starts.iter())
+                .find(|&&(counted, _)| counted == status.shard)
+                .map_or(0, |&(_, count)| count),
+        };
+        count <= UNSERVED_STARTS && (first || status.phase != Phase::Starting)
+    }
+
+    fn count(&mut self, run: usize) -> u32 {
+        let Newest {
+            shard, accounted, ..
+        } = &mut self.newest[run];
+        let (shard, start) = (*shard, u32::from(!std::mem::replace(accounted, true)));
+        match (self.starts.iter_mut()).find(|(counted, _)| *counted == shard) {
+            Some((_, count)) => {
+                *count = count.saturating_add(start);
+                *count
+            }
+            None => {
+                self.starts.push((shard, start));
+                start
+            }
         }
     }
 
@@ -922,9 +1055,25 @@ impl Agent {
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
         self.synced = Some(view);
         let mut owned = self.owned.take().unwrap_or_default();
+        let gained: Vec<(Shard, VolumeId)> = (sync.records.iter())
+            .filter(|r| r.owner == own)
+            .map(role)
+            .filter(|role| !owned.contains(role))
+            .collect();
         owned.clear();
         owned.extend(sync.records.iter().filter(|r| r.owner == own).map(role));
+        let owns = |shard| owned.iter().any(|&(named, _)| named == shard);
+        (self.starts).retain(|&(counted, _)| owns(counted));
+        for kept in &mut self.newest {
+            kept.accounted &= owns(kept.shard);
+        }
         self.owned = Some(owned);
+        for role in gained {
+            let standing = (self.newest.iter()).position(|kept| (kept.shard, kept.volume) == role);
+            if let Some(run) = standing {
+                self.count(run);
+            }
+        }
         // A status of a role the records no longer list stays for the restart grace, so the fresh-status readers keep
         // the entry of a process that still runs, and for as long as its volume's latch stands, so HOST-HEALTH reads
         // the held process when a later sync lists the role again.
@@ -1012,10 +1161,11 @@ impl Agent {
             .map(|kept| &kept.status)
     }
 
-    /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
-    /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
-    /// set another.
+    /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
+    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
+    /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
+    /// old.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.
@@ -1025,9 +1175,11 @@ impl Agent {
             let status = &kept.status;
             let held = status.phase == Phase::Held
                 || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-            let exempt = matches!(status.phase, Phase::Parked | Phase::Closing)
-                && !Self::unheld_park(status);
-            let silent = now.saturating_sub(kept.at) > grace && !exempt;
+            let pauses = matches!(status.phase, Phase::Parked | Phase::Closing);
+            let aside = pauses && kept.fresh_at(now);
+            #[cfg(test)]
+            let aside = aside || tests::unbounded(pauses && !aside);
+            let silent = now.saturating_sub(kept.since) > grace && !aside;
             held || silent
         };
         let named = |kept: &Received| {
@@ -1043,22 +1195,11 @@ impl Agent {
         self.grace_us
     }
 
-    fn unheld_park(status: &Status) -> bool {
-        let unheld = |entry: VolumeEntry| {
-            entry.tenure.is_none()
-                && entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                && entry.recovery.check == Some(RecoveryCheck::Unheld)
-                && entry.role == Some(RecordedRole::Owner)
-        };
-        status.phase == Phase::Parked
-            && status.ended == Some(Ended::Refused)
-            && Self::own_entry(status).is_some_and(unheld)
-    }
-
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
     /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
-    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
-    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
+    /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
+    /// fresh, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
@@ -1264,6 +1405,9 @@ fn reading(liveness: Liveness) -> Reading {
     }
 }
 
+#[cfg(test)]
+#[path = "agent_health_tests.rs"]
+mod health_tests;
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod tests;

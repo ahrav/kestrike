@@ -4129,13 +4129,17 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     let mut watch = watch_for(d_host(), &[designated], 3);
     let h = detect::bounds().detect.h;
     let mut published = Vec::new();
-    for (sequence, t) in (1..=6).map(|n| (n, n * h)) {
+    let held = |sequence: u64| {
         let unhealthy = crate::failover::detect::beat::Header {
             healthy: false,
             ..detect::header(c_host().get(), 7, sequence)
         };
-        let beat = detect::sealed(&unhealthy, &[], d_host().get());
-        watch.heartbeat(&beat, detect::key, t - h / 2).unwrap();
+        detect::sealed(&unhealthy, &[], d_host().get())
+    };
+    for (sequence, t) in (1..=6).map(|n| (n, n * h)) {
+        watch
+            .heartbeat(&held(sequence), detect::key, t - h / 2)
+            .unwrap();
         let requests: Vec<_> = watch.probes().collect();
         for request in requests {
             for prober in PROBERS {
@@ -4152,6 +4156,7 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     assert_eq!(nominated.nomination.target, Target::of(&designated));
     let now = 6 * h;
     let restart = restart_tests::restart_of(shard(), holder_of(d_host()));
+    watch.heartbeat(&held(7), detect::key, now).unwrap();
     let path = nominated_by(restart, &watch, &nominated, now, clock(now), true).unwrap();
     let mut card = card_after_cas(&store, d_record.pair(), d_host(), &reservation);
     let recovered = path

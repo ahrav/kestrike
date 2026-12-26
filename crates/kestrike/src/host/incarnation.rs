@@ -30,11 +30,7 @@
 //!   landed behind its role read, the park judges one of its own role reads, which stand behind the caller's
 //!   stop (STOP-BEFORE-WAIT): its first, whether that read returns the two records or fails on a usable client.
 //!   Once a park publishes for such a pair, its first successful role read whose volume record names its own shard or none clears the parked status and ends the park with [`Rerun::RoleChanged`].
-//!   Where the judged read returns such a pair the
-//!   park publishes from it on, and the status stays its status for the park's life. Where the name then
-//!   leaves the volume's record, the park's next role read that returns the two records ends the park
-//!   with [`Rerun::RoleChanged`], whatever role that read returns: the process's restart is its
-//!   supervisor's or an operator's act. Where that read returns any other pair, or fails, the park publishes
+//!   Where the judged read returns any other pair, or fails, the park publishes
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
 //!   judgment as one that returns does: the park reads its role again a period later, and no later read is
@@ -2055,15 +2051,15 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
-/// period and is judged as every later one: a read of `role` or of a retired role keeps the park, and every
+/// period. From the first read onward, a read of `role` or a retired role keeps the park unless
+/// the park holds `named` as its status and the read's volume record names this shard or none, and every
 /// other role ends it [`Rerun::RoleChanged`], so a role that changed before the park began ends it with no
 /// period passed. A `stop` that is set as the park begins ends it ahead of its first role read. The park issues
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
-/// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read that returns
-/// `volume` and `record` for which `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
-/// If a park begins with both `status` and `named`, the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
+/// If the park stored `named` on its first read or started with both `status` and `named`, it clears the parked status and ends with [`Rerun::RoleChanged`] on the first subsequent successful role read for which
+/// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
@@ -2081,8 +2077,10 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
 /// one that begins with the `stop` set among them, takes none.
 ///
-/// Returns how the park ended and the parked status it published, where it published one, with whether the
-/// cell took that status.
+/// The result identifies how the park ended, its final parked status, and whether the cell took that status at
+/// any publication. If the cell refused every publication of the final status, the park returns
+/// `Some((status, false))` for the supervisor's hand-over. The park returns `None` for the status where it never
+/// had one, or where it cleared `named` on the role read that ended the park.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, status, mut named): (&Inputs, &StatusCell, Option<Status>, Option<Status>),

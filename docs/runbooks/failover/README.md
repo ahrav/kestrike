@@ -789,9 +789,9 @@ applies, an x86-64 or AArch64 host on which both inputs opened, it prints read 3
 reading's members and exits 1, whatever the reading shows, and the members behind the word `blocked` are
 what the one sample showed and pass nothing; with an input that did not open it
 prints read 3 as failed with its cause, as a run with a bound does. A wait ends at once, and a run with no bound
-prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose table of
-audited executables holds no entry or whose record names a living process with a digest outside it
-(`writer=unaudited`), and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
+prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
+names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
+probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe

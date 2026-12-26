@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -648,6 +648,10 @@
   shard row reads `overdue` once its exposure is past `standby_target_us`, 600 s unless `{config}` sets it; that
   bound is no bound of the gate.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
+  The shard record names the target owner and the target's entry does not read `serving`, with or without that
+  refusal: read the shard record and the record of its active volume, and where the volume's record names
+  another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
+  be read or decoded is unknown, and no clean pair.
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
@@ -796,10 +800,75 @@
 
 The owner's volume check of the target and the transfer write are two requests, so a transfer can commit naming
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
-restart then refuses `Local::Ended` and parks, and publishes no status (an owner's ruling for this feature; no
-production caller of `Status::parked` exists on this tree to show it). The zone counts `need-fresh` and `owner-attach-ended`
+restart then refuses `Local::Ended` and parks, and the park publishes nothing behind the `Starting` status of its
+incarnation (an owner's ruling for this feature; no
+shipped binary runs `incarnate` of `host/incarnation.rs` on this tree to show it). One case differs, an active
+volume whose record names another shard:
+[its branch below](#an-active-volume-whose-record-names-another-shard) states it.
+The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
-whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
-unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
+whole host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
+once its receipt of that `Starting` status is older than `RESTART_GRACE_US` (where the agent holds no status
+of the volume, the same grace counts from the first sync in the role's current run of mentions), and the bit
+turns false for every shard that host owns
 whose record names a standby on another host (HOST-HEALTH in `host/agent.rs`). The guides of the recovery and
 standby-capacity routes read the two rows.
+
+### An active volume whose record names another shard
+
+This branch holds where the record of the shard's active volume names another shard while the shard record
+names the parked process's host owner and that volume active: the two records contradict each other
+(`VolumeMismatch::ForeignShard` of `volume_state` in `failover/flip.rs`). Its reads and its act hold for every
+owner's process over such a pair of records, and its consequences are stated for a transfer's target. These
+differ from the paragraph above:
+
+- A target whose role read returned the two records so reads the retired role: it runs no restart and refuses
+  no `Local::Ended`, and its park takes a parked status with no entry from its start. A park that began with
+  no status takes one at its own first role read, where that read returns the two records so (ONE-EXIT in
+  `host/incarnation.rs`). Where neither read does, as for a name that lands behind the park's first role
+  read, the park takes none and publishes nothing, and the health bit follows
+  [the rule of a park that publishes nothing](RB-blocker.md#what-the-code-does).
+- The agent sets that parked status, which holds no entry, aside from its silence rule only while its last
+  receipt of the status is at most `STALE_US` (3 s) old (`healthy` in `host/agent.rs`). So
+  a parked process whose parked status the agent took within the last 3 s does not turn the host's health bit
+  false by its silence, and one whose status is older reads silent on the terms of
+  [every parked process](RB-blocker.md#what-the-code-does). The park publishes that status while its role
+  reads return a volume record that names another shard or fail on a usable store client.
+- A survey of the zone loop that shows the name plans no attach step and no step of the shard's enrollment,
+  and a takeover whose step 1 reads the two records so refuses (HOLD-UNDER-NAMED-SHARD in
+  `failover/flip.rs`). The rule holds at a read: work that passed its last read of the volume's record ahead
+  of the name can still land.
+
+The reads that show the state: read the shard record, `shard#<shard>`, and the record of the volume that its
+`active:` line names, `volume#<volume id>`, each as
+[reading a store record](README.md#reading-a-store-record) states. The state stands where the shard record's
+`owner:` line names the parked process's host and the volume record's `shard:` line names a shard other than
+the one read. A volume record whose `shard:` line reads `none`, or names the shard read, is outside this
+branch, and a cleared name alone does not return the case to the paragraph above. Where that record's `state:`
+line reads `retired` or `deleted` while the shard record names the volume active, the two records contradict
+each other as well (`VolumeMismatch::RetiredNamedActive` of `volume_state`): escalate it by the act below.
+The two are separate reads of two items. They show the records as each was read, and neither what the
+park took at its own reads nor what the agent holds. A parked status with no entry seals no entry in a host
+report, so a report shows neither. This branch needs no further read.
+
+The act: escalate to `{escalation_owner}` with both readings, each with its `ver:` line, and write neither
+record by hand. The reads show that the two records disagree, and not which of them a write would correct.
+The escalation rests on the two reads alone, whatever the park took.
+
+What ends the park follows what it took. A park that took a parked status for the name ends with no
+operator's act: its first role read that returns both records with a volume record that names this shard or
+none clears the parked status and ends the park `Rerun::RoleChanged`, whatever role that read returns. A park
+reads its role once a view period, and a read that fails on a usable store client keeps it. A park that took
+no status for the name does not end on the name's leaving: it ends as
+[RB-blocker](RB-blocker.md#what-the-code-does) lists for every park. A correction of the shard record alone,
+to another owner or another active volume, leaves the name on this volume's record and ends neither park by
+itself. The end of a park starts no process and
+recovers nothing. The start of a next incarnation is its supervisor's act, and no supervisor ships on this
+tree; an operator's stop and start of an owner process reads `TBD - BLOCKS EXECUTION`. The agent keeps the
+last status it took of the volume until a later status of the volume replaces it or a sync drops the row
+(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park. The agent sets the ended process aside
+while its last receipt of that row is at most `STALE_US` (3 s) old, and behind that it reads the process silent
+on the terms of [every parked process](RB-blocker.md#what-the-code-does). A park that ended ahead
+of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
+incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
+of it.

@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::fixtures::args::Choice;
 use crate::fixtures::{self, Model, Style, Trace};
-use crate::quint_check::{Recipes, detect_route_recipes, detect_route_trace_case};
+use crate::quint_check::{
+    Recipes, detect_route_fixture_model, detect_route_recipes, detect_route_trace_case,
+};
 
 pub const NAME: &str = "detect_route_fixtures";
 
@@ -22,11 +24,14 @@ const SEED: u64 = 0x1169;
 
 const FAMILY: Choice = Choice {
     name: &["--family"],
-    choices: &["detect", "route"],
+    choices: &["detect", "route", "restart"],
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let build = |family| (model(family), traces(family, detect_route_recipes(family)));
+    let build = |set| {
+        let name = detect_route_fixture_model(set);
+        (model(name), traces(name, detect_route_recipes(set)))
+    };
     fixtures::write_chosen(NAME, ABOUT, &FAMILY, top, args, build, fixtures::keep)
 }
 

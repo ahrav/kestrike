@@ -115,7 +115,7 @@ pub struct Nomination<'a> {
     pub observer_healthy: bool,
     pub observation: Observation,
     pub suspicion: Suspicion,
-    /// When the current holder's tenure began; the holder is not nominated within `holder_grace` of it.
+    /// The holder becomes eligible for nomination only after `holder_grace` has elapsed since `holder_since`.
     pub holder_since: u64,
     pub votes: &'a [Vote],
     pub clock: Clock,
