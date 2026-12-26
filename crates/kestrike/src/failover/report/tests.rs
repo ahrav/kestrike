@@ -1616,6 +1616,7 @@ fn fields_and_fixtures() {
         (Cause::LaterTenure, "later-tenure"),
         (Cause::Regression, "regression"),
         (Cause::HolderVolume, "holder-volume"),
+        (Cause::Suspend, "suspend"),
     ];
     let refusals = [
         (

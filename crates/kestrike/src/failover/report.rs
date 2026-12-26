@@ -1051,6 +1051,7 @@ impl From<Cause> for Withdrawal {
             Cause::LaterTenure => Self::LaterTenure,
             Cause::Regression => Self::Regression,
             Cause::HolderVolume => Self::HolderVolume,
+            Cause::Suspend => Self::Suspend,
         }
     }
 }
