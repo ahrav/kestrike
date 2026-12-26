@@ -802,7 +802,10 @@ where
         lock.admit_boot(Some(boot))?;
         lock.lay_boot_mark(boot)
     };
-    let laid = match rig.guard.as_ref().map(marked).transpose() {
+    let custody = rig.guard.as_ref();
+    #[cfg(test)]
+    let custody = custody.filter(|_| !planted(Plant::Unmarked));
+    let laid = match custody.map(marked).transpose() {
         Ok(laid) => laid,
         Err(refused) => {
             let refusal = format!("{:?}: {refused}", charged.config.mappings);
@@ -1450,6 +1453,8 @@ pub(crate) enum Plant {
     RowsIdle,
     /// The look at the port hands its recoveries to the shell only where it writes the port's seven members.
     TwoWithTheSevenAlone,
+    /// The start reads no mark of the boot and lays none.
+    Unmarked,
 }
 
 #[cfg(test)]

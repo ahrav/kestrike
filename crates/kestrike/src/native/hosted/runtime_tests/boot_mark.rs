@@ -8,7 +8,7 @@ use super::super::super::bringup::{self, ReleaseStage};
 use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
 use super::super::super::dataplane_tests::{BOOT, mappings};
 use super::super::config::{Config, ConfigError};
-use super::super::runtime::{Failure, Runtime, Stage, StartError};
+use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
 use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
@@ -104,6 +104,41 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
     assert_eq!(synced, [none, whole], "the directory's two syncs");
 }
 
+/// A start from `bound`'s configuration on the public start's own path, whose mappings' directory holds a mark of `held`, with `plant` as the defect planted on its polling thread: asserts that the start is refused as the mappings' own with a line that names the reboot, with no stage called, the mark as it stood and the lock given back.
+fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
+    let bound = Bound::new("mark-refused");
+    std::fs::write(bound.root.join(MARK), held).expect("the case's own directory");
+    let scene = Scripted::new();
+    let gate = Arc::clone(&scene.gate);
+    // The maker runs on the polling thread, ahead of the function's claim.
+    let planting = move || -> Box<dyn FnMut(u64)> {
+        PLANT.set(plant);
+        Box::new(move |_| gate.pass())
+    };
+    let refused = scene.public_with(bound.config(), planting).0.err();
+    let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
+        panic!("a mark that holds {what}: refused as the mappings': {refused:?}");
+    };
+    assert!(said.contains(REBOOT), "{what}: {said}");
+    assert_eq!(scene.steps().read(), (0, 0), "{what}: no stage called");
+    let stood = Some(held.as_bytes().to_vec());
+    assert_eq!(mark(&bound), stood, "{what}: the mark stands");
+    assert!(!bound.held(), "{what}: the lock is given back");
+}
+
+/// The control of `hosted-start-is-refused-in-a-boot-its-mappings-directory-is-marked-for`: a start that reads no mark of the boot and lays none comes up in a boot its mappings' directory is marked for.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "refused as the mappings'")]
+fn negative_control_a_start_that_reads_no_mark_comes_up_in_a_boot_its_directory_is_marked_for() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    refused_by(BOOT, "the running boot's ID", Some(Plant::Unmarked));
+}
+
 /// A start on the public start's own path reads the mark of its mappings' directory ahead of every stage. A mark that holds the running boot's ID refuses it, and so does a mark that holds no boot's ID: each refusal is the mappings' own and names the reboot, the scripted stages have recorded no step, the mark stands with the bytes it held and the lock is given back. A mark that holds the well-formed ID of another boot is stale: the start removes it, comes up, and its own mark stands in that one's place until its release.
 ///
 /// The case rejects a linked start that reads no mark, one that takes a mark it cannot tell stale for a stale one, one that removes a mark it refuses over, and one that keeps another boot's mark as a refusal.
@@ -115,23 +150,8 @@ fn the_public_start_marks_the_boot_ahead_of_its_first_stage_and_lifts_the_mark_b
 fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
-    for (held, what) in [
-        (BOOT, "the running boot's ID"),
-        ("no boot's id", "no boot's ID"),
-    ] {
-        let bound = Bound::new("mark-refused");
-        std::fs::write(bound.root.join(MARK), held).expect("the case's own directory");
-        let scene = Scripted::new();
-        let refused = scene.public(bound.config()).0.err();
-        let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
-            panic!("a mark that holds {what}: refused as the mappings': {refused:?}");
-        };
-        assert!(said.contains(REBOOT), "{what}: {said}");
-        assert_eq!(scene.steps().read(), (0, 0), "{what}: no stage called");
-        let stood = Some(held.as_bytes().to_vec());
-        assert_eq!(mark(&bound), stood, "{what}: the mark stands");
-        assert!(!bound.held(), "{what}: the lock is given back");
-    }
+    refused_by(BOOT, "the running boot's ID", None);
+    refused_by("no boot's id", "no boot's ID", None);
     let bound = Bound::new("mark-stale");
     std::fs::write(bound.root.join(MARK), OTHER).expect("the case's own directory");
     let scene = Scripted::new();
