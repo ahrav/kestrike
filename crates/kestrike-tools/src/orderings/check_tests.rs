@@ -6441,6 +6441,45 @@ fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_con
     }
 }
 
+/// A binary root of the program's shape, planted on a root of this checkout, takes its module
+/// file and that file's bare child from two files of the tools crate. While every file it reaches
+/// stands outside `crates/kestrike/src`, the check's report is the committed one: exit 0, the
+/// same excluded files, no stop, and the ordering in the grandchild is no site. With the
+/// grandchild alone changed to load [`STEPS`], which `storage/mod.rs` declares under a test gate,
+/// the stop names the root, no file is excluded and `files` lacks [`STEPS`]. A check that lifts
+/// the stop by the root's text alone accepts the second catalog as it accepts the first.
+#[test]
+fn a_program_root_outside_the_crate_changes_no_report_until_a_file_it_reaches_loads_a_crate_source()
+{
+    let root = "crates/kestrike/src/bin/kestrike-soak.rs";
+    let shim = "#[path = \"../../../kestrike-tools/src/orderings/mod.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
+    let module = "mod sources;\n\npub(crate) use sources::main;\n";
+    let outside = "use std::sync::atomic::{AtomicU8, Ordering};\n\nstatic WORD: AtomicU8 = AtomicU8::new(0);\n\npub(crate) fn main() -> std::process::ExitCode {\n    std::process::ExitCode::from(WORD.load(Ordering::SeqCst))\n}\n";
+    let returned = "#[path = \"../../../kestrike/src/storage/credit_steps.rs\"]\nmod live;\n";
+    let planted = |grandchild: &str| {
+        vec![
+            (root, text(shim.to_owned())),
+            (
+                "crates/kestrike-tools/src/orderings/mod.rs",
+                text(module.to_owned()),
+            ),
+            (
+                "crates/kestrike-tools/src/orderings/sources.rs",
+                text(grandchild.to_owned()),
+            ),
+        ]
+    };
+    let committed = checked(vec![]);
+    assert_eq!(committed.1, 0, "{:?}", committed.0);
+    assert!(
+        items(member(&committed.0, "excluded")).contains(&string(STEPS)),
+        "{:?}",
+        committed.0
+    );
+    assert_eq!(checked(planted(outside)), committed);
+    stopped_at(&checked(planted(returned)), &format!("{root}:1: "));
+}
+
 #[test]
 fn a_crate_source_with_a_lone_carriage_return_is_refused_where_its_tokens_are_read() {
     let holder = "crates/kestrike/src/failover/reconcile_tests.rs";
