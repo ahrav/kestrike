@@ -30,7 +30,6 @@ pub struct Ticket {
 }
 
 /// One entry's buffer, lent for writing ahead of a put, with the time of the call that lent it. It holds its entry until [`Table::put`] or [`Table::unlend`] of the table that lent it takes it; a dropped one keeps the entry for the table's life. Its `Debug` prints the buffer's length and no byte of it.
-#[cfg_attr(test, derive(Clone))]
 #[must_use = "a lent buffer holds its entry until a put or an unlend takes it"]
 pub struct Lent {
     entry: u32,
@@ -62,7 +61,6 @@ impl Lent {
 
 /// A request's terminal as a take removed it from the table, with the clock read behind the deciding turn. It holds its entry until [`Table::release`] of the table it was taken from takes it; a dropped one keeps the entry for the table's life.
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone))]
 #[must_use = "a taken terminal holds its entry until a release takes it"]
 pub struct Done {
     entry: u32,
@@ -160,7 +158,6 @@ enum Hold {
 }
 
 /// One entry. Its fields are plain values beside the buffer and the terminal, so a call writes the fields it changes and moves no request as a whole.
-#[cfg_attr(test, derive(Clone))]
 struct Entry {
     generation: u64,
     /// Whether a ticket was issued at this generation; the entry's next request then takes the next one.
@@ -177,7 +174,7 @@ struct Entry {
     /// The entries before and after this one in the list it stands in.
     before: u32,
     after: u32,
-    /// The number of the request's dispatch that is out, under which the polling side reports; zero, which no dispatch bears, once a start went back.
+    /// The number of the request's last dispatch, under which the polling side reports while the entry owes it a report; zero, which no dispatch bears, once a start went back. Behind a retirement the number stays, and the entry owes nothing under it.
     dispatch: u64,
     /// The request and its instants, from its queueing on.
     key: [u8; 32],
@@ -197,7 +194,6 @@ struct Entry {
 const NONE: u32 = u32::MAX;
 
 /// A list of entries in order, threaded through their own links. An entry stands in at most one of the table's lists at a time: free, queued, or cancelled with the polling side untold.
-#[derive(Clone)]
 struct List {
     head: u32,
     tail: u32,
@@ -257,7 +253,6 @@ impl List {
 }
 
 /// The completion table: see the module's invariants.
-#[cfg_attr(test, derive(Clone))]
 pub struct Table {
     limits: Limits,
     entries: Box<[Entry]>,
@@ -410,7 +405,7 @@ impl Table {
     ///
     /// `lent` itself, whole, with this table unchanged: for a [`Lent`] whose entry does not stand lent in this table, or whose buffer is not the one this table lent from that entry by its address and length, as one of another table can be. The table that issued it still takes it. In a table whose buffers hold no byte, a `Lent` of another such table at an entry that stands lent here is not told from this table's own.
     pub fn unlend(&mut self, lent: Lent) -> Result<(), Lent> {
-        let (at, _) = self.home(lent)?;
+        let at = self.home(lent)?;
         self.settle(at);
         Ok(())
     }
@@ -429,8 +424,8 @@ impl Table {
         deadline_us: u64,
         now_us: u64,
     ) -> Result<Result<Ticket, Refusal>, Lent> {
-        let room = lent.buffer.len();
-        let (at, attempted_us) = self.home(lent)?;
+        let (room, attempted_us) = (lent.buffer.len(), lent.attempted_us);
+        let at = self.home(lent)?;
         let refused = if self.closed {
             Some(Refusal::Stopped)
         } else if !(self.limits).takes(request, room, deadline_us, now_us) {
@@ -771,25 +766,23 @@ impl Table {
         }
     }
 
-    /// ONE BUFFER: takes the buffer of `lent` back into its entry, which then stands under no hold, and returns the entry with the time of the lend. It is the one place that checks and stores a returned loan: an entry lent here is held under no ticket, with no request and nothing owed, so an entry under any other hold, one held by its taken terminal among them, was lent by another table or by none; and the buffer that comes home is the one the lend took out, by its address and its length.
+    /// ONE BUFFER: takes the buffer of `lent` back into its entry, which then stands under no hold, and returns the entry. It is the one place that checks and stores a returned loan: an entry lent here is held under no ticket, with no request and nothing owed, so an entry under any other hold, one held by its taken terminal among them, was lent by another table or by none; and the buffer that comes home is the one the lend took out, by its address and its length.
     ///
     /// # Errors
     ///
     /// `lent` itself, whole, with nothing changed.
-    fn home(&mut self, lent: Lent) -> Result<(u32, u64), Lent> {
-        #[cfg(test)]
-        let unplaced = self.plant == Some(Plant::LoanUnplaced);
+    fn home(&mut self, lent: Lent) -> Result<u32, Lent> {
         let paired = (self.entries.get_mut(lent.entry as usize)).filter(|entry| {
             let placed = entry.out == place_of(&lent.buffer);
             #[cfg(test)]
-            let placed = placed || unplaced;
+            let placed = placed || self.plant == Some(Plant::LoanUnplaced);
             entry.hold == Hold::Lent && placed
         });
         let Some(entry) = paired else {
             return Err(lent);
         };
         (entry.buffer, entry.hold) = (Some(lent.buffer), Hold::None);
-        Ok((lent.entry, lent.attempted_us))
+        Ok(lent.entry)
     }
 
     /// The entry `started` names, while it holds the request of that start, under that dispatch, and owes the polling side's report `owed`, which each report names for itself. An entry's generation rises only once the polling side owes nothing more for its request, and a dispatch number names one start, so the key of an earlier request of the entry, or of a start that went back, names none. It tells no two starts apart that are both with the polling side: a report under the key of another one is taken as that one's.
@@ -965,6 +958,12 @@ mod tests {
             panic!("the turn wrote the request's terminal");
         };
         assert_eq!(done.terminal().outcome, Outcome::Expired);
+        (table.release(done)).expect("the terminal is this table's");
+        assert_eq!(
+            table.counters().entries_in_use,
+            0,
+            "the request that did not start kept its buffer in its entry and owes nothing"
+        );
     }
 
     /// The two counts add with saturation. With each at its largest value, one more refused lend and one more dropped result that an owner's reply decided leave both there, where a plain addition overflows.

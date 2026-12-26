@@ -681,7 +681,9 @@ mod verification {
         if table.publish(started, ending, EARLY_US) != Ok(false) {
             return;
         }
-        table.retired(started);
+        if !table.retired(started) {
+            return;
+        }
         let later = STALE_MARKER + 1;
         let Ok(reuse) = table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US) else {
             return;

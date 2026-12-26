@@ -792,7 +792,7 @@ fn a_refusal_and_an_unlend_leave_an_entry_at_its_last_generation_usable() {
     );
 }
 
-/// `publish` drops a terminal that arrives after a cancel. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled` and `OwnerUnavailable`, rises by one for a dropped `Complete` and for a dropped `Published`, and stays unchanged for a get's `Failed` that names no deciding endpoint and for an `Unknown`.
+/// `publish` drops a terminal that arrives after a cancel. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled` and `OwnerUnavailable`, rises by one for each of the five outcomes an owner's reply decides, a dropped `Complete`, `Missing`, `Published`, `Acknowledged` and `Pressure`, and stays unchanged for a get's `Failed` that names no deciding endpoint and for an `Unknown`.
 #[test]
 fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
     let mut table = Table::new(1, LIMITS);
@@ -816,9 +816,12 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
         (Outcome::Cancelled, 0),
         (Outcome::OwnerUnavailable, 0),
         (Outcome::Complete, 1),
-        (Outcome::Published, 2),
-        (Outcome::Failed, 2),
-        (Outcome::Unknown, 2),
+        (Outcome::Missing, 2),
+        (Outcome::Published, 3),
+        (Outcome::Acknowledged, 4),
+        (Outcome::Pressure, 5),
+        (Outcome::Failed, 5),
+        (Outcome::Unknown, 5),
     ];
     for (outcome, late) in endings {
         let ticket = get(&mut table, 2, 20, 100).unwrap();
@@ -1278,7 +1281,7 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
     );
 }
 
-/// A `Done` that carries a buffer is refused at an entry whose own taken terminal carried none, where the buffer's place tells nothing. In tables whose buffers hold no byte every buffer stands at one address, so the entry's record of what its terminal carried alone refuses a `Done` of another table that carries its buffer, at an entry whose own terminal a take at the deadline wrote. The release hands it back ahead of any change, and its own table takes it: the counters stand, the entry's own `Done` returns, and the entry is free once its request's dropped publication and retirement came.
+/// A `Done` that carries a buffer is refused at an entry whose own taken terminal carried none, where the buffer's place tells nothing. In tables whose buffers hold no byte every buffer stands at one address, so the entry's record of what its terminal carried alone refuses a `Done` of another table that carries its buffer, at an entry whose own terminal a take at the deadline wrote. A `Lent` of such a table is refused at that entry by the kind of hold the entry stands under, which alone tells it there. The release hands it back ahead of any change, and its own table takes it: the counters stand, the entry's own `Done` returns, and the entry is free once its request's dropped publication and retirement came.
 #[test]
 fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_none() {
     let empty = Limits {
@@ -1293,6 +1296,10 @@ fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_no
     let before = table.counters();
 
     let mut source = Table::new(1, empty);
+    let loan = source.lend(19).unwrap();
+    let loan =
+        (table.unlend(loan)).expect_err("a loan at a taken entry, where the place tells nothing");
+    source.unlend(loan).expect("its own table takes the loan");
     let theirs = get(&mut source, 2, 20, 100).unwrap();
     let (published, terminal) = start(&mut source, 21, Outcome::Complete);
     assert_eq!(source.publish(published, terminal, 22), Ok(true));
@@ -1793,10 +1800,6 @@ fn a_report_for_an_earlier_dispatch_of_a_returned_start_does_not_apply_to_its_re
     let terminal = Terminal::of(submit, Outcome::Complete, 15);
     let terminal =
         (table.publish(retry, terminal, 15)).expect_err("a terminal under an earlier dispatch");
-    assert!(
-        !table.retired(retry),
-        "a retirement under an earlier dispatch"
-    );
 
     assert!(table.cancel(ticket));
     assert!(
@@ -1804,6 +1807,10 @@ fn a_report_for_an_earlier_dispatch_of_a_returned_start_does_not_apply_to_its_re
         "the cancel carries the key of the start that is out"
     );
     assert_eq!(table.publish(last, terminal, 17), Ok(false));
+    assert!(
+        !table.retired(retry),
+        "a retirement under an earlier dispatch, where the entry owes one"
+    );
     assert!(table.retired(last));
     assert_eq!(table.counters(), counters(0, 0, 1));
 }
