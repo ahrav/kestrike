@@ -249,7 +249,8 @@ does not refuse on it and goes on to its load. On a shard of single reach a warm
 nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
 valid root; two valid roots of two format IDs under a committed label read `other-device`, apart from the pair
 in which the root of the label's ID stands strictly above the other: the label takes that pair, a warm attach
-goes on to its load over it and a cold attach resets over it, the lower root's slot first
+goes on to its load over it and a cold attach whose session stands above the generation of the label's root
+resets over it, the lower root's slot first
 ([RB-blocker's single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states the
 pair and the holds that remain). Under a committed label,
 where a valid nominal root carries the label's format ID, the warm attach on a sealed area goes on to its load; on
