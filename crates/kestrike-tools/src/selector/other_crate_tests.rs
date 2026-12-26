@@ -495,6 +495,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_run::run_files::a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit",
     "hardware_run::run_files::a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_the_log",
     "hardware_run::run_files::a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_no_credit",
+    "hardware_run::run_files::a_release_keeps_its_credit_only_with_each_of_its_two_lines_once_in_its_own_transcripts",
     "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
     "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
     "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",

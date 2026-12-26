@@ -90,7 +90,7 @@ fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
 /// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
 /// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry,
 /// and the judge's reads of a run's files hold each such entry's start event and its two
-/// observations to the observer's log.
+/// observations to the observer's log, and the two observations' lines to the case's transcripts.
 ///
 /// # Errors
 ///
@@ -186,7 +186,8 @@ pub(super) fn released<'e>(
 /// of a run, holds each entry the rule passes to the observer's log of the receipt's episode: the
 /// start event the case records, and one observation of each name for the case with the recorded
 /// digest, the selection behind that start event and ahead of the release and both ahead of the
-/// case's exit event. A caller of the pass alone, as
+/// case's exit event; and to the case's own transcripts, which must print the line of each of
+/// the two observations once with that digest. A caller of the pass alone, as
 /// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
 /// release.
 ///

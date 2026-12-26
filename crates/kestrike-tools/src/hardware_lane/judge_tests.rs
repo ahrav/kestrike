@@ -2769,6 +2769,27 @@ fn a_witness_is_counted_without_overlap() {
     assert_eq!(count("", "a"), 0);
 }
 
+/// The reads take an observation from a transcript's line as the lane's relay takes it: a line
+/// that starts with `observe: ` states the rest, split at its first space into the name and the
+/// detail, and a rest without a space is the whole name with an empty detail. A reading that
+/// splits at each space cuts a detail of two words, one that strips the line takes the indented
+/// one, and one that looks for the words anywhere in the line takes the last.
+#[test]
+fn an_observation_is_read_from_a_line_as_the_relay_reads_it() {
+    let read = super::run_files::observation;
+    assert_eq!(
+        read("observe: mappings-selected abc"),
+        Some(("mappings-selected", "abc"))
+    );
+    assert_eq!(read("observe: name two words"), Some(("name", "two words")));
+    assert_eq!(read("observe: name"), Some(("name", "")));
+    assert_eq!(read("observe:  name"), Some(("", "name")));
+    assert_eq!(read("observe: "), Some(("", "")));
+    assert_eq!(read(" observe: name detail"), None);
+    assert_eq!(read("observe:name detail"), None);
+    assert_eq!(read("the case says observe: name detail"), None);
+}
+
 /// Under a scratch directory whose name holds an apostrophe, a backslash and a byte that is no UTF-8
 /// the paired profile credits beside its run's files, and with the owner's standard output
 /// transcript gone the judge writes the transcript's path by [`Text::repr`]: between double quotes,
