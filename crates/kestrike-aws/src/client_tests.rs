@@ -506,3 +506,38 @@ fn a_fault_measures_its_elapsed_time_from_the_given_start() {
     );
     assert!(fault.elapsed >= ahead, "{:?} < {ahead:?}", fault.elapsed);
 }
+
+#[test]
+fn a_call_of_a_group_that_cannot_be_signed_is_not_sent_and_the_others_keep_their_positions() {
+    let metadata = fresh_metadata();
+    let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+    let mut client = client(
+        Https::plain(),
+        service.host(),
+        metadata.address,
+        Manual::at(origin()),
+        Duration::from_secs(1),
+    );
+    let colliding = Call {
+        action: "PutItem",
+        headers: &[("Authorization", "forged")],
+        body: b"{}",
+    };
+    let sent = client.send_all(&[call(), colliding, call()]);
+    let read: Vec<_> = sent
+        .iter()
+        .map(|sent| match sent {
+            Ok(reply) => Ok(reply.status),
+            Err(fault) => Err((fault.stage, fault.kind)),
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            Ok(200),
+            Err((Stage::Connect, ErrorKind::InvalidInput)),
+            Ok(200)
+        ]
+    );
+    assert_eq!(service.served.requests(), 2);
+}
