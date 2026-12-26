@@ -183,8 +183,6 @@ case ${1:-} in
     ;;
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
-# When GITHUB_STEP_SUMMARY equals $EVIDENCE/summary.md, NAMED identifies the lane's summary append target to
-# `lane-read evidence`.
 LANE_BEGUN=$SECONDS
 NAMED=()
 SUMMARY_AT=.
@@ -1659,7 +1657,7 @@ tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
   local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
-  rm -rf --one-file-system -- "$run_reports" "$control_reports"
+  rm -rf --one-file-system --preserve-root=all -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
@@ -1956,7 +1954,7 @@ qemu() {
   { printf 'KESTRIKE_GUEST_INPUTS=%q ' "$KESTRIKE_GUEST_INPUTS"; printf '%q ' "${RUN[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
   # The harness bounds its own run, so the wrapper allows it one more minute; a refused input leaves the
   # artifacts directory empty, with the harness's reason in guest.txt.
-  rm -rf --one-file-system "$EVIDENCE/guest"
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
   [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
@@ -3033,7 +3031,7 @@ campaign_fuzz() {
   local flags="-Zsanitizer=address -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4"
   flags+=" -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table"
   flags+=" -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions"
-  rm -rf --one-file-system "$EVIDENCE/campaign-control"
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
@@ -3076,7 +3074,7 @@ campaign_fuzz() {
 # libFuzzer may run one of them again, hence at least one per seed.
 target_seeds() {
   local target=$1 exe=$2 seeds code counts
-  rm -rf --one-file-system "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
+  rm -rf --one-file-system --preserve-root=all "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   mkdir -p "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   code=0
   deadline 2m "$exe" --seeds "$target" "$EVIDENCE/$target-seeds" || code=$?
@@ -3257,12 +3255,8 @@ hardware() {
 # (225 minutes): a campaign runs the profiles of one attachment mode, and the four
 # single-attachment profiles, the largest such set, need 12900 s under a 60 s
 # effect timeout. The campaign's budget is FIS_STEP_SECONDS less 120 s for the summary and less
-# the seconds of the build timer, which runs from the start of the platform check, whose launcher
-# builds the tools binary, to the end of the `fis-controller` tool's build through
-# `scripts/tool.sh`. That set fits the
-# budget while the timer counts at most 480 s. The operator check ahead of the platform check and the
-# tool's second start for the campaign run outside the timer, so their time stays inside the
-# budget. The builds' deadline is FIS_STEP_SECONDS less those
+# the seconds of the build timer. That set fits the
+# budget while the timer counts at most 480 s. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
 # build gets what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32

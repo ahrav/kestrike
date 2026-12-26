@@ -753,7 +753,7 @@ fn credited_top(lane: &Lane) -> (PathBuf, Vec<(&'static str, OsString)>) {
 }
 
 const HELD_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
+if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   for ((look = 0; look < 6000; look++)); do
     [ ! -e "$STUB_SENT" ] || break
@@ -848,7 +848,7 @@ fn an_rc11_run_stopped_ahead_of_its_first_set_s_judgment_leaves_no_report_and_a_
 }
 
 const LOCK_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
+if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   printf '# resolved\n' >> "$LOCK_FILE"
 fi

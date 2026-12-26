@@ -1642,6 +1642,23 @@ fn a_step_and_a_judged_read_write_through_no_link_left_at_their_record_s_name() 
         "{}",
         ran.stderr
     );
+    let swapped = "judged read bash -c 'rm -f \"$EVIDENCE/judged.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/judged.txt\"; echo read'\n\
+                   printf '%s\\n' \"${read[@]}\"\n";
+    let mut command = bash(&lane, &judged(swapped));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the read's shell");
+    assert_eq!(
+        (ran.code, ran.stdout.as_str()),
+        (Some(0), "read\n"),
+        "{}",
+        ran.stderr
+    );
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "the read removed the target");
+    assert!(
+        fs::symlink_metadata(lane.path("evidence/judged.txt")).is_err(),
+        "the link stands behind the read"
+    );
 }
 
 #[test]

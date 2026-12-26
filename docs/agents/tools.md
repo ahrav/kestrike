@@ -3379,7 +3379,7 @@ without the caller's `GIT_TRACE` variables and with the three Trace2 targets at 
 and has 60 seconds from ahead of its start to end and close both streams; a child that passes them is
 a failed read and a refusal, and so is one that gives no answer ten seconds later, which the word
 names a cleanup timeout and leaves behind. A lane whose `EVIDENCE` stands below a work tree needs Git
-2.31 for these reads, and Git 2.43 where the repository holds a commit and no index. The word is built
+2.31 for these reads, and Git 2.43 where the repository holds no commit and no index. The word is built
 on Linux and refuses each call on every other system. The lane script starts the word once: `evidence lane` at its start for every lane but `quint`,
 `toolchains` and `herdtools`, and `evidence run` or `evidence join` in the function `quint`. A start
 that ends with no sentence, a launcher that cannot build the tools among them, ends the lane with that

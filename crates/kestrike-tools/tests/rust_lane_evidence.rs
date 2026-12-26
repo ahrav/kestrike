@@ -283,27 +283,59 @@ fn each_tree_a_lane_removes_under_its_evidence_is_removed_on_one_file_system() {
         )
         .collect();
     assert_eq!(removals.len(), 5, "{removals:?}");
+    let mut kept_at_a_mount = 0;
     for line in removals {
         assert!(line.starts_with("rm -rf --one-file-system "), "{line}");
+        if line.ends_with("\"$EVIDENCE/tlc\"") {
+            assert!(script.contains("mountpoint -q -- \"$EVIDENCE/tlc\""));
+        } else {
+            assert!(
+                line.starts_with("rm -rf --one-file-system --preserve-root=all "),
+                "{line}"
+            );
+            kept_at_a_mount += 1;
+        }
     }
+    assert_eq!(kept_at_a_mount, 4);
 }
 
 #[test]
 fn the_word_s_git_children_write_no_trace_to_a_file_the_caller_names() {
     let lane = Lane::new();
-    let held = lane.path("held");
-    let trace = lane.path("trace.txt");
-    fs::write(&trace, "").expect("the trace file is made");
+    let (root, _) = repository(&lane, &[]);
+    fs::write(root.join("tracked.txt"), "tracked\n").expect("a file of the repository is written");
+    git(&lane, &root, &["add", "tracked.txt"]);
+    let held = root.join("held");
+    let started = lane.path("git-started");
+    executable(
+        &lane.bin().join("git"),
+        "#!/bin/bash\n: > \"$STARTED\"\nPATH=${PATH#*:} exec git \"$@\"\n",
+    );
+    let traces = [
+        ("GIT_TRACE", lane.path("trace.txt")),
+        ("GIT_TRACE2_EVENT", lane.path("events.txt")),
+    ];
     let mut command = lane.command("bash");
     command
         .arg(top().join("scripts/tool.sh"))
         .args(["lane-read", "evidence", "lane"])
         .arg(&held)
         .current_dir(top())
-        .env("GIT_TRACE", &trace)
+        .env("STARTED", &started)
         .envs(crate::rust_lane::tool::homes());
+    for (name, file) in &traces {
+        fs::write(file, "").expect("the trace file is made");
+        command.env(name, file);
+    }
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", shown(&step));
-    let traced = fs::read_to_string(&trace).expect("the trace file reads");
-    assert_eq!(traced, "", "{}", shown(&step));
+    assert!(
+        started.exists(),
+        "the word started no Git: {}",
+        shown(&step)
+    );
+    for (name, file) in &traces {
+        let traced = fs::read_to_string(file).expect("the trace file reads");
+        assert_eq!(traced, "", "{name}: {}", shown(&step));
+    }
 }

@@ -6960,7 +6960,7 @@ pull request that cites a mutation report, follow
   removes that holds a Git directory or a work tree's `.git`, and at an
   `EVIDENCE` under which a repository above it tracks an entry. A lane whose
   `EVIDENCE` stands below a work tree needs Git 2.31 for these reads, and
-  Git 2.43 where the repository holds a commit and no index; `rust-lane.sh quint`
+  Git 2.43 where the repository holds no commit and no index; `rust-lane.sh quint`
   ends there with exit 1 and its own line. A step ends at a symbolic link
   left at its log's name, in the place of a write through the link. A lane whose start of the word
   ends with no sentence, as where the launcher cannot build the tools, ends
