@@ -9,15 +9,16 @@
 
 use std::cell::Cell;
 
-use super::support_tests::tape_text;
+use super::support_tests::{WORKLOAD, tape_of, tape_text};
 use super::{Plan, Tape};
+use crate::measure::workload::Workload;
 
 /// The plan of the cases' workload: its last line holds the SHA-256 of `support_tests::WORKLOAD`,
 /// which the header of that workload's tape names.
 pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
                                concurrency 3\nsteady_s 2\nsaturation_s 1\n\
                                workload_sha256 \
-                               fb9e92120ec17a561cee016a1bf84891e86649063cea2a0232cf1c33b83fb221\n";
+                               3a2420e3c3f274c5470fee4731c21c8f268ae1a5b7ac308c38ec083584019141\n";
 
 /// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
 const LOADED: u64 = 12;
@@ -201,19 +202,27 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
     let other_class = |key: u64, class: u64| (key < LOADED).then_some((key, (class + 1) % 4));
     let two_classes = "a class other than the class of its key's fill";
     let out_of_order = "a new key that is not the next key above the load's";
-    // A row behind the steady phase's is held to the same rules as a row the phase takes.
+    // `Tape::read` requires each GET to match its key's fill class, even after the first
+    // `STEADY` open rows. Setting `restart_span_s` above `steady_s` adds such rows to the tape.
+    let spare = WORKLOAD.replacen("\"restart_span_s\": 2", "\"restart_span_s\": 3", 1);
+    let spare = Workload::read(spare.as_bytes()).expect("the workload reads");
+    let digest = PLAN.trim_end().rsplit(' ').next().expect("a digest");
+    let spare_plan = Plan::read(&PLAN.replacen(digest, spare.sha256(), 1)).expect("a plan");
     let seen = Cell::new(0);
     let behind = |key: u64, class: u64| {
         seen.set(seen.get() + 1);
         other_class(key, class).filter(|_| seen.get() > STEADY)
     };
+    let later = edited(&tape_of(&spare), "open", behind);
+    let refused = Tape::read(&later, spare_plan).expect_err("a later GET");
+    assert!(refused.starts_with("line "), "{refused}");
+    assert!(refused.ends_with(two_classes), "{refused}");
     for (what, text, refusal) in [
         (
             "a steady GET",
             edited(&tape, "open", other_class),
             two_classes,
         ),
-        ("a later GET", edited(&tape, "open", behind), two_classes),
         (
             "a saturation GET",
             edited(&tape, "saturation", other_class),
@@ -417,7 +426,7 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         ),
         (
             "an open section of the rate 0",
-            written("\"rows\":90,\"rate\":30}", "\"rows\":90,\"rate\":0}"),
+            written("\"rows\":60,\"rate\":30}", "\"rows\":60,\"rate\":0}"),
             "no opening of section open",
         ),
     ] {

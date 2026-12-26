@@ -118,8 +118,7 @@ const OVER: &str = "is a GET behind the last open row the tape gives the steady 
 /// kind keeps `restart_span_s` at or under `steady_s`. With that held, the tape holds one row
 /// for each load row and each steady GET the file itself holds, and one saturation row for each
 /// load row.
-const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape \
-                     would hold open rows that no steady phase reads";
+const SPARE: &str = crate::tools::measure_drive::SPARE;
 
 /// The refusal of a saturation row started at or behind the phase's `begin_us` plus the
 /// workload file's `saturation_s` in microseconds, `begin_us + saturation_s * 1,000,000`. The closed loop of the saturation phase starts its requests
