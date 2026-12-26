@@ -685,11 +685,11 @@ impl Agent {
     }
 
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
-        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. A latch stands
-        // at its volume's fresh row if that row is no final held status and would itself seal. A latch with no such
-        // row stands behind its pass's rows, whether its volume's row is fresh or stale, unless it is the latch of a
-        // hold on a collided or metadata-failed load, which then follows both passes, even for a listed role. Below
-        // the cap all sealing candidates fit; at the cap the added listing takes no place from either pass.
+        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. The latch of a
+        // hold on a collided or metadata-failed load stands at its volume's fresh row if that row is no final held
+        // status and would itself seal, and follows both passes where no such row stands, even for a listed role.
+        // Every other latch stands behind its pass's rows, whether its volume's row is fresh or stale. Below the cap
+        // all sealing candidates fit; at the cap the added listing takes no place from either pass.
         let listed = |status: &&Status| self.roles.contains(&(status.shard, status.volume));
         // A held restart's final status seals its entry only from its latch, which stands outside the freshness rule.
         #[cfg(test)]
@@ -722,18 +722,24 @@ impl Agent {
                 };
                 entry.encode().is_ok().then_some(entry)
             };
-            // A latch stands at the place of its volume's fresh row where that row is no final held status and seals
-            // an entry. The latch then costs its volume no place that the row holds, and a row that seals no entry
-            // gives its latch no place.
-            let stands_at = |row: &Status| !Self::final_held(row) && seals(row).is_some();
+            // The latch of a hold on a collided or metadata-failed load stands at the place of its volume's fresh row
+            // where that row is no final held status and seals an entry: its status took no row, so the latch then
+            // costs its volume no place that the row holds, and a row that seals no entry gives its latch no place.
+            // No other latch stands at a row.
+            let stands_at = |row: &Status| {
+                let hold = |held: &Status| held.volume == row.volume && Self::unrefused_hold(held);
+                (self.latched.iter()).any(hold) && !Self::final_held(row) && seals(row).is_some()
+            };
             let placed = |held: &&Status| {
                 (self.fresh(now)).any(|row| row.volume == held.volume && stands_at(row))
             };
-            // A latch with no such row stands behind the rows of its own pass, while its volume's row is fresh and
-            // once it is stale: where its final status took the volume's row, the row that the status replaced may
-            // have sealed no entry, and behind the pass's rows the latch costs none of them a place. The latch of a
-            // hold on a collided or metadata-failed load alone leaves its pass: its status took no row, so it adds a
-            // listing and stands behind the candidates of both passes, where it costs no other volume a place.
+            // Every other latch stands behind the rows of its own pass, while its volume's row is fresh and once it
+            // is stale. Where its final status took the volume's row, the row that the status replaced may have
+            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the latch is
+            // still its volume's one candidate and the row gives none. Behind the pass's rows the latch costs none
+            // of them a place. The latch of a hold on a collided or metadata-failed load with no row to stand at
+            // leaves its pass: its status took no row, so it adds a listing and stands behind the candidates of both
+            // passes, where it costs no other volume a place.
             let keeps_pass = |held: &&Status| !Self::unrefused_hold(held);
             let placeless = |first: bool, keeps: bool| {
                 (self.latched.iter()).filter(move |held| {

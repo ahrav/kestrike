@@ -592,7 +592,7 @@ of each shard's generation above every generation issued before the restore.
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
-  Whoever writes that step (#5075) puts the raise of [Store restore](#store-restore) ahead of the first attach of
+  Whoever writes that step puts the raise of [Store restore](#store-restore) ahead of the first attach of
   a volume and holds two things more in it. The restored table cannot show the highest generation that was ever
   issued to a shard, so the step takes that number from another source or takes a jump that surely passes it. And
   it shows that no volume was attached since the restore.
