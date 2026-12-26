@@ -1456,7 +1456,9 @@ kept files and looks at each of them again: one that is gone or changed
 ends the run with exit 4, with the corpus as it stood. It then prints one
 line with the finding's `id`, `key` and `directory`, `stored_input` as
 `differs from input_sha256` and `repeat`, the artifact directory's path
-beneath the root, takes the corpus copies of the repeat's input out of
+beneath the root. The line reads so too where the stored input had those
+bytes and its name gave another file, or a changed one, at the second
+open. The run then takes the corpus copies of the repeat's input out of
 the corpus, and goes on. The worker that
 left such a repeat counts among the run's failed workers, and `run.json`
 shows its key as it shows a counted repeat's, so the printed line alone
@@ -1464,9 +1466,9 @@ tells the two apart. The filing of a directory, as a merge can leave one
 with several failing inputs, goes on behind a kept repeat: it passes over
 that repeat's files, files each other failing input and prints one line
 for each repeat it keeps. The start that follows the run named in `repeat`
-files that run's directories once more, and no later start does: a
-repeat that a start keeps while it files the last run is read by no
-start behind it. To have a kept repeat counted, stop the unit, put a
+files that run's directories once more, and so does each further start
+until one takes a run number. No start behind that one reads a repeat
+that was kept. To have a kept repeat counted, stop the unit, put a
 regular file whose SHA-256 is the record's `input_sha256` back at
 `failures/ID/input`, for which a kept `first-failure.input` or libFuzzer
 file serves only where its own SHA-256 is that digest, and start while
@@ -1495,9 +1497,10 @@ control's judgment syncs both behind its read, ahead of the count of a
 caught control. Each of the three ends with exit 4 where the list's name
 gives another file behind that sync. For a
 key that `fuzz.json` counts, a whole line of that key also stands where
-it names an earlier run or build than `record.json`, at the repair and
-at the publication of a finding stored again; the control's judgment
-takes the equal line alone. A key
+its `run`, `build`, `revision` or `rerun` differs from the record's, at
+the repair and at the publication of a finding stored again. Such a line
+is a moved finding's as a rule, and neither checks that. The control's
+judgment takes the equal line alone. A key
 that `fuzz.json` counts and whose directory was moved out of `failures/`
 is stored again at its next failure, under its own key also where the
 key table is full: its count rises by one and the list keeps its one
@@ -1750,7 +1753,11 @@ A run goes through these steps:
    ends with exit 4, with nothing made or removed in that directory or
    behind that mount. A mount over `runs/` at that filing ends the start
    with exit 4 ahead of the number. A mount point under a run number's
-   name ends the start with exit 4 with no run directory removed.
+   name ends the start with exit 4. No run directory is removed where the
+   pruning's first look finds it; one that appears behind that look can
+   follow removals. The look at `runs/N` ahead of the seeds is made as well
+   where the pruning or the directory `seeds` failed, so a directory that
+   took the name by then is stored as refused.
 3. It runs the planted control: the `planted` target on the `upload` seed,
    filed under `control/`. The run goes on only when that failure is
    stored there and its rerun reproduces it. A control that is missed

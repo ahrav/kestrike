@@ -1025,13 +1025,16 @@ kept the input as a failure and its claim file is missing, and
    differ from that digest, each repeat of the key keeps its files and
    leaves the key's count in `fuzz.json` as it is, as
    [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
-   states. Before step 2's rerun, copy the input out of the root,
-   compare `sha256sum` of the copy with `input_sha256` and rerun the
-   copy: a rerun of an input with another digest gives no result about
-   the finding, and the digest says nothing of the bundle or the claim.
-   A record without the member leaves its input unverified.
+   states. A repeat of the key `other` keeps its files too and raises
+   that key's count, whatever the stored input holds. Step 2's block
+   copies the input out of the root to `$OUT.input`, compares the copy
+   with `input_sha256` and reruns the copy: a rerun of an input with
+   another digest gives no result about the finding, and the digest says
+   nothing of the bundle or the claim. A record without the member leaves
+   its input unverified.
 2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
-   in `record.json`, into a new empty artifact directory, since the
+   in `record.json`, into a new empty artifact directory `$OUT` outside
+   the root, since the
    worker keeps the first failure of a directory. The block runs the
    worker only when `$ARCHIVE` is the recorded build, the SHA-256 of its
    `build` file, and `campaign sim capabilities` verifies the archive's
@@ -1043,12 +1046,17 @@ kept the input as a failure and its claim file is missing, and
    ```sh
    BUILD=$(sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p' \
      "$ROOT/failures/$ID/record.json")
+   INPUT=$(sed -n 's/.*"input_sha256":"\([0-9a-f]*\)".*/\1/p' \
+     "$ROOT/failures/$ID/record.json")
    [ "$(sha256sum < "$ARCHIVE/build" | cut -d' ' -f1)" = "$BUILD" ] &&
      campaign sim capabilities --archive "$ARCHIVE" \
        --artifacts "$CHECK" > /dev/null &&
+     cp "$ROOT/failures/$ID/input" "$OUT.input" &&
+     { [ -z "$INPUT" ] ||
+       [ "$(sha256sum < "$OUT.input" | cut -d' ' -f1)" = "$INPUT" ]; } &&
      mkdir "$OUT" &&
      env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
-       --fuzz campaign --artifacts "$OUT" -- "$ROOT/failures/$ID/input"
+       --fuzz campaign --artifacts "$OUT" -- "$OUT.input"
    ```
 
    A block that stopped before the worker gives no result: `$OUT` is
