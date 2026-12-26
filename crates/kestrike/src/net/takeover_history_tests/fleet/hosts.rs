@@ -5933,8 +5933,9 @@ impl<'c> Fleet<'c> {
             })
         };
         let retired = |host: Host| self.recon.retired.contains(&host.get());
+        let draining = |host: Host| self.draining.contains(&host.get());
         self.leftover_at(at, &|_, _, _, host, event| {
-            event.kind == EventKind::Attach && (down(host) || retired(host))
+            event.kind == EventKind::Attach && (down(host) || retired(host) || draining(host))
         })
     }
 

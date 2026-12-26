@@ -107,6 +107,7 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
         let config = Config::planned_handoff(root);
         let (report, refused) = traced(&config, &[H0], Some((5, Some(150))));
         let plain = played(&config, &[H0], None);
+        assert_eq!(plain.credit(), Verdict::Pass, "root {root}");
         assert_eq!(report.credit(), plain.credit(), "root {root}");
         assert_eq!(failed_rules(&report), failed_rules(&plain), "root {root}");
         assert_eq!(waves::checked(&report), None, "root {root}");
@@ -143,6 +144,15 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
         );
         assert_eq!(last_state(&report, 1), Some((State::Idle, Some("NoWave"))));
     }
+}
+
+#[test]
+fn control_a_write_planted_behind_the_settle_fails_the_plain_handoff_from_a_draining_host() {
+    let config = Config::planned_handoff(1).hostile(Plant::SettledWrite, 0);
+    let plain = played(&config, &[H0], None);
+    assert!(plain.planted, "the plant's write committed");
+    let failed = Verdict::Fail(hosts::FIXPOINT, "1 writes, 0 calls".into());
+    assert_eq!(plain.credit(), failed, "{}", plain.summary());
 }
 
 #[test]
