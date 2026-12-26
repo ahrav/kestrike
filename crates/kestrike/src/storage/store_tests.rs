@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use super::store::{
-    Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError, Unavailable,
-    Version, Watermark, WatermarkLog, Write,
+    Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store, StoreError,
+    Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use super::store::{Enrolled, Read};
 use crate::failover::flip::{VolumeMismatch, volume_state};
@@ -1669,8 +1669,8 @@ struct DynamoTable {
     items: std::collections::BTreeMap<String, Item>,
     /// The reply to the next write, which then commits nothing.
     reply: Option<Result<Version, Fault>>,
-    /// Whether every read fails in transport.
-    down: bool,
+    faults: std::collections::VecDeque<Fault>,
+    nested: Option<Box<dyn FnOnce()>>,
     /// Every write call received, with its key.
     writes: Vec<(String, Write)>,
     /// The read calls received.
@@ -1699,12 +1699,18 @@ impl TableExchange {
 
 impl Exchange for TableExchange {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        let mut table = self.0.borrow_mut();
-        table.gets += 1;
-        if table.down {
-            return Err(Fault::Transport);
+        let (fault, nested) = {
+            let mut table = self.0.borrow_mut();
+            table.gets += 1;
+            (table.faults.pop_front(), table.nested.take())
+        };
+        if let Some(nested) = nested {
+            nested();
         }
-        Ok(table.items.get(key).cloned())
+        match fault {
+            Some(fault) => Err(fault),
+            None => Ok(self.0.borrow().items.get(key).cloned()),
+        }
     }
 
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
@@ -1791,9 +1797,93 @@ fn dynamo_classifies_recorded_errors() {
 
     let table = TableExchange::default();
     let mut store = Dynamo(table.clone());
-    table.0.borrow_mut().down = true;
+    table.0.borrow_mut().faults.push_back(Fault::Transport);
     assert_eq!(store.read(&key), Err(Unavailable));
     assert_eq!(table.0.borrow().gets, 1, "one call per read");
+}
+
+#[test]
+fn dynamo_gives_a_coded_read_fault_the_cause_other_and_a_transport_or_unsent_fault_the_cause_lost()
+{
+    let mut faults = vec![
+        (Fault::Transport, ReadFailure::Lost),
+        (Fault::Unsent, ReadFailure::Lost),
+    ];
+    let recorded = DYNAMO_RECORDED.iter().map(|(code, _)| *code);
+    for code in recorded.chain(DYNAMO_OTHERS) {
+        let coded = |form| (Fault::Error(form), ReadFailure::Other);
+        faults.extend(dynamo_forms(code).into_iter().map(coded));
+    }
+    let key = Key::Shard(shard());
+    for (fault, cause) in faults {
+        let table = TableExchange::default();
+        let mut store = Dynamo(table.clone());
+        table.0.borrow_mut().faults.push_back(fault.clone());
+        assert_eq!(store.read_cause(&key), Err(cause), "{fault:?}");
+        assert_eq!(table.0.borrow().gets, 1, "{fault:?}");
+        table.0.borrow_mut().faults.push_back(fault.clone());
+        assert_eq!(store.read(&key), Err(Unavailable), "{fault:?}");
+        assert_eq!(table.0.borrow().gets, 2, "{fault:?}");
+        assert_eq!(store.read_cause(&key), Ok(None), "{fault:?}");
+    }
+}
+
+#[test]
+fn a_lost_read_takes_one_second_send_from_the_caller_s_count_and_each_failed_send_is_tallied() {
+    let key = Key::Shard(shard());
+    let throttled = Fault::Error("com.amazonaws.dynamodb.v20120810#ThrottlingException".into());
+    let cases = [
+        (vec![Fault::Transport], 1, 0, 2, true),
+        (vec![Fault::Transport], 3, 2, 2, true),
+        (vec![Fault::Unsent, Fault::Transport], 3, 2, 2, false),
+        (vec![Fault::Transport], 0, 0, 1, false),
+        (vec![throttled], 3, 3, 1, false),
+        (vec![], 3, 3, 1, true),
+    ];
+    for (faults, before, behind, sends, read) in cases {
+        let (mut client, table, _) = over_dynamo();
+        let created = client.create(key, record()).unwrap();
+        let failed = faults.len() as u64;
+        table.0.borrow_mut().faults = faults.iter().cloned().collect();
+        let mut resends = before;
+        let result = client.read_resent::<ShardRecord>(key, &mut resends);
+        let expected = if read {
+            Ok(created)
+        } else {
+            Err(StoreError::Unavailable)
+        };
+        assert_eq!(result, expected, "{faults:?} at {before}");
+        assert_eq!(resends, behind, "{faults:?} at {before}");
+        assert_eq!(table.0.borrow().gets, sends, "{faults:?} at {before}");
+        let tallied = client.outcomes().total(Tallied::Unavailable);
+        assert_eq!(tallied, failed, "{faults:?} at {before}");
+    }
+}
+
+#[test]
+fn a_lost_read_keeps_its_cause_across_another_client_s_refused_read_inside_its_send() {
+    let (mut first, table, _) = over_dynamo();
+    let key = Key::Shard(shard());
+    let created = first.create(key, record()).unwrap();
+    let mut second = Client::open(Dynamo(table.clone()), MemLog::default()).unwrap();
+    let throttled = Fault::Error("com.amazonaws.dynamodb.v20120810#ThrottlingException".into());
+    let inside = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = inside.clone();
+    {
+        let mut table = table.0.borrow_mut();
+        table.faults = [Fault::Transport, throttled].into();
+        table.nested = Some(Box::new(move || {
+            let mut resends = 1;
+            let read = second.read_resent::<ShardRecord>(key, &mut resends);
+            *seen.borrow_mut() = Some((read, resends));
+        }));
+    }
+    let mut resends = 1;
+    let read = first.read_resent::<ShardRecord>(key, &mut resends);
+    assert_eq!((read, resends), (Ok(created), 0));
+    let refused = (Err(StoreError::Unavailable), 1);
+    assert_eq!(inside.borrow_mut().take(), Some(refused));
+    assert_eq!(table.0.borrow().gets, 3);
 }
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;

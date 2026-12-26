@@ -123,7 +123,7 @@ fn run(store: &Shared, inputs: &Inputs, name: &str, stale_target: bool) -> Run {
             target,
             &roomy(host(SPARE)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )),
         "designate" => step(steps.designate(&gate, &inputs.slot, active)),
         "add_spare" => step(steps.add_spare(sid(), target, &inputs.attached)),
@@ -710,7 +710,7 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
         };
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_| true);
+        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _| true);
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert_eq!(answer, Ok(false));
@@ -781,6 +781,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 host(SPARE),
                 seq,
                 &row(host(SPARE), lookup),
+                &[],
                 &[],
                 crate::failover::reconcile::Judged::Exempt,
             );
@@ -897,7 +898,7 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), record().active, host(SPARE), &[])
+        .detachable(&shard_held(&store), record().active, host(SPARE), &[], &[])
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -928,7 +929,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
 
             let recorder = Recorder::new(&store);
             let detach =
-                recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE), &[]);
+                recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE), &[], &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -943,8 +944,14 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             );
 
             let recorder = Recorder::new(&store);
-            let relist =
-                recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE), &[]);
+            let relist = recorded(&recorder).relisted(
+                &shard_held(&store),
+                active,
+                host(SPARE),
+                &[],
+                &[],
+                &[],
+            );
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -976,6 +983,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted),
             );

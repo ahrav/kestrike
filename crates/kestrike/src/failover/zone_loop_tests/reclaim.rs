@@ -27,11 +27,14 @@ use super::actuate::{
 use super::config::config_of;
 use super::directory::instance;
 use super::first_binding::{
-    bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
+    PARKED, bound, holder_poll, name, parked, parked_under, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
+
+#[path = "stated.rs"]
+mod stated;
 
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
@@ -119,6 +122,7 @@ pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
         instance: instance(third.get()),
         unbound: &peers,
         listing: None,
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
@@ -248,7 +252,7 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.drop_ended_pairs();
     let mut reader = Reconciler::new(reconciler_client(cell.store()));
     let witness = reader
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(&cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     plant_volume(&cell, 1, |held| *held = pinned);
     cell.fault_next(Arm::Timeout { commit: false });
@@ -678,6 +682,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
         instance: instance(other.get()),
         unbound: &peers,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     peer.record_standby(&gate, shard(1), volume(1), other, ERA, &bounds, &binding)
@@ -798,15 +803,22 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
     let witness = planted
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(&cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
-    let early = planted.release_attach(&gate, &cell.shard(1), &witness, &one, timing, &[], || {
-        Err(crate::failover::attachments::Unlisted)
-    });
+    let early = planted.release_attach(
+        &gate,
+        &cell.shard(1),
+        &witness,
+        &one,
+        timing,
+        &[],
+        &[],
+        || Err(crate::failover::attachments::Unlisted),
+    );
     assert_eq!(
         early,
         Err(crate::failover::reconcile::ReconcileError::Conflict)
@@ -820,9 +832,16 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         },
     ];
     planted
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, lost));
 }
@@ -1473,7 +1492,8 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
             None => Some(Unrequestable::Unreservable),
             Some(Unrequestable::Unreservable) => Some(Unrequestable::Unattached),
             Some(Unrequestable::Unattached) => Some(Unrequestable::Rebound),
-            Some(Unrequestable::Rebound) => Some(Unrequestable::Unbound),
+            Some(Unrequestable::Rebound) => Some(Unrequestable::Enrolled),
+            Some(Unrequestable::Enrolled) => Some(Unrequestable::Unbound),
             Some(Unrequestable::Unbound) => Some(Unrequestable::Bindings),
             Some(Unrequestable::Bindings) => None,
         }
@@ -1488,21 +1508,6 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
-
-    // When the listing omits the enrolled entry's instance, the attach step sends an attach request for that instance.
-    let (mut cell, candidate, _, _) = unrequestable_slot_host(|_, _| ());
-    let bounds = *cell.bounds.bounds();
-    plant_volume(&cell, 1, |held| {
-        let pair = Pair {
-            key: held.attach_key(candidate).unwrap(),
-            ..crate::failover::evidence_tests::pair(9, 9, 9)
-        };
-        *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
-    });
-    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
-    cell.tick();
-    assert_eq!(cell.attach_calls(), [(volume(1), own)]);
-    assert_eq!(cell.shard(1).standby, None);
 
     let mut refusal = behind(None);
     let mut cases = 0;
@@ -1527,6 +1532,17 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
                 rebind(&cell, candidate, Some(instance(99)));
                 true
             }
+            Unrequestable::Enrolled => {
+                let bounds = *cell.bounds.bounds();
+                plant_volume(&cell, 1, |held| {
+                    let pair = Pair {
+                        key: held.attach_key(candidate).unwrap(),
+                        ..crate::failover::evidence_tests::pair(9, 9, 9)
+                    };
+                    *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+                });
+                false
+            }
             Unrequestable::Unbound => {
                 rebind(&cell, candidate, None);
                 true
@@ -1550,7 +1566,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
         cases += 1;
         refusal = behind(refusal);
     }
-    assert_eq!(cases, 5);
+    assert_eq!(cases, 6);
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the attach step's last volume read. A slot host holds a recorded, bound, unenrolled
@@ -1933,6 +1949,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         Unrequestable::Unreservable,
         Unrequestable::Unattached,
         Unrequestable::Rebound,
+        Unrequestable::Enrolled,
         Unrequestable::Unbound,
         Unrequestable::Bindings,
     ];
@@ -1942,8 +1959,8 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         let own = instance(candidate.get());
         assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
         match refused {
-            // The record holds no live entry of the host: no entry to sight.
-            Unrequestable::Unattached => continue,
+            // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
+            Unrequestable::Unattached | Unrequestable::Enrolled => continue,
             Unrequestable::Unreservable => unreservable(&cell),
             Unrequestable::Rebound => rebind(&cell, candidate, Some(instance(99))),
             Unrequestable::Unbound => rebind(&cell, candidate, None),
@@ -2448,7 +2465,7 @@ fn reserve_beside(refused: Refused, writes: u32) {
             "{refused:?}: {:?}",
             survey.plan().shards
         );
-        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+        assert_eq!(recorded(&outcomes, 1), PARKED, "{refused:?}");
     }
     assert_eq!(cell.volume(1), before, "{refused:?}");
 }
@@ -2498,7 +2515,7 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
         assert_eq!(survey.plan().refused, [end]);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         assert_eq!(named(&seen, at, end), REFUSED);
     }
@@ -2564,7 +2581,7 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
     }
     assert_eq!(
         (bound(&cell, 1, first), bound(&cell, 1, peer)),
@@ -2940,7 +2957,7 @@ fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), [Verdict::Alarm(Reason::Binding)]);
         assert_eq!(cell.volume(1), before);
     }
 }
@@ -3120,6 +3137,15 @@ fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_a
     let own = contradict(&mut cell, candidate);
     cell.restart();
     let restarted = cell.now_us;
+    let of_candidate = |held: &VolumeRecord| {
+        let entry = held
+            .live(candidate)
+            .and_then(|seq| held.event(seq).cloned());
+        let pair = held.pairs.iter().find(|pair| pair.host == candidate);
+        (entry, pair.cloned())
+    };
+    let before = of_candidate(&cell.volume(1));
+    assert!(before.0.is_some());
     let end = Step::End {
         shard: shard(1),
         host: candidate,
@@ -3152,7 +3178,7 @@ fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_a
     assert!(cell.shard(2).standby.is_some());
     let moved = slot(&cell, 1).map(|slot| slot.host);
     assert!(moved.is_some_and(|host| host != candidate), "{moved:?}");
-    assert!(cell.volume(1).live(candidate).is_some());
+    assert_eq!(of_candidate(&cell.volume(1)), before);
 
     cell.fixture.world.detach(volume(1), own);
     let (survey, outcomes) = cell.tick();
@@ -3218,7 +3244,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     match third {
         true => {
             assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(host(7)));
-            assert_eq!(cell.shard(1).standby, None);
+            assert_eq!(cell.shard(1).standby, Some(host(7)));
         }
         false => {
             assert_eq!(cell.volume(1), before);
@@ -3234,9 +3260,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
-    if third {
-        cell.run_until(4, |cell| cell.shard(1).standby == Some(host(7)));
-    }
+    assert_eq!(cell.shard(1).standby, third.then(|| host(7)));
 }
 
 #[test]
@@ -4372,16 +4396,23 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), host, &[])
+        .detachable(&cell.shard(1), volume(1), host, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(cell, 1, host));
 }
@@ -5273,7 +5304,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(number), volume(number), standby, &[])
+        .detachable(&cell.shard(number), volume(number), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -5286,6 +5317,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
             &witness,
             &two,
             timing,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         )
@@ -6004,16 +6036,23 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(&cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6549,16 +6588,23 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(&cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
         settle,
     };
     other
-        .release_attach(&gate, &cell.shard(1), &witness, &two, timing, &[], || {
-            Err(crate::failover::attachments::Unlisted)
-        })
+        .release_attach(
+            &gate,
+            &cell.shard(1),
+            &witness,
+            &two,
+            timing,
+            &[],
+            &[],
+            || Err(crate::failover::attachments::Unlisted),
+        )
         .unwrap();
     assert!(gone(&cell, 1, standby));
 
@@ -6697,6 +6743,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     instance: instance(n),
                     unbound: &peers,
                     listing: Some(&listed),
+                    stated: &[],
                 };
                 let live = held.live(drawn).is_some();
                 let at_cap = Closed::of(&held, drawn, &bounds) == Some(Closed::PairCap);
@@ -6738,7 +6785,9 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
             }
             16..=18 => {
                 let mut releaser = Reconciler::new(reconciler_client(cell.store()));
-                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn, &peers) {
+                if let Ok(witness) =
+                    releaser.detachable(&cell.shard(1), volume(1), drawn, &peers, &[])
+                {
                     let reply = cell.fixture.world.detached(volume(1), instance(n));
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);
@@ -6759,6 +6808,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                             &two,
                             timing,
                             &peers,
+                            &[],
                             || Err(crate::failover::attachments::Unlisted),
                         )
                         .unwrap();

@@ -387,7 +387,7 @@ impl ControlPlane for World {
 }
 
 impl World {
-    /// Records a break when `volume`'s stored record holds no live attach entry bound to `instance`, the
+    /// Records a break when `volume`'s stored record holds no live, unenrolled attach entry bound to `instance`, the
     /// entry an attach request for that pair follows, and the volume is no fresh replacement whose one entry is an
     /// attach.
     pub(crate) fn check_entered(&mut self, volume: VolumeId, instance: InstanceId) {
@@ -403,7 +403,9 @@ impl World {
                     || held.live_hosts().any(|host| {
                         let entry = held.live(host).and_then(|seq| held.event(seq));
                         entry.is_some_and(|entry| {
-                            entry.kind == EventKind::Attach && entry.instance == Some(instance)
+                            entry.kind == EventKind::Attach
+                                && entry.instance == Some(instance)
+                                && held.enrolled(host).is_none()
                         })
                     })
             });

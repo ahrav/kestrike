@@ -282,6 +282,9 @@ fn unwaited() -> Waiting<
         now: || panic!("a role that holds a sequence reads no witness clock"),
         window_us: 0,
         persist: |_| panic!("a role that holds a sequence persists no local record"),
+        attached: Box::leak(Box::new(|| {
+            panic!("a role that holds a sequence asks for no device")
+        })),
     }
 }
 
@@ -401,7 +404,7 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
-    starts: bool,
+    attached: Box<dyn FnMut() -> bool>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -477,7 +480,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
-            starts: false,
+            attached: Box::new(|| true),
         }
     }
 }
@@ -740,7 +743,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
-        starts,
+        mut attached,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -767,8 +770,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             <ShardRecord as crate::failover::records::Record>::decode(&item.value).ok()
         })
         .is_some_and(|record| record.owner == holder.host);
-    if let Some(pair) = recorded.filter(|_| !starts && !owned) {
-        status.confirm(pair);
+    if let Some(pair) = recorded.filter(|_| !owned) {
+        status.settle(pair, crate::failover::report::Barrier::Settled);
     }
     let volume = stored();
     if closed {
@@ -853,6 +856,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         witness_us: &mut *witness_us,
         window_us,
         persist: &mut *persist,
+        attached: &mut *attached,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
@@ -5563,7 +5567,7 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_waits_in_the_caller_s_p
     );
     assert!(commands(&world.registry).is_empty());
     let mut confirmed = RecoveryStatus::NO_ATTEMPT;
-    confirmed.confirm(world.pair());
+    confirmed.settle(world.pair(), crate::failover::report::Barrier::Settled);
     assert_eq!(ran.status, confirmed);
 }
 

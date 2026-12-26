@@ -423,7 +423,7 @@ fn reserve(cell: &Cell, host: Host, lost: Host) {
         target_now(cell.store(), shard(1)),
         &report,
         |_| None,
-        |held| held == lost,
+        |_, held| held == lost,
     );
     assert_eq!(slot.unwrap().host(), host);
 }

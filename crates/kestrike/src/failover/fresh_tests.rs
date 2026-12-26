@@ -3074,6 +3074,7 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
                     instance: holder().instance,
                 }],
                 listing: None,
+                stated: &[],
             },
         )
         .unwrap();

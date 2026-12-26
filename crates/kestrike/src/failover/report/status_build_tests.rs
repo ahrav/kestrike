@@ -89,6 +89,9 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
+        over_us: 0,
+        stated: None,
+        last_stated: None,
     }
 }
 

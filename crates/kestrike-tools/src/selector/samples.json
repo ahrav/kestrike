@@ -380,7 +380,7 @@
       "fleet: scheduled alarms-control-extra-row root 1: pass",
       "fleet: scheduled alarms-control-past-target-row root 1: pass",
       "fleet: scheduled alarms-control-quorum-unreachable-row root 1: pass",
-      "fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
+      "fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
     ],
     "long-run-gate": [
       "long-run: churn: seed 10 collide true actions 409600; 279981 of 409503 checks at the fixture occupancy; 333021 units published, 5371 turnovers",

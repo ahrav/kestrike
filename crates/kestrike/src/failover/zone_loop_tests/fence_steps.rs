@@ -670,3 +670,49 @@ fn an_owners_end_binds_no_instance_that_an_earlier_step_of_the_call_read_under_a
         }
     }
 }
+
+/// TAKEOVER-FENCE under a statement's hold. The owner's entry has ended with its pair recorded and the listing
+/// shows its instance when the standby's report states that instance. The plan holds the owner's `Detach`
+/// back, each round names it with `Alarm(Binding)` and sends no detach, and from the round one fence bound
+/// behind the first held round the same round reads `Alarm(Fence)` on the step as well. Once the instance has
+/// left the listing, the loop writes the owner's mark under the standing statement, with no detach sent. A plan
+/// that holds the step with no deadline reads `Alarm(Binding)` alone on every round, and a loop that holds the
+/// mark with the detach writes none.
+#[test]
+fn a_held_detach_of_the_ended_owner_reads_the_fence_alarm_from_its_bound_on() {
+    use super::actuate::shard;
+    let (mut fence, _) = detach_planned();
+    let (owner, standby) = (fence.owner, fence.standby);
+    (fence.cell.fixture.stated).insert(standby.get(), instance(owner.get()));
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: owner,
+    };
+    let held = [Verdict::Alarm(Reason::Binding)];
+    let late = [
+        Verdict::Alarm(Reason::Binding),
+        Verdict::Alarm(Reason::Fence),
+    ];
+    let (first, bound) = (fence.cell.now_us, fence.cell.bounds.fence_us());
+    let mut read = Vec::new();
+    while fence.cell.now_us < first + bound + 10 * fence.cell.bounds.config().tick_us {
+        let at = fence.cell.now_us;
+        let outcomes = fence.round();
+        let lines = outcomes.iter().filter(|outcome| outcome.step == detach);
+        read.push((at, lines.map(|outcome| outcome.verdict).collect::<Vec<_>>()));
+    }
+    let due = read.iter().position(|(_, lines)| *lines == late);
+    let due = due.expect("the fence alarm beside the hold");
+    assert_eq!(read[due].0, first + bound);
+    for (at, lines) in &read[..due] {
+        assert_eq!(*lines, held, "at {at}");
+    }
+    for (at, lines) in &read[due..] {
+        assert_eq!(*lines, late, "at {at}");
+    }
+    assert_eq!(detach_calls(&fence.cell, owner), 0);
+    let volume = fence.volume;
+    (fence.cell.fixture.world).detach(volume, instance(owner.get()));
+    fence.marked_at();
+    assert_eq!(detach_calls(&fence.cell, owner), 0);
+}

@@ -230,6 +230,8 @@ pub struct Waiting<'w, W, T, F> {
     /// Makes the host's local record durable under the key of its live attach, ahead of the wait's one
     /// enrollment write, as [`stand_by`] states for its `persist`.
     pub persist: F,
+    /// [`Composition::attached`].
+    pub attached: &'w mut dyn FnMut() -> bool,
 }
 
 /// Where [`begin`] left an incarnation.
@@ -700,6 +702,7 @@ where
         now,
         window_us,
         persist,
+        attached,
     } = waiting;
     let signals = Signals {
         stop,
@@ -716,7 +719,7 @@ where
         (inputs, instance),
         client,
         local,
-        persist,
+        (persist, attached),
         fencer,
         clock,
         signals,
@@ -1136,6 +1139,10 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// Makes the host's local record durable for the enrollment of a standby or unnamed role's wait
     /// ([`Waiting::persist`]); `local` reads the record it wrote. No other role calls it.
     pub persist: &'r mut dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
+    /// `attached` checks the volume named by `inputs`. It returns true when a complete read shows this host the
+    /// block device or the NVMe controller whose identity is that volume's, and false when the read fails or
+    /// shows no such device. Standby enrollment requires `attached` to return true ([`stand_by`]).
+    pub attached: &'r mut dyn FnMut() -> bool,
     /// Takes the tenure's recovery line, as [`serve`] writes it, on the owner's thread. Whatever the writer
     /// reaches, the caller passes one that never blocks, in its call, in the drop of what it answers or in
     /// the drop of the payload of an unwind of either, as [`Composition::opens`] states for its own writer;
@@ -1512,6 +1519,7 @@ where
         witness_us,
         window_us,
         persist,
+        attached,
         record,
         sink,
         opens,
@@ -1603,6 +1611,7 @@ where
             now: witness_us,
             window_us,
             persist,
+            attached,
         };
         let gates = (gate, &standby);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step

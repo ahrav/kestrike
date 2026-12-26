@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
-use crate::failover::attachments::{ControlPlane, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
@@ -125,6 +125,7 @@ pub(crate) struct Fixture {
     pub(crate) suspects: BTreeMap<u64, u64>,
     /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
     pub(crate) health: BTreeMap<u64, crate::failover::report::Health>,
+    pub(crate) stated: BTreeMap<u64, InstanceId>,
     /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
     /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
     pub(crate) waiting: bool,
@@ -197,6 +198,7 @@ impl Fixture {
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
             health: BTreeMap::new(),
+            stated: BTreeMap::new(),
             waiting: true,
             stopped: std::collections::BTreeSet::new(),
             refusing: std::collections::BTreeSet::new(),
@@ -220,6 +222,7 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        state.instance = self.stated.get(&number).copied();
         state.health = self.health.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
         // The host preserves all supplied `entries`. For each remaining volume, a serving entry takes precedence over

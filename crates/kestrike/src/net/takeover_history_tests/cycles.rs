@@ -738,7 +738,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
+    let witness = reconciler.detachable(&tenure, volume_id, host, &[], &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -753,7 +753,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         settle: SETTLE_US,
     };
     let released =
-        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], || {
+        reconciler.release_attach(&gate, &tenure, &witness, &settled, window, &[], &[], || {
             Err(crate::failover::attachments::Unlisted)
         });
     released.expect("the fenced entry is recorded gone");
@@ -770,6 +770,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let recorded =
@@ -812,7 +813,7 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
-            |other| other != host,
+            |_, other| other != host,
         )
         .map_err(|refusal| format!("reserve: {refusal:?}"))?;
     reconciler
@@ -1649,6 +1650,7 @@ fn ended_stays(
             instance: probe,
             unbound: &[],
             listing: Some(&listed),
+            stated: &[],
         };
         let limits = crate::storage::gate_fixture::limits();
         let bounds = crate::storage::gate_fixture::bounds_of(limits);
@@ -1705,6 +1707,7 @@ fn attached(
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let volume_id = restart_tests::volume_id();
@@ -1839,7 +1842,7 @@ fn released(
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
+    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[], &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -1878,6 +1881,7 @@ fn released(
             &settled(&shown),
             window,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         );
         if refused != Err(ReconcileError::Conflict) || !still_ended(world) {
@@ -1907,6 +1911,7 @@ fn released(
                     &early,
                     window,
                     &[],
+                    &[],
                     || Err(crate::failover::attachments::Unlisted),
                 );
                 refused &= released == Err(ReconcileError::Conflict);
@@ -1928,6 +1933,7 @@ fn released(
         &witness,
         &settled(&listed),
         window,
+        &[],
         &[],
         || Err(crate::failover::attachments::Unlisted),
     );

@@ -88,6 +88,7 @@ pub(crate) fn binding(host: Host) -> crate::failover::reconcile::Binding<'static
         instance: instance_of_host(host),
         unbound: test_peers(),
         listing: None,
+        stated: &[],
     }
 }
 

@@ -167,7 +167,7 @@ fn paced(
     if !STARTS.get()
         && let Some(recorded) = volume_now(records).enrolled(host)
     {
-        status.confirm(recorded);
+        status.settle(recorded, crate::failover::report::Barrier::Settled);
     }
     let inputs =
         Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).expect("the inputs");
@@ -195,6 +195,7 @@ fn paced(
             persists.borrow_mut().push(key);
             Ok(durable.clone())
         },
+        attached: &mut || true,
     };
     let lookup = |peer| Some(instance_of(peer));
     let begun = begin(
@@ -660,8 +661,9 @@ fn a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device() {
 }
 
 #[test]
-fn a_process_whose_begin_starts_over_its_enrolled_pair_confirms_it_in_its_first_view_period() {
-    use crate::failover::takeover::tests::{b_host, fence_page_zero, stored_b, with_c_and_b};
+fn a_process_whose_begin_starts_over_its_enrolled_pair_writes_the_shard_record_back_in_its_first_view_period()
+ {
+    use crate::failover::takeover::tests::{b_host, stored_b, with_c_and_b};
     use crate::storage::store::Key;
     let b_record = || stored_b().0.expect("B's local record");
     for (role, host, local) in [
@@ -669,10 +671,8 @@ fn a_process_whose_begin_starts_over_its_enrolled_pair_confirms_it_in_its_first_
         ("unnamed", b_host(), b_record()),
     ] {
         let records = store(shard_record(), with_c_and_b());
-        fence_page_zero(&records);
         let registry = own_holds();
         let (link, now) = (Link::default(), Cell::new(0));
-        let key = local.pair().key;
         STARTS.set(true);
         let left = begun(
             (host, local),
@@ -683,22 +683,10 @@ fn a_process_whose_begin_starts_over_its_enrolled_pair_confirms_it_in_its_first_
         );
         STARTS.set(false);
         assert_eq!(left.exit, Some(Exit::Stopped), "{role}");
-        let confirming = [
-            (false, Key::Volume(volume_id())),
-            (false, Key::Shard(shard())),
-            (false, Key::Page(shard(), 0)),
-            (true, Key::Shard(shard())),
-            (false, Key::Page(shard(), 0)),
-        ];
-        let calls = [
-            two_reads().as_slice(),
-            &two_reads(),
-            &confirming,
-            &two_reads(),
-        ]
-        .concat();
+        let written = [(false, Key::Shard(shard())), (true, Key::Shard(shard()))];
+        let calls = [two_reads().as_slice(), &two_reads(), &written, &two_reads()].concat();
         assert_eq!(left.calls, calls, "{role}");
-        assert_eq!(left.persists, [key], "{role}");
+        assert!(left.persists.is_empty(), "{role}");
         assert_eq!(
             (left.device, left.connected_at),
             (Some("unconnected"), None)
@@ -1148,6 +1136,7 @@ fn an_unnamed_role_s_takeover_through_the_driver_opens_warm_and_its_park_waits_a
             park_periods: 3,
             ..nominated(&mut named)
         };
+        let _no_retry = crate::host::recover::NoRetry::set();
         let ran = incarnation(&world, &link, drive);
         let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
         let ending = ran.ending.expect("a takeover's tenure ends");
@@ -1213,6 +1202,7 @@ fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold(
             assert!(link.inbox.deliver(Inbound::Nominate(witness)));
         }
     };
+    let _no_retry = crate::host::recover::NoRetry::set();
     let ran = incarnation(&world, &link, nominated(&mut named));
     let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
     let ending = ran.ending.expect("a takeover's tenure ends");

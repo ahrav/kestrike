@@ -165,6 +165,7 @@ use std::path::Path;
 
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
+    workspace_within,
 };
 
 /// The keys of the normal and build dependencies that Kestrike and
@@ -221,13 +222,15 @@ pub(crate) type Files = BTreeMap<String, String>;
 ///
 /// If a directory or file the guard reads cannot be read.
 pub(crate) fn workspace() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    files_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
+fn files_within(root: &Path) -> Files {
     let mut files = Files::new();
     files.insert(
         "Cargo.toml".to_owned(),
         fs::read_to_string(root.join("Cargo.toml")).unwrap(),
     );
-    let mut found = Vec::new();
     for entry in fs::read_dir(root.join("crates")).unwrap() {
         let dir = entry.unwrap().path();
         let manifest = dir.join("Cargo.toml");
@@ -239,11 +242,8 @@ pub(crate) fn workspace() -> Files {
             format!("crates/{name}/Cargo.toml"),
             fs::read_to_string(manifest).unwrap(),
         );
-        if dir.join("src").is_dir() {
-            sources(&root, &dir.join("src"), &mut found);
-        }
     }
-    files.extend(found);
+    files.extend(workspace_within(root));
     files
 }
 
@@ -1057,6 +1057,30 @@ fn planted(mut files: Files, plants: &[(&str, &str)]) -> Files {
         files.insert((*path).to_owned(), (*text).to_owned());
     }
     files
+}
+
+#[test]
+fn the_guards_read_ends_at_a_package_with_a_manifest_until_it_holds_a_src_directory() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "guard-manifest", 0o700);
+    fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    fs::create_dir_all(root.join("crates/pack")).unwrap();
+    fs::write(root.join("crates/pack/Cargo.toml"), "[package]").unwrap();
+    let read = std::panic::catch_unwind(|| files_within(&root));
+    let message = read.expect_err("a package with a manifest alone");
+    let message = message.downcast_ref::<String>().unwrap();
+    assert_eq!(message, "crates/pack: a manifest and no src directory");
+    fs::create_dir(root.join("crates/pack/src")).unwrap();
+    fs::write(root.join("crates/pack/src/lib.rs"), "fn b(){}").unwrap();
+    let held = [
+        ("Cargo.toml", "[workspace]"),
+        ("crates/pack/Cargo.toml", "[package]"),
+        ("crates/pack/src/lib.rs", "fn b(){}"),
+    ];
+    let held: Files = (held.iter())
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    assert_eq!(files_within(&root), held);
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// Kestrike's manifest, and `spdk-sys`'s, declare exactly the

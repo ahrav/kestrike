@@ -10,7 +10,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
-use crate::storage::store::{Refusal, StoreError};
+use crate::storage::store::{Refusal, StoreError, Version};
 use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,17 @@ pub struct RecoveryStatus {
     fell_back: Option<(FellBack, bool)>,
     dropped: Option<Target>,
     refusals: u32,
-    confirmed: Option<Pair>,
+    /// The waiting host's enrolled pair and the process's shard write-back stage for that pair.
+    barrier: Option<(Pair, Barrier)>,
+}
+
+/// A waiting process tracks its shard write-back for its host's enrolled pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Barrier {
+    Unread,
+    Owed(Version),
+    Settled,
+    Refused,
 }
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
@@ -69,15 +79,18 @@ impl RecoveryStatus {
         fell_back: None,
         dropped: None,
         refusals: 0,
-        confirmed: None,
+        barrier: None,
     };
 
-    pub fn confirm(&mut self, pair: Pair) {
-        self.confirmed = Some(pair);
+    pub fn barrier(&self, pair: Pair) -> Barrier {
+        match self.barrier {
+            Some((held, stage)) if held == pair => stage,
+            _ => Barrier::Unread,
+        }
     }
 
-    pub fn confirmed(&self) -> Option<Pair> {
-        self.confirmed
+    pub fn settle(&mut self, pair: Pair, stage: Barrier) {
+        self.barrier = Some((pair, stage));
     }
 
     pub fn checked(&mut self, refused: bool) -> u32 {

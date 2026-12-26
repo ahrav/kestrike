@@ -7380,6 +7380,34 @@ fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
     }
 }
 
+#[test]
+fn the_report_s_instance_is_the_binder_s_shown_id_where_that_is_an_instance_id() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::report::shown_instance;
+    let fixture = Fixture::new(512);
+    let shown = fixture.host.shown_instance_and_boot();
+    assert_eq!(shown, Some((INSTANCE.to_owned(), BOOT.to_owned())));
+    let stated = shown_instance(&fixture.host);
+    assert_eq!(
+        stated.map(|id| id.as_str().to_owned()),
+        Some(INSTANCE.to_owned())
+    );
+    assert_eq!(stated, InstanceId::new(INSTANCE));
+    for text in [
+        "i".repeat(4097),
+        "i-0123".to_owned(),
+        "I-0123456789ABCDEF0".to_owned(),
+        String::new(),
+    ] {
+        fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", &text);
+        assert_eq!(shown_instance(&fixture.host), None, "{text:?}");
+    }
+    fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", INSTANCE);
+    fs::remove_file(fixture.host.proc.join("sys/kernel/random/boot_id")).unwrap();
+    assert_eq!(fixture.host.shown_instance_and_boot(), None);
+    assert_eq!(shown_instance(&fixture.host), InstanceId::new(INSTANCE));
+}
+
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
 fn within_five_seconds<T: Send + 'static>(
     fifo: &Path,

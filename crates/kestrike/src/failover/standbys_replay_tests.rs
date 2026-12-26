@@ -955,7 +955,7 @@ impl Replay<'_> {
                         target,
                         &report,
                         known,
-                        lost,
+                        |_, host| lost(host),
                     );
                     if let Ok(slot) = &reserved {
                         *out.lock().unwrap() = Some(*slot);
@@ -992,7 +992,13 @@ impl Replay<'_> {
                     }
                 };
                 Op::start(move |proxy| {
-                    match Reconciler::new(open(proxy)).release(&gate(), zone, shard, held, lost) {
+                    match Reconciler::new(open(proxy)).release(
+                        &gate(),
+                        zone,
+                        shard,
+                        held,
+                        |_, host| lost(host),
+                    ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),
                         released => outcome(released),
@@ -1020,6 +1026,7 @@ impl Replay<'_> {
                         instance: instance_of_host(host(h)),
                         unbound: &[],
                         listing: None,
+                        stated: &[],
                     };
                     let store = Probing {
                         store: proxy,
@@ -1486,7 +1493,7 @@ impl Replay<'_> {
         }
         let tenure = self.shard_record(s)?;
         let witness = reconciler
-            .detachable(&tenure, volume, host(h), &[])
+            .detachable(&tenure, volume, host(h), &[], &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1509,6 +1516,7 @@ impl Replay<'_> {
                         requested: 0,
                         settle: 1,
                     },
+                    &[],
                     &[],
                     || Err(crate::failover::attachments::Unlisted),
                 )

@@ -109,6 +109,13 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
+
 /// A store class. Each call issues at most one request and makes no retry, because a retry reports a condition failure
 /// when the first conditional write committed.
 pub trait Store {
@@ -120,6 +127,10 @@ pub trait Store {
     ///
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 

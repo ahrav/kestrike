@@ -39,6 +39,9 @@ pub(super) fn bound(cell: &Cell, number: u32, host: Host) -> Option<InstanceId> 
     held.event(held.live(host).unwrap()).unwrap().instance
 }
 
+/// What each tick reads for the first standby record of a slot that the plan parks under BIND-LISTED.
+pub(super) const PARKED: [Verdict; 1] = [Verdict::Alarm(Reason::Binding)];
+
 pub(super) fn records_of(outcomes: &[Outcome], number: u32) -> Vec<Verdict> {
     let of = shard(number);
     let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { shard, .. } if shard == of);
@@ -93,12 +96,16 @@ fn recording(step: &Step, number: u32) -> bool {
 
 /// Whether `survey` plans shard `number` as `Reserved` with no blocker, no in-flight unit and no `RecordAttach`.
 pub(super) fn parked(survey: &Survey, number: u32) -> bool {
+    parked_under(survey, number, None)
+}
+
+pub(super) fn parked_under(survey: &Survey, number: u32, blocker: Option<Blocker>) -> bool {
     let plan = survey.plan();
     let row = plan.shards.iter().find(|row| row.shard == shard(number));
     let reserved = row.is_some_and(|row| {
         let phase = EnrollPhase::Reserved;
         matches!(row.state, ShardState::Enrolling { phase: held, .. } if held == phase)
-            && row.blocker.is_none()
+            && row.blocker == blocker
             && row.unit == Unit::Absent
     });
     reserved && !plan.steps.iter().any(|step| recording(step, number))
@@ -128,7 +135,7 @@ fn a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds() {
         assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
         recorded.extend(records_of(&outcomes, 1));
     }
-    assert_eq!(recorded, []);
+    assert_eq!(recorded, [PARKED[0]; 60]);
     assert_eq!(cell.volume(1), before);
     assert_eq!(bound(&cell, 1, misnamed), None);
     assert_eq!(cell.shard(1).standby, None);
@@ -161,7 +168,7 @@ fn a_slot_whose_host_s_instance_another_entry_binds_holds_no_unit_and_takes_no_r
         assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
         recorded.extend(records_of(&outcomes, 1));
     }
-    assert_eq!(recorded, []);
+    assert_eq!(recorded, [PARKED[0]; 30]);
     assert_eq!(cell.volume(1), before);
     assert!(cell.shard(2).standby.is_some());
 }
@@ -239,7 +246,7 @@ fn a_refused_first_row_leaves_a_takeover_the_listed_instance_to_detach_and_no_fo
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(records_of(&outcomes, 1), []);
+        assert_eq!(records_of(&outcomes, 1), PARKED);
     }
     assert_eq!(bound(&cell, 1, first), None);
 
@@ -322,7 +329,7 @@ fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches()
     for _ in 0..10 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(records_of(&outcomes, 1), []);
+        assert_eq!(records_of(&outcomes, 1), PARKED);
     }
     assert_eq!(cell.volume(1), before);
     assert_eq!(cell.shard(1).standby, None);
@@ -369,7 +376,7 @@ fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound
     assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
-    assert_eq!(records_of(&outcomes, 1), []);
+    assert_eq!(records_of(&outcomes, 1), [Verdict::Alarm(Reason::Binding)]);
     assert_eq!(conflicts(&cell), counted);
     assert_eq!(cell.volume(1).events, before.events);
 

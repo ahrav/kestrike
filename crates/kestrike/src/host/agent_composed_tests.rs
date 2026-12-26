@@ -297,7 +297,7 @@ fn succeed_beside(
     standby.waiting.set(true);
     let standby = RefCell::new(standby);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    attempts.confirm(c_pair());
+    attempts.settle(c_pair(), crate::failover::report::Barrier::Settled);
     staged_by(
         (registry.clone(), c_pair(), false),
         (store.clone(), media.clone()),
@@ -309,7 +309,10 @@ fn succeed_beside(
                 (&inputs_of(c_host()), &instance),
                 &mut client(store),
                 &stored_c(),
-                |_| panic!("the named standby persists nothing"),
+                (
+                    |_| panic!("the named standby persists nothing"),
+                    &mut || panic!("the enrolled standby asks for no device"),
+                ),
                 fencer,
                 serving,
                 Signals {

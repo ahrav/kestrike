@@ -60,7 +60,7 @@
    "region": [{"section": "## Store restore"}],
    "in": [
     "The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3 (`RestartPreventExitStatus=2 3 4`)",
-    "(`Restart=always` leaves the unit `activating` between two runs)"
+    "(`Restart=always` leaves the unit `activating` between two runs, and the Action writes that word for a start that waited in the queue)"
    ]
   },
   {

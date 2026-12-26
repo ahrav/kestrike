@@ -463,6 +463,23 @@ fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
         )),
         "{unknown}"
     );
+    let forged = format!("x\ntick=1 zone=1 {MARKER}");
+    let long = "x".repeat(8192);
+    for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
+        let top = |config: &mut serde_json::Value| config[name] = json!(1);
+        let nested = |config: &mut serde_json::Value| config["owner"][name] = json!(1);
+        for path in [scratch.config(top), scratch.config(nested)] {
+            let loaded = load(&path).err().expect("the configuration is refused");
+            let targeted = target(&path).expect_err("the configuration is refused");
+            for text in [loaded.to_string(), targeted.to_string()] {
+                let place = "configuration file: an unknown field at line 1 column ";
+                assert!(text.starts_with(place), "{text:?}");
+                assert!(!text.chars().any(char::is_control), "{text:?}");
+                let forges = text.lines().any(|line| line.starts_with("tick="));
+                assert!(!forges, "{text:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -516,13 +533,26 @@ fn service_values_outside_their_types_are_refused_by_field() {
         ("region", json!("US_EAST_1")),
         ("table", json!("t")),
         ("state", json!("relative/state")),
+        ("state", json!("/var/lib/kestrike\nreconciler")),
+        ("state", json!("/var/lib/kestrike\u{1b}[2K")),
         ("writer", json!(0)),
+        (
+            "directory",
+            json!("/etc/kestrike\nreconciler/directory.json"),
+        ),
+        ("directory", json!("/etc/kestrike\u{1b}[2K/directory.json")),
     ] {
-        let error = refusal(&scratch, |config| config[field] = value);
+        let path = scratch.config(|config| config[field] = value);
+        let error = load(&path).err().expect("the configuration is refused");
         assert!(
             matches!(error, ConfigError::Value(named) if named == field),
             "{field}: {error:?}"
         );
+        if field == "directory" {
+            let targeted = target(&path).expect_err("the configuration is refused");
+            let named = matches!(targeted, ConfigError::Value("directory"));
+            assert!(named, "{targeted:?}");
+        }
     }
     let name = refusal(&scratch, |config| config["name"] = json!("eu-west-1a"));
     assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
