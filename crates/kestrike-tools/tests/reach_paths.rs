@@ -75,7 +75,8 @@ fn the_tool_s_reader_refuses_no_path_of_the_kestrike_crate() {
     });
     assert!(
         found.is_empty(),
-        "these paths name a variant of two or more enums; qualify each by its enum's module:\n{}",
+        "these paths name a variant of two or more enums; write each from the crate root, as \
+         `crate::net::driver::Refusal::Busy`; see docs/agents/simulation.md:\n{}",
         found.join("\n")
     );
 }
