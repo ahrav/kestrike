@@ -515,13 +515,16 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      behind every write this execution has made to the record: where the execution has written behind its latest
      read, it reads the record once more first. Where that read shows no current reference, the handler takes act 6
      from that read as it takes it at the join, and that is no return to acts 6 to 8 as act 8 counts one.
-     Behind a verified reference, attach the new record with its classification to that escalation and run the host
+     Behind a verified reference, attach the new record with its classification to that escalation, and with it each
+     other alarm record and handoff record that the handler's latest read of the C1 record shows, since a record
+     whose handler stopped ahead of its own attachment reaches `{escalation_owner}` by no other act; run the host
      reads no second time. The attachment goes to `{escalation_owner}` under the verified reference and the record's
      key. It is no send of the Deviation: it takes no read of the record ahead of it and writes no reference. An
      attachment that `{escalation_owner}` refuses, or does not confirm at the Timeout's bound for it, is sent no
      second time: the handler sends one follow-up for the record at once, as the Deviation states a send for a C1
-     record, with the new record, its classification and the words that its attachment under that reference is
-     unconfirmed. That follow-up takes no read of the record ahead of it, and no naming and no reference holds it back.
+     record, with each record the attachment held, the new record's classification and the words that the attachment
+     under that reference is unconfirmed. That follow-up takes no read of the record ahead of it, and no naming and no
+     reference holds it back.
      A reference that `{escalation_owner}` denies, or acknowledges for another key, holds back nothing: it stays in the
      record marked unverified and is its current reference no longer, no later arrival verifies a reference so marked,
      and the handler goes to act 8. At this act those two answers alone set the mark, by one conditional write under
@@ -884,7 +887,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   `writer-order`, `contract` and `other`, or as unread; where the inconsistency rule names the report
   inconsistent, the words that the report is inconsistent and the fields that differ; the C1 record's current
   reference, with `{escalation_owner}`'s acknowledgment of it where act 7 or act 8 obtained one; where this execution
-  attached its record behind a verified reference, that attachment with its time, the reference it went under and
+  attached behind a verified reference, that attachment with its time, each alarm record and handoff record it
+  held, the reference it went under and
   `{escalation_owner}`'s confirmation or refusal of it, or the words that none came, and, behind a refusal or no
   confirmation, the reference of the follow-up that act 7 states, with the words that the attachment is unconfirmed;
   each question of acts 7 and 8 with its time and its answer, or with the words that none came, and the words that no
