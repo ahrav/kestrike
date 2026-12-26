@@ -806,6 +806,10 @@ impl Bounds {
     pub fn progress_us(&self) -> u64 {
         self.progress_us
     }
+
+    pub fn authorization_us(&self) -> u64 {
+        self.authorization_us
+    }
 }
 
 /// One zone host as the tick's survey read it: its placement, the instance the directory names for it, and its
