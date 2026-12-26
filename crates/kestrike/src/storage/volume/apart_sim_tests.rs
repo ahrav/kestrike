@@ -290,6 +290,46 @@ fn a_right_held_invalidated_object_leaves_the_allowance_once_its_block_is_durabl
 }
 
 #[test]
+fn a_right_held_object_past_the_bound_stays_on_the_allowance_until_the_charge_apart_has_room() {
+    let storage = storage_with(1, Some(marks(1, 1, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let first = publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap();
+    let second = publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    for n in 1..=2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage.invalidate(&key(n), 4, &mut budget).unwrap();
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (1, 1, free),
+        "one object stands apart at S = 1 and the other at T = 1"
+    );
+    assert_eq!(
+        reserved(&storage, &key(11), &[11; 40]).err(),
+        Some(FillReserveError::RetiredPressure),
+        "at the bound a fill is refused for the unit that stayed on T"
+    );
+    drop(first);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 1, free + 1),
+        "one unit returned, and the lease that is left holds its unit apart"
+    );
+    let fill = reserved(&storage, &key(11), &[11; 40]).expect("no fill is refused once T is clear");
+    complete(&storage, &mut dev, 11, fill);
+    drop(second);
+    serve(&storage);
+    assert_eq!(charges(&storage), (0, 0, free + 1));
+}
+
+#[test]
 fn negative_control_a_right_held_unit_returned_early_is_caught() {
     let storage = storage_with(1, Some(marks(1, 4, 1)));
     let buffers = arena_with(4, 9);

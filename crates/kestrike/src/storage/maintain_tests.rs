@@ -1972,6 +1972,46 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
     );
 }
 
+#[test]
+fn a_bound_of_the_largest_charge_and_spare_rights_below_the_objects_rights_validate_and_the_next_refuse()
+ {
+    let base = storage_config(SLOTS);
+    let (cmax, rights) = (
+        base.validate().unwrap().largest_geometry().total_units(),
+        base.object_rights,
+    );
+    let config = |apart_units, spare_rights| {
+        let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+        volume.maintenance = Some(VolumeWatermarks {
+            low_units: 2,
+            min_free_slots: 1,
+            retired_units: cmax,
+            apart_units,
+            read_units: 0,
+            spare_rights,
+        });
+        StorageConfig {
+            volume,
+            ..storage_config(SLOTS)
+        }
+    };
+    assert!(config(cmax, rights - 1).validate().is_ok());
+    assert_eq!(
+        config(cmax - 1, 0).validate().err(),
+        Some(ConfigError::ApartUnitsBelowLargest {
+            apart_units: cmax - 1,
+            record_units: cmax,
+        })
+    );
+    assert_eq!(
+        config(cmax, rights).validate().err(),
+        Some(ConfigError::SpareRightsOutOfRange {
+            spare_rights: rights,
+            object_rights: rights,
+        })
+    );
+}
+
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
 fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
