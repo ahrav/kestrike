@@ -1754,7 +1754,8 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
 /// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
 /// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
 /// ends `Failed` under `Contended` at its reservation: from its start to its end the volume submits no payload
-/// write, where a granted PUT of an empty object submits the write of its record's header.
+/// write, where a granted PUT of an empty object submits the write of its record's header, and the owner counts one
+/// reservation refused for a log that is unready, so the PUT reached its PREPARE and ended there.
 #[test]
 fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_while_the_publish_is_owed()
  {
@@ -1773,11 +1774,11 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
             let mut duties = duties.linked(linked(link));
             let storage = stage.storage;
             // What each turn of the owner shows the client's side: whether the open settled closed with its
-            // Publish owed, the payload writes the volume submitted so far, the log's requirement and opening,
-            // and the entry's `publication_due`.
-            let (owed, writes) = (Cell::new(false), Cell::new(0_u64));
+            // Publish owed, the payload writes the volume submitted and the reservations the owner refused for an
+            // unready log so far, the log's requirement and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64)));
             let (log, due) = (Cell::new(None), Cell::new(None));
-            // The upload, with whether it is prepared, its first round and the writes at its start.
+            // The upload, with whether it is prepared, its first round and the two counts at its start.
             let mut upload = None;
             let mut ended = None;
             let (served, _) = stage.serve_until(
@@ -1794,12 +1795,13 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                             30_000_000,
                         );
                         let id = begun.expect("premise: the client starts its PUT");
-                        (id, false, turn, writes.get())
+                        (id, false, turn, counts.get())
                     });
                     *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
                     if let Some(outcome) = client.put_outcome(*id) {
-                        let written = writes.get() - *before;
-                        ended = Some((outcome, written, owed.get(), log.get(), due.get()));
+                        let (writes, refused) = counts.get();
+                        let rose = (writes - before.0, refused - before.1);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
                         stop.store(true, Ordering::Release);
                     }
                     assert!(turn < *from + ROUNDS, "the client decides its PUT");
@@ -1808,7 +1810,10 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                     let exit = duties.turn(owner, now);
                     let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
                     owed.set(duties.open_again && owes);
-                    writes.set(owner.volume_report().writes_submitted);
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        owner.put_report().reserve_refused_history_unready,
+                    ));
                     log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
                     let entry = owner.report_entry(now, &duties.observed());
                     due.set(entry.and_then(|entry| entry.publication_due));
@@ -1824,12 +1829,12 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
         ended,
         Some((
             UploadOutcome::Failed(Status::Contended),
-            0,
+            (0, 1),
             true,
             Some((true, false)),
             Some(true)
         )),
-        "the PUT's outcome, its payload writes, the owed Publish, the log required and unopened, and the entry's publication_due"
+        "the PUT's outcome, its payload writes and its refusal for an unready log, the owed Publish, the log required and unopened, and the entry's publication_due"
     );
 }
 

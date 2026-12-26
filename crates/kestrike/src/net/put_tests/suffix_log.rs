@@ -124,12 +124,14 @@ fn spend(scene: &mut Scene<'_, '_>, blocks: u64) -> u64 {
 }
 
 /// What one upload from peer 1 drew: the owner's replies to its PREPARE, its replies to the fragments, which the
-/// case sends whatever the PREPARE drew, and the payload write commands the volume submitted meanwhile.
+/// case sends whatever the PREPARE drew, and the payload write commands the volume submitted meanwhile; with the
+/// PREPARE's request, key name, fill serial and body length, from which a case sends that PREPARE again.
 #[derive(Debug)]
 struct Upload {
     prepared: Vec<Reply>,
     sent: Vec<Reply>,
     writes: u64,
+    prepare: (u64, u8, u64, u32),
 }
 
 /// The owner's PUT replies to peer 1 since the last read.
@@ -176,12 +178,15 @@ fn upload_taken(
         prepared,
         sent: replies(scene),
         writes: scene.owner.volume_report().writes_submitted - before,
+        prepare: (at, name, serial, body_len),
     }
 }
 
 /// An upload the owner refuses at its reservation with `status`: the PREPARE draws one PUT ERROR of that status
-/// and no READY, the fragments draw that row's replay alone, the volume submits no payload write, and the owner
-/// counts one refused reservation under the status's cause of the log and no publication, failed or made.
+/// and no READY, and the volume submits no payload write. The refusal ended the PUT, so a fragment sent behind it
+/// finds no active PUT and draws no PUT reply. The owner counts one refused reservation under the status's cause
+/// of the log and no publication, failed or made. The same PREPARE sent again draws the kept PUT ERROR and counts
+/// nothing.
 fn refused(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8], status: Status) {
     let before = scene.owner.put_report();
     let upload = upload(scene, generation, name, object);
@@ -190,21 +195,22 @@ fn refused(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8], 
 
 /// The check of [`refused`] over `upload`, request `generation`, and the owner's PUT report from `before` it.
 fn refusal(
-    scene: &Scene<'_, '_>,
+    scene: &mut Scene<'_, '_>,
     before: &PutReport,
     generation: u64,
     upload: &Upload,
     status: Status,
 ) {
-    let error = (Kind::PutError, Some(status));
+    let refused = (Kind::PutError, Some(status));
     assert_eq!(
         (upload.prepared.as_slice(), upload.writes),
-        (&[error][..], 0),
+        (&[refused][..], 0),
         "the PREPARE of request {generation} draws the PUT ERROR alone and no payload is written: {upload:?}"
     );
-    assert!(
-        upload.sent.iter().all(|reply| *reply == error),
-        "fragments behind the refusal draw its replay alone: {upload:?}"
+    assert_eq!(
+        upload.sent,
+        [],
+        "a fragment behind the refusal finds no active PUT and draws no PUT reply: {upload:?}"
     );
     let after = scene.owner.put_report();
     // The refusals counted as the log's unopened state or an end a step raises, and as its bound or capacity.
@@ -225,6 +231,25 @@ fn refusal(
         ),
         (1, causes, 0, 0),
         "request {generation} is refused at its reservation under its cause: {after:?}"
+    );
+    let (at, name, serial, body_len) = upload.prepare;
+    let resent = scene.frame(
+        1,
+        Kind::PutPrepare,
+        at,
+        name,
+        prepare(serial, body_len, 60_000),
+    );
+    assert_eq!(
+        error(&scene.one(1, &resent)),
+        Some(status),
+        "the PREPARE of request {generation} sent again draws the kept PUT ERROR"
+    );
+    let replayed = scene.owner.put_report();
+    assert_eq!(
+        (replayed.reserve_refused, replayed.failed_publish),
+        (after.reserve_refused, after.failed_publish),
+        "the PREPARE sent again counts nothing: {replayed:?}"
     );
 }
 
@@ -723,6 +748,6 @@ fn negative_control_a_reservation_that_reads_no_log_fails_the_check_of_a_refused
     log_scene(|mut scene| {
         let before = scene.owner.put_report();
         let upload = upload_under_a_held_mutex(&mut scene, &payload(1_000, 40));
-        refusal(&scene, &before, 1, &upload, Status::Contended);
+        refusal(&mut scene, &before, 1, &upload, Status::Contended);
     });
 }

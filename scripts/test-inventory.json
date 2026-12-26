@@ -5622,6 +5622,7 @@
             "storage::capture_tests::a_corrupt_member_poisons_the_gate_and_capture_serialization",
             "storage::capture_tests::a_fired_capture_busy_point_leaves_the_mutex_free",
             "storage::capture_tests::a_panicking_sink_abandons_the_pass_and_keeps_membership_usable",
+            "storage::capture_tests::a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrapping_refusal",
             "storage::capture_tests::a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte",
             "storage::capture_tests::a_reservation_under_a_poisoned_capture_reads_no_log_and_answers_ok",
             "storage::capture_tests::batched_visits_emit_the_single_slot_entries",

@@ -458,9 +458,14 @@ fn a_close_sweep_removal_panic_poisons_the_shard_gate_even_during_unwinding() {
 /// the log's own append. The answer is `HistoryFull` where the append refuses `Exhausted` or `Capacity`,
 /// `HistoryUnready` where it refuses `Reserved` or `Uncertified`, and `Ok` where it lands or refuses `Body`,
 /// `Queue` or `Stalled`, which stay the publication's. Behind each refusal the walk does what clears it (a higher
-/// reserved end, the sealed blocks written and certified, a higher floor), so it passes every arm before the
-/// tenure's bound ends it. A log that is not required answers `Ok`, a required log that never opened
+/// reserved end, the sealed blocks written and certified, a higher floor), so it passes every arm of the plan
+/// before the tenure's bound ends it. A log that is not required answers `Ok`, a required log that never opened
 /// `HistoryUnready`, and a log closed behind its open `Ok`, since its refusal is the publication's.
+///
+/// The walk's limits reach neither a full queue nor a stalled block, so two rows behind it hold those. In each a
+/// first record is sealed into a block that no writer takes, with both ends past the next record. Under a queue of
+/// one block the log's append of a second record refuses `Queue`, and under an age bound of ten nanoseconds an
+/// append a hundred later refuses `Stalled`; the reservation answers `Ok` in both.
 #[test]
 fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_record() {
     use super::FillReserveError::{HistoryFull, HistoryUnready};
@@ -571,6 +576,41 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         (Ok(()), Ok(Err(Refusal::Closed))),
         "a log closed behind its open stays with the publication's guard"
     );
+    for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
+        (1, (1 << 40, 1 << 50), Refusal::Queue),
+        (4, (5, 10), Refusal::Stalled),
+    ] {
+        let s = storage(16, &index_config(&[16], (1, 1), 2));
+        let limits = SuffixLimits {
+            flush_ns,
+            queue_blocks,
+            oldest_ns,
+            uncertified: 3,
+        };
+        let own = Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 4,
+        };
+        s.with_suffix(|log| log.require()).unwrap();
+        let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+        assert_eq!(opened, Ok(true), "premise: the log opens");
+        let sealed = s.with_suffix(|log| (log.append(0, &replace(1)).is_ok(), log.seal_cut()));
+        assert_eq!(
+            sealed,
+            Ok((true, 1)),
+            "premise: one sealed block that no writer took"
+        );
+        assert_eq!(
+            (
+                s.admits_fill_record(1),
+                s.with_suffix(|log| log.append(100, &replace(1)))
+            ),
+            (Ok(()), Ok(Err(refusal))),
+            "a refusal the reservation leaves to the publication"
+        );
+    }
 }
 
 /// The record a reservation plans is a REPLACE of the FILL's extents, to the byte. An atomic block holds 3,980
@@ -662,4 +702,33 @@ fn a_reservation_under_a_poisoned_capture_reads_no_log_and_answers_ok() {
         "premise: a poisoned capture"
     );
     assert_eq!((s.admits_fill_record(1), s.capture_lost()), (Ok(()), 0));
+}
+
+/// A storage that is still coming up is not asked for its log. Under a required log that never opened the
+/// reservation answers `HistoryUnready` while the storage takes fills. Once the readiness reads `Loading`, as an
+/// attach gate's pass leaves it, the word refuses fills `Bootstrapping`, which is what the claim behind the
+/// reservation returns, and the reservation answers `Ok` and leaves the fill to that refusal.
+#[test]
+fn a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrapping_refusal() {
+    use super::FillReserveError::HistoryUnready;
+    use super::reserve::ReserveError;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the answer of a storage that takes fills"
+    );
+    assert_eq!(
+        (
+            super::store_tests::start_loading(&s),
+            s.readiness.fill_refusal()
+        ),
+        (
+            Ok(super::Readiness::Loading),
+            Some(ReserveError::Bootstrapping)
+        ),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(s.admits_fill_record(1), Ok(()));
 }
