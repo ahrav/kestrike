@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of a receipt format, 2 or 3, that lies outside the declared receipt read range of the earlier artifact or of a reconciler of the zone, or step 1 cannot read that range of a reconciler of the zone, or step 1 reads a shard record stored in a format that lies outside the earlier artifact's declared shard record read range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -768,7 +768,10 @@ free of a `0x8005` root.
   that attach: the abandoned request can yet move its owner to an artifact that decodes no `0x8005` root.
   Last, behind the reads of the two lists and any return to step 1, make the current deployment check again
   for the command about to be sent, under the last deployment check rule of RB-activation step 11's
-  per-release entry. Where the controller's evidence that the checked deployment holds through the tick that
+  per-release entry. The deployment check made last, here and ahead of a `Resume` or a host's move outside the
+  gate (step 3), applies step 1's stop on a receipt format to each reconciler of the zone that it has just
+  read, and fails where the stop holds or the receipt read range of one of them cannot be read. Where the
+  controller's evidence that the checked deployment holds through the tick that
   decides the command cannot be shown, withhold the send and take this step's end. Queue a command only once
   every check of this Action has passed. The send: `TBD - BLOCKS EXECUTION`. The rollback is
   `Command::Rollback { release, authorization }` through `ZoneLoop::command`. The controller writes the
@@ -912,7 +915,7 @@ free of a `0x8005` root.
   toward the earlier artifact: the latched halt recalls no request already sent, so a copy in transit for an
   unreleased action can still restart its host toward the earlier artifact. Where both lists and every shard
   row's record are read, no
-  stop holds and no abandoned restart lacks such a proof, the stop does not apply, and where the two checks above also pass the `Resume` goes out by [RB-wave](RB-wave.md) step 6, behind that step's last deployment check.
+  stop holds and no abandoned restart lacks such a proof, the stop does not apply, and where the two checks above also pass the `Resume` goes out by [RB-wave](RB-wave.md) step 6, behind that step's last deployment check, with the receipt stop of step 2's last check.
   A host of the color that owns no shard takes no restart
   of the wave: its move to the earlier artifact is the controller's act outside the gate
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
@@ -943,9 +946,9 @@ free of a `0x8005` root.
   release; the host's report is fresh and the record holds a verified set for the digest the host reports now
   and for every digest a fresh host of the zone reports now; step 1's comparison of each of those sets with
   the earlier artifact's passes in both directions, family by family; and last, the current deployment check
-  of step 2's Action passes for this rollback's release, with the controller's evidence that the checked
-  deployment holds until the move has ended, as the last deployment check rule of RB-activation step 11's
-  per-release entry states for a move. Where a check fails or cannot be completed, the report is not fresh,
+  of step 2's Action passes for this rollback's release, with the receipt stop of step 2's last check and with
+  the controller's evidence that the checked deployment holds until the move has ended, as the last deployment
+  check rule of RB-activation step 11's per-release entry states for a move. Where a check fails or cannot be completed, the report is not fresh,
   the record lacks a verified set for one of those digests, a family fails in either direction or that
   evidence cannot be shown, the host is not moved.
   Where the move ends at a list that cannot be read, at a stop on a list, at a hold that is not shown to
