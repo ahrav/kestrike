@@ -9135,6 +9135,7 @@ fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_th
             fence: scene.owner.tenure().get() - 1,
             saturated: true,
             entries: encode_entries(&[(key(1), versions)]),
+            ..CoveragePage::default()
         };
         let write = Write::Exact {
             expect: fenced.version,

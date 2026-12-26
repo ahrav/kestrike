@@ -47,6 +47,13 @@
 //!   serves only the page it was built for. On any other answer, and with no index, the write takes its keys' chunks
 //!   from one pass over the page. A re-read value above `C_page` builds no index: the length compare stands ahead
 //!   of the build, the reply carries the index as the request held it, and the re-read's check refuses the page.
+//! - PLACEMENT: a page's format states the page of the shard a key lies on ([`page_of`]), and a tenure places
+//!   every key by format 2. It takes a read page only where the page means under format 2 what it means under the
+//!   format it is stored in ([`keeps_meaning`]): the check of every read page asks that table ahead of the page's
+//!   form and answers [`Withdraw::Placement`] for any other page. A pass that read a page of format 1 writes no
+//!   page until every page of the shard is fenced or was read in that pass, and a fence write is the one write that
+//!   stores in format 2 a page the tenure read in format 1. So where a shard stored in format 1 holds a page the
+//!   table refuses, the tenure withdraws before it writes any page of the shard.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -58,7 +65,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::store::{
     Client, Key, Read, Refusal, Regression, Store, StoreError, Version, WatermarkLog,
 };
-use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::failover::records::{CoveragePage, PageFormat, ShardRecord};
+use crate::index::FixedPass;
 use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
@@ -70,6 +78,8 @@ mod crash_tests;
 mod format_tests;
 #[cfg(test)]
 mod index_tests;
+#[cfg(test)]
+mod placement_tests;
 #[cfg(test)]
 mod tests;
 
@@ -158,10 +168,58 @@ pub fn decode_entries(bytes: &[u8]) -> Option<Vec<Entry>> {
     Some(entries)
 }
 
-/// The page of `key` among `pages`: its first 8 bytes as a little-endian `u64`, mod `pages`.
+/// The key pair of [`page_of`]: the sixteen bytes `kestrikecoverage`, read as two little-endian words. No other
+/// function hashes under it.
+const PAGE_PASS: FixedPass = FixedPass::new(0x656b_6972_7473_656b, 0x6567_6172_6576_6f63);
+
+/// The page of `key` among `pages` under format 2 ([`PageFormat::Hashed`]): `h mod pages`, where `h` is the 64 bits
+/// of SipHash-1-3 over the key's 32 bytes as the whole message, under the key `k0 = 0x656b69727473656b`,
+/// `k1 = 0x6567617265766f63`. The function draws no seed and reads the key's words little-endian, so it is one
+/// function for every tenure, host, build and byte order, and a stored page of format 2 names the same keys to
+/// every reader. Its pair is its own. The index routes a key to a shard and a bucket under a pair each process
+/// draws, and a service's key function chooses a key's slot from the key's first byte; neither decides the key's
+/// page, so the keys of one slot and the keys of one prefix spread over the pages.
+///
+/// Format 1 ([`PageFormat::Prefix`]) places `key` on the page its first 8 bytes, read as a little-endian `u64`,
+/// name mod `pages`. With one page both formats place every key on page 0.
 pub fn page_of(key: &[u8; 32], pages: NonZeroU16) -> u16 {
-    let (head, _) = key.split_first_chunk::<8>().expect("a key holds 8 bytes");
-    (u64::from_le_bytes(*head) % u64::from(pages.get())) as u16
+    (PAGE_PASS.word(key) % u64::from(pages.get())) as u16
+}
+
+/// The table of the page formats: whether `page`, of a shard of `pages` pages, means under [`page_of`], by which a
+/// tenure places every key, what it means under the format it is stored in.
+///
+/// - [`PageFormat::Hashed`] places keys by [`page_of`]: every page.
+/// - [`PageFormat::Prefix`] places keys by their first 8 bytes: a page of a shard of one page, where both formats
+///   place every key on page 0, and a page that is empty and not saturated, which blocks no key under either
+///   format. Any other page blocks keys, by an entry or by its saturation, that [`page_of`] can place on another
+///   page. The table reads no key of a page, so it takes no such page, whichever page its keys lie on.
+fn keeps_meaning(page: &CoveragePage, pages: NonZeroU16) -> bool {
+    match page.format {
+        PageFormat::Hashed => true,
+        PageFormat::Prefix => pages.get() == 1 || (page.entries.is_empty() && !page.saturated),
+    }
+}
+
+/// The keys that [`page_of`] places on page `page` of `pages`, among the keys whose first 8 bytes count up from 0
+/// as a little-endian `u64` over 24 zero bytes, in that order: a case that names the page of its keys draws them
+/// here.
+#[cfg(test)]
+pub(crate) fn keys_on(page: u16, pages: NonZeroU16) -> impl Iterator<Item = [u8; 32]> {
+    let counted = (0u64..).map(|n| {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key
+    });
+    counted.filter(move |key| page_of(key, pages) == page)
+}
+
+/// The `nth` key of [`keys_on`], from 0.
+#[cfg(test)]
+pub(crate) fn key_on(page: u16, pages: NonZeroU16, nth: usize) -> [u8; 32] {
+    keys_on(page, pages)
+        .nth(nth)
+        .expect("the counted keys reach every page")
 }
 
 /// The key of one encoded entry.
@@ -247,6 +305,8 @@ enum Change {
 struct Draft<'a> {
     fence: u64,
     saturated: bool,
+    /// The format of the value `head` came from, which the drafted value keeps.
+    format: PageFormat,
     head: &'a [u8],
     /// The indices of the chunks of `head` that merges removed, each once.
     dropped: Vec<u32>,
@@ -259,6 +319,7 @@ impl<'a> Draft<'a> {
         Self {
             fence: page.fence,
             saturated: page.saturated,
+            format: page.format,
             head: &page.entries,
             dropped: Vec::new(),
             tail: Vec::new(),
@@ -286,6 +347,7 @@ impl<'a> Draft<'a> {
                 fence: self.fence,
                 saturated: self.saturated,
                 entries: self.tail,
+                format: self.format,
             })
         } else {
             self.dropped.sort_unstable();
@@ -317,7 +379,7 @@ fn edited(head: &[u8], dropped: &[u32], tail: &[u8]) -> Vec<u8> {
 enum Next {
     Whole(CoveragePage),
     /// The basis without its entries at `dropped`, which ascend, followed by the entries of `appended`. The value
-    /// keeps the basis's fence and saturation flag.
+    /// keeps the basis's fence, saturation flag and format.
     Edited {
         dropped: Vec<u32>,
         appended: Vec<u8>,
@@ -546,7 +608,7 @@ fn saturated(fence: u64) -> CoveragePage {
     CoveragePage {
         fence,
         saturated: true,
-        entries: Vec::new(),
+        ..CoveragePage::default()
     }
 }
 
@@ -1370,6 +1432,10 @@ pub enum Withdraw {
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
     /// entries.
     Malformed { page: u16 },
+    /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
+    /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
+    /// saturated. PLACEMENT states which pages the tenure can have written by then.
+    Placement { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
     /// The reply passed to [`Fencing::cover_end`] answers no request the fencing awaits: a reply to another
@@ -1802,7 +1868,9 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Malformed`] when
+    /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Placement`] when
+    /// the page is stored in format 1 and the table of the formats does not take it ([`keeps_meaning`]), which is
+    /// asked ahead of the page's form; [`Withdraw::Malformed`] when
     /// its encoding exceeds `C_page`, which is compared ahead of the pass that collects and sorts the page's keys,
     /// its entries do not decode or hold a key of another page, it holds more intervals per key than
     /// `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can, or it reads saturated
@@ -1820,6 +1888,10 @@ impl Fencing {
         let fence = read.value().fence;
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
+        }
+        // The format is asked ahead of the form: the checks below place the page's keys by format 2.
+        if !keeps_meaning(read.value(), self.coverage.pages) {
+            return Err(Withdraw::Placement { page });
         }
         // The length compare stands ahead of the pass over the page's keys, so the check allocates for no page above
         // the bound.
@@ -1919,7 +1991,8 @@ impl Fencing {
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
     /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
-    /// [`Progress::Done`] with no request.
+    /// [`Progress::Done`] with no request. A page read in format 1 stays unresolved, with no write, while another
+    /// page of the shard is unfenced (PLACEMENT): [`Fencing::fence_all`] fences such a shard.
     ///
     /// # Errors
     ///
@@ -1948,7 +2021,8 @@ impl Fencing {
     /// so the per-page order of FENCE-BEFORE-USE and CARRY-FORWARD holds for every page. [`Progress::Done`] once
     /// every page is fenced, and [`Progress::Unresolved`] when a page's read returned no value or its write failed
     /// its condition, had an unknown outcome or returned [`Refusal::Unsent`]; those pages stay unfenced for the next
-    /// call.
+    /// call. A pass that read a page of format 1 while a page of the shard stayed unread writes no page and returns
+    /// [`Progress::Unresolved`] as well (PLACEMENT).
     ///
     /// # Errors
     ///
@@ -1970,8 +2044,10 @@ impl Fencing {
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
     /// read returns ([`Fencing::checked`]), so the first page that withdraws ends the reads and no later page is
-    /// read; then writes each read page back with the tenure's session as its fence by an exact-version
-    /// compare-and-swap on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced.
+    /// read; then writes each read page back with the tenure's session as its fence, in format 2, by an exact-version
+    /// compare-and-swap on its read version. Returns [`Progress::Done`] when every page in `pages` is fenced. Where
+    /// a page read in this pass is stored in format 1 and a page of the shard is neither fenced nor read in this
+    /// pass, it writes nothing (PLACEMENT).
     ///
     /// The client's log write for the marks the reads raised follows the last read. Where it fails, the log's error
     /// stands in place of each read whose mark rose and answers in page order, ahead of the withdrawal that ended
@@ -2013,10 +2089,18 @@ impl Fencing {
         if let Some(withdraw) = refusal {
             return self.latched(Err(withdraw));
         }
+        // PLACEMENT: a fence write stores its page in format 2. While a page of the shard is neither fenced nor read
+        // in this pass, that page can still refuse the shard as it stands in format 1, so a pass that read a page of
+        // format 1 writes none of the pages it read.
+        let prefixed = (basis.iter()).any(|(_, read)| read.value().format == PageFormat::Prefix);
+        if prefixed && self.fenced + basis.len() < self.known.len() {
+            return Ok(Progress::Unresolved);
+        }
         let own = self.own;
         let written = client.replace_all(basis.iter().map(|(_, read)| {
             let next = CoveragePage {
                 fence: own,
+                format: PageFormat::Hashed,
                 ..read.value().clone()
             };
             (read, next)

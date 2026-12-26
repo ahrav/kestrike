@@ -994,6 +994,7 @@ fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
         fence: session(10),
         saturated: false,
         entries: vec![1, 2, 3],
+        ..CoveragePage::default()
     };
     let saturated = CoveragePage {
         saturated: true,

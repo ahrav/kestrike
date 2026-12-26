@@ -21,14 +21,17 @@ fn key(rng: &mut SplitMix64, page: u16) -> [u8; 32] {
     key_among(rng, PAGES, page)
 }
 
+/// A key of `rng`'s bytes that lies on page `page` of `pages`: the first such draw.
 pub(super) fn key_among(rng: &mut SplitMix64, pages: NonZeroU16, page: u16) -> [u8; 32] {
-    let mut key = [0; 32];
-    for byte in &mut key {
-        *byte = rng.next_u64() as u8;
+    loop {
+        let mut key = [0; 32];
+        for byte in &mut key {
+            *byte = rng.next_u64() as u8;
+        }
+        if page_of(&key, pages) == page {
+            return key;
+        }
     }
-    let head = rng.next_u64() / u64::from(pages.get()) * u64::from(pages.get()) + u64::from(page);
-    key[..8].copy_from_slice(&head.to_le_bytes());
-    key
 }
 
 pub(super) fn interval(low: u64, high: u64) -> Interval {
@@ -36,7 +39,7 @@ pub(super) fn interval(low: u64, high: u64) -> Interval {
 }
 
 /// On an unsaturated page, coverage requires the full key and a version within one of that key's intervals or its
-/// hull; a key sharing the covered key's first 8 bytes is covered once the page saturates.
+/// hull; another key of the covered key's page is covered once the page saturates.
 #[test]
 fn membership_over_intervals_hulls_and_saturation() {
     let mut rng = SplitMix64::new(0x1289);
@@ -48,8 +51,7 @@ fn membership_over_intervals_hulls_and_saturation() {
         let mut coverage = Coverage::new(PAGES, limits);
         let covered = key(&mut rng, 0);
         let other = key(&mut rng, 1);
-        let mut sibling = covered;
-        sibling[31] ^= 1;
+        let sibling = key(&mut rng, 0);
         assert_eq!(
             (
                 page_of(&covered, PAGES),
@@ -469,6 +471,7 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
                     fence: 0,
                     saturated: rng.below(8) == 0,
                     entries: encode_entries(&entries),
+                    ..CoveragePage::default()
                 };
                 let value = if value.saturated {
                     CoveragePage {
@@ -545,12 +548,14 @@ fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Co
         fence: page.fence,
         saturated: false,
         entries: encode_entries(&entries),
+        ..CoveragePage::default()
     };
     Some(if next.encoded_len() > limits.page_bytes {
         CoveragePage {
             fence: page.fence,
             saturated: true,
             entries: Vec::new(),
+            ..CoveragePage::default()
         }
     } else {
         next
@@ -581,6 +586,7 @@ fn merged_writes_the_bytes_of_the_decoded_merge() {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
             entries: encode_entries(&entries),
+            ..CoveragePage::default()
         };
         if rng.below(10) == 0 && !page.entries.is_empty() {
             page.entries[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -633,6 +639,7 @@ fn a_batch_merges_as_its_entries_one_by_one() {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
             entries: encode_entries(&drawn(&mut rng, stored)),
+            ..CoveragePage::default()
         };
         let held = |page: &CoveragePage, key: &[u8; 32]| {
             let entries = decode_entries(&page.entries).unwrap();

@@ -11130,9 +11130,14 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let pages = record().pages;
-        let on = |at: u16| (1..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
-        let fours = on(0).filter(|n| n % 4 == 0);
-        let (zero, one): (Vec<u8>, Vec<u8>) = (fours.take(58).collect(), on(1).take(2).collect());
+        // Key 1 is the object the fixture published; the held entries name other keys.
+        let on = |at: u16| (2..=u8::MAX).filter(move |&n| page_of(&key(n), pages) == at);
+        let (zero, one): (Vec<u8>, Vec<u8>) = (on(0).take(58).collect(), on(1).take(2).collect());
+        assert_eq!(
+            (zero.len(), one.len()),
+            (58, 2),
+            "premise: the keys of each page"
+        );
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), zero[7], |header| {
                 header.allocation = 3;
@@ -11226,7 +11231,7 @@ type Covered = (
     >,
 );
 
-/// In `scene`, whose reply rings hold one reply, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. One page write then acknowledges them with no poll behind it, so the ring holds the first INVALIDATED and the owner keeps the others. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
+/// In `scene`, whose reply rings hold one reply, installs a fenced coverage and has peer 1 send `count` INVALIDATEs of `[3, 5]`, each of its own key of page 0, under the requests of slots 1 to `count`. The keys leave out key 1, the object the fixture published, so it stays resident. One page write then acknowledges them with no poll behind it, so the ring holds the first INVALIDATED and the owner keeps the others. Returns the coverage's store and client, and each INVALIDATE's key name and frame in send order.
 fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Header)>) {
     use super::owner_drain_tests::wire_invalidate;
     use crate::storage::page_coverage::page_of;
@@ -11235,7 +11240,7 @@ fn keep_answers(scene: &mut Scene<'_, '_>, count: u16) -> (Covered, Vec<(u8, Hea
     let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     let pages = record().pages;
-    let names = (1..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+    let names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
     let asked: Vec<(u8, Header)> = (1..=count)
         .zip(names)
         .map(|(slot, name)| (name, wire_invalidate(scene, slot, name)))

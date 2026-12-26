@@ -414,11 +414,13 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     }
 }
 
+/// The page's fields behind the `format:` line of [`decoded`], which reports the page's format from its bytes.
 fn page_lines(out: &mut String, page: &CoveragePage) {
     let CoveragePage {
         fence,
         saturated,
         entries,
+        format: _,
     } = page;
     line(out, "fence", fence);
     line(out, "saturated", saturated);
@@ -870,6 +872,7 @@ mod tests {
             fence: 5,
             saturated: true,
             entries: (0..70).collect(),
+            ..CoveragePage::default()
         };
         let mut lines = String::new();
         page_lines(&mut lines, &page);

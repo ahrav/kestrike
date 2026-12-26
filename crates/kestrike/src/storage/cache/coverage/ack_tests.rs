@@ -15,7 +15,9 @@ fn one_dense_page_reserves_only_its_observed_entries() {
     let mut settings = record();
     settings.pages = std::num::NonZeroU16::new(64).unwrap();
     settings.page_cap = std::num::NonZeroU32::new(1 << 20).unwrap();
-    let entries: Vec<_> = (0..64).map(|n| (key(n * 64), interval(5, 9))).collect();
+    let entries: Vec<_> = (0..64)
+        .map(|nth| (super::key_on(0, settings.pages, nth), interval(5, 9)))
+        .collect();
     let read = client
         .read::<crate::failover::records::CoveragePage>(Key::Page(shard(), 0))
         .unwrap();
@@ -35,10 +37,10 @@ fn one_dense_page_reserves_only_its_observed_entries() {
     assert_eq!(fencing.fenced, 1);
 }
 
+/// Key `n` of the cases: a key on page `n mod 2` of the seeded record's two pages, so keys 1 and 3 share a page
+/// that key 2 does not lie on.
 fn key(n: u64) -> [u8; 32] {
-    let mut key = [n as u8; 32];
-    key[..8].copy_from_slice(&n.to_le_bytes());
-    key
+    super::key_on((n % 2) as u16, record().pages, (n / 2) as usize)
 }
 
 fn interval(low: u64, high: u64) -> Interval {

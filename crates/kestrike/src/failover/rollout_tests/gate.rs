@@ -1165,6 +1165,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::ShardRecord => (range.0, records::WIDE_SINGLE_REACH_VERSION.into()),
+            Family::CoveragePage => (records::PREFIX_PAGE_VERSION.into(), range.1),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),

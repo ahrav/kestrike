@@ -238,6 +238,10 @@ impl FormatSet {
     /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
     /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
     /// This build declares shard formats 2 through 7 readable.
+    ///
+    /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
+    /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
+    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -255,7 +259,16 @@ impl FormatSet {
                 version(records::VOLUME_VERSION),
                 version(records::STAMP_VERSION),
             ),
-            Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
+            Family::CoveragePage => Versions {
+                reads: (
+                    version(records::PREFIX_PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+                writes: (
+                    version(records::PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+            },
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
                 reads: (

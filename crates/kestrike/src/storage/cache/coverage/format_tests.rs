@@ -10,7 +10,7 @@ use std::num::NonZeroU16;
 use super::super::super::store::sim::{Arm, Counting, MemLog, Requests, Shared};
 use super::super::super::store::{Client, Key, Outcome, Store, Write};
 use super::super::super::store_tests::{record, shard};
-use super::{Entry, FenceRefused, Fencing, Interval, Progress, encode_entries};
+use super::{Entry, FenceRefused, Fencing, Interval, Progress, Withdraw, encode_entries};
 use crate::failover::records::ShardRecord;
 use crate::storage::{CacheVersion, Session, session_at};
 
@@ -102,8 +102,8 @@ fn held(store: &Shared, at: u16) -> (Vec<u8>, usize) {
     )
 }
 
-/// The tenure of [`later`] fences the shard of `record` over `store`: the outcome in its debug text, and the reads
-/// and writes the fence sent.
+/// The tenure of [`later`] fences the shard of `record` over `store`: the outcome, and the reads and writes the
+/// fence sent.
 fn fence(store: &Shared, record: &ShardRecord) -> (Result<Fencing, FenceRefused>, (usize, usize)) {
     let (mut client, requests) = counted(store);
     let opened = requests.seen();
@@ -112,11 +112,9 @@ fn fence(store: &Shared, record: &ShardRecord) -> (Result<Fencing, FenceRefused>
     (fenced, (reads - opened.0, writes - opened.1))
 }
 
-fn outcome(fenced: &Result<Fencing, FenceRefused>) -> String {
-    match fenced {
-        Ok(_) => "fenced".to_owned(),
-        Err(refused) => format!("{refused:?}"),
-    }
+/// The refusal of a fence that the table of the formats ended at page `page`.
+fn placement(page: u16) -> Option<FenceRefused> {
+    Some(FenceRefused::Fence(Withdraw::Placement { page }))
 }
 
 /// Each page of `pages` stands in `store` as it was planted: its bytes, and one commit, the plant's.
@@ -137,7 +135,7 @@ fn a_format_1_page_whose_entry_would_change_page_refuses_the_shard_ahead_of_any_
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "Fence(Placement { page: 0 })");
+    assert_eq!(fenced.err(), placement(0));
     assert_eq!(sent, (1, 0), "the fence read page 0 and wrote nothing");
     assert_as_planted(&store, &pages, "an entry that would change page");
 }
@@ -152,7 +150,6 @@ fn an_empty_format_1_page_is_taken_and_its_fence_write_stores_format_2() {
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "fenced");
     assert_eq!(sent, (2, 2), "the fence read both pages and wrote both");
     let fencing = fenced.unwrap();
     for key in [MOVES, STAYS, LAST] {
@@ -175,7 +172,7 @@ fn a_saturated_format_1_page_refuses_the_shard_since_a_key_it_blocks_would_move(
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "Fence(Placement { page: 0 })");
+    assert_eq!(fenced.err(), placement(0));
     assert_eq!(sent, (1, 0), "the fence read page 0 and wrote nothing");
     assert_as_planted(&store, &pages, "a saturated page");
 }
@@ -194,7 +191,6 @@ fn mixed_formats_are_taken_where_each_format_1_page_is_empty_and_refused_otherwi
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "fenced");
     assert_eq!(sent, (2, 2), "the fence read both pages and wrote both");
     let fencing = fenced.unwrap();
     assert!(!fencing.admits(&STAYS, CacheVersion(4)));
@@ -214,7 +210,7 @@ fn mixed_formats_are_taken_where_each_format_1_page_is_empty_and_refused_otherwi
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "Fence(Placement { page: 1 })");
+    assert_eq!(fenced.err(), placement(1));
     assert_eq!(sent, (2, 0), "the fence read both pages and wrote nothing");
     assert_as_planted(
         &store,
@@ -232,7 +228,6 @@ fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let pages = [stored(1, earlier().get(), false, &held_entry)];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "fenced");
     assert_eq!(sent, (1, 1));
     let fencing = fenced.unwrap();
     assert!(!fencing.admits(&MOVES, CacheVersion(4)));
@@ -243,7 +238,6 @@ fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let pages = [stored(1, earlier().get(), true, &[])];
     let (store, record) = planted(&pages);
     let (fenced, _) = fence(&store, &record);
-    assert_eq!(outcome(&fenced), "fenced");
     let fencing = fenced.unwrap();
     for key in [MOVES, STAYS, LAST] {
         assert!(!fencing.admits(&key, CacheVersion(4)), "{key:?}");
@@ -279,9 +273,7 @@ fn a_format_1_shard_with_an_unread_page_is_left_unwritten_until_every_page_is_re
         let opened = requests.seen();
         store.schedule(Arm::Pass);
         store.schedule(Arm::Unavailable);
-        let first = fencing
-            .fence_all(&mut client)
-            .map_err(|withdraw| format!("{withdraw:?}"));
+        let first = fencing.fence_all(&mut client);
         assert_eq!(first, Ok(Progress::Unresolved), "{row}");
         assert_eq!(
             requests.seen(),
@@ -291,11 +283,9 @@ fn a_format_1_shard_with_an_unread_page_is_left_unwritten_until_every_page_is_re
         assert!(fencing.known(0).is_none(), "{row}: page 0 stays unfenced");
         assert_as_planted(&store, &pages, row);
 
-        let second = fencing
-            .fence_all(&mut client)
-            .map_err(|withdraw| format!("{withdraw:?}"));
+        let second = fencing.fence_all(&mut client);
         if refused {
-            assert_eq!(second, Err("Placement { page: 1 }".to_owned()), "{row}");
+            assert_eq!(second, Err(Withdraw::Placement { page: 1 }), "{row}");
             assert_eq!(requests.seen(), (opened.0 + 4, opened.1), "{row}");
             assert_as_planted(&store, &pages, row);
         } else {

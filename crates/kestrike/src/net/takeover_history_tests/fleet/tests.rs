@@ -4257,6 +4257,7 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         fence: fence(tenure),
         saturated,
         entries,
+        ..CoveragePage::default()
     };
     let own_key = |low| {
         move |_: &Cell| {

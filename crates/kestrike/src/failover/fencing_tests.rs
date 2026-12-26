@@ -448,14 +448,10 @@ fn the_page_census_counts_saturated_pages_and_the_largest_page() {
 #[test]
 fn the_page_census_follows_a_page_that_shrinks() {
     use crate::storage::CacheVersion;
-    use crate::storage::page_coverage::{Growth, Interval, PageCensus, page_len};
-    let key = |n: u64| {
-        let mut key = [n as u8; 32];
-        key[..8].copy_from_slice(&n.to_le_bytes());
-        key
-    };
+    use crate::storage::page_coverage::{Growth, Interval, PageCensus, key_on, page_len};
     let at = |version| Interval::new(CacheVersion(version), CacheVersion(version)).unwrap();
     let record = record_of(3);
+    let key = |page: u16, nth: usize| key_on(page, record.pages, nth);
     let store = seeded_with(record);
     let session = session_at(record.generation.get(), 0);
     let mut client = client(&store);
@@ -486,10 +482,14 @@ fn the_page_census_follows_a_page_that_shrinks() {
             "after {entries:?}"
         );
     };
-    let four = [1, 3, 5, 7].map(|version| (key(0), at(version)));
+    let four = [1, 3, 5, 7].map(|version| (key(0, 0), at(version)));
     figures(&mut fencing, &four, (0, 4, 4));
-    figures(&mut fencing, &[(key(1), at(1)), (key(4), at(1))], (0, 4, 6));
-    figures(&mut fencing, &[(key(0), at(9))], (0, 2, 3));
+    figures(
+        &mut fencing,
+        &[(key(1, 0), at(1)), (key(1, 1), at(1))],
+        (0, 4, 6),
+    );
+    figures(&mut fencing, &[(key(0, 0), at(9))], (0, 2, 3));
     store.0.borrow_mut().limit = page_len(2);
-    figures(&mut fencing, &[(key(7), at(1))], (1, 1, 1));
+    figures(&mut fencing, &[(key(1, 2), at(1))], (1, 1, 1));
 }

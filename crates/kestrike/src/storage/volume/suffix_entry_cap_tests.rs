@@ -2718,6 +2718,7 @@ fn judge_registered(seen: &Capacity) {
                 fence,
                 saturated: false,
                 entries: encode_entries(&held.collect::<Vec<_>>()),
+                ..CoveragePage::default()
             }
         })
         .collect();

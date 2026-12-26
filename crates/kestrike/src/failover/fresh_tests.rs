@@ -852,13 +852,13 @@ fn a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_reten
 #[test]
 fn fresh_activation_preserves_inherited_coverage_and_saturation() {
     use crate::storage::CacheVersion;
-    use crate::storage::page_coverage::{Interval, encode_entries};
+    use crate::storage::page_coverage::{Interval, encode_entries, key_on};
     for saturated in [false, true] {
         let store = store(shard_record(0), volume_record());
         let mut originals = Vec::new();
-        for page in 0..shard_record(0).pages.get() {
-            let mut key = [0; 32];
-            key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
+        let pages = shard_record(0).pages;
+        for page in 0..pages.get() {
+            let key = key_on(page, pages, 0);
             let original = CoveragePage {
                 fence: 1,
                 saturated: saturated && page == 1,
@@ -870,6 +870,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
                         Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
                     )])
                 },
+                ..CoveragePage::default()
             };
             let mut client = client(&store);
             let read = client
@@ -903,8 +904,8 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
             }
             assert_eq!(coverage.covers(&key, CacheVersion(4)), original.saturated);
             assert_eq!(coverage.covers(&key, CacheVersion(10)), original.saturated);
-            let mut other = key;
-            other[31] = 1;
+            // Another key of the same page: no entry names it, so only the page's saturation covers it.
+            let other = key_on(page as u16, pages, 1);
             assert_eq!(coverage.covers(&other, CacheVersion(7)), original.saturated);
         }
     }

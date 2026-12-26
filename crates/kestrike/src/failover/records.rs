@@ -10,6 +10,12 @@
 //! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
 //! every record without one.
 //!
+//! The coverage page has formats 1 and 2, of one layout: the fence, the saturation flag, the length of the entry
+//! bytes and the entry bytes. The formats differ in the page a key lies on, which no byte of a page holds: format 1
+//! places a key by its first eight bytes and format 2 by a fixed hash of the whole key ([`PageFormat`]). The page
+//! decoder accepts both and names the format in the value, and the encoder writes the format its value names. The
+//! store client refuses to write a page that names format 1, so this build reads both formats and writes format 2.
+//!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
 //! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
@@ -820,6 +826,41 @@ pub struct CoveragePage {
     /// saturated beside entries.
     pub saturated: bool,
     pub entries: Vec<u8>,
+    /// The format the page is stored in: the one its bytes held for a decoded page, and [`PageFormat::Hashed`],
+    /// the default, for a page this build makes. The keys a saturated page excludes, and the page an entry's key
+    /// must lie on, follow from it.
+    pub format: PageFormat,
+}
+
+/// The format of a stored coverage page. Both formats hold one layout and differ in the page of a shard that a key
+/// lies on, which `storage::cache::coverage::page_of` states for each. The coverage fence takes a page of
+/// [`PageFormat::Prefix`] only where it means the same under [`PageFormat::Hashed`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageFormat {
+    /// Format 1: a key lies on the page its first eight bytes name.
+    Prefix,
+    /// Format 2, the one this build writes: a key lies on the page a fixed hash of its 32 bytes names.
+    #[default]
+    Hashed,
+}
+
+impl PageFormat {
+    /// The format version a page of this format stores behind its magic.
+    const fn version(self) -> u16 {
+        match self {
+            Self::Prefix => PREFIX_PAGE_VERSION,
+            Self::Hashed => PAGE_VERSION,
+        }
+    }
+
+    /// The format whose pages store `version`, or `None` for a version this build does not read.
+    const fn of(version: u16) -> Option<Self> {
+        match version {
+            PREFIX_PAGE_VERSION => Some(Self::Prefix),
+            PAGE_VERSION => Some(Self::Hashed),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) const SHARD_VERSION: u16 = 2;
@@ -842,7 +883,10 @@ pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 /// The volume format of a record that names its shard: format 3's layout followed by the shard.
 pub(crate) const STAMP_VERSION: u16 = 4;
-pub(crate) const PAGE_VERSION: u16 = 1;
+/// The page format this build writes, [`PageFormat::Hashed`].
+pub(crate) const PAGE_VERSION: u16 = 2;
+/// The page format this build reads beside the one it writes, [`PageFormat::Prefix`].
+pub(crate) const PREFIX_PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
 /// A named checkpoint's bytes after its flag.
@@ -1676,7 +1720,7 @@ impl Record for VolumeRecord {
 
 impl Record for CoveragePage {
     fn encode(&self) -> Vec<u8> {
-        let mut out = head(b"PAGE", PAGE_VERSION, self.encoded_len());
+        let mut out = head(b"PAGE", self.format.version(), self.encoded_len());
         out.extend(self.fence.to_be_bytes());
         out.push(u8::from(self.saturated));
         out.extend((self.entries.len() as u32).to_be_bytes());
@@ -1685,11 +1729,12 @@ impl Record for CoveragePage {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let (fence, saturated) = page_header(bytes)?;
+        let (fence, saturated, format) = page_header(bytes)?;
         Ok(Self {
             fence,
             saturated,
             entries: bytes[PAGE_FIXED..].to_vec(),
+            format,
         })
     }
 
@@ -2391,25 +2436,28 @@ impl CoveragePage {
     ///
     /// The error [`Record::decode`] returns for the same bytes.
     pub fn decode_owned(mut bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let (fence, saturated) = page_header(&bytes)?;
+        let (fence, saturated, format) = page_header(&bytes)?;
         bytes.drain(..PAGE_FIXED);
         Ok(Self {
             fence,
             saturated,
             entries: bytes,
+            format,
         })
     }
 }
 
-/// A page's fence and saturation flag, after the checks of its length, magic, version and flag.
-fn page_header(bytes: &[u8]) -> Result<(u64, bool), CodecError> {
+/// A page's fence, saturation flag and format, after the checks of its length, magic, version and flag. Both
+/// formats hold the one layout, so the version decides the format alone.
+fn page_header(bytes: &[u8]) -> Result<(u64, bool, PageFormat), CodecError> {
     let declared = Reader(bytes.get(PAGE_FIXED - 4..).unwrap_or_default()).u32()?;
     if bytes.len() != PAGE_FIXED + declared as usize {
         return Err(CodecError::Length);
     }
-    let mut r = Reader::open(bytes, b"PAGE", PAGE_VERSION)?;
+    let (mut r, stored) = Reader::versioned(bytes, b"PAGE")?;
+    let format = PageFormat::of(stored).ok_or(CodecError::Version)?;
     let (fence, saturated, _) = (r.u64()?, r.pick(&[false, true])?, r.u32()?);
-    Ok((fence, saturated))
+    Ok((fence, saturated, format))
 }
 
 fn first_change(changed: &[(bool, SuccessorRule)]) -> Result<(), SuccessorRule> {
@@ -2562,6 +2610,7 @@ mod tests {
             fence: session(12),
             saturated: false,
             entries: vec![0xA5, 0x5A, 0x01],
+            ..CoveragePage::default()
         }
     }
 
@@ -2674,6 +2723,15 @@ mod tests {
         "00000003",
         "a55a01"
     );
+    /// [`PAGE_GOLDEN`] with the version of format 2: the two formats hold one layout.
+    const PAGE_GOLDEN_2: &str = concat!(
+        "50414745",
+        "0002",
+        "000000030000000c",
+        "00",
+        "00000003",
+        "a55a01"
+    );
     /// Frozen version-1 encodings of a shard record with `beat = 1000` and a volume record with one event of era 8.
     const SHARD_V1: &str = concat!(
         "53485244",
@@ -2726,7 +2784,7 @@ mod tests {
         let (shard, volume, page) = (shard(), volume(), page());
         assert_eq!(hex(&shard.encode()), SHARD_GOLDEN);
         assert_eq!(hex(&volume.encode()), VOLUME_GOLDEN);
-        assert_eq!(hex(&page.encode()), PAGE_GOLDEN);
+        assert_eq!(hex(&page.encode()), PAGE_GOLDEN_2);
         assert_eq!(shard.encode().len(), SHARD_LEN);
         assert_eq!(SHARD_LEN, 259);
         assert_eq!(ShardRecord::decode(&unhex(SHARD_GOLDEN)), Ok(shard));
@@ -2734,8 +2792,26 @@ mod tests {
             VolumeRecord::decode(&unhex(VOLUME_GOLDEN)),
             Ok(volume.clone())
         );
-        assert_eq!(CoveragePage::decode(&unhex(PAGE_GOLDEN)), Ok(page.clone()));
-        assert_eq!(CoveragePage::decode_owned(unhex(PAGE_GOLDEN)), Ok(page));
+        assert_eq!(
+            CoveragePage::decode(&unhex(PAGE_GOLDEN_2)),
+            Ok(page.clone())
+        );
+        assert_eq!(
+            CoveragePage::decode_owned(unhex(PAGE_GOLDEN_2)),
+            Ok(page.clone())
+        );
+        // The golden of format 1 decodes to the same page under that format, and a page that names format 1 encodes
+        // to it: the decoder reads both formats and the encoder writes the one its value names.
+        let prefix = CoveragePage {
+            format: PageFormat::Prefix,
+            ..page
+        };
+        assert_eq!(hex(&prefix.encode()), PAGE_GOLDEN);
+        assert_eq!(
+            CoveragePage::decode(&unhex(PAGE_GOLDEN)),
+            Ok(prefix.clone())
+        );
+        assert_eq!(CoveragePage::decode_owned(unhex(PAGE_GOLDEN)), Ok(prefix));
         let bare = ShardRecord {
             spare: None,
             checkpoint: None,
@@ -3109,7 +3185,7 @@ mod tests {
 
     /// Frozen version-1 goldens refuse under the version-2 decoders, version-2 bytes fail the version-1 decoder's
     /// pinned length check, and a version-2-length value under any other version refuses with `Version`; the page
-    /// stays at version 1 and refuses version 2.
+    /// decodes at versions 1 and 2 and refuses every other.
     #[test]
     fn older_and_newer_formats_refuse_each_other() {
         let (v1_shard, v1_volume) = (unhex(SHARD_V1), unhex(VOLUME_V1));
@@ -3156,9 +3232,24 @@ mod tests {
             assert_eq!(VolumeRecord::decode(&volume), Err(CodecError::Version));
         }
         let mut page = unhex(PAGE_GOLDEN);
-        assert!(CoveragePage::decode(&page).is_ok());
-        page[5] = 2;
-        assert_eq!(CoveragePage::decode(&page), Err(CodecError::Version));
+        for (version, format) in [(1u16, PageFormat::Prefix), (2, PageFormat::Hashed)] {
+            page[4..6].copy_from_slice(&version.to_be_bytes());
+            let decoded = CoveragePage::decode(&page).map(|page| page.format);
+            assert_eq!(decoded, Ok(format), "version {version}");
+        }
+        for version in [0u16, 3, 0xFFFF] {
+            page[4..6].copy_from_slice(&version.to_be_bytes());
+            assert_eq!(
+                CoveragePage::decode(&page),
+                Err(CodecError::Version),
+                "version {version}"
+            );
+            assert_eq!(
+                CoveragePage::decode_owned(page.clone()),
+                Err(CodecError::Version),
+                "version {version}"
+            );
+        }
     }
 
     /// The ancestry decoder refuses every chain outside BOUNDED-MANIFEST, including a suffix ending past

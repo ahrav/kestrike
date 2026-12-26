@@ -48,7 +48,7 @@ const ENTERED: &[Row] = &[];
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 4)),
     ("VolumeRecord", (2, 4), (2, 4)),
-    ("CoveragePage", (1, 1), (1, 1)),
+    ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 2), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 13] = [
+const BREAKS: [Break; 14] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -225,6 +225,18 @@ const BREAKS: [Break; 13] = [
         migration: Migration::Owed {
             before: Versions::one(5),
             after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CoveragePage",
+        change: "coverage-page-by-whole-key-hash",
+        migration: Migration::Owed {
+            before: Versions::one(1),
+            after: Versions {
+                reads: (1, 2),
+                writes: (2, 2),
+            },
             work: "format-step-migrations",
         },
     },

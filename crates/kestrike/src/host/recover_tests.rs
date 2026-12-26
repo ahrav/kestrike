@@ -1668,7 +1668,8 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 
 /// Each refusal class maps to the one exit the host's table names, independently of the sequence's own split: a
 /// later tenure's page fence deposes, a failed read and an unreadable host-local record rerun, a page whose record
-/// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
+/// or entries do not decode, a page of format 1 that the tenure's placement would give another meaning and a
+/// `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
 /// failed takes the exit of the refusal it wraps.
@@ -1676,6 +1677,7 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
     let malformed = Withdraw::Malformed { page: 0 };
+    let placed = Withdraw::Placement { page: 1 };
     let undecodable = Withdraw::Store(StoreError::Codec(CodecError::Length));
     let generation = shard_record(4).generation.get() as u32;
     let newer = Withdraw::NewerFence {
@@ -1754,6 +1756,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         // the host requests nothing.
         Check::Local(Local::Ended),
         Check::Coverage(FenceRefused::Fence(malformed)),
+        Check::Coverage(FenceRefused::Fence(placed)),
         Check::Coverage(FenceRefused::Fence(undecodable)),
         Check::Coverage(FenceRefused::Fence(impossible)),
         Check::Coverage(FenceRefused::Fence(exhausted)),
@@ -1833,6 +1836,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     }
     let fresh_parks = [
         fresh::Check::Fence(malformed),
+        fresh::Check::Fence(placed),
         fresh::Check::Fence(undecodable),
         fresh::Check::Fence(impossible),
         fresh::Check::Fence(exhausted),
@@ -1902,7 +1906,8 @@ fn a_failed_step_of_the_lineage_arm_ends_held_at_the_bumped_target() {
 
 /// A report's next step is the refused sequence's own rule, and the host's exit is a separate classification of the
 /// same refusal. Where the host parks or deposes a restart's no-holder or coverage hold, the report still reads
-/// `Hold`, and where it parks a fresh coverage refusal after the bump, the report still reads `Restart`. A fresh
+/// `Hold`, a page of format 1 that the tenure's placement refuses reading as a malformed page does, and where it
+/// parks a fresh coverage refusal after the bump, the report still reads `Restart`. A fresh
 /// refusal that shows a later tenure, a superseding record or a page that tenure's activated session fenced, reads
 /// `Stop` beside the host's `Deposed`, and both read that fence through one predicate: a fence above the own
 /// session that no tenure can activate reads `Restart` where the host parks.
@@ -1923,6 +1928,10 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
     let restart_rows = [
         (Check::Unheld, true),
         (Check::Coverage(FenceRefused::Fence(malformed)), true),
+        (
+            Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 1 })),
+            true,
+        ),
         (Check::Coverage(FenceRefused::Fence(newer)), false),
     ];
     for (check, parks) in restart_rows {

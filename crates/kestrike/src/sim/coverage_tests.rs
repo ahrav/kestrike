@@ -4,8 +4,8 @@ use std::num::NonZeroU32;
 
 use crate::failover::records::{CoveragePage, Record, ShardRecord};
 use crate::storage::page_coverage::{
-    Coverage, Entry, Fencing, Growth, Interval, Limits, Progress, Withdraw, decode_entries, merged,
-    page_len, page_of,
+    Coverage, Entry, Fencing, Growth, Interval, Limits, Progress, Withdraw, decode_entries, key_on,
+    merged, page_len, page_of,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
@@ -76,10 +76,10 @@ fn later() -> Session {
     session_at(3, 1)
 }
 
+/// Key `n` of the cases: a key on page `n mod 2` of the fixture's two pages, so an even key lies on page 0 and an
+/// odd one on page 1, and two keys of one parity share a page.
 fn key(n: u64) -> [u8; 32] {
-    let mut key = [n as u8; 32];
-    key[..8].copy_from_slice(&n.to_le_bytes());
-    key
+    key_on((n % 2) as u16, record().pages, (n / 2) as usize)
 }
 
 fn interval(low: u64, high: u64) -> Interval {

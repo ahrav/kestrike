@@ -25,8 +25,9 @@ use kestrike::failover::identity::{Exhid, Incarnation, Key};
 use kestrike::failover::loss::{Phase, Receipt, Request};
 use kestrike::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, EventKind, Execution, Host, LABEL_ID,
-    Label, LabelState, Layout, Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair,
-    SHARD_MAX, ShardRecord, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Label, LabelState, Layout, Lineage, NamedCheckpoint, Namespace, PageFormat, Reach, Record,
+    RecordedPair, SHARD_MAX, ShardRecord, Suffix, TenureBinding, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use kestrike::failover::standbys::{Census, Zone};
 use kestrike::net::ownership::{Shard, ShardGeneration};
@@ -232,6 +233,7 @@ fn page() -> CoveragePage {
         fence: 9,
         saturated: false,
         entries: (0..40).collect(),
+        ..CoveragePage::default()
     }
 }
 
@@ -294,10 +296,20 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 1\nfence: 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 2\nfence: 9\nsaturated: false\nentries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
+    // A page stored in format 1 prints that format on its first line and the same fields.
+    let stored_earlier = CoveragePage {
+        format: PageFormat::Prefix,
+        ..page()
+    };
+    assert_prints(
+        "page#7#1",
+        &stored_earlier.encode(),
+        &page_lines.replace("format: 2", "format: 1"),
+    );
     let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 2\n\
          slot: shard 7 generation 3 owner 11 attempts 4 host 12\n\
          slot: shard 9 generation 5 owner 21 attempts 2 host 22\n";
@@ -760,8 +772,9 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
         fence: 0,
         saturated: false,
         entries: Vec::new(),
+        ..CoveragePage::default()
     };
-    let page_lines = "key: page#7#1\nformat: 1\nfence: 0\nsaturated: false\nentries: 0 bytes\n";
+    let page_lines = "key: page#7#1\nformat: 2\nfence: 0\nsaturated: false\nentries: 0 bytes\n";
     assert_prints("page#7#1", &empty.encode(), page_lines);
     let mut census = b"STBY".to_vec();
     for half in [1u16, 3, 0] {

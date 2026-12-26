@@ -33,7 +33,7 @@
 use std::num::NonZeroU32;
 
 use super::page_coverage::{
-    Cover, Coverage, Fencing, Interval, Limits, Progress, decode_entries, merged, page_len, page_of,
+    Cover, Coverage, Fencing, Interval, Limits, Progress, decode_entries, key_on, merged, page_len,
 };
 use super::store::sim::{Arm, Shared};
 use super::store_tests::{client, page, record};
@@ -57,16 +57,7 @@ const PAGE: u16 = 1;
 
 /// Key number `n` of page `page` in the two-page shard of `store_tests::record`.
 fn key(page: u16, n: u8) -> [u8; 32] {
-    let pages = record().pages;
-    let mut key = [n; 32];
-    let head = u64::from(page) + u64::from(pages.get()) * u64::from(n);
-    key[..8].copy_from_slice(&head.to_le_bytes());
-    assert_eq!(
-        page_of(&key, pages),
-        page,
-        "premise: the key lies on its page"
-    );
-    key
+    key_on(page, record().pages, usize::from(n))
 }
 
 /// The covered key.

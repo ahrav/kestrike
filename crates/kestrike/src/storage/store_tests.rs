@@ -15,8 +15,8 @@ use super::store::{Enrolled, Read};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
-    NamedCheckpoint, Record, ShardRecord, SuccessorRule, Suffix, VolumeId, VolumeRecord,
-    VolumeState,
+    NamedCheckpoint, PageFormat, Record, ShardRecord, SuccessorRule, Suffix, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -2571,6 +2571,83 @@ fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
         1,
         "the call writes nothing over the page it passed"
     );
+}
+
+/// The bytes of a page stored in format 1 with fence 0 and the entry bytes `entries`, built by hand from the
+/// layout: the magic, the version, the fence, the saturation flag, the length of the entry bytes and the bytes.
+fn format_1_page(entries: &[u8]) -> Vec<u8> {
+    let mut bytes = b"PAGE".to_vec();
+    bytes.extend(1u16.to_be_bytes());
+    bytes.extend(0u64.to_be_bytes());
+    bytes.push(0);
+    bytes.extend((entries.len() as u32).to_be_bytes());
+    bytes.extend(entries);
+    bytes
+}
+
+/// An empty page blocks nothing under either page format, so `create_shard` passes the empty page of format 1 that
+/// a build of that format created at [`Version::FIRST`], as it passes its own: it commits the shard record and
+/// leaves the page's bytes as it found them. A page of format 1 that holds an entry at its first version refuses
+/// the call on the page's condition, as a written page of format 2 does.
+#[test]
+fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_written_one() {
+    let page = Key::Page(shard(), 1);
+    for (entries, passes) in [(Vec::new(), true), (vec![1], false)] {
+        let store = Shared::new();
+        let found = format_1_page(&entries);
+        let planted = store.clone().write(&page, &Write::Create(found.clone()));
+        assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+        let created = client(&store).create_shard(record()).map(drop);
+        let refused = Err(StoreError::Refused(Refusal::Condition));
+        assert_eq!(created, if passes { Ok(()) } else { refused });
+        let store = store.0.borrow();
+        assert_eq!(
+            store.commit_count(&Key::Shard(shard())),
+            usize::from(passes)
+        );
+        assert_eq!(
+            (
+                store.current(&page).unwrap().value.clone(),
+                store.commit_count(&page)
+            ),
+            (found, 1),
+            "the call leaves the page as it found it"
+        );
+    }
+}
+
+/// PAGE-WRITES: a create and a replace of a page that names format 1 return `Version` before any request, and the
+/// same page under format 2 commits. A writer that carried a format-1 page's format into the value it writes would
+/// otherwise store format 1, which this build declares it never writes.
+#[test]
+fn a_page_that_names_format_1_is_refused_before_any_request() {
+    let key = Key::Page(shard(), 0);
+    let named = |format| CoveragePage {
+        fence: 3,
+        format,
+        ..CoveragePage::default()
+    };
+    let refused = Err(StoreError::Codec(CodecError::Version));
+    let store = Shared::new();
+    let mut writer = client(&store);
+    let created = writer.create(key, named(PageFormat::Prefix));
+    assert_eq!(created.map(drop), refused);
+    assert_eq!(store.0.borrow().requests(&key), 0);
+    let read = writer.create(key, named(PageFormat::Hashed)).unwrap();
+    let sent = store.0.borrow().requests(&key);
+    let next = CoveragePage {
+        fence: 4,
+        ..named(PageFormat::Prefix)
+    };
+    assert_eq!(writer.replace(&read, next).map(drop), refused);
+    assert_eq!(store.0.borrow().requests(&key), sent);
+    let next = CoveragePage {
+        fence: 4,
+        ..named(PageFormat::Hashed)
+    };
+    let written = writer.replace(&read, next.clone()).unwrap();
+    assert_eq!(written.value(), &next);
+    assert_eq!(page(&store, 0), next);
 }
 
 /// A write arm scheduled on a read fails the test.

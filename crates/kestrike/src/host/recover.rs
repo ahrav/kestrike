@@ -1579,7 +1579,8 @@ enum Coverage {
 
 /// The class of a coverage refusal. A fence that is no activated session shows no later tenure, and parks with the
 /// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, and a
-/// `C_page` below the encoded empty page.
+/// `C_page` below the encoded empty page. A page stored in format 1 that the tenure's placement would give another
+/// meaning parks with them: the stored page stands until the shard is made again.
 fn coverage(refused: &FenceRefused) -> Coverage {
     match refused {
         FenceRefused::Fence(Withdraw::NewerFence { fence, .. })
@@ -1590,6 +1591,7 @@ fn coverage(refused: &FenceRefused) -> Coverage {
         FenceRefused::Fence(
             Withdraw::NewerFence { .. }
             | Withdraw::Malformed { .. }
+            | Withdraw::Placement { .. }
             | Withdraw::Store(StoreError::Codec(_) | StoreError::Absent),
         )
         | FenceRefused::Fencing(FencingRefusal::PageCap) => Coverage::Parks,

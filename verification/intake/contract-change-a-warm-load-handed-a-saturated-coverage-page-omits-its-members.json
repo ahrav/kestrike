@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-warm-load-handed-a-saturated-coverage-page-omits-its-members",
+  "kind": "contract-change",
+  "changed": "The record a-warm-load-handed-a-saturated-coverage-page-omits-its-members of verification/obligations.json. Its cases hand a warm load a coverage whose pages hold the fixture's keys as page_of places them, and page_of of crates/kestrike/src/storage/cache/coverage.rs now places a key by a fixed hash of its 32 bytes where it read the key's first 8 bytes. Under two pages the hash places both captured keys on page 0, so the cases hand four pages: key 1 lies on page 2, with keys 5 and 9, and key 2 on page 0, with keys 7 and 12; pages 1 and 3 stay empty. The record's transition, invariant and reference name those pages, keys and the four page values where they named page 1 for key 1 with keys 3 and 5, keys 4 and 6 on page 0, and two page values. The loads, their counts, the judge's two rules and the three controls stand as they were. No rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands as the record states it: a warm load omits each captured entry whose key lies on a saturated page, though no invalidation named the key, and serves the others. The record's changed words are the page numbers and the key numbers of its fixture. Each case asserts as a premise the page of every key it names, read through page_of, so a page function that places a key elsewhere than the record says fails the case at its premise; storage::cache::coverage::placement_tests::page_of_gives_the_stored_vectors_of_its_own_pair holds page_of to the reference implementation those pages were read from."
+  }
+}

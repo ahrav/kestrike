@@ -119,13 +119,36 @@ impl Keys {
     /// The initial state every pass starts from: the pair xored with the
     /// SipHash constants. Held instead of the pair so a derivation loads
     /// four words rather than rebuilding four 64-bit constants.
-    fn initial_state(self) -> State {
+    const fn initial_state(self) -> State {
         [
             self.k0 ^ 0x736f6d6570736575,
             self.k1 ^ 0x646f72616e646f6d,
             self.k0 ^ 0x6c7967656e657261,
             self.k1 ^ 0x7465646279746573,
         ]
+    }
+}
+
+/// The pass under a key pair that the source fixes: SipHash-1-3 over exactly
+/// the 32 key bytes, as every [`KeyHasher`] runs it, whose word for a key is
+/// the same in every process, on every host and under either byte order,
+/// since the pass reads the key's words little-endian. A [`KeyHasher`] draws
+/// its pair, so its words differ from process to process; a caller whose
+/// choice by a key is stored or shared between processes holds one of these
+/// under a pair of its own.
+#[derive(Clone, Copy)]
+pub(crate) struct FixedPass(State);
+
+impl FixedPass {
+    /// The pass under the pair `(k0, k1)`.
+    pub(crate) const fn new(k0: u64, k1: u64) -> Self {
+        Self(Keys { k0, k1 }.initial_state())
+    }
+
+    /// The pass's 64 bits for `key`.
+    #[inline]
+    pub(crate) fn word(&self, key: &Key) -> u64 {
+        siphash13(self.0, key)
     }
 }
 

@@ -67,11 +67,25 @@ fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
     Client::open(store.clone(), log.clone()).unwrap()
 }
 
+/// A key on page `page` of the fixture's two pages. The cases build further keys of the page from it by flipping
+/// the low bit of one or more of its last four bytes, so this is the first of the counted keys of the page whose
+/// fifteen such siblings lie on the page too.
 fn key_on(page: u16) -> [u8; 32] {
-    let mut key = [page as u8 + 0x40; 32];
-    key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), page);
-    key
+    static KEYS: std::sync::OnceLock<[[u8; 32]; 2]> = std::sync::OnceLock::new();
+    let found = |page: u16| {
+        let pages = record().pages;
+        let with_siblings = |key: &[u8; 32]| {
+            (1..16u8).all(|flips| {
+                let mut sibling = *key;
+                for bit in 0..4 {
+                    sibling[28 + bit] ^= (flips >> bit) & 1;
+                }
+                page_of(&sibling, pages) == page
+            })
+        };
+        super::keys_on(page, pages).find(with_siblings).unwrap()
+    };
+    KEYS.get_or_init(|| [found(0), found(1)])[usize::from(page)]
 }
 
 fn entry(page: u16, low: u64, high: u64) -> Entry {
@@ -734,6 +748,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
             fence,
             saturated,
             entries: super::encode_entries(entries),
+            ..CoveragePage::default()
         };
         let basis = writer.known(0).unwrap();
         client.replace(basis, planted.clone()).unwrap();
@@ -1153,6 +1168,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
                 fence,
                 saturated: false,
                 entries: super::encode_entries(&[entry(at, 1, 1), sibling]),
+                ..CoveragePage::default()
             };
             client
                 .replace(writer.known(at).unwrap(), planted.clone())
@@ -1330,6 +1346,7 @@ fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rerea
             fence: earlier().get(),
             saturated: false,
             entries: super::encode_entries(&[first, sibling]),
+            ..CoveragePage::default()
         };
         assert_eq!(planted.encoded_len(), page_len(2), "{row}");
         let write = Write::Exact {
@@ -1512,6 +1529,7 @@ fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
         fence: earlier().get(),
         saturated: true,
         entries: super::encode_entries(&[entry(0, 1, 2)]),
+        ..CoveragePage::default()
     };
     let malformed = Withdraw::Malformed { page: 0 };
     reread_of_a_planted_page_withdraws("own fence", &record(), None, planted, malformed);
@@ -1616,6 +1634,7 @@ fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&[entry(0, 1, 1), sibling]),
+        ..CoveragePage::default()
     };
     reread_of_a_planted_page_withdraws("oversized", &capped, None, planted, regressed());
 }
@@ -1637,6 +1656,7 @@ fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_r
             fence: below(),
             saturated: false,
             entries,
+            ..CoveragePage::default()
         };
         reread_of_a_planted_page_withdraws(row, &record(), None, planted, regressed());
     }
@@ -1654,6 +1674,7 @@ fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_reg
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&intervals),
+        ..CoveragePage::default()
     };
     reread_of_a_planted_page_withdraws("past the bound", &record(), None, planted, regressed());
 }
@@ -1669,6 +1690,7 @@ fn a_reread_of_a_saturated_page_that_holds_entries_below_the_fence_withdraws_as_
         fence: below(),
         saturated: true,
         entries: super::encode_entries(&[entry(0, 1, 2)]),
+        ..CoveragePage::default()
     };
     let mut second = planted.clone();
     second.fence = session_at(2, 0).get();
@@ -1692,6 +1714,7 @@ fn a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries(
             fence,
             saturated: true,
             entries: super::encode_entries(&[entry(0, 1, 2)]),
+            ..CoveragePage::default()
         };
         reread_of_a_planted_page_withdraws(row, &record(), Some(page_len(0)), planted, answer);
     }

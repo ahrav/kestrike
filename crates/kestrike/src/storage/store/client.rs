@@ -35,6 +35,10 @@
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
 //!   memo changes in `read_volume` alone.
+//! - PAGE-WRITES: every coverage page the client writes names [`PageFormat::Hashed`], the one format this build
+//!   writes. A create or a replace of a page that names another format returns [`StoreError::Codec`] with
+//!   `CodecError::Version` before any request, so a page read in format 1 is stored in format 2 only by a writer that
+//!   names the format in the value it writes.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -50,8 +54,8 @@ use crate::failover::flip::{
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
-    TenureBinding, VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record, ShardRecord,
+    SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -655,8 +659,12 @@ impl Tracked for CoveragePage {
     }
 
     /// A page decodes back exactly when its entry count fits the encoding's `u32` length field, so the client
-    /// encodes a page that names `key` once.
+    /// encodes a page that names `key` once. A page that names another format than the one this build writes
+    /// returns `Version` (PAGE-WRITES).
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        if self.format != PageFormat::Hashed {
+            return Err(CodecError::Version);
+        }
         u32::try_from(self.entries.len()).map_err(|_| CodecError::Length)?;
         self.names(key)
             .then(|| self.encode())
@@ -1071,7 +1079,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Creates the shard's `B` empty coverage pages, each by conditional create, and then its shard record. A page
-    /// create refused on its condition passes only when the page it finds is empty at [`Version::FIRST`], so a call
+    /// create refused on its condition passes only when the page it finds is empty at [`Version::FIRST`], in the
+    /// format this build writes or the one before it, so a call
     /// that ended with an unknown outcome or a crash can be repeated and a page another writer changed refuses. The
     /// check reads the page through the store directly, outside [`Client::read`], because the client adopts no page
     /// state from it and keeps no watermark mark for a page it creates. It judges the page it finds against a mark
@@ -1130,7 +1139,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.mark
             .check(key, (version, (page.fence, 0)))
             .map_err(|regression| self.regress(regression))?;
-        Ok(version == Version::FIRST && page == CoveragePage::default())
+        // An empty page blocks nothing under either format, so the empty page a build of the earlier format created
+        // counts as unwritten.
+        let empty = CoveragePage {
+            format: page.format,
+            ..CoveragePage::default()
+        };
+        Ok(version == Version::FIRST && page == empty)
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked

@@ -98,14 +98,24 @@ type Trace = Vec<String>;
 fn history(case: u64) -> History {
     let mut rng = SplitMix64::new(0x1821_1000 ^ case);
     let pages = record().pages;
+    let twin_of = |mut key: [u8; 32]| {
+        key[31] ^= 0x80;
+        key
+    };
     let pool: Vec<Vec<[u8; 32]>> = (0..pages.get())
         .map(|page| {
-            let mut keys: Vec<[u8; 32]> =
-                (0..7).map(|_| key_among(&mut rng, pages, page)).collect();
+            // The first three keys each have a twin on the page: a key that shares their first 8 bytes, the word a
+            // merge compares ahead of whole keys.
+            let mut keys: Vec<[u8; 32]> = Vec::new();
+            while keys.len() < 3 {
+                let key = key_among(&mut rng, pages, page);
+                if page_of(&twin_of(key), pages) == page {
+                    keys.push(key);
+                }
+            }
+            keys.extend((0..4).map(|_| key_among(&mut rng, pages, page)));
             for at in 0..3 {
-                let mut twin = keys[at];
-                twin[31] ^= 0x80;
-                keys.push(twin);
+                keys.push(twin_of(keys[at]));
             }
             assert!(keys.iter().all(|key| page_of(key, pages) == page));
             keys
@@ -846,14 +856,8 @@ fn a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page() {
     let store = seeded();
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let mut fencing = fenced(&mut client, &record(), 4);
-    let mut key = [0x33; 32];
-    key[..8].copy_from_slice(&1_u64.to_le_bytes());
-    let mut other = key;
-    other[31] ^= 1;
-    let mut beside = [0x44; 32];
-    beside[..8].copy_from_slice(&3_u64.to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), 1);
-    assert_eq!(page_of(&beside, record().pages), 1);
+    let pages = record().pages;
+    let [key, other, beside] = [0, 1, 2].map(|nth| super::key_on(1, pages, nth));
     assert_ne!(mark(&key), mark(&other));
 
     let planted = Planted::new(IndexPlant::Used);
