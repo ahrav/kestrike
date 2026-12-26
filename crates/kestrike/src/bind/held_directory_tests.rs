@@ -1059,13 +1059,13 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
 fn an_open_by_path_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
     use std::os::fd::AsRawFd;
 
+    use super::fixture::flags_of;
     use super::held_directory::{CALLS, opened_path};
     let dir = scratch("path-descriptor");
     std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
     let held = |opened: std::io::Result<fs::File>| {
         opened.map_err(|error| error.raw_os_error()).map(|file| {
-            // SAFETY: `F_GETFL` takes no argument and reads the status flags of a descriptor this test owns.
-            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let flags = flags_of(file.as_raw_fd());
             let link = file.metadata().unwrap().file_type().is_symlink();
             (flags & libc::O_PATH != 0, link)
         })

@@ -869,7 +869,8 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     });
     let seen = [&file, &fifo, &directory].map(|path| {
         let pin_alone = data_opened(path, || {
-            drop(opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0));
+            let reference = libc::O_PATH | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+            drop(opened_path(path, reference, 0));
         });
         let watch = Rc::new(OpenWatch::on(path));
         let (at_pin, raised) = (Rc::clone(&watch), Rc::new(RefCell::new(None)));
