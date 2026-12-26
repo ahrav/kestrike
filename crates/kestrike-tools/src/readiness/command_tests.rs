@@ -3653,6 +3653,18 @@ fn judge_refuses_a_file_removed_under_a_file_monitor_that_reports_no_change() {
     listed_as_differing(&mut judging, &case, CATALOG);
 }
 
+#[test]
+fn judge_refuses_a_file_replaced_by_a_link_under_a_file_monitor_that_reports_no_change() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    monitored(&judging);
+    let registry = judging.root().join(REGISTRY);
+    fs::remove_file(&registry).expect("the registry is removed");
+    symlink("test-inventory.json", &registry).expect("the link is made");
+    shown_clean(&judging, REGISTRY);
+    listed_as_differing(&mut judging, &case, REGISTRY);
+}
+
 /// With `core.autocrlf` set, Git reports a clean checkout while the alarm catalog ends its line
 /// with a carriage return and a line feed. `judge` refuses the catalog by the blob ID it read.
 #[test]
