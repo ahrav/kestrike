@@ -1226,11 +1226,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Verdict::Continue => {}
             Verdict::Unobserved => self.unobserved += 1,
             Verdict::Deposed => {
-                // A view read or a coverage page fence withdraws the owner before the poll returns `Deposed`.
-                debug_assert!(matches!(
-                    owner.authority_state(),
-                    State::Withdrawn | State::Closed
-                ));
+                if !matches!(owner.authority_state(), State::Withdrawn | State::Closed) {
+                    owner.authority_event(Event::Withdraw(Cause::Flipped), now);
+                }
                 if owner.has_successor() {
                     return Some(Exit::Deposed);
                 }

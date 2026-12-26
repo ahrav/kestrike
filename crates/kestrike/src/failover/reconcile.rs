@@ -3393,7 +3393,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(ReconcileError::Conflict) => {
                 let key = Key::Volume(successor.volume);
                 let held = self.client.read::<VolumeRecord>(key)?;
-                if held.value().layout != successor.layout || foreign(held.value(), shard) {
+                if held.value().layout != successor.layout || belongs(held.value(), shard).is_err()
+                {
                     return Err(ReconcileError::Conflict);
                 }
             }
@@ -3424,7 +3425,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let paired =
             matches!(held.pairs.as_slice(), [enrolled] if Some(enrolled.pair.key) == keyed);
         let attached = held.state == VolumeState::Fresh && held.events.as_slice() == [attach];
-        let own = paired && !foreign(held, shard);
+        let own = paired && belongs(held, shard).is_ok();
         (attached && own && unfenced(held) && held.layout == successor.layout)
             .then_some(AttachRecorded {
                 volume: successor.volume,
