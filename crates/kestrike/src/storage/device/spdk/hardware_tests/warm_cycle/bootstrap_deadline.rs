@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! sudo KESTRIKE_MAPPINGS=/var/lib/kestrike/mappings \
+//!     KESTRIKE_ALLOW_NO_IOMMU=<1 on a host with no IOMMU, unset on every other host> \
 //!     KESTRIKE_DEADLINE_COMMIT=<40 hexadecimal digits> \
 //!     KESTRIKE_DEADLINE_KEYS=<32768 to 131072, 32768 where unset> \
 //!     KESTRIKE_DEADLINE_BURST=<burst balance of an st1 volume in percent, unset on every other volume> \
@@ -21,33 +22,33 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::super::cell::binding::{self, Host, OwnerLock};
-use super::super::cell::device::{Queued, Sessions, Spdk, finish};
+use super::super::cell::device::{Queued, Sessions, Spdk, finish, released_when};
 use super::super::cell::ops::{Class, Local, Op, Request};
 use super::super::cell::owner::{
     self, CellRig, Cpus, Cut, OpenRecord, Opened, Refused, Shape, Storages, Tenure, clean_stop,
     cpus_of, open, variant,
 };
-use super::super::cell::shape::{Planner, Record, TABLE_DEPTH, unbudgeted_arena};
+use super::super::cell::shape::{Planner, Record, TABLE_DEPTH, Values, unbudgeted_arena};
 use super::super::cell::sim::{Sim, SingleReach};
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Row};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::native::Environment;
 use crate::storage::device::loss_pairing::{Subject, reports};
-use crate::storage::device::sim::{SimDisk, sim};
+use crate::storage::device::sim::{QuiesceMode, SimDisk, sim};
 use crate::storage::device::{BlockWrite, assume_label};
 use crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS;
 use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::recovery::{self, IoShare, Slot};
+use crate::storage::recovery::{IoShare, Slot};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{self, OneBlock, Unit, config_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandTable, CommandToken,
-    Completion, CompletionSink, CpuSet, Crc32c, DeviceGeometry, DeviceRange, DeviceStatus, Disk,
-    DmaRange, EngineBudget, Fenced, HostShare, IO_UNIT, PoolKind, PoolSpec, QuiesceStatus,
-    ReadEvent, ReportError, ReservationCommand, ReservationLimits, ServingAuthority, Storage,
+    Completion, CompletionSink, CpuSet, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange,
+    EngineBudget, Fenced, HostShare, IO_UNIT, PoolKind, PoolSpec, QuiesceStatus, ReadEvent,
+    RefusalReason, ReportError, ReservationCommand, ReservationLimits, ServingAuthority, Storage,
     SubmitRefusal, Terminal, Volume,
 };
 
@@ -104,6 +105,7 @@ impl<'a> Load<'a> {
 }
 
 impl Drop for Load<'_> {
+    /// If a read is in flight, `drop` leaks the buffers because the device may still write to that read's buffer.
     fn drop(&mut self) {
         if self.in_flight() > 0 {
             std::mem::forget(std::mem::take(&mut self.buffers));
@@ -185,17 +187,20 @@ impl<'a, D: Disk> Timing<'a, D> {
                 .expect("a block of the load's span");
             let memory = (load.buffers[at].range(IO_UNIT as u32)).expect("a buffer holds a block");
             let token = CommandToken::from_raw(LOAD_TOKEN | at as u64);
+            load.flying[at] = true;
             // SAFETY: `load` must retain buffer `at` and defer references to its bytes until the read completes or the driver confirms it has stopped. `token` must be unique among the driver's outstanding tokens.
-            load.flying[at] = unsafe { self.disk.submit_read(token, device, memory) }.is_ok();
+            let sent = unsafe { self.disk.submit_read(token, device, memory) };
+            load.flying[at] = sent.is_ok();
         }
     }
 
-    fn idle(&self) -> bool {
-        self.loads() == 0 && self.timed.is_empty()
+    fn waits(&self) -> bool {
+        let lost = self.disk.loss_word().is_some_and(|word| word.is_lost());
+        !lost && (self.loads() > 0 || !self.timed.is_empty())
     }
 }
 
-// SAFETY: `Timing` forwards each caller's submission to `D` unchanged, so the caller's `Disk` obligations cover the inner call.
+// SAFETY: `Timing` forwards each caller's submission to `D` unchanged, so the caller's `Disk` obligations cover the inner call. `refill` submits reads of its own into buffers that `Load` holds, and `ended` rewrites a status only once the inner driver has returned the completion.
 unsafe impl<D: Disk> Disk for Timing<'_, D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -284,12 +289,15 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
 
     fn quiesce(&mut self) -> QuiesceStatus {
         self.span.borrow_mut().rested = true;
-        if !self.idle() && !self.disk.lost() {
+        if self.waits() {
             return QuiesceStatus::Pending;
         }
         let status = self.disk.quiesce();
-        if let (QuiesceStatus::Stopped, Some(load)) = (status, &mut self.load) {
-            load.flying.fill(false);
+        if status == QuiesceStatus::Stopped {
+            self.timed.clear();
+            if let Some(load) = &mut self.load {
+                load.flying.fill(false);
+            }
         }
         status
     }
@@ -344,6 +352,13 @@ impl<R> TimingRig<R> {
         if let Some(span) = self.spans.last() {
             span.borrow_mut().rested = true;
         }
+    }
+
+    fn spans(&self) -> Vec<Span> {
+        self.spans
+            .iter()
+            .map(|span| span.borrow().clone())
+            .collect()
     }
 }
 
@@ -480,17 +495,18 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         disk.span.borrow_mut().rested = true;
         let (started, mut polls) = (Instant::now(), 0);
         let mut out = Vec::with_capacity(usize::from(TABLE_DEPTH));
-        while !disk.idle() {
-            if !Self::PATIENCE.allows(polls, started.elapsed()) {
-                self.contain(disk);
-                return Err(Cut::unproven("the load's reads stay in flight"));
-            }
+        while disk.waits() && Self::PATIENCE.allows(polls, started.elapsed()) {
             self.rig.service();
             out.clear();
             disk.pick_completions(&mut CompletionSink::new(&mut out, usize::from(TABLE_DEPTH)));
             polls += 1;
         }
-        self.rig.stop_driver(disk.disk)
+        let left = disk.loads() + disk.timed.len();
+        let stopped = self.rig.stop_driver(disk.disk);
+        match left {
+            0 => stopped,
+            _ => Err(Cut::new(format!("{left} commands never returned")).behind(stopped)),
+        }
     }
 
     fn contain<T>(&mut self, held: T) {
@@ -511,20 +527,18 @@ fn shape(kind: DeviceKind, (bytes, keys): (u64, u64), cpus: Option<Cpus>) -> Sha
         DeviceKind::Nvme => owner::BUFFER_BYTES,
         DeviceKind::Hdd | DeviceKind::Ebs => 262_144,
     };
-    let record = serde_json::json!({
-        "read_ops": 8,
-        "read_commands": 4,
-        "read_ahead": 0,
-        "buffer_bytes": buffer,
-        "table_depth": TABLE_DEPTH,
-        "metadata_commands": 1,
-    });
+    let concurrency = 8;
+    let values = Values {
+        buffer_bytes: buffer,
+        ..Values::absent(concurrency)
+    };
+    let record = serde_json::to_vec(&values).expect("whole numbers");
     Shape {
         bytes,
         keys,
         classes: vec![CLASS],
-        concurrency: 8,
-        record: Some(Record::parse(record.to_string().as_bytes()).expect("the shape's record")),
+        concurrency,
+        record: Some(Record::parse(&record).expect("the cell's own members")),
         cpus,
     }
 }
@@ -586,8 +600,9 @@ fn write<'a, R: CellRig<'a>>(
             table.poll(&mut out);
             polls += 1;
         }
-        if !matches!(out.pop(), Some(Terminal::Written { .. })) {
-            fault = Some(Cut::new(format!("write {at} failed or stayed in flight")));
+        let ended = out.pop();
+        if !matches!(ended, Some(Terminal::Written { .. })) {
+            fault = Some(Cut::new(format!("write {at} ended {ended:?}")));
             break;
         }
     }
@@ -595,7 +610,7 @@ fn write<'a, R: CellRig<'a>>(
         Ok(disk) => rig.stop_driver(disk),
         Err(table) => {
             rig.contain(table);
-            return Err(Cut::unproven("a write stays in flight"));
+            return Err(Cut::unproven(format!("a write stays in flight: {fault:?}")));
         }
     };
     match fault {
@@ -648,18 +663,7 @@ fn fill<'a, R: CellRig<'a>>(
 fn heads() -> impl Iterator<Item = (u64, Vec<u8>)> {
     [2, 3, 4].into_iter().map(|block| {
         let unit = block * IO_UNIT as u32;
-        let layout = recovery::Layout {
-            unit,
-            metadata_units: 16,
-        };
-        let root = recovery::Root::reset(
-            1,
-            crate::storage::TEST_CLOCK.encode(),
-            crate::storage::TEST_FEED.encode(),
-        );
-        let mut whole = vec![0; unit as usize];
-        let format = recovery::FormatId([7; 16]);
-        recovery::encode(Crc32c::detect(), layout, format, &root, Slot::B, &mut whole);
+        let mut whole = crate::storage::wide_root(unit, false, Slot::B);
         whole.truncate(IO_UNIT);
         whole[IO_UNIT - 1] ^= 1;
         (u64::from(unit), whole)
@@ -687,7 +691,7 @@ fn measured<'a, R: Start<'a>>(
     rig: &mut TimingRig<R>,
     dir: &Path,
     shape: &Shape,
-) -> Result<Vec<Span>, Cut> {
+) -> Result<(), Cut> {
     let named = {
         let storages = Storages::default();
         rig.fails_write = true;
@@ -719,19 +723,27 @@ fn measured<'a, R: Start<'a>>(
         let ended = (record.open, record.fallback, record.reason_code.as_str());
         ended == (Opened::Cold, true, "Unloadable")
     })?;
-    owner::stop(rig, tenure)?;
-    Ok(rig.spans.iter().map(|span| span.borrow().clone()).collect())
+    owner::stop(rig, tenure)
 }
 
-fn judged(spans: &[Span]) -> Result<(), String> {
+fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
+    let (cold, fallback) = match kind {
+        DeviceKind::Nvme => (8, 13),
+        DeviceKind::Hdd | DeviceKind::Ebs => (5, 4),
+    };
     if spans.len() != SPANS.len() {
         return Err(format!("{} attaches", spans.len()));
     }
     for (name, span) in SPANS.into_iter().zip(spans) {
+        let counted = match name {
+            "cold" => span.commands == cold,
+            "fallback" => span.commands == fallback,
+            _ => span.commands > 0,
+        };
         let failed = [
+            (!counted, "the open submitted another count of commands"),
             (
-                span.commands == 0
-                    || (span.submitted, span.returned) != (span.commands, span.commands),
+                (span.submitted, span.returned) != (span.commands, span.commands),
                 "the timed count differs from the volume's",
             ),
             (
@@ -799,7 +811,12 @@ impl Given {
         })
     }
 
-    fn record(&self, nvme: &NvmeBinding, spans: &[Span]) -> serde_json::Value {
+    fn record(
+        &self,
+        nvme: &NvmeBinding,
+        (shape, spans): (&Shape, &[Span]),
+        verdict: &Result<(), String>,
+    ) -> serde_json::Value {
         let spans = SPANS.into_iter().zip(spans).map(|(name, span)| {
             serde_json::json!({
                 "span": name,
@@ -815,12 +832,14 @@ impl Given {
             "kind": nvme.kind.name(),
             "pci": format_pci(nvme.pci),
             "capacity": nvme.capacity,
-            "bytes": BYTES,
-            "keys": self.keys,
+            "bytes": shape.bytes,
+            "keys": shape.keys,
+            "buffer_bytes": shape.values().buffer_bytes,
             "burst_percent": self.burst,
             "queue_asked": QUEUE,
             "load": LOAD,
             "spans": spans.collect::<Vec<_>>(),
+            "refused": verdict.as_ref().err(),
         })
     }
 }
@@ -892,11 +911,16 @@ fn the_bootstrap_commands_are_timed() {
     sessions.draw(3).unwrap();
     let drawn = std::mem::take(&mut sessions.drawn);
     let mut timing = cell(stand, &*sessions.lock, drawn, (began, load));
-    let spans = measured(&mut timing, &dir, &shape).unwrap();
+    let ended = measured(&mut timing, &dir, &shape).map_err(|cut| cut.what);
+    let (spans, idle) = (timing.spans(), timing.rig.idle());
     drop(timing);
-    println!("observe: {}", given.record(&nvme, &spans));
-    finish(env, arena).unwrap();
-    judged(&spans).unwrap();
+    let verdict = ended.and_then(|()| judged(nvme.kind, &spans));
+    let record = given.record(&nvme, (&shape, &spans), &verdict);
+    println!("observe: {record}");
+    if let Some((env, arena)) = released_when(idle, (env, arena)) {
+        finish(env, arena).unwrap();
+    }
+    verdict.unwrap();
 }
 
 impl<'a> Start<'a> for Sim<'a> {
@@ -953,12 +977,13 @@ fn simulated(kind: DeviceKind) -> Vec<Span> {
     let mut rig = TimingRig::new(sim, ticks, load.clone());
     owner::zero(&mut rig, &dir, &shape, &mut || Ok(())).unwrap();
     write(&mut rig, filled(&arena, load, 0xA5)).unwrap();
-    measured(&mut rig, &dir, &shape).unwrap()
+    measured(&mut rig, &dir, &shape).unwrap();
+    rig.spans()
 }
 
 fn counted(kind: DeviceKind, counts: [u64; 4]) {
     let spans = simulated(kind);
-    judged(&spans).unwrap();
+    judged(kind, &spans).unwrap();
     let submitted: Vec<u64> = spans.iter().map(|span| span.commands).collect();
     assert_eq!(submitted, counts);
 }
@@ -974,7 +999,7 @@ fn the_opens_over_an_atomic_area_time_every_counted_command() {
 }
 
 #[test]
-fn a_ready_completion_picked_50_ms_behind_its_submit_reads_as_at_least_50_ms() {
+fn the_figure_is_the_longest_wait_from_an_accepted_submit_to_its_pick() {
     let delay = Duration::from_millis(50);
     let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
     let timing = Timing::over(disk, None);
@@ -983,16 +1008,62 @@ fn a_ready_completion_picked_50_ms_behind_its_submit_reads_as_at_least_50_ms() {
     let mut table = CommandTable::new(timing, &arena, 1, &mut budget)
         .ok()
         .unwrap();
-    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let block = DeviceRange::new(0, IO_UNIT as u32).unwrap();
-    table.submit_read(buffer, block).unwrap();
+    let block = || DeviceRange::new(0, IO_UNIT as u32).unwrap();
+    let buffer = |kind| arena.acquire(kind).unwrap();
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    assert!(
+        table
+            .submit_write(buffer(PoolKind::ReceiveWrite), block())
+            .is_err()
+    );
+    assert_eq!(span.borrow().commands, 0);
+    table
+        .submit_write(buffer(PoolKind::ReceiveWrite), block())
+        .unwrap();
     control.tick(64);
     assert_eq!(control.deliverable(), 1);
     std::thread::sleep(delay);
     table.poll(&mut Vec::with_capacity(1));
+    let longest = span.borrow().longest;
+    assert!(longest >= delay, "{longest:?}");
+    table
+        .submit_read(buffer(PoolKind::ReadResponse), block())
+        .unwrap();
+    control.tick(64);
+    table.poll(&mut Vec::with_capacity(1));
     let span = span.borrow();
-    assert_eq!(span.returned, 1);
-    assert!(span.longest >= delay, "{span:?}");
+    assert_eq!((span.commands, span.returned), (2, 2));
+    assert!(span.longest >= delay && span.length >= delay, "{span:?}");
+}
+
+#[test]
+fn a_device_lost_under_the_load_reaches_the_driver_s_stop() {
+    let arena = volume_fixture::arena_with(4, 4 + LOAD as u32);
+    let bytes = 0..1 << 20;
+    let mut rig = TimingRig::new(Sim::new(&arena, 1 << 20), || 0, bytes.clone());
+    rig.rig.grant = Some(u32::from(QUEUE));
+    let loaded = |rig: &mut TimingRig<Sim<'_>>| {
+        let load = Load::new(&arena, &bytes).unwrap();
+        let mut disk = Timing::over(rig.rig.started().unwrap(), Some(load));
+        disk.load.as_mut().unwrap().admitted = true;
+        disk.refill();
+        assert_eq!(disk.loads(), LOAD);
+        disk
+    };
+    let mut disk = loaded(&mut rig);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    rig.rig.control().unwrap().set_quiesce(QuiesceMode::Reset);
+    rig.rig.control().unwrap().set_gone();
+    assert_eq!((disk.quiesce(), disk.loads()), (QuiesceStatus::Stopped, 0));
+    assert_eq!(rig.stop_driver(disk), Ok(()));
+    let disk = loaded(&mut rig);
+    rig.rig.control().unwrap().set_gone();
+    let cut = rig.stop_driver(disk).unwrap_err();
+    assert!(cut.what.contains("120 commands never returned"), "{cut:?}");
+    assert_eq!((rig.rig.stops, rig.rig.contained), (2, 0));
 }
 
 #[test]
@@ -1030,23 +1101,26 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
 
 #[test]
 fn the_verdict_refuses_each_run_outside_the_gate() {
-    let held = Span {
-        commands: 4,
-        returned: 4,
-        submitted: 4,
+    let held = |commands| Span {
+        commands,
+        returned: commands,
+        submitted: commands,
         least_load: Some(LOAD),
         throttled: 1,
         longest: Duration::from_millis(7500),
         ..Span::default()
     };
-    let spans = || vec![held.clone(); SPANS.len()];
-    assert_eq!(judged(&spans()), Ok(()));
-    assert!(judged(&spans()[1..]).is_err());
+    let kind = DeviceKind::Nvme;
+    let spans = || [8, 203, 416, 13].map(held);
+    assert_eq!(judged(kind, &spans()), Ok(()));
+    assert_eq!(judged(DeviceKind::Hdd, &[5, 15, 28, 4].map(held)), Ok(()));
+    assert!(judged(DeviceKind::Hdd, &spans()).is_err());
+    assert!(judged(kind, &spans()[1..]).is_err());
     type Fault = fn(&mut Span);
     let faults: [(&str, Fault); 9] = [
-        ("count", |span| span.submitted += 1),
-        ("count", |span| span.returned -= 1),
-        ("count", |span| {
+        ("differs", |span| span.submitted += 1),
+        ("differs", |span| span.returned -= 1),
+        ("another count", |span| {
             (span.commands, span.submitted, span.returned) = (0, 0, 0)
         }),
         ("fewer load reads", |span| span.least_load = Some(LOAD - 1)),
@@ -1061,7 +1135,7 @@ fn the_verdict_refuses_each_run_outside_the_gate() {
             let mut spans = spans();
             fault(&mut spans[at]);
             let unloaded = why == "throttled" && matches!(SPANS[at], "cold" | "fallback");
-            let verdict = judged(&spans);
+            let verdict = judged(kind, &spans);
             let refused = (verdict.as_ref()).is_err_and(|verdict| verdict.contains(why));
             assert_eq!(refused, !unloaded, "{why} at {}: {verdict:?}", SPANS[at]);
         }
@@ -1098,4 +1172,43 @@ fn a_run_starts_with_its_commit_a_bounded_key_count_and_the_burst_balance_of_an_
         let case = (kind, device, commit, keys, burst);
         assert_eq!(given.is_ok(), admitted, "{case:?}: {given:?}");
     }
+}
+
+#[test]
+fn a_run_s_record_states_each_span_s_own_figure_and_the_refusal() {
+    let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let given = Given {
+        commit: "c".repeat(40),
+        keys: KEYS,
+        burst: None,
+    };
+    let spans = [1, 2, 3, 4].map(|at| Span {
+        commands: at,
+        longest: Duration::from_nanos(10 + at),
+        length: Duration::from_nanos(20 + at),
+        throttled: 30 + at,
+        queue: 128,
+        ..Span::default()
+    });
+    let shape = shape(DeviceKind::Hdd, (BYTES, KEYS), None);
+    let refused = Err("why".to_owned());
+    let record = given.record(&nvme, (&shape, &spans), &refused);
+    let span = |at: u64, name: &str| {
+        serde_json::json!({
+            "span": name,
+            "commands": at,
+            "longest_wait_ns": 10 + at,
+            "length_ns": 20 + at,
+            "throttled_windows": 30 + at,
+            "queue_granted": 128,
+        })
+    };
+    let named = ["cold", "warm", "refused", "fallback"];
+    let stated: Vec<_> = (1..).zip(named).map(|(at, name)| span(at, name)).collect();
+    assert_eq!(record["spans"], serde_json::Value::from(stated));
+    let run =
+        ["commit", "keys", "buffer_bytes", "queue_asked", "refused"].map(|name| &record[name]);
+    let stated = serde_json::json!(["c".repeat(40), 32_768, 262_144, 128, "why"]);
+    assert_eq!(serde_json::json!(run), stated);
+    assert!(given.record(&nvme, (&shape, &spans), &Ok(()))["refused"].is_null());
 }
