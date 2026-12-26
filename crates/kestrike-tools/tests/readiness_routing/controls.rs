@@ -32,11 +32,11 @@ fn cells_of_cuts_at_each_pipe_that_no_backslash_stands_before() {
             &["`a`", "page", "a \\\\\\| b", "y", "z"],
         ),
         ("| `a` | `x | y` | z |", &["`a`", "`x", "y`", "z"]),
-        ("||  `a` | b ||", &["`a`", "b"]),
+        ("||  `a` | b ||", &["", "`a`", "b", ""]),
         ("  | a | b |  ", &["a", "b"]),
         ("\\| a |", &["\\| a"]),
         ("|a|\u{a0}|b|", &["a", "", "b"]),
-        ("| a | b \\|", &["a", "b \\"]),
+        ("| a | b \\|", &["a", "b \\|"]),
         ("|", &[""]),
         ("", &[""]),
     ];
@@ -46,28 +46,25 @@ fn cells_of_cuts_at_each_pipe_that_no_backslash_stands_before() {
 }
 
 #[test]
-fn decision_cells_cuts_at_every_pipe_where_cells_of_keeps_an_escaped_one() {
-    let recorded: [(&str, &[&str], &[&str]); 3] = [
+fn decision_cells_keeps_an_escaped_pipe_inside_its_cell_as_cells_of_does() {
+    let recorded: [(&str, &[&str]); 3] = [
         (
             "| `a` | page | x \\| y | first | z |\n",
-            &["`a`", "page", "x \\", "y", "first", "z"],
             &["`a`", "page", "x \\| y", "first", "z"],
         ),
         (
             "| `a` | page | x | first | z | w |\n",
             &["`a`", "page", "x", "first", "z", "w"],
-            &["`a`", "page", "x", "first", "z", "w"],
         ),
         (
             "| `a` | page | x | first |\n",
             &["`a`", "page", "x", "first"],
-            &["`a`", "page", "x", "first"],
         ),
     ];
-    for (line, plain, escaped) in recorded {
-        let owned = |cells: &[&str]| cells.iter().map(|cell| (*cell).to_owned()).collect();
-        assert_eq!(decision_cells(line, "a"), Some(owned(plain)), "{line:?}");
-        assert_eq!(cells_of(line), escaped, "{line:?}");
+    for (line, cells) in recorded {
+        let owned: Vec<String> = cells.iter().map(|cell| (*cell).to_owned()).collect();
+        assert_eq!(decision_cells(line, "a"), Some(owned), "{line:?}");
+        assert_eq!(cells_of(line), cells, "{line:?}");
     }
 }
 
