@@ -383,12 +383,17 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
         (EFFECT_8, "trusted clock\n\n- **Effect:**  READ-ONLY\n", 68, UNOWNED),
         ("- **Evidence:** the reading.", "- **Evidence:** the reading.\n- **Action:** read it again.", 73, "a label a second time in its step, `Action`"),
         ("- **Evidence:** the signed record.", "- **Evidence:** the signed record.\n- **Evidence:** a second record.", 81, "a label a second time in its step, `Evidence`"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **EFFECT:** TWO-PERSON-REQUIRED\n", 69, "a label a second time in its step, `EFFECT`"),
+        ("- **Evidence:** the signed record.", "- **ACTION:** `{observer}` signs.\n- **Evidence:** the signed record.", 80, "a label a second time in its step, `ACTION`"),
         ("| Revision | 4 |", "| Revision | **4** |", 6, row),
         (repeat, "IRREVERSIBLE, **TWO-PERSON-REQUIRED** (step 9", 9, row),
         (repeat, "IRREVERSIBLE, `TWO-PERSON-REQUIRED` (step 9", 9, row),
         (repeat, "IRREVERSIBLE, [TWO-PERSON-REQUIRED](README.md) (step 9", 9, row),
         ("### Step 9: Decide\n", "### Step 9: **Decide**\n", 74, "markup in a heading"),
     ]);
+    // A label that differs from another of its step by more than a letter's case stands.
+    let other = "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effects:** none\n";
+    assert_eq!(read(&changed(EFFECT_8, other)), read(FIXTURE));
 }
 
 /// A link's title is no text of the page, so a link is `[text](destination)` and nothing more.
@@ -673,6 +678,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Status | DRAFT |", "| **Status** | DRAFT |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| Highest **effect** and overlays | none |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| Status | DRAFT |\n| Status | FINAL |", 8, "a header row's name a second time, `Status`"),
+        ("| Revision | 4 |", "| Revision | 4 |\n| revision | 5 |", 7, "a header row's name a second time, `revision`"),
         ("| Evidence | The record", "| Highest effect and overlays | none |\n| Evidence | The record", 11, "a header row's name a second time, `Highest effect and overlays`"),
         ("| Status | DRAFT |", "| Status | [open |", 7, BRACKET),
         ("| Status | DRAFT |", "| Status |  |", 7, "a table line that is no `| cell | cell |`"),

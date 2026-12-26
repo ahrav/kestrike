@@ -437,9 +437,12 @@ impl<'a> Form<'a> {
         match (header, &cells[..]) {
             (true, &[name, content]) => {
                 plain(name, "a header row's name")?;
-                if !self.rows.insert(name) {
+                // A name stands once, a letter's case set aside: a page shows `revision` beside
+                // `Revision` as two rows of one name.
+                if self.rows.iter().any(|row| row.eq_ignore_ascii_case(name)) {
                     return Err(format!("a header row's name a second time, `{name}`"));
                 }
+                self.rows.insert(name);
                 if name == REVISION || name == EFFECT {
                     plain(content, "a header row the reader reads")?;
                     return Ok(Line::Table(Some((name, content))));
@@ -481,7 +484,8 @@ impl<'a> Form<'a> {
     }
 
     /// A line at a step's margin is an item line, `- **Label:** text`, whose label the step
-    /// holds once. An Effect item is one line of capitals, digits, `-`, `,` and blanks.
+    /// holds once, a letter's case set aside. An Effect item is one line of capitals, digits,
+    /// `-`, `,` and blanks.
     fn item(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         self.ends_paragraph()?;
         let named = |(label, text): &(&str, &str)| {
@@ -498,9 +502,11 @@ impl<'a> Form<'a> {
             };
             return Err(construct.to_owned());
         };
-        if !self.labels.insert(label) {
+        let again = |item: &&str| item.eq_ignore_ascii_case(label);
+        if self.labels.iter().any(again) {
             return Err(format!("a label a second time in its step, `{label}`"));
         }
+        self.labels.insert(label);
         self.effect = label == EFFECT_ITEM;
         let worded =
             |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"-, ".contains(&byte);
