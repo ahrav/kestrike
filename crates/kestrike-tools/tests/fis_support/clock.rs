@@ -68,6 +68,11 @@ impl Clock {
     /// a child forked by another case holds for a moment gets the time the real wait gets. A patient
     /// sleep reads the record first, then sleeps on the system's clock for its length or the
     /// observer's retry pause, whichever is shorter; the fake time passes by the whole length.
+    ///
+    /// The observer unlocks its log before it closes it, so no child keeps a lock of the observer's
+    /// own past that close, and a run that locks the log through the observer alone needs no patient
+    /// clock. A case needs one behind a holder of its own that it drops still locked: that lock ends
+    /// with the last copy of the holder's descriptor, a forked child's included.
     pub(crate) fn patient(self) -> Self {
         self.0.patient.set(true);
         self
