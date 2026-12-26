@@ -326,6 +326,8 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
         b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
+        b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment",
+        b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -481,24 +483,24 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119()
-{
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_118_and_119()
+ {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
-            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
-            71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
-            100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
-            49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90, 107, 108
+            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 45, 50, 68, 69, 70, 71,
+            72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
+            101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
+            60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
+            89, 106, 90, 107, 108
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 92);
+    assert_eq!(identities.len(), 91);
 }
 
 #[test]
