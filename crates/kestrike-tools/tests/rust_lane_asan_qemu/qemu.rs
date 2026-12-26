@@ -1034,6 +1034,11 @@ fn an_input_in_the_evidence_directory_is_refused_and_stays_in_place_beside_no_ea
             "evidence/guest/initrd.img",
             "evidence/guest/initrd.img",
         ),
+        (
+            Artifact,
+            "evidence/guest/artifact-reference.json",
+            "evidence/guest/artifact-reference.json",
+        ),
         (Kernel, "store/bzImage", "evidence/run.txt/bzImage"),
         (Emulator, "evidence/failure.txt", "evidence/failure.txt"),
         (Emulator, "evidence/qemu-system-x86_64", ""),
@@ -1255,6 +1260,7 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
     let fx = Fixture::new();
     let (env, _, _) = setup(&fx, Case::Pass);
     fx.write("evidence/report.json", CREDITED);
+    fx.write("evidence/guest/earlier", "an earlier attempt\n");
     let mut fifo = fx.lane.command("mkfifo");
     fifo.arg(fx.lane.path("evidence/exit.txt"));
     success(&fx.lane.run(fifo));
@@ -1287,6 +1293,10 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
         !fx.lane.path("evidence/report.json").try_exists().unwrap(),
         "the earlier attempt's report stands behind the stop"
     );
+    assert!(
+        !fx.lane.path("evidence/guest").try_exists().unwrap(),
+        "the earlier attempt's guest output stands behind the stop"
+    );
     let exit = fx.lane.path("evidence/exit.txt");
     let record = std::fs::symlink_metadata(&exit).expect("the exit record stands");
     assert!(record.file_type().is_file(), "{:?}", record.file_type());
@@ -1301,7 +1311,7 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
-const EARLIER: [&str; 22] = [
+const EARLIER: [&str; 24] = [
     "exit.txt",
     "failure.txt",
     "pins.txt",
@@ -1315,6 +1325,8 @@ const EARLIER: [&str; 22] = [
     "guest.json",
     "native-archive-rows.txt",
     "envelope.txt",
+    "receipt.json",
+    "credit.json",
     "build.txt",
     "guest-initrd.img",
     "guest.txt",
@@ -1336,7 +1348,9 @@ fn refused_inputs_leave_no_file_of_an_earlier_attempt() {
     for name in EARLIER {
         fx.write(&format!("evidence/{name}"), "an earlier attempt\n");
     }
-    let (lane, _) = attempt(&fx, &env, 1);
+    let mut command = fx.command(&["qemu"]);
+    command.envs(env.iter().cloned());
+    let lane = fx.lane.run_within(command, Duration::from_secs(180));
     assert_eq!(lane.code, Some(1), "{lane:?}");
     assert_eq!(
         fx.lane.read("evidence/failure.txt"),

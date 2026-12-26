@@ -28,8 +28,8 @@ use crate::storage::device::connect::{
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
-    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, LinuxPlatform, Named, Native, OpenReport, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -106,7 +106,11 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
+
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
 
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
@@ -210,7 +214,8 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let taken = InForce::acceptance(allow_no_iommu);
     startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
@@ -267,7 +272,7 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -456,7 +461,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -484,7 +489,7 @@ pub(super) fn step<N: Native>(
         share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)

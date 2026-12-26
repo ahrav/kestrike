@@ -52,7 +52,7 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> String {
             "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
         }
         AdmissionError::Unattached => {
-            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach"
+            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach, or a device of single reach, for which this build writes no authority"
         }
         AdmissionError::Retained => {
             "an authority-refused record of this attachment and key incarnation stands in the state directory"
@@ -156,7 +156,9 @@ pub(super) fn host_id_draw(
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
 
 fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
-    if crate::storage::device::attaches_binding(mapped) {
+    if crate::storage::device::serves_kind(mapped.kind, mapped.pci)
+        && crate::storage::device::attaches_binding(mapped)
+    {
         Ok(())
     } else {
         Err(AdmissionError::Unattached)
@@ -1066,12 +1068,13 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             self.lock
                 .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
         };
-        let write = || stands().and_then(|_| self.lock.write_record_file(&name, record));
-        let mut retained = write();
-        // A directory open or sync can fail after the rename makes the marker visible. If the marker is still
-        // present, retry the full write once.
+        let write = || self.lock.write_record_file(&name, record);
+        let mut retained = stands().and_then(|_| write());
+        // The rename makes a marker visible ahead of the directory open and sync, either of which can fail the
+        // write. After `stands()` confirms the marker, the retry proceeds directly to `write()`, and `retained`
+        // keeps the first attempt's error when that write fails.
         if retained.is_err() && stands() == Ok(true) {
-            retained = write();
+            retained = write().or(retained);
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.

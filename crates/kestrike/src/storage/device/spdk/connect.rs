@@ -23,6 +23,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
     ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    write_signals_blocked,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -209,6 +210,9 @@ pub fn admit_fresh(
     let mapped = authority.mapped();
     super::disk::single_entry(mapped, reach)?;
     super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if !super::checks::recorded_geometry(mapped) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
+    }
     if super::disk::address_attached(&mapped.bdf) {
         return Err(SpdkAttachError::AlreadyAttached);
     }
@@ -580,11 +584,25 @@ pub(crate) fn file_size_signal_blocked() -> bool {
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
+static AHEAD_OF_A_PARK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
+    let mut ahead = AHEAD_OF_A_PARK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *ahead, lines)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
+/// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
+/// attempts to write them before the notice.
+///
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
 /// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
 /// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
@@ -593,17 +611,17 @@ thread_local! {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
-    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
-    // `pthread_sigmask` changes the mask of the calling thread alone.
-    let blocked = unsafe {
-        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
-            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
-    };
+    let blocked = write_signals_blocked();
+    crate::net::serving::ignore_terminal_signals();
     if blocked {
+        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
+        let mut error = std::io::stderr().lock();
+        if let Some(lines) = ahead {
+            let _ = writeln!(error, "{lines}");
+        }
         let _ = writeln!(
-            std::io::stderr().lock(),
-            "kestrike: {why}; custody stays held until the host is contained"
+            error,
+            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
         );
     }
     #[cfg(test)]
