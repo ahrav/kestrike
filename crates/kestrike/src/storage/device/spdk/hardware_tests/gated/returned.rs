@@ -1725,6 +1725,11 @@ pub(crate) fn owner_under(
     owner_with(var, caller, &kind, records, probe)
 }
 
+fn clocked(base: &Base, ordinal: u64) -> Result<(), String> {
+    opened_earlier(base, ordinal)?;
+    super::clock::entered(super::clock::Provider::Scripted, &base.state, base, ordinal)
+}
+
 pub(crate) fn owner_with(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -1732,15 +1737,12 @@ pub(crate) fn owner_with(
     records: &Records<'_>,
     probe: Probe,
 ) -> i32 {
-    commands::owner_by(
-        var,
-        caller,
-        kind,
-        |exercise, given, binder| match opened_earlier(&exercise.base, given.0) {
+    commands::owner_by(var, caller, kind, |exercise, given, binder| {
+        match clocked(&exercise.base, given.0) {
             Ok(()) => served(exercise, given, binder, records, probe),
             Err(why) => refused(&why),
-        },
-    )
+        }
+    })
 }
 
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
@@ -1823,6 +1825,8 @@ pub(crate) fn ahead(
     byte: u64,
 ) -> Result<u64, String> {
     super::commands::ahead_of_launch(exercise, workload_sha256, &Given::default())?;
+    let scripted = super::clock::Provider::Scripted;
+    super::clock::held(scripted, &exercise.base.state, &exercise.base, u64::MAX)?;
     let base = &exercise.base;
     let last = last_start(&base.state);
     let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;

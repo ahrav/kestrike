@@ -234,6 +234,70 @@ ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut sh
 taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
 ledger row.
 
+## The clock's word
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over `/var/run/clockbound/shm0` and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
+
+The `start` and the owner read the word. `start` hands its owner's unit the word `segment` and no other, and
+the unit unsets the variable where `start` hands it none. `fill`, `stop` and `check` read no word: they take
+the provider from the open record. A cycle sets the word on both of its starts.
+
+A state directory's volume is written under one provider. Under `segment` the owner lodges `cell-clock`, one
+line, in the state directory ahead of its tenure, and the entry stands until a `wipe`. The `start` and the
+owner exit 2:
+
+- under `segment`, over a state directory that holds no `cell-clock` and in which an earlier start entered a
+  tenure or the soak store's directory stands: an owner under the scripted clock wrote that volume;
+- under `scripted`, over a state directory that holds `cell-clock`;
+- under either word, over an entry at that name that does not read or holds other bytes.
+
+The returned owner's cases `returned_start` and `returned_owner` read no clock word and run under the scripted
+clock, so they exit 2 over a state directory that holds `cell-clock`.
+
+Under `segment` a provider whose segment or marker device does not open ends the tenure with a refused open
+of the reason code `clock-provider`, ahead of every store and device write. The owner builds no other clock
+in its place. The bounded-clock daemon therefore runs ahead of the first `start`.
+
+Under `segment` the open record holds two members more, and under `scripted` it holds neither:
+
+- `clock`, an object of `provider` (`segment`), `reading` (`trusted`, `untrusted` or `unread`) and `reason`
+  (the reader's cause beside `untrusted`, as `UnorderedWriter`, else null). It is the volume's report of the
+  provider's last reading at the turn that submits the record, which behind a warm load is that load's
+  sample. A cold open that took no reading and a refused open state `unread`; a refused open's reason code
+  holds the load's own refusal.
+- `load`, null beside a cold or refused open and, beside a warm open, an object of `installed` and `omitted`,
+  the counts of the warm load's report, and `cause` and `reason`, that report's refusal class and clock
+  reason, each null where the report holds none.
+
+`fill` and `check` exit 2 for an open record that names `segment` over a state directory with no
+`cell-clock`, and for one that names no provider over a state directory that holds it.
+
+The `check` takes from the record what the reader said, and under `segment` its `RESULT` and its report carry
+the record's `clock` and `load` members whole.
+
+- Behind a warm open whose reading is `untrusted`, the cache holds no entry of an earlier process. The `check`
+  reads each key, writes again each key that missed and whose last ledger line is a fill of another session
+  than the open's, and reads those keys again. The key of the pattern's first unwritten act takes no refill:
+  where that act is an invalidation, the owner rightly refuses the covered version. Rule 3 then asks that
+  `load` states `installed` 0 and a null `cause`; behind a clean stop, that `omitted` is at least the count
+  of keys whose last line below the open's session is a fill of the session 2 below it, the tenure the clean
+  stop ended; that each key whose last ledger line is a fill has that line under the open's session and
+  answers a hit; and that every other key answers no hit. Behind a crash `omitted` is printed and not bounded.
+  A hit of an earlier session's entry, a refill that misses, and a miss of a fill that the open itself
+  acknowledged all read `check:3`; a hit of a version that an acknowledged invalidation covers reads
+  `check:2`, as under every open. A refill that the owner does not acknowledge ends the check with exit 1 and
+  no `RESULT`.
+- Behind a warm open whose reading is `trusted` and whose `omitted` is above 0, the `check` exits 1 with no
+  `RESULT`, ahead of its first request, and says that entries were saved without a deadline: a trusted
+  reading at the restart does not make an earlier entry's deadline portable. Where `omitted` is 0, rule 3
+  stands as the cell's usage text states it.
+
+A check that ends with no `RESULT` ends the cycle's evidence: a refill can stand whose ledger line does not.
+A run counts as one through the shipped reader with the daemon at work only where the record's reason is
+`UnorderedWriter` or its reading is `trusted`.
+
 ## The writes record
 
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose

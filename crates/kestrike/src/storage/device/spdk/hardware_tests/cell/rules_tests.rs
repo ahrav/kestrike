@@ -69,6 +69,7 @@ fn opening(open: Opened, session: u64) -> Opening {
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: super::rules::Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     }
 }
 

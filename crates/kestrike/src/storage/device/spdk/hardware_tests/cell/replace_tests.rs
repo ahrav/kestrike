@@ -1079,6 +1079,7 @@ pub(super) fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     }
 }
 

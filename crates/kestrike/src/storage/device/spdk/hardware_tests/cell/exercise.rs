@@ -12,8 +12,8 @@ use super::owner::{
 };
 use super::pattern::{Act, DEFAULT_KEYS, Pattern};
 use super::rules::{
-    Answer, Arm, Boundary, Case, Composition, Event, Former, Opening, Peer, Stood, UNREAD,
-    unwritten,
+    Answer, Arm, Boundary, CLOCK_MARK, Case, Clock, Composition, Event, Former, Opening, Peer,
+    Said, Stood, UNREAD, unwritten,
 };
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
@@ -49,7 +49,20 @@ start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prin
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
-the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. Behind a warm
+gated open whose record names the clock segment with an untrusted reading, check writes again each key that
+missed and whose last ledger line is a fill of another session than the open's, but for the key of the
+pattern's first unwritten act, and reads those keys again. Rule 3 then asks that the record's load states 0
+installed entries and no refusal class and, behind a clean stop, an omitted count of at least the keys whose
+last line below the open's session is a fill of the session 2 below it; that each key whose last ledger line
+is a fill has that line under the open's session and answers a hit; and that every other key answers no hit.
+The key of the first unwritten act passes where it answers no hit, or where the last pattern line stands
+under the open's session. Under such a reading the cache keeps no entry of an earlier process, so a hit of
+such an entry fails rule 3, and so do a refill that misses and a miss of a fill that the open itself
+acknowledged. Behind a warm open whose record names segment with a trusted reading and an omitted count above
+0, check exits 1 with no RESULT ahead of its first request: entries were saved without a deadline, and no rule
+judges them. A trusted reading with an omitted count of 0, and a record that names no clock, leave rule 3 as
+it stands. Under segment RESULT carries the record's clock and load members. An owner
 whose session is below the ledger's last row's gets no refill. Where such an owner's open was accepted, a check
 with no event, of a cut or of a replace exits 1, and so does the control arm of a check of a return or of a
 successor.
@@ -564,7 +577,8 @@ refused open. Beside a refused open, a failed end record leaves check going on t
 end record's name whose entry is no regular file exits 2 ahead of
 those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
-cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
+cold open that rule 3 admits or a warm open under an untrusted reading of the clock segment, runs from the
+start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
 through the hit that reads its key again. Each span is null unless all of these hold: the open is warm or a
 cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
@@ -982,6 +996,23 @@ pub(crate) fn start_record(
 thread_local! {
     /// [`open_record`] takes `authority` and `coverage` from the calling thread's composition, which starts at `Fixture`.
     static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
+    static SEGMENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[must_use = "the earlier setting is restored when this guard drops"]
+#[cfg(test)]
+pub(crate) struct Clocked(bool, std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for Clocked {
+    fn drop(&mut self) {
+        SEGMENT.set(self.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clocking(segment: bool) -> Clocked {
+    Clocked(SEGMENT.replace(segment), std::marker::PhantomData)
 }
 
 /// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
@@ -1015,6 +1046,11 @@ pub(crate) fn open_row(base: &Base, ordinal: u64, mut value: serde_json::Value) 
     value["ordinal"] = ordinal.into();
     if let Some(launch) = &base.launch {
         value["launch"] = launch.id.clone().into();
+    }
+    if SEGMENT.get()
+        && let Some((clock, load)) = Clock::Segment(Said::Unread, None).members()
+    {
+        (value["clock"], value["load"]) = (clock, load);
     }
     format!("{value}\n")
 }
@@ -1258,13 +1294,24 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     }))
 }
 
+pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
+    match state::read(dir, CLOCK_MARK) {
+        Ok(None) => Ok(false),
+        Ok(Some(text)) if text == Clock::mark() => Ok(true),
+        Ok(Some(_)) => Err(format!("{CLOCK_MARK} holds another line than the mark's")),
+        Err(error) => Err(format!("{CLOCK_MARK}: {:?}", error.kind())),
+    }
+}
+
 /// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
 /// `ordinal`, which states the command's `pattern`, its seed and key count. An opening of `Composition::Fixture`
 /// returns unchanged, with no record read.
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` returns `gated`'s error for the record, and an error for a record that
+/// For `Composition::Cache`, `composed` propagates errors from [`clock_marked`]. It returns an error when the
+/// open record names the shipped clock provider and no clock mark stands, and when the record names no provider
+/// and the mark stands. It returns `gated`'s error for the record, and an error for a record that
 /// states another seed or key count than `pattern`. Beside a warm or cold open it returns an error where no
 /// record stands and where the record names no turn of a committed first Publish. A refused open with no record
 /// returns unchanged.
@@ -1279,6 +1326,18 @@ pub(crate) fn composed(
         return Ok(opening);
     };
     let name = record_name("gated", ordinal);
+    let segment = matches!(opening.clock, Clock::Segment(..));
+    if clock_marked(dir)? != segment {
+        let (said, stands) = match segment {
+            true => ("names the shipped clock provider", "no clock mark stands"),
+            false => ("names no clock provider", "the clock mark stands"),
+        };
+        let open = record_name("open", ordinal);
+        return Err(format!(
+            "{open} {said} and {stands} in the state directory: the record is of another clock than the \
+             directory's volume was written under"
+        ));
+    }
     let refused = opening.open == Opened::Refused;
     let gated = match gated(dir, ordinal, base)? {
         Some(gated) => gated,
@@ -1793,13 +1852,27 @@ pub(crate) fn judged_under(
         boundary,
     };
     history.history_under(arm)?;
+    if let Clock::Segment(Said::Trusted, Some(load)) = &open.clock
+        && load.omitted > 0
+    {
+        return Err(format!(
+            "the warm load omitted {} entries under a trusted reading: they were saved without a deadline, and \
+             this check gives no verdict",
+            load.omitted
+        ));
+    }
     let admitted = history.admitted();
     let witnessed = boundary.is_none_or(|boundary| boundary.witnessed(&ledger));
+    let emptied = open.emptied();
+    let refills = admitted || emptied;
+    let cut = unwritten(pattern, &ledger).map(|act| act.key);
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
+    let mut theirs = vec![false; keys];
     for line in &ledger.lines {
         let slot = (fills.get_mut(line.key as usize)).ok_or("the ledger's keys")?;
         *slot = (line.op == Op::Fill).then_some(line.version);
+        theirs[line.key as usize] = Some(line.session) != open.session;
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
@@ -1865,9 +1938,10 @@ pub(crate) fn judged_under(
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
-        let own = (open.session).filter(|own| admitted && witnessed && rises(tail, *own));
+        let own = (open.session).filter(|own| refills && witnessed && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
+            .filter(|&key| !emptied || (theirs[key as usize] && Some(key) != cut))
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         for &(key, version) in &missed {
@@ -1920,7 +1994,7 @@ pub(crate) fn judged_under(
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
         "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
-        "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
+        "refill_s": since(last_us.filter(|_| refills && refilled)).map(|us| us as f64 / 1e6),
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
@@ -1953,6 +2027,9 @@ pub(crate) fn judged_under(
             "missed": inherited.missed,
             "excused": inherited.excused,
         });
+    }
+    if let Some((clock, load)) = open.clock.members() {
+        (result["clock"], result["load"]) = (clock, load);
     }
     Ok((result, unanswered, case.invalidated()))
 }

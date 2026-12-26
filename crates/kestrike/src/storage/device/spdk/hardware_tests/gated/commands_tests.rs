@@ -300,7 +300,7 @@ pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event
     judge_behind(dir, None, open, (false, event))
 }
 
-fn judge_behind(
+pub(super) fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,
     open: &Opening,
@@ -2601,6 +2601,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 &*binder,
                 (&records, &crash),
                 super::hold::Armed::Nothing,
+                super::clock::Provider::Scripted,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2988,8 +2989,16 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
         let crash = super::instants::Given::default();
         let armed = super::hold::Armed::Nothing;
-        let served =
-            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let served = || {
+            super::commands::served(
+                &exercise,
+                given,
+                &binder,
+                (&records, &crash),
+                armed,
+                super::clock::Provider::Scripted,
+            )
+        };
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
         let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
         std::thread::sleep(lingers);
@@ -4326,7 +4335,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
         "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
-        "            (armed, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
+        "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));

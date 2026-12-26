@@ -1498,6 +1498,7 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         cycle: 1,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::super::cell::rules::Clock::Scripted,
     };
     let scene = Scene {
         pattern: &pattern,
