@@ -1078,10 +1078,10 @@ The rules below state what each part shows and where the edit stops:
   approved one: a layout by its values, and a key by the SHA-256 of its 32
   bytes, which the holder of the approved key reads with
   `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands
-  over alone, so the key stands in no command. Those phrases stand ahead of
-  the count that ends every such line, as `131 of at most 4096 hosts listed`:
-  the hosts that `$new` lists, retired hosts and hosts of other zones among
-  them, beside the most that a directory lists. The loop admits more than this
+  over alone, so the key stands in no command. The count of listed hosts
+  ends every such line, as `131 of at most 4096 hosts listed`: the hosts
+  that `$new` lists, retired hosts and hosts of other zones among them,
+  beside the most that a directory lists. The loop admits more than this
   rule allows, a removed shard or a host set from `draining` back to `active`
   among it, so the phrases, and no exit status, show what the edit changed.
   A step that retires a host gives parts 4 and 5 `--retire <host>`. With no

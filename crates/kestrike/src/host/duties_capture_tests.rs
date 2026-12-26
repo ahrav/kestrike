@@ -981,7 +981,7 @@ fn fresh(reading: Reading, steps: &[Step]) -> (Left, Ran) {
 struct Opened {
     left: Left,
     named: Option<NamedCheckpoint>,
-    counts: (u64, u64, u64),
+    counts: (u64, u64, u64, u64),
     resident: usize,
     ran: Ran,
 }
@@ -1100,7 +1100,11 @@ fn a_restart_under_a_refused_clock_opens_a_volume_whose_saved_pairs_are_all_abse
         let named = shard_record(&left.0.0).checkpoint;
         let steps = [Step::Get(9), Step::Get(10), Step::Fill(11), Step::Get(11)];
         let opened = opened(&left, reading, &steps);
-        assert_eq!((opened.counts, opened.resident), ((0, 2, 0), 0), "{name}");
+        assert_eq!(
+            (opened.counts, opened.resident),
+            ((0, 2, 0, 0), 0),
+            "{name}"
+        );
         assert_eq!(
             opened.named, named,
             "{name}: the record keeps its checkpoint"
@@ -1117,7 +1121,7 @@ fn a_restart_under_a_refused_clock_opens_a_checkpoint_of_no_entry() {
     assert_eq!(saved(&left, ran.durable), [vec![], vec![]]);
     let steps = [Step::Get(9), Step::Fill(11), Step::Get(11)];
     let opened = opened(&left, UNTRUSTED, &steps);
-    assert_eq!((opened.counts, opened.resident), ((0, 0, 0), 0));
+    assert_eq!((opened.counts, opened.resident), ((0, 0, 0, 0), 0));
     let hit = (11, Fetched::Complete, content(11, 11));
     assert_eq!(opened.ran.served, [missing(9), hit]);
 }
@@ -1154,7 +1158,7 @@ fn superseded_in_the_cut() -> Left {
     let second = opened(&left, LATER, &[Step::Reads(UNTRUSTED), Step::Fill(10)]);
     assert_eq!(
         second.counts,
-        (0, 1, 0),
+        (0, 0, 1, 0),
         "the load omits object 9 as expired"
     );
     assert_eq!(
@@ -1291,7 +1295,7 @@ fn a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_los
         let third = opened(&second.left, UNTRUSTED, &steps);
         assert_eq!(
             third.counts,
-            (0, 1, 0),
+            (0, 1, 0, 0),
             "{name}: the load reads object 9's entry alone"
         );
         let (_, units, pair) = third.ran.filled[1];
@@ -1476,7 +1480,7 @@ fn an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_ref
         ];
         let second = opened(&left, UNTRUSTED, &steps);
         let refilled = (9, Fetched::Complete, content(9, 0x99));
-        assert_eq!(second.counts, (0, 0, 0));
+        assert_eq!(second.counts, (0, 0, 0, 0));
         assert_eq!(second.ran.served, [missing(9), refilled.clone()]);
         let durable = saved(&second.left, second.ran.durable);
         assert_eq!(durable, [vec![(9, false)], vec![(9, present)]]);
@@ -1496,10 +1500,10 @@ fn an_invalidate_s_removal_holds_through_an_open_under_a_refused_clock_and_a_ref
                 missing(9)
             };
             assert_eq!(third.ran.served, [expected], "{name}");
-            let counts = (u64::from(present), u64::from(!present), u64::from(lost));
+            let counts = (u64::from(present), u64::from(!present), 0, u64::from(lost));
             assert_eq!(
                 third.counts, counts,
-                "{name}: the entries installed, omitted and superseded in the slot"
+                "{name}: the entries installed, omitted, expired and superseded in the slot"
             );
         }
     }
@@ -1579,10 +1583,14 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
     (filled, Some(named), expiry_of(&entry))
 }
 
-/// The installed, omitted and superseded counts of `stage`'s warm load.
-fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
+fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64, u64) {
     let warm = stage.owner.as_ref().unwrap().recovery_report().warm;
-    (warm.installed, warm.omitted, warm.slot_superseded)
+    (
+        warm.installed,
+        warm.omitted,
+        warm.expired,
+        warm.slot_superseded,
+    )
 }
 
 fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
@@ -1594,7 +1602,7 @@ fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
 /// Tenure A's load under [`LATER`] omits W's entry of object 9, of slot `slot` over the run `run` with the
 /// stored pair `pair`: `Recovery::deadline` and `Recovery::retained` answer `Expired`, the slot is not
 /// resident, no slot holds the run and one free run holds it, the four objects of the fixture's cut are resident, and
-/// the load installed four entries and omitted one.
+/// the warm load counts object 9's entry as `expired` under [`LATER`].
 fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, u32))) {
     let storage = stage.storage;
     let expired = Err(Withheld::Expired);
@@ -1618,7 +1626,26 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
         "{holders:?}"
     );
     assert_eq!(residents(storage), 4);
-    assert_eq!(load_counts(stage), (4, 1, 0));
+    assert_eq!(load_counts(stage), (4, 0, 1, 0));
+}
+
+#[test]
+fn the_recovery_line_prints_one_expired_entry_apart_from_no_omitted_one() {
+    let (w, _, _) = expiring_nine();
+    let (nine, run, pair) = (w.slot.unwrap(), w.units.unwrap(), w.pair.unwrap());
+    let lines = staged_reading_on(w.volume, w.registry, LATER, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("A ended short of Live: {short:?}"));
+        omitted_at_a(&stage, (nine, run, pair));
+        let (served, ()) = gets_over(&mut stage, &[1, 2], || ());
+        let complete = |(_, fetched, _): &(u8, Fetched, Vec<u8>)| *fetched == Fetched::Complete;
+        assert!(served.iter().all(complete), "{served:?}");
+        stage.rounds.lines()
+    });
+    let [line] = &lines[..] else {
+        panic!("one line a tenure: {lines:?}");
+    };
+    let counts = " installed 4 omitted 0 expired 1 failed-units 0 ";
+    assert!(line.contains(counts), "{line}");
 }
 
 /// `Recovery::retained` treats the pair's expiration deadline as inclusive.
@@ -1703,7 +1730,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
         let storage = stage.storage;
         let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
         assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
-        assert_eq!(load_counts(&stage), (5, 0, 1));
+        assert_eq!(load_counts(&stage), (5, 0, 0, 1));
         assert!(
             !slot_resident(storage, nine),
             "object 9's slot before the GETs"
@@ -1936,7 +1963,7 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         let storage = stage.storage;
         let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
         assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
-        assert_eq!(load_counts(&stage), (5, 0, 0));
+        assert_eq!(load_counts(&stage), (5, 0, 0, 0));
         assert!(
             slot_resident(storage, nine),
             "object 9's slot before the GETs"

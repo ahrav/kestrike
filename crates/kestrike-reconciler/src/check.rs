@@ -56,13 +56,13 @@ impl fmt::Display for Checked {
                 f,
                 "{admits}it repeats version {version}, with the same listing and keys"
             ),
-            Change::Succeeds(phrases) => {
-                let mut words: Vec<&str> = phrases.iter().map(String::as_str).collect();
-                if let [_version, _hosts_listed] = words[..] {
-                    words.insert(1, "the version alone changed");
+            Change::Succeeds(phrases) => match phrases.as_slice() {
+                // `phrases` opens with the version and ends with the host count.
+                [version, hosts] => {
+                    write!(f, "{admits}{version}; the version alone changed; {hosts}")
                 }
-                write!(f, "{admits}{}", words.join("; "))
-            }
+                _ => write!(f, "{admits}{}", phrases.join("; ")),
+            },
             Change::First(listing) => write!(
                 f,
                 "no directory file stands at {compared}, so {ALONE}{}",

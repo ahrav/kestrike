@@ -737,10 +737,11 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
     assert_eq!(installed.checked.compared, admitted);
     assert_eq!(
         installed.checked.change,
-        Change::Succeeds(vec![
-            "version 4 -> 6".to_owned(),
-            "2 of at most 4096 hosts listed".to_owned()
-        ])
+        Change::Succeeds(
+            ["version 4 -> 6", "2 of at most 4096 hosts listed"]
+                .map(str::to_owned)
+                .to_vec()
+        )
     );
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), refused);

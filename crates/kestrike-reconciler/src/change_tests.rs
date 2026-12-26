@@ -131,33 +131,6 @@ fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
     assert_ne!(added("instance.json", "i-0000000000000000e", 1, 3), first);
 }
 
-#[test]
-fn a_replaced_key_s_phrase_tells_one_key_from_another() {
-    let scratch = Scratch::new("change-key-values");
-    let prior = keyed(&scratch, "prior.json", |_| {});
-    let replaced = |name: &str, list: &str, key: &str| {
-        let next = keyed(&scratch, name, |directory| {
-            directory["version"] = json!(2);
-            directory[list][1]["key"] = json!(key);
-        });
-        phrases(&next, &prior).swap_remove(1)
-    };
-    let other = format!("{}0", &NEW_KEY[..63]);
-    let digests = [
-        "3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c",
-        "2e97eb68857106d20a4831dd76b0e495fef66e13880150870e42ee38820d0ac6",
-    ];
-    for (list, kind) in [("report_keys", "report"), ("request_keys", "request")] {
-        let lines = [
-            replaced("approved.json", list, NEW_KEY),
-            replaced("other.json", list, &other),
-        ];
-        let expected = digests
-            .map(|digest| format!("host 12 {kind} key replaced, SHA-256 of its 32 bytes {digest}"));
-        assert_eq!(lines, expected, "{list}");
-    }
-}
-
 fn list(directory: &mut Value, host: u64, zone: u16) {
     directory["hosts"].as_array_mut().unwrap().push(json!({
         "host": host, "instance": format!("i-{host:017x}"), "zone": zone, "partition": 3, "color": 0,
@@ -204,6 +177,33 @@ fn the_last_phrase_counts_every_listed_host_against_the_bound_of_4096() {
         ),
         "a file of 4,097 hosts is refused `TooMany`"
     );
+}
+
+#[test]
+fn a_replaced_key_s_phrase_tells_one_key_from_another() {
+    let scratch = Scratch::new("change-key-values");
+    let prior = keyed(&scratch, "prior.json", |_| {});
+    let replaced = |name: &str, list: &str, key: &str| {
+        let next = keyed(&scratch, name, |directory| {
+            directory["version"] = json!(2);
+            directory[list][1]["key"] = json!(key);
+        });
+        phrases(&next, &prior).swap_remove(1)
+    };
+    let other = format!("{}0", &NEW_KEY[..63]);
+    let digests = [
+        "3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c",
+        "2e97eb68857106d20a4831dd76b0e495fef66e13880150870e42ee38820d0ac6",
+    ];
+    for (list, kind) in [("report_keys", "report"), ("request_keys", "request")] {
+        let lines = [
+            replaced("approved.json", list, NEW_KEY),
+            replaced("other.json", list, &other),
+        ];
+        let expected = digests
+            .map(|digest| format!("host 12 {kind} key replaced, SHA-256 of its 32 bytes {digest}"));
+        assert_eq!(lines, expected, "{list}");
+    }
 }
 
 #[test]

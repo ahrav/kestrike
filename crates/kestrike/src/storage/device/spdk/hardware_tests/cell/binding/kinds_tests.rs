@@ -6239,7 +6239,6 @@ fn loss_mechanism(kind: DeviceKind, pci: (u16, u16)) -> Option<crate::storage::d
     crate::storage::device::mechanism(kind, pci, crate::storage::device::Supply::Loss)
 }
 
-/// Each entry holds S4's label at open for the kind its variables state, from ahead of its command to the command's end, on the thread that runs the command and attaches the device. The label stands for that kind alone and on that thread alone, and ends with the guard. Variables that state no kind select nothing, so the attach of such a command ends unsupplied.
 #[test]
 fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread() {
     use crate::storage::device::{Mechanism, attaches_kind};
@@ -6254,8 +6253,10 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         (&[(VOLUME, VOLUME_ID)], DeviceKind::Hdd, (0x1d0f, 0x8061)),
     ];
     for (pairs, kind, pci) in rows {
-        assert_eq!(loss_mechanism(kind, pci), None, "{kind}: no entry runs");
-        assert!(!attaches_kind(kind, pci), "{kind}");
+        let everywhere = kind == DeviceKind::Nvme;
+        let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
+        assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
+        assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
         let held = super::labelled(&var(pairs));
         assert!(held.is_some(), "{kind}");
         assert_eq!(
@@ -6264,15 +6265,18 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
             "{kind}"
         );
         assert!(attaches_kind(kind, pci), "{kind}");
-        let other = match kind {
-            DeviceKind::Nvme => (DeviceKind::Hdd, (0x1d0f, 0xcd02)),
-            _ => (DeviceKind::Nvme, (0x1d0f, 0xcd01)),
-        };
-        assert_eq!(loss_mechanism(other.0, other.1), None, "{kind}");
+        if everywhere {
+            let other = loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02));
+            assert_eq!(other, None, "{kind}: the selection is its kind's alone");
+        }
         let apart = std::thread::spawn(move || loss_mechanism(kind, pci));
-        assert_eq!(apart.join().unwrap(), None, "{kind}: another thread");
+        assert_eq!(apart.join().unwrap(), unheld, "{kind}: another thread");
         drop(held);
-        assert_eq!(loss_mechanism(kind, pci), None, "{kind}: the guard's drop");
+        assert_eq!(
+            loss_mechanism(kind, pci),
+            unheld,
+            "{kind}: the guard's drop"
+        );
     }
     let unstated: [&[(&str, &str)]; 3] = [
         &[(SERIAL, LOCAL_SERIAL)],
@@ -6281,8 +6285,8 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     ];
     for pairs in unstated {
         assert!(super::labelled(&var(pairs)).is_none(), "{pairs:?}");
-        assert_eq!(loss_mechanism(DeviceKind::Nvme, (0x1d0f, 0xcd01)), None);
         assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02)), None);
+        assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)), None);
     }
 
     let kinds = include_str!("kinds.rs");
