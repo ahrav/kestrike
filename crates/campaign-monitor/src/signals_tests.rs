@@ -375,6 +375,9 @@ fn the_failure_group_detail_quotes_the_state_path_and_names_the_cgroup_root() {
         detail.contains(r"campaign dispose --state '/a b/it'\''s' --finding"),
         "{detail}"
     );
+    // `campaign dispose` records the words of `--evidence` as text, and a
+    // `resolved` disposition refuses `<path>` there as a placeholder.
+    assert!(detail.ends_with("--evidence <text>`."), "{detail}");
 }
 
 #[test]

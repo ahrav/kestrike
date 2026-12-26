@@ -292,7 +292,7 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                      Replay with `campaign triage --state {state} --cgroup-root <dir> --from-run \
                      <finding> --step replay`, or set CAMPAIGN_CGROUP_ROOT in place of \
                      --cgroup-root; dispose with `campaign dispose --state {state} --finding \
-                     <finding> --disposition <disposition> --evidence <path>`.",
+                     <finding> --disposition <disposition> --evidence <text>`.",
                     group.unresolved,
                     group.findings.len(),
                     if runs.len() == 1 { "run" } else { "runs" },
