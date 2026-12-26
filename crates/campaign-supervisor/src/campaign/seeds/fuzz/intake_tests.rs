@@ -5366,6 +5366,63 @@ fn a_repair_cut_behind_its_first_line_is_completed_by_the_next() {
 }
 
 #[test]
+fn a_stalled_reader_of_the_output_blocks_no_second_intake_and_holds_no_list() {
+    use crate::step::Step;
+    use std::sync::mpsc;
+    session!(case, plan, worker, session);
+    let kept = |name: &str, claim: &str| {
+        let files = [
+            ("first-failure.input", name),
+            ("first-failure.claim", claim),
+        ];
+        left(&session, name, &files)
+    };
+    let (first, second) = (kept("w0", "the first\n"), kept("w1", "the second\n"));
+    let (printing, printed) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let filed_both = std::thread::scope(|scope| {
+        let session = &session;
+        let stalled = scope.spawn(move || {
+            let observe = move |step| {
+                if step == Step::Print {
+                    printing.send(()).unwrap();
+                    let _ = released.recv_timeout(Duration::from_secs(30));
+                }
+            };
+            crate::store::fixture::observed(observe, || filed(session, &first))
+        });
+        let reached = printed.recv_timeout(Duration::from_secs(30));
+        reached.expect("the first intake prints its line");
+        let other = scope.spawn(move || filed(session, &second));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !other.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let unblocked = other.is_finished();
+        release.send(()).unwrap();
+        let keys = [stalled, other].map(|intake| intake.join().unwrap().unwrap().key);
+        (unblocked, keys)
+    });
+    let keys = ["the first", "the second"].map(str::to_owned);
+    assert_eq!(filed_both, (true, keys));
+
+    recorded_at(&plan.root, "a key with no line");
+    let list = plan.root.join("findings.jsonl");
+    let (locking, locked) = mpsc::channel();
+    let observe = move |step| {
+        if step == Step::Print {
+            let free = std::fs::File::open(&list).is_ok_and(|list| list.try_lock().is_ok());
+            locking.send(free).unwrap();
+        }
+    };
+    let mut counted = read(&plan.root).unwrap().unwrap().keys;
+    let repair = || repaired(session.root, &mut counted);
+    crate::store::fixture::observed(observe, repair).unwrap();
+    assert_eq!(locked.try_iter().collect::<Vec<_>>(), [true]);
+    assert_eq!(findings(&plan.root).len(), 3);
+}
+
+#[test]
 fn a_job_s_failure_stands_only_on_the_artifact_directory_the_run_made_whatever_its_exit() {
     use std::os::unix::process::ExitStatusExt;
     session!(case, plan, worker, session);

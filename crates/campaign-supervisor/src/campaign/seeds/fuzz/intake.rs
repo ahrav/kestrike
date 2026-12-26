@@ -651,7 +651,10 @@ pub(super) fn failing(artifacts: &HeldDir) -> Result<bool, Error> {
 
 /// Prints `line`; a closed standard output leaves the finding stored.
 fn printed(line: &str) {
-    crate::output::print(|out| out.write_all(line.as_bytes()));
+    let _ = crate::step::last(crate::step::Step::Print, || {
+        crate::output::print(|out| out.write_all(line.as_bytes()));
+        Ok(())
+    });
 }
 
 /// The digest two runs of one input share: the SHA-256 of the records
@@ -754,44 +757,53 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     within(bounded(
         keys.keys().chain(stored.iter().map(|(_, read)| &read.key)),
     ))?;
-    for (name, read) in stored {
-        let standing = || {
-            let named = directory(&failures, OsStr::new(&name))?;
-            let named = read.standing(named.as_ref())?;
-            still(base, OsStr::new("failures"), &failures, || {
-                "failures gives another entry than the directory the repair read".into()
-            })?;
-            match named {
-                true => Ok(()),
-                false => Err(Error::Held(format!(
-                    "failures/{name} changed during the repair"
-                ))),
-            }
-        };
-        standing()?;
-        let line = line(&name, &read.record);
-        let relisted = |listed: &Rows| listed.contains_key(&name) && keys.contains_key(&read.key);
-        if !holds(&listed, &name, &read.record) && !relisted(&listed) {
-            failures.sync().map_err(held)?;
-            standing()?;
-            let list = match &mut list {
-                Some(list) => list,
-                vacant => {
-                    let mut opened = base.list(&file).map_err(held)?;
-                    opened.trim(LIST_BOUND).map_err(held)?;
-                    listed = rows(&opened)?;
-                    vacant.insert(opened)
+    let mut appended = Vec::new();
+    let repair = (|| -> Result<(), Error> {
+        for (name, read) in stored {
+            let standing = || {
+                let named = directory(&failures, OsStr::new(&name))?;
+                let named = read.standing(named.as_ref())?;
+                still(base, OsStr::new("failures"), &failures, || {
+                    "failures gives another entry than the directory the repair read".into()
+                })?;
+                match named {
+                    true => Ok(()),
+                    false => Err(Error::Held(format!(
+                        "failures/{name} changed during the repair"
+                    ))),
                 }
             };
+            standing()?;
+            let line = line(&name, &read.record);
+            let relisted =
+                |listed: &Rows| listed.contains_key(&name) && keys.contains_key(&read.key);
             if !holds(&listed, &name, &read.record) && !relisted(&listed) {
-                list.append_within(line.as_bytes(), LIST_BOUND)
-                    .map_err(held)?;
-                printed(&line);
+                failures.sync().map_err(held)?;
+                standing()?;
+                let list = match &mut list {
+                    Some(list) => list,
+                    vacant => {
+                        let mut opened = base.list(&file).map_err(held)?;
+                        opened.trim(LIST_BOUND).map_err(held)?;
+                        listed = rows(&opened)?;
+                        vacant.insert(opened)
+                    }
+                };
+                if !holds(&listed, &name, &read.record) && !relisted(&listed) {
+                    list.append_within(line.as_bytes(), LIST_BOUND)
+                        .map_err(held)?;
+                    appended.push(line);
+                }
             }
+            keys.entry(read.key).or_insert(1);
         }
-        keys.entry(read.key).or_insert(1);
+        Ok(())
+    })();
+    drop(list);
+    for line in &appended {
+        printed(line);
     }
-    Ok(())
+    repair
 }
 
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
@@ -1702,6 +1714,7 @@ impl Session<'_> {
         if let Some(stored) = stored.as_ref().filter(|_| key != OTHER) {
             stored.kept()?;
         }
+        let mut line = None;
         let rerun = if repeat {
             None
         } else {
@@ -1725,7 +1738,7 @@ impl Session<'_> {
             } else {
                 filing.refused.insert(entry(&key));
             }
-            let line = match published {
+            let published = match published {
                 Ok(line) => line,
                 Err(error) => {
                     // Once a root directory's rename is synced, the key
@@ -1739,12 +1752,13 @@ impl Session<'_> {
                     return Err(error);
                 }
             };
-            if let Some(line) = line.filter(|_| rooted) {
-                printed(&line);
-            }
+            line = published.filter(|_| rooted);
             Some(rerun)
         };
-        if rooted {
+        let counted = (|| -> Result<(), Error> {
+            if !rooted {
+                return Ok(());
+            }
             let keys = &mut filing.record.keys;
             // For a repeat missing from `keys`, syncing `failures/` makes
             // the directory entry durable.
@@ -1767,10 +1781,14 @@ impl Session<'_> {
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
             *count = count.saturating_add(1);
-            store(base.dir, &filing.record).map_err(held)?;
-        }
+            store(base.dir, &filing.record).map_err(held)
+        })();
         drop(filing);
         drop(reserved);
+        if let Some(line) = line {
+            printed(&line);
+        }
+        counted?;
         if key == OTHER {
             let _ = self.stop.set("key table full");
         }
