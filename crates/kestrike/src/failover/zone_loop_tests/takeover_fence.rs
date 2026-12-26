@@ -2259,6 +2259,65 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     cell.clean();
 }
 
+#[test]
+fn a_kept_listing_that_shows_an_instance_inside_the_leading_run_keeps_the_run_s_entries_from_it_on()
+{
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let third = bystander(&cell);
+    let bound = instance(third.get());
+    let front = [
+        (EventKind::Gone, 41, true),
+        (EventKind::Gone, third.get(), true),
+    ];
+    plant_front(&mut cell, &front, &[]);
+    plant_volume(&cell, 1, |held| drop(held.events.pop()));
+    cell.drops = false;
+    cell.lose(owner.get());
+    let detached = |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner);
+    run(&mut cell, standby, TICKS, detached);
+    assert!(
+        cell.zone.clean.is_empty(),
+        "a listing kept ahead of the plant"
+    );
+    plant_volume(&cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA);
+        let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
+        entry.unwrap().instance = Some(bound);
+    });
+    attachments(&mut cell).push(bound.as_str().to_owned());
+    cell.enroll_listed();
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let inside = cell.volume(1).events[1];
+    assert_eq!(
+        (inside.kind, inside.instance),
+        (EventKind::Gone, Some(bound))
+    );
+    run(&mut cell, standby, TICKS, |cell| {
+        !cell.zone.clean.is_empty()
+    });
+    assert!(listed(&cell, third), "the kept listing shows the instance");
+    cell.fixture.world.faults.detach.clear();
+    attachments(&mut cell).retain(|id| id != bound.as_str());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let held = cell.volume(1);
+    assert!(marked(&held, owner), "no mark within {TICKS} ticks");
+    assert_eq!(
+        (held.events[0], held.events.len()),
+        (inside, MAX_EVENTS),
+        "the mark removes the one entry ahead of the instance its kept listing shows: {held:?}"
+    );
+    cell.clean();
+}
+
 /// RELEASE-SETTLED at the cap: surveys take turns omitting one of two removable gone instances. Each survey
 /// therefore restarts the owner's release settlement. The release alarms `Fence` within `fence_us` and one tick of
 /// the owner's first detach request, and the record stays unmarked.
