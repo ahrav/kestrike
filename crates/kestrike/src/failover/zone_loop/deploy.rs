@@ -276,7 +276,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// ([`Gate::rebuild`]).
     /// A phase that reopens over a latched halt keeps the earlier gate in its rebuild wait, with its halt, its
     /// wave, its rows, its recorded owners and its members ([`Gate::succeeding`]): the rebuild of that phase
-    /// takes the log and the moves, and the controller's lists of owners and members reach a new gate alone.
+    /// takes the log and the moves.
+    /// [`Gate::rebuild`] uses the earlier gate supplied by `Handover` only when `self.seeded` is `None`.
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
