@@ -1178,3 +1178,97 @@ fn oar13_w_the_shipped_receipt_polls_inside_the_cut_of_the_refused_step() {
         );
     }
 }
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Edge {
+    read_ops: usize,
+    capacity: usize,
+    steps: u32,
+    most: usize,
+    most_reads: usize,
+    most_leases: usize,
+    held: usize,
+    refused: u32,
+}
+
+fn edge(seed: u64, pressure: usize, spare: usize) -> (Edge, Option<SoakFailure>) {
+    use crate::storage::owner_fixture::read_tokens;
+    let config = SoakConfig {
+        seed,
+        pressure,
+        patience: Duration::from_secs(30),
+        ..WIDE
+    };
+    let (storage, arena) = ground();
+    let tape = Tape::default();
+    let (mut soak, control) = taped(&storage, &arena, config, &tape);
+    let read_ops = soak.volume.read_shape().read_ops as usize;
+    let mut seen = Edge {
+        read_ops,
+        capacity: pressure + read_ops + 1 + spare,
+        ..Edge::default()
+    };
+    soak.config.capacity = seen.capacity;
+    let mut known = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for _ in 0..20_000 {
+        seen.steps += 1;
+        seen.refused += u32::from(soak.step().is_err());
+        for token in read_tokens(&control) {
+            if known.insert(token) && control.try_hold(token).is_ok() {
+                out.push(token);
+            }
+        }
+        seen.most = seen.most.max(soak.unsettled());
+        seen.most_reads = seen.most_reads.max(soak.reads.len());
+        seen.most_leases = seen.most_leases.max(soak.leases.len());
+        if soak.failure().is_some() {
+            break;
+        }
+    }
+    seen.held = out.len();
+    let failure = soak.failure();
+    for &token in &out {
+        control.release(token);
+    }
+    let _ = watched(soak);
+    (seen, failure)
+}
+
+#[test]
+fn oar13_a_a_ledger_one_above_what_leases_reads_and_a_fill_hold_refuses_no_step() {
+    let (mut runs, mut refused_above, mut refused_at, mut full_above) = (0, 0, 0, 0);
+    for seed in seeds() {
+        for pressure in [2, 4] {
+            for spare in [1, 0] {
+                let Ok((seen, failure)) = attempt(|| edge(seed, pressure, spare)) else {
+                    println!("OAR13-UNREACHED leg=A seed={seed} pressure={pressure} spare={spare}");
+                    continue;
+                };
+                println!(
+                    "OAR13-A seed={seed} pressure={pressure} spare={spare} {seen:?} failure={}",
+                    kind_of(failure)
+                );
+                runs += 1;
+                let above = spare > 0;
+                refused_above += u32::from(above) * seen.refused;
+                refused_at += u32::from(!above) * seen.refused;
+                full_above += u32::from(above && seen.most >= seen.capacity);
+                assert!(
+                    seen.most_leases <= pressure && seen.most_reads <= seen.read_ops,
+                    "the ledger's terms pass their bounds: {seen:?}"
+                );
+            }
+        }
+    }
+    println!(
+        "OAR13-TOTAL leg=A runs={runs} refused_above={refused_above} full_above={full_above} \
+         refused_at={refused_at}"
+    );
+    assert!(runs > 0, "premise: a run at the edge");
+    assert_eq!(
+        (refused_above, full_above),
+        (0, 0),
+        "a capacity above pressure, the read operations and one fill refused a step"
+    );
+}
