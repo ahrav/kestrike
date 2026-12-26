@@ -3,7 +3,9 @@
 //! leaves no path made and `git status` as it was.
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::process::Command;
 
 use kestrike_tools::json::Value;
@@ -60,6 +62,21 @@ fn each_file_must_be_a_regular_file() {
             fs::rename(r.path(PATCH), &kept).expect("moved");
             symlink(&kept, r.path(PATCH)).expect("linked");
         }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(PATCH)).expect("removed");
+            symlink("n".repeat(300), r.path(PATCH)).expect("linked");
+        }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(PATCH)).expect("removed");
+            let made = Command::new("mkfifo").arg(r.path(PATCH)).status();
+            assert!(made.expect("mkfifo starts").success());
+        }),
+        (BOTH, &|r| {
+            let directory = fs::File::open(&r.scratch).expect("the scratch directory opens");
+            let bound = format!("/proc/self/fd/{}/s", directory.as_raw_fd());
+            drop(UnixListener::bind(bound).expect("bound"));
+            fs::rename(r.scratch.join("s"), r.path(PATCH)).expect("moved");
+        }),
     ]);
 }
 
@@ -75,6 +92,14 @@ fn an_unreadable_file_names_the_operating_systems_text() {
         }),
         ("plant.patch is unreadable: Permission denied", &|r| {
             chmod(&r.path(PATCH), 0o000)
+        }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(JSON)).expect("removed");
+            chmod(&r.path(PATCH), 0o000)
+        }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(PATCH)).expect("removed");
+            chmod(&r.path(JSON), 0o000)
         }),
     ]);
 }
@@ -698,24 +723,6 @@ fn a_path_git_quotes_is_compared_as_quoted() {
     refused_with(
         &repository,
         "alpha: plant.patch changes \"src/\\303\\251.rs\", and files names src/\u{e9}.rs",
-    );
-}
-
-/// A `stat` of `plant.patch` that fails otherwise than as an absent file refuses the record with the
-/// words `plant.json is unreadable` and the error; a link to a name past the length bound fails that way
-/// for root too.
-#[test]
-fn a_failed_stat_of_the_patch_is_worded_as_the_record() {
-    let repository = Repository::new();
-    let patch_path = repository.path(PATCH);
-    fs::remove_file(&patch_path).expect("removed");
-    symlink("n".repeat(300), &patch_path).expect("linked");
-    refused_with(
-        &repository,
-        &format!(
-            "alpha: plant.json is unreadable: {}: File name too long (os error 36)",
-            super::repository::shown(&patch_path)
-        ),
     );
 }
 
