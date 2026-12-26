@@ -1233,9 +1233,10 @@ The files:
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
   shard, `null` where it holds no count: it has not judged the shard yet,
-  or 30 surveys have read it served, with none between them that read it
-  down; the count needs a source of host reports, and this service
-  installs none, so every document it writes prints `null`),
+  30 surveys have read it served, with none between them that read it
+  down, or a directory left it out since; the count needs a source of
+  host reports, and this service installs none, so every document it
+  writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
   the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:

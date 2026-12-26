@@ -411,7 +411,7 @@
   {"case": "a_committed_slot_runbook_routes_a_closed_row_that_names_no_bound",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}, {"before": "- an `Ended` entry whose pair the record still holds"}],
-   "in": ["A row whose `closed` reads null judged no host",
+   "in": ["A row whose `closed` reads null and whose blocker reads `ForeignVolume` stands over a volume whose record names another shard, and the plan drops the bound with the blocker it replaces", "go to [RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard), and take no bullet below.", "A row whose `closed` reads null under the blocker `AttachClosed` judged no host",
           "its state is neither fresh nor active, or its origin is no longer intact",
           "(`reservable` in `failover/reconcile.rs`, which `Zone::enroll` reads ahead of `Closed::of`)",
           "No stall of this runbook fits such a row and no bullet below applies",
