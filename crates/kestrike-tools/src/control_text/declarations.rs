@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Match, Regex};
 
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
@@ -271,9 +271,68 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     header_spans(code, &INLINE)
 }
 
+/// `pieces` returns, in order, the spans of `code`, a text's masked code, that contain `mod`. A
+/// span ends at the end of `code` or behind a `;`, `{` or `}` that stands outside every open
+/// bracket, on a line with no earlier `[`, and with no `(` as the nearest parenthesis ahead of it.
+///
+/// Every match of [`HEADER`], [`INLINE`] and [`LISTED_INLINE`] lies in one span. A match contains
+/// `mod`. It holds a `;`, `{` or `}` inside an attribute, inside a restriction's parentheses, or
+/// as its last character. An attribute of [`HEADER`] closes each bracket it opens, an attribute of
+/// the other two ends on the line of its `[`, and a restriction ends at its first `)`.
+fn pieces(code: &str) -> Vec<Range<usize>> {
+    let bytes = code.as_bytes();
+    let (mut depth, mut bracketed, mut opened) = (0_usize, false, false);
+    let (mut low, mut named) = (0, false);
+    let mut pieces = Vec::new();
+    for (end, byte) in (1..).zip(bytes) {
+        match byte {
+            b'[' => (depth, bracketed) = (depth + 1, true),
+            b']' => depth = depth.saturating_sub(1),
+            b'(' | b')' => opened = *byte == b'(',
+            b'\n' => bracketed = false,
+            b'm' => named |= bytes[end..].starts_with(b"od"),
+            b';' | b'{' | b'}' if depth == 0 && !bracketed && !opened => {
+                if named {
+                    pieces.push(low..end);
+                }
+                (low, named) = (end, false);
+            }
+            _ => (),
+        }
+    }
+    if named {
+        pieces.push(low..code.len());
+    }
+    pieces
+}
+
+fn first_at<'c>(
+    pattern: &Regex,
+    code: &'c str,
+    pieces: &[Range<usize>],
+    at: usize,
+) -> Option<Captures<'c>> {
+    let ahead = &pieces[pieces.partition_point(|piece| piece.end <= at)..];
+    let search =
+        |piece: &Range<usize>| pattern.captures_at(&code[..piece.end], piece.start.max(at));
+    ahead.iter().find_map(search)
+}
+
+/// `matches` requires a pattern whose matches consume at least one byte so that each search
+/// advances.
+fn matches<'c>(pattern: &'c Regex, code: &'c str) -> impl Iterator<Item = Match<'c>> {
+    let pieces = pieces(code);
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let found = first_at(pattern, code, &pieces, at)?.get_match();
+        at = found.end();
+        Some(found)
+    })
+}
+
 fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
-    let mut headers = inline.find_iter(code).peekable();
+    let mut headers = matches(inline, code).peekable();
     if headers.peek().is_none() {
         return spans;
     }
@@ -380,7 +439,7 @@ pub(super) fn balanced(code: &str) -> bool {
 /// source order: the brace that ends a header a strict walk reads, a raw identifier's among
 /// them.
 pub(super) fn module_braces(code: &str) -> Vec<usize> {
-    let headers = LISTED_INLINE.find_iter(code);
+    let headers = matches(&LISTED_INLINE, code);
     headers.map(|header| header.end() - 1).collect()
 }
 
@@ -464,6 +523,7 @@ impl<'c> Depths<'c> {
 /// that needs the groups computes them.
 pub(super) struct Scan {
     code: String,
+    pieces: Vec<Range<usize>>,
     spans: Vec<Range<usize>>,
     groups: OnceCell<Vec<Range<usize>>>,
 }
@@ -487,6 +547,7 @@ impl Scan {
         let code = rust_text::code(source);
         let spans = increasing(inline_spans(&code));
         Self {
+            pieces: pieces(&code),
             code,
             spans,
             groups: OnceCell::new(),
@@ -591,7 +652,7 @@ pub(super) fn declarations<'a>(
     };
     let mut result = Vec::new();
     let mut at = 0;
-    while let Some(c) = HEADER.captures_at(code, at) {
+    while let Some(c) = first_at(&HEADER, code, &scan.pieces, at) {
         let header = c.get_match();
         let tail = &code[header.end()..];
         let rest = if placed {
@@ -678,9 +739,39 @@ pub(super) fn declarations<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::rust_text::code;
+    use std::ops::Range;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
-    use super::{COMMENT_READ, Depths, Scan, Walk, declarations, opens_inner};
+    use regex::{Captures, Regex};
+
+    use crate::rust_text::code;
+    use crate::rust_tokens::tests::{tracked_rust_files, tracked_text};
+
+    use super::{
+        COMMENT_READ, Depths, HEADER, INLINE, LISTED_INLINE, Scan, Walk, declarations, first_at,
+        opens_inner, pieces,
+    };
+
+    fn spans(found: Option<Captures<'_>>) -> Option<Vec<Option<Range<usize>>>> {
+        let groups = |found: Captures<'_>| found.iter().map(|group| Some(group?.range())).collect();
+        found.map(groups)
+    }
+
+    /// `agreed` returns the byte range of the match of `pattern.captures_at(code, at)`.
+    ///
+    /// # Panics
+    ///
+    /// `agreed` panics if [`first_at`] and `pattern.captures_at(code, at)` disagree on the
+    /// presence or byte range of the whole match or any capture group.
+    fn agreed(pattern: &Regex, code: &str, at: usize, name: &str) -> Option<Range<usize>> {
+        let whole = spans(pattern.captures_at(code, at));
+        let narrowed = spans(first_at(pattern, code, &pieces(code), at));
+        assert_eq!(narrowed, whole, "{name} from {at} by {pattern}");
+        whole.map(|groups| groups[0].clone().expect("a match has its whole span"))
+    }
 
     /// The read of a scope's head steps from each comment mark to the next of either kind,
     /// so the bytes it looks at for a head of nested block comments stay within twice the
@@ -758,6 +849,136 @@ mod tests {
             assert!(scan.groups.get().is_some(), "{strict:?}");
             assert_eq!(found(&scan, "direct", strict), 1);
             assert_eq!(found(&scan, "local", Walk::Roots), 1);
+        }
+    }
+
+    /// Each row holds a text and the count of distinct match starts in its masked form for
+    /// [`HEADER`], [`INLINE`] and [`LISTED_INLINE`], in that order, counted by hand. The rows put a
+    /// `;`, `{` or `}` inside attribute brackets, on a line behind a bracket and inside restriction
+    /// parentheses, where a span that ended there would hide the match around it.
+    #[test]
+    fn a_search_by_pieces_finds_the_whole_text_search_s_match_from_every_character_boundary() {
+        let run = "#[a]\n".repeat(64);
+        let (closed, followed) = (
+            format!("{run}mod z {{}}\n"),
+            format!("{run}fn f() {{}}\nmod z;\n"),
+        );
+        let rows: [(&str, [usize; 3]); 33] = [
+            ("", [0, 0, 0]),
+            ("mod", [0, 0, 0]),
+            ("mod a;\n", [1, 0, 0]),
+            ("mod a {\n}\n", [1, 1, 1]),
+            ("mod a {", [1, 1, 1]),
+            ("\t  pub(crate) mod a {\n", [1, 1, 1]),
+            ("mod a;\r\nmod b {\r\n}", [2, 1, 1]),
+            ("#[a(b[c[d]])]\nmod e {}\n", [2, 2, 2]),
+            ("#[a[b[c[d]]]]\nmod e {}\n", [1, 2, 2]),
+            ("#[cfg(\n    test\n)]\nmod a {}\n", [2, 1, 1]),
+            ("#[a(\nmod b {\n)]\nmod c {}\n", [3, 2, 2]),
+            ("#[a(b; c)]\nmod d;\n", [2, 0, 0]),
+            ("#[a =\nb; c]\nmod d;\n", [2, 0, 0]),
+            ("]\n#[a =\nb; c]\nmod d;\n", [2, 0, 0]),
+            ("#[a]\n\n\nmod b;\n", [2, 0, 0]),
+            ("#[cfg(test)] mod a { mod b; }\n", [1, 1, 1]),
+            ("pub /* c */ (crate) mod a;\n", [1, 0, 0]),
+            ("pub // c\n(crate) mod a {}\n", [1, 1, 1]),
+            ("const S: &str = \"mod a {\";\nmod b;\n", [1, 0, 0]),
+            ("pub\u{200e}(crate) mod a {}\n", [1, 1, 1]),
+            ("pub\u{200e} mod a {}\n", [0, 0, 0]),
+            ("pub(in\u{200e}crate) mod a;\n", [1, 0, 0]),
+            ("pub mod\u{a0}x;\n", [1, 0, 0]),
+            ("mod r#type {\n}\n", [1, 0, 1]),
+            ("model x;\nmy_mod y;\nmodule! {}\nmod_a {}\n", [0, 0, 0]),
+            ("#[cfg(test)\nmod a {}\n", [1, 1, 1]),
+            ("pub(crate mod a {}\nmod b;\n", [1, 0, 0]),
+            (closed.as_str(), [65, 65, 65]),
+            (followed.as_str(), [1, 0, 0]),
+            ("#[a] ] mod b {\n", [0, 1, 1]),
+            ("#[a] ] ; ] mod b {\n", [0, 1, 1]),
+            ("#[a] #[b] pub(] mod x { ) mod y {\n", [1, 1, 1]),
+            ("pub(\nmod x {\n) mod y {\n}\n", [2, 2, 2]),
+        ];
+        for (text, expected) in rows {
+            let masked = code(text);
+            for (pattern, expected) in [&*HEADER, &*INLINE, &*LISTED_INLINE]
+                .into_iter()
+                .zip(expected)
+            {
+                let offsets = (0..=text.len()).filter(|&at| text.is_char_boundary(at));
+                let starts = offsets.filter(|&at| {
+                    agreed(pattern, text, at, text);
+                    agreed(pattern, &masked, at, text).is_some_and(|found| found.start == at)
+                });
+                assert_eq!(starts.count(), expected, "{text:?} by {pattern}");
+            }
+        }
+    }
+
+    fn walked(
+        pattern: &Regex,
+        code: &str,
+        name: &str,
+        next: impl Fn(&Range<usize>) -> Option<usize>,
+    ) -> usize {
+        let mut at = Some(0);
+        let found = std::iter::from_fn(|| {
+            let found = agreed(pattern, code, at?, name)?;
+            at = next(&found);
+            Some(found)
+        });
+        found.count()
+    }
+
+    #[test]
+    fn a_search_by_pieces_finds_every_match_in_every_tracked_rust_file() {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let names = tracked_rust_files(&top).unwrap_or_else(|error| panic!("{error}"));
+        let (taken, found) = (AtomicUsize::new(0), [const { AtomicUsize::new(0) }; 3]);
+        let compare = || {
+            while let Some(name) = names.get(taken.fetch_add(1, Ordering::Relaxed)) {
+                let text = tracked_text(&top, name).unwrap_or_else(|error| panic!("{error}"));
+                let masked = code(&text);
+                let line = |found: &Range<usize>| {
+                    let feed = masked[found.start..].find('\n')?;
+                    Some(found.start + feed + 1)
+                };
+                for (pattern, found) in [&*HEADER, &*INLINE, &*LISTED_INLINE]
+                    .into_iter()
+                    .zip(&found)
+                {
+                    let by_line = walked(pattern, &masked, name, line);
+                    let by_end = walked(pattern, &masked, name, |found| Some(found.end));
+                    found.fetch_add(by_line + by_end, Ordering::Relaxed);
+                }
+            }
+        };
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| (0..workers).for_each(|_| drop(scope.spawn(compare))));
+        let found = found.map(AtomicUsize::into_inner);
+        assert!(found.iter().all(|&found| found > 0), "{found:?}");
+    }
+
+    #[test]
+    fn a_megabyte_of_unclosed_openers_is_searched_within_ten_seconds() {
+        for unit in ["#[", "pub("] {
+            let openers = unit.repeat((1 << 20) / unit.len());
+            for (tail, header) in [
+                ("", None),
+                ("\nmod a;\n", Some((1 << 20) + 1..(1 << 20) + 5)),
+            ] {
+                let text = format!("{openers}{tail}");
+                let (send, receive) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let pieces = pieces(&text);
+                    let range = |found: Captures<'_>| found.get_match().range();
+                    let patterns = [&*HEADER, &*INLINE, &*LISTED_INLINE];
+                    send.send(
+                        patterns.map(|pattern| first_at(pattern, &text, &pieces, 0).map(range)),
+                    )
+                });
+                let found = receive.recv_timeout(Duration::from_secs(10));
+                assert_eq!(found, Ok([header, None, None]), "{unit} and {tail:?}");
+            }
         }
     }
 }
