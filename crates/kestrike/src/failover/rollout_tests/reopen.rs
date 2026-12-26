@@ -414,6 +414,7 @@ fn the_gate_of_a_reopen_keeps_an_unreleased_canary_ahead_of_a_later_row_it_took(
 #[test]
 fn the_gate_of_a_reopen_stands_restored_rows_in_the_replaced_gate_s_order() {
     let (mut world, [restart, later]) = two_in_flight();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
     let transfer = handoff(&world, 3, 7);
     let moved = tick(&mut gate_with(2, 2), &mut world.clone(), vec![transfer]).admitted;
     assert_eq!(pairs(&moved), [(3, 3)]);

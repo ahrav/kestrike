@@ -6990,6 +6990,23 @@ The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 
+The deploy gate compares the declared sets of the builds at the two ends of
+one transfer and of one restart (`ends_read` in
+`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device and no
+stored record: a form that an earlier owner's build left on a cache volume or
+in the store is outside the comparison, whether or not a host still reports
+that build. So a commit that raises a version that a build writes to a cache
+volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
+`CheckpointUnit` or `ClockContract`, adds in the same change a read of the
+forms that a volume holds, from its checkpoint slots and its suffix, and the
+gate's refusal of a transfer and of a restart onto a build that does not read
+one of them. No scan holds a commit to this paragraph; review does. Until that
+read stands, the stops for a person in
+`docs/runbooks/failover/RB-rollback.md` and
+`docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
+with the release's target alone, and no stop covers a handoff onto a host on
+another build.
+
 ## Lane evidence and flaky tests
 
 Reviewers and authors apply these rules to CI results;

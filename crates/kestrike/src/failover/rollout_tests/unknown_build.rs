@@ -356,10 +356,6 @@ fn a_rebuilt_gate_s_restored_rows_exempt_their_hosts_within_the_host_cap_and_the
     );
 }
 
-/// An unreleased transfer exempts neither of its hosts, since a transfer replaces no process on its outgoing owner
-/// and the gate reads no report of its target for a build. With every host naming its build the wave's restart
-/// beside the transfer is deliverable and the next candidate, the transfer's outgoing owner, waits `Busy`. With the
-/// outgoing owner or the target naming none, the delivery is refused `Stale` and the wave holds `Stale`.
 #[test]
 fn an_unreleased_transfer_exempts_neither_its_outgoing_owner_nor_its_target() {
     for silent in [None, Some(2), Some(4)] {

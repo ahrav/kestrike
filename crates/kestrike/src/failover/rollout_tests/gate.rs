@@ -8,6 +8,8 @@ pub(crate) const EXCLUSION: &str =
 pub(crate) const CAPS: &str = "the in-flight set exceeded a cap";
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
+pub(crate) const INSTALLED: &str =
+    "a wave was installed toward a build a present build cannot read";
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
 pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
@@ -269,6 +271,10 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
         decisions.extend(outcome.decisions.iter().copied());
+        let installed = outcome.decisions == [Decision::Accepted];
+        if installed && !admissible && !failures.contains(&INSTALLED) {
+            failures.push(INSTALLED);
+        }
         if !outcome.admitted.is_empty() && !admissible && !failures.contains(&COLD) {
             failures.push(COLD);
         }
@@ -370,7 +376,8 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
     let (failures, _) = with_plant(Plant::ColdOnMismatch, compatibility_failures);
     assert_eq!(
         failures,
-        ["an action was admitted toward a build a present build cannot read"]
+        ["a wave was installed toward a build a present build cannot read"],
+        "each wave is installed, and the comparison of each standby's build with the target admits no restart"
     );
 }
 
@@ -694,7 +701,7 @@ fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: boo
 }
 
 /// `set` with `versions` as the row of `family`.
-fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+pub(super) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     let mut rows = Family::ALL.map(|at| set.versions(at));
     rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
@@ -2199,8 +2206,6 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     );
 }
 
-/// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
-/// and the transfer, which reads no build, reaches the listing.
 #[test]
 fn a_stale_report_still_names_an_omitted_shard_s_volume() {
     let stale: Spoil = |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false;
@@ -2807,6 +2812,9 @@ fn sixth_admitted() -> (World, Gate, [Action; 2]) {
 /// Host 1 gains shard 5. The view omits shard 6, and the held reports omit its volume.
 fn omit_sixth(world: &mut World) {
     world.put(shard_record(5, 1, Some(4)));
+    for number in [3, 4] {
+        world.hosts.get_mut(&host(number)).unwrap().digest = Some(NEW);
+    }
     world.omitted.push(shard(6));
     world.unreported.push(shard(6));
     world.unlisted.push(shard(6));
