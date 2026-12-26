@@ -428,12 +428,30 @@ fn reserve(cell: &Cell, host: Host, lost: Host) {
     assert_eq!(slot.unwrap().host(), host);
 }
 
-#[test]
-fn a_slot_at_the_bound_holds_no_unit_and_times_out_no_host_and_enrolls_once_the_owner_serves() {
-    let (mut cell, owners, _) = at_the_bound(1);
+fn slot_at_the_bound() -> (Cell, Host, u64) {
+    let (cell, owners, last_us) = at_the_bound(1);
     let mut hosts = (1..=6).filter_map(Host::new);
     let free = hosts.find(|host| !owners.contains(host)).unwrap();
     reserve(&cell, free, owners[2]);
+    (cell, free, last_us)
+}
+
+fn enrolls_at_the_serving_report(cell: &mut Cell, free: Host, last_us: u64) {
+    assert!(!cell.zone.survey.slots.failed(shard(1), free));
+    let record = cell.shard(1);
+    let survey = round(cell, record.owner, &[serving(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "{state:?}");
+    let window_end = last_us + MOVE_WINDOW_US;
+    let ticks = ((window_end - cell.now_us) / (10 * S)) as usize - 1;
+    cell.run_until(ticks, enrolled);
+    assert!(cell.now_us < window_end);
+    assert_eq!(cell.shard(1).standby, Some(free));
+}
+
+#[test]
+fn a_slot_at_the_bound_holds_no_unit_and_times_out_no_host_and_enrolls_once_the_owner_serves() {
+    let (mut cell, free, last_us) = slot_at_the_bound();
     let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
     while cell.now_us <= until {
         let (survey, _) = cell.tick();
@@ -441,11 +459,7 @@ fn a_slot_at_the_bound_holds_no_unit_and_times_out_no_host_and_enrolls_once_the_
         assert_eq!(survey.plan().inflight, 0);
         assert_eq!(slot_host(&cell, 1), Some(free));
     }
-    assert!(!cell.zone.survey.slots.failed(shard(1), free));
-    let record = cell.shard(1);
-    round(&mut cell, record.owner, &[serving(&record)]);
-    cell.run_until(TICKS, enrolled);
-    assert_eq!(cell.shard(1).standby, Some(free));
+    enrolls_at_the_serving_report(&mut cell, free, last_us);
 }
 
 #[test]
