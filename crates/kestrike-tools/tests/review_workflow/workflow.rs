@@ -294,7 +294,8 @@ impl Workflow {
 
     /// # Panics
     ///
-    /// `text` holds white space other than a space or a line feed, or no line `prompt: |`.
+    /// `text` holds white space other than a space or a line feed, or no line `prompt: |`, or
+    /// [`scalar`] panics on the block under the first such line.
     pub fn of(text: String) -> Self {
         let odd = text
             .chars()
@@ -318,7 +319,7 @@ impl Workflow {
     /// # Panics
     ///
     /// The count of lines that are `          prompt: |`, trailing white space ignored, differs
-    /// from one.
+    /// from one, or [`scalar`] panics on the block.
     pub fn prompt_block(&self) -> std::ops::Range<usize> {
         scalar(&self.lines, only(&self.lines, "          prompt: |"))
     }
@@ -381,7 +382,7 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// `job` panics if [`Self::frame`] differs from [`FRAME`].
+    /// `job` panics if [`Self::frame`] differs from [`FRAME`] or [`scalar`] panics on a block of it.
     pub fn job(&self) -> &[String] {
         assert_eq!(
             self.frame(),
@@ -524,8 +525,9 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// The workflow holds the text `claude_args` other than once, the mapping holds no such line or
-    /// several, [`Argument::of`] panics on a line, or the flags read differ from [`FLAGS`].
+    /// The workflow holds the text `claude_args` other than once, the mapping holds other than one such
+    /// line, trailing white space ignored, [`scalar`] panics on the block, [`Argument::of`] panics on a
+    /// line, or the flags read differ from [`FLAGS`].
     pub fn arguments(&self) -> Arguments {
         let named = self.text.matches("claude_args").count();
         assert_eq!(
@@ -649,21 +651,40 @@ fn mapping_end(lines: &[String], start: usize, depth: usize) -> usize {
         .unwrap_or(lines.len())
 }
 
+/// `content_depth` returns the indentation of the first nonblank line of `lines`, or 0 where each
+/// line is blank.
+pub fn content_depth(lines: &[String]) -> usize {
+    let first = lines.iter().find(|line| !lstrip(line).is_empty());
+    first.map_or(0, |line| indent(line))
+}
+
 /// `scalar` returns the indices of the lines of the block scalar under the key line
-/// `lines[header]`, a line that ends `: |` or `: >-`. The scalar's content depth is the indentation
-/// of the first nonblank line behind the header, and at least one space more than the header's. The
-/// scalar holds each line behind the header up to the first nonblank line indented by fewer spaces
-/// than that depth, a comment as any other line, or up to the end of `lines`; a blank line ends no
-/// scalar. Where the first nonblank line behind the header is indented no deeper than the header,
-/// the scalar holds the blank lines ahead of it and no content.
+/// `lines[header]`, a line that ends `: |` or `: >-`, trailing white space ignored. The scalar's
+/// content depth is the [`content_depth`] of the lines behind the header, and at least one space more
+/// than the header's indentation. The scalar holds each line behind the header up to the first
+/// nonblank line indented by fewer spaces than that depth, a comment as any other line, or up to the
+/// end of `lines`; a blank line ends no scalar. Where the first nonblank line behind the header is
+/// indented no deeper than the header, the scalar holds the blank lines ahead of it and no content.
+///
+/// # Panics
+///
+/// A blank line ahead of the scalar's first nonblank line holds more spaces than the content depth,
+/// an error in YAML (YAML 1.2.2, section 8.1.1.1).
 pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
     let start = header + 1;
     let filled = |at: &usize| !lstrip(&lines[*at]).is_empty();
-    let first = (start..lines.len()).find(filled);
-    let content = first.map_or(0, |at| indent(&lines[at]));
-    let depth = content.max(indent(&lines[header]) + 1);
+    let depth = content_depth(&lines[start..]).max(indent(&lines[header]) + 1);
     let end = (start..lines.len()).find(|at| filled(at) && indent(&lines[*at]) < depth);
-    start..end.unwrap_or(lines.len())
+    let end = end.unwrap_or(lines.len());
+    let content = (start..end).find(filled).unwrap_or(start);
+    assert!(
+        lines[start..content]
+            .iter()
+            .all(|line| indent(line) <= depth),
+        "a blank line ahead of the first nonblank line under {:?} holds more than {depth} spaces",
+        lines[header]
+    );
+    start..end
 }
 
 /// `block_after` returns the block under the first line whose stripped text is `header`: each line
@@ -671,7 +692,7 @@ pub fn scalar(lines: &[String], header: usize) -> std::ops::Range<usize> {
 ///
 /// # Panics
 ///
-/// No line's stripped text is `header`.
+/// No line's stripped text is `header`, or [`scalar`] panics on the block.
 fn block_after(lines: &[String], header: &str) -> String {
     let start = lines.iter().position(|line| strip_str(line) == header);
     let start = start.unwrap_or_else(|| panic!("no line is {header:?}"));
