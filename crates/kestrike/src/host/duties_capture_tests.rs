@@ -5113,5 +5113,91 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
     });
 }
 
+/// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
+fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    use crate::host::serve::loop_tests::{CAPTURES, ROUND_START};
+    use crate::storage::Operation;
+    use crate::storage::device::DeviceStatus;
+    use crate::storage::device::sim::{Captured, Fault};
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            CAPTURES.set(false);
+            ROUND_START.with(|observer| observer.replace(None));
+        }
+    }
+    let (store, media) = crate::host::serve::tests::warm_volume_wide();
+    let named = shard_record(&store).checkpoint.expect("a named checkpoint");
+    let second = layout().prefix_unit(named.slot, 2);
+    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+    let _planted = Planted;
+    CAPTURES.set(true);
+    let mut seen = 0;
+    ROUND_START.with(|observer| {
+        observer.replace(Some(Box::new(move |_, control| {
+            let events = control.capture().events;
+            for event in &events[seen..] {
+                if let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = *event
+                    && (device.start()..device.start() + u64::from(device.byte_len()))
+                        .contains(&unit)
+                {
+                    let _ = control.try_fault(token, unreadable);
+                }
+            }
+            seen = events.len();
+        })))
+    });
+    staged_over((store, media), body)
+}
+
+#[test]
+fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_unit() {
+    staged_over_a_lost_unit(|mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&store.armed);
+        let mut duties = capturing_on(&stage, store, MemLog::default());
+        let (mut first, mut sent, mut adopted) = (None, false, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                first.get_or_insert(owner.replacing());
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                if matches!(capture.pass, Pass::Proving { .. }) && !sent {
+                    sent = true;
+                    armed.set(true);
+                }
+                if capture.published == 1 && adopted.is_none() {
+                    adopted = Some((capture.abandoned, capture.refusal, owner.replacing()));
+                }
+                ended.set(adopted.is_some());
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            first,
+            Some(true),
+            "premise: the load lost a data unit and the volume waits for its slot's replacement"
+        );
+        assert_eq!(
+            adopted,
+            Some((1, None, false)),
+            "the one Publish ended unknown and landed, a Confirm read its checkpoint named, and the hold ended"
+        );
+    });
+}
+
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;
