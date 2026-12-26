@@ -162,6 +162,25 @@ fn a_usage_error_echoes_its_argument_without_control_characters() {
     );
 }
 
+/// A usage error's message above the whole usage text, 38 lines in all,
+/// leaves a terminal of 24 rows. The error stream holds the message, the
+/// usage line and the pointer to `--help`, and nothing else.
+#[test]
+fn a_usage_error_is_its_message_the_usage_line_and_the_pointer_to_help() {
+    let output = std::process::Command::new(BIN)
+        .args(["check", "--interval", "5", "--file", "/nonexistent/s.json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(64));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "campaign-monitor: --interval applies to watch\n\
+         usage: campaign-monitor [watch|check] SOURCE [OPTIONS]\n\
+         `campaign-monitor --help` prints the sources, the options and the exit codes.\n"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
 #[test]
 fn an_argument_that_is_not_utf8_is_a_usage_error_rather_than_a_panic() {
     use std::os::unix::ffi::OsStrExt;

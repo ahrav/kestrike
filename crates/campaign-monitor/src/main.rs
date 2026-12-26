@@ -22,10 +22,14 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(Usage::Error(error)) => {
-            eprint!(
-                "campaign-monitor: {}\n{}",
+            // The message stands on the last three lines the error stream
+            // holds: behind the whole usage text it would leave a terminal
+            // of 24 rows.
+            eprintln!(
+                "campaign-monitor: {}\n{}\n{}",
                 check::printable(&error),
-                cli::USAGE
+                cli::USAGE.lines().next().unwrap_or_default(),
+                cli::USAGE_POINTER
             );
             return ExitCode::from(cli::EXIT_USAGE);
         }

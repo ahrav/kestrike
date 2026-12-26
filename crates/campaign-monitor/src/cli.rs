@@ -50,6 +50,11 @@ prints its full report first when only recording the sample failed),
 64 a usage error.
 ";
 
+/// The line a usage error ends in, behind its message and the first line
+/// of [`USAGE`].
+pub const USAGE_POINTER: &str =
+    "`campaign-monitor --help` prints the sources, the options and the exit codes.";
+
 pub const EXIT_WARNING: u8 = 1;
 pub const EXIT_CRITICAL: u8 = 2;
 pub const EXIT_SNAPSHOT: u8 = 3;
