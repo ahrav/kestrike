@@ -365,6 +365,68 @@ fn the_production_judge_admits_a_record_of_root_alone_and_each_digest_of_the_tab
     }
 }
 
+/// The test treats every 64-digit lowercase hexadecimal segment from `README.split('`')` as an audited executable's SHA-256 digest. `AUDITED_WRITERS` must contain each such digest exactly once, and the README must name each entry's commit and release together. A record carrying the unpatched or barrier-only build's digest yields `ClockWriter::Unaudited`.
+#[test]
+fn the_table_holds_the_digests_the_daemon_s_readme_names_and_neither_build_that_was_left() {
+    use super::clock_writer::AUDITED_WRITERS;
+
+    const README: &str = include_str!("../../../clock-daemon/README.md");
+    const LEFT: [&str; 2] = [
+        "851e63284a99b75aacacf247de7cf4e88286aa2bc17bb35eb6222e027f586cea",
+        "3833149cd3c218ab343adfa8c2c942a22690153d7fa0d399d06ffe15ee948dbd",
+    ];
+
+    let digest = |word: &&str| {
+        word.len() == 64
+            && word
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let mut named: Vec<&str> = README.split('`').filter(digest).collect();
+    named.sort_unstable();
+    named.dedup();
+    let mut held: Vec<&str> = AUDITED_WRITERS.iter().map(|entry| entry.sha256).collect();
+    held.sort_unstable();
+    assert_eq!(held, named);
+    assert_eq!(
+        AUDITED_WRITERS,
+        [super::clock_writer::AuditedWriter {
+            sha256: "1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b",
+            version: "2.0.3",
+            commit: "75b754b234c7001021300a3ee10876e98cdfbc71",
+        }]
+    );
+    let patch = include_bytes!(
+        "../../../clock-daemon/patches/0001-one-ordered-writer-keeps-the-segment.patch"
+    );
+    let patched: String = <sha2::Sha256 as sha2::Digest>::digest(patch)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        patched,
+        "dcc8967a8757a7737ab54bd5cf45a99c83b8be7a453faad0e40246315f5fce2c"
+    );
+    for entry in AUDITED_WRITERS {
+        let source = format!(
+            "`aws/clock-bound` at `{}` (release {})",
+            entry.commit, entry.version
+        );
+        assert!(README.contains(&source), "{source}");
+    }
+    for left in LEFT {
+        let mut facts = Scripted::passing();
+        let line = LINE.replace(DIGEST, left);
+        facts.record.as_mut().unwrap().1 = Some(line.into_bytes());
+        let mut writer = Writer::production();
+        assert_eq!(
+            (writer.ordered(&mut facts), writer.standing()),
+            (false, ClockWriter::Unaudited),
+            "{left}"
+        );
+    }
+}
+
 #[test]
 fn admission_refuses_each_unread_or_cut_input() {
     use RecordRefusal as Refusal;
@@ -549,10 +611,12 @@ fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_r
     use super::clock_writer::LinuxFacts;
 
     crate::bind::fixture::assert_exited_children_wait();
+    let quiet = crate::bind::fixture::spawn_quiet();
     let mut child = std::process::Command::new("sleep")
         .arg("120")
         .spawn()
         .expect("the child starts");
+    drop(quiet);
     let mut process = None;
     let mut facts = LinuxFacts {
         segment: &mut None,
