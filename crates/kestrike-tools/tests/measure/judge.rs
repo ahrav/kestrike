@@ -154,7 +154,7 @@ fn a_fill_of_a_key_ahead_of_its_hit_moves_first_recovered_hit_to_the_next_key() 
     assert_eq!(golden_samples.matches(first).count(), 1);
     let miss = "[9200050,9200060,9200100,\"get\",4,1048576,\"miss\"]\n";
     let fill = "[9200050,9200110,9200900,\"fill\",4,1048576,\"acked\"]\n";
-    let filled = golden_samples.replacen(first, &format!("{miss}{fill}{first}"), 1);
+    let filled = golden_samples.replacen(first, &format!("{miss}{fill}"), 1);
     let workload = golden_workload();
     let (golden_hit, golden_load) = restart_oracle(&read_samples(), &workload);
     let parsed = Samples::read(filled.as_bytes()).expect("the filled samples file reads");
@@ -319,33 +319,32 @@ fn a_samples_file_with_a_mismatched_get_in_steady_is_refused_for_the_mismatch_wi
 fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_under_the_flag() {
     let scratch = Bench::new();
     let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
-    let steady_end = "{\"phase\":\"steady\",\"end_us\":8000000}\n";
     let saturation_end = "{\"phase\":\"saturation\",\"end_us\":9100000}\n";
-    let restart_end = "{\"phase\":\"restart\",\"end_us\":12300000}\n";
-    let steady: String = [
-        (7_700_000, "refused"),
-        (7_800_000, "error"),
-        (7_900_000, "error"),
-    ]
-    .iter()
-    .map(|(at, word)| format!("[{at},{at},{},\"get\",4,1048576,\"{word}\"]\n", at + 10))
-    .collect();
-    let saturation: String = ["refused", "refused", "error"]
+    let missed = "[7666666,7666670,7666950,\"get\",9,1048576,\"miss\"]\n\
+                  [7666666,7666960,7667010,\"fill\",9,1048576,\"refused\"]\n";
+    let steady = "[7666666,7666670,7666950,\"get\",9,1048576,\"refused\"]\n";
+    let saturation: String = [(7, "refused"), (2, "refused"), (5, "error")]
         .iter()
-        .map(|word| format!("[9000000,9000000,9000010,\"get\",7,1048576,\"{word}\"]\n"))
+        .map(|(key, word)| format!("[9000000,9000000,9000010,\"get\",{key},1048576,\"{word}\"]\n"))
         .collect();
-    let restart: String = ["refused", "error"]
-        .iter()
-        .map(|word| format!("[12250000,12250000,12250010,\"get\",4,1048576,\"{word}\"]\n"))
-        .collect();
+    let late = [
+        (
+            "[11533383,11533387,11533667,\"get\",5,1048576,\"hit\"]\n",
+            "refused",
+        ),
+        (
+            "[11866716,11866720,11867000,\"get\",1,1048576,\"hit\"]\n",
+            "error",
+        ),
+    ];
     let mut failed = golden_samples.clone();
-    for (end, rows) in [
-        (steady_end, &steady),
-        (saturation_end, &saturation),
-        (restart_end, &restart),
-    ] {
-        assert_eq!(failed.matches(end).count(), 1, "{end}");
-        failed = failed.replacen(end, &format!("{rows}{end}"), 1);
+    assert_eq!(failed.matches(saturation_end).count(), 1);
+    failed = failed.replacen(saturation_end, &format!("{saturation}{saturation_end}"), 1);
+    assert_eq!(failed.matches(missed).count(), 1);
+    failed = failed.replacen(missed, steady, 1);
+    for (row, word) in late {
+        assert_eq!(failed.matches(row).count(), 1, "{row}");
+        failed = failed.replacen(row, &row.replace("hit", word), 1);
     }
     let read_back = Samples::read(failed.as_bytes()).expect("the file with failed gets reads");
     let file = scratch.file("failed.jsonl", failed.as_bytes());
@@ -367,7 +366,7 @@ fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_
     let gets = GOLDEN_GETS
         .replace(
             r#""steady", "gets": 6, "refused": 0, "error": 0}"#,
-            r#""steady", "gets": 9, "refused": 1, "error": 2}"#,
+            r#""steady", "gets": 6, "refused": 1, "error": 0}"#,
         )
         .replace(
             r#""saturation", "gets": 10, "refused": 1, "error": 0}"#,
@@ -375,7 +374,7 @@ fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_
         )
         .replace(
             r#""restart", "gets": 9, "refused": 0, "error": 1}"#,
-            r#""restart", "gets": 11, "refused": 1, "error": 2}"#,
+            r#""restart", "gets": 9, "refused": 1, "error": 2}"#,
         );
     assert_eq!(gets.matches(", \"refused\": 1, ").count(), 2, "{gets}");
     assert_ne!(gets, GOLDEN_GETS);
@@ -387,7 +386,7 @@ fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_
 
 /// A file whose gets all ended `hit` or `miss` prints 0 for `refused` and `error` in each of its
 /// five lines, behind the `MEASURE` lines of the golden file with its two failed gets written as
-/// hits where each stands outside every measure.
+/// misses. Both rows still count toward `gets`; the `refused` and `error` counts each drop by one.
 #[test]
 fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
     let scratch = Bench::new();
@@ -395,9 +394,9 @@ fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
     let refused = "[8350000,8350000,8500000,\"get\",2,1048576,\"refused\"]\n";
     let error = "[11200050,11200054,11200334,\"get\",4,1048576,\"error\"]\n";
     let mut clean = golden_samples.clone();
-    for row in [refused, error] {
+    for (row, word) in [(refused, "refused"), (error, "error")] {
         assert_eq!(clean.matches(row).count(), 1, "{row}");
-        clean = clean.replacen(row, "", 1);
+        clean = clean.replacen(row, &row.replace(word, "miss"), 1);
     }
     let file = scratch.file("clean.jsonl", clean.as_bytes());
     let run = judge(&[
@@ -417,11 +416,11 @@ fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
     let expected = GOLDEN_GETS
         .replace(
             "\"gets\": 10, \"refused\": 1",
-            "\"gets\": 9, \"refused\": 0",
+            "\"gets\": 10, \"refused\": 0",
         )
         .replace(
             "\"gets\": 9, \"refused\": 0, \"error\": 1",
-            "\"gets\": 8, \"refused\": 0, \"error\": 0",
+            "\"gets\": 9, \"refused\": 0, \"error\": 0",
         );
     assert_eq!(gets, expected);
     let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
@@ -903,6 +902,116 @@ fn a_refused_input_exits_1_with_no_line() {
         assert!(run.stdout.is_empty(), "case {at}");
         assert!(stderr(run).contains(reason), "case {at}: {}", stderr(run));
     }
+}
+
+#[test]
+fn the_samples_word_refuses_a_file_whose_rows_differ_from_its_tape_and_names_the_first() {
+    let scratch = Bench::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let lines: Vec<&str> = golden_samples.lines().collect();
+    let row = |number: usize, text: &str| {
+        assert_eq!(lines[number - 1], text, "line {number} of the golden file");
+        number
+    };
+    let steady_get = row(16, "[6666666,6666670,6666950,\"get\",0,1048576,\"hit\"]");
+    let first_get = row(13, "[6000000,6000004,6000284,\"get\",4,1048576,\"hit\"]");
+    let steady_fill = row(15, "[6333333,6333627,6334517,\"fill\",8,1048576,\"acked\"]");
+    let load_fill = row(5, "[5000890,5000890,5001780,\"fill\",2,1048576,\"acked\"]");
+    let cycle_get = row(24, "[8100000,8100000,8350000,\"get\",1,1048576,\"hit\"]");
+    let last_get = row(44, "[11866716,11866720,11867000,\"get\",1,1048576,\"hit\"]");
+    let refill_refused = row(
+        50,
+        "[12400910,12400910,12400960,\"fill\",3,1048576,\"refused\"]",
+    );
+    let refill_acked = row(
+        51,
+        "[12400960,12400960,12401760,\"fill\",3,1048576,\"acked\"]",
+    );
+    let without = |numbers: &[usize]| -> Vec<String> {
+        let kept = lines.iter().enumerate();
+        kept.filter(|(at, _)| !numbers.contains(&(at + 1)))
+            .map(|(_, line)| (*line).to_owned())
+            .collect()
+    };
+    let replaced = |number: usize, text: &str| -> Vec<String> {
+        let mut all = without(&[]);
+        all[number - 1] = text.to_owned();
+        all
+    };
+    let twice = {
+        let mut all = without(&[]);
+        all.insert(steady_get, lines[steady_get - 1].to_owned());
+        all
+    };
+    let late = "[6000000,6400000,6400280,\"get\",4,1048576,\"hit\"]";
+    let other_key = "[6666666,6666670,6666950,\"get\",1,1048576,\"hit\"]";
+    let cases: Vec<(&str, Vec<String>, String)> = vec![
+        (
+            "missing",
+            without(&[steady_get]),
+            "phase steady: row 2 of the tape's open section, of key 0, is missing".to_owned(),
+        ),
+        (
+            "twice",
+            twice,
+            "line 17: gives a row of the tape a second time; line 16 gives it first".to_owned(),
+        ),
+        (
+            "order",
+            replaced(first_get, late),
+            "line 14: is out of the tape's order: it starts ahead of line 13, whose row stands \
+             ahead of it on the tape"
+                .to_owned(),
+        ),
+        (
+            "untaped",
+            replaced(steady_get, other_key),
+            "line 16: is no row that its phase takes of the tape".to_owned(),
+        ),
+        (
+            "unfilled",
+            without(&[steady_fill]),
+            "line 14: is a miss of steady with no fill, and a whole run fills each miss of steady"
+                .to_owned(),
+        ),
+        (
+            "load",
+            without(&[load_fill]),
+            "phase load: row 2 of the tape's load section, of key 2, is missing".to_owned(),
+        ),
+        (
+            "cycle",
+            without(&[cycle_get]),
+            "line 24: holds key 7 where the tape's saturation section gives key 1: a row ahead \
+             of it is missing, given twice or out of the tape's order"
+                .to_owned(),
+        ),
+        (
+            "restart",
+            without(&[last_get]),
+            "phase restart: row 8 of the tape's open section, of key 1, is missing".to_owned(),
+        ),
+        (
+            "refill",
+            without(&[refill_refused, refill_acked]),
+            "phase refill: row 3 of the tape's load section, of key 3, is missing".to_owned(),
+        ),
+    ];
+    let workload = path("workload.json");
+    for (name, rows, reason) in cases {
+        let text: String = rows.iter().map(|line| format!("{line}\n")).collect();
+        Samples::read(text.as_bytes()).unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let file = scratch.file(&format!("{name}.jsonl"), text.as_bytes());
+        let run = judge(&["samples", "--workload", &workload, "--samples", &file]);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        let said = format!("measure-judge: {file:?}: {reason}\n");
+        assert_eq!(stderr(&run), said, "{name}");
+    }
+    let whole = scratch.file("whole.jsonl", golden_samples.as_bytes());
+    let run = judge(&["samples", "--workload", &workload, "--samples", &whole]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("measures.txt")));
 }
 
 #[test]

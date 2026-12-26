@@ -41,6 +41,8 @@ use std::fmt;
 
 use super::reader::{self, Fault, Value};
 use super::sha256;
+use super::tape::Tape;
+use super::workload::Workload;
 
 pub const FORM: u64 = 1;
 
@@ -547,6 +549,294 @@ fn row(items: &[Value]) -> Option<Row> {
         bytes: integer(bytes).filter(|&bytes| bytes > 0)?,
         outcome,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Departure {
+    Seed,
+    Missing {
+        phase: PhaseName,
+        section: &'static str,
+        row: u64,
+        key: u64,
+    },
+    Twice {
+        line: usize,
+        first: usize,
+    },
+    Early {
+        line: usize,
+        after: usize,
+    },
+    Untaped {
+        line: usize,
+    },
+    Cycle {
+        line: usize,
+        key: u64,
+        taped: u64,
+    },
+    Unfilled {
+        line: usize,
+    },
+}
+
+impl fmt::Display for Departure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Departure::Seed => write!(f, "the samples file's seed is none of the workload's seeds"),
+            Departure::Missing {
+                phase,
+                section,
+                row,
+                key,
+            } => write!(
+                f,
+                "phase {}: row {row} of the tape's {section} section, of key {key}, is missing",
+                phase.word()
+            ),
+            Departure::Twice { line, first } => write!(
+                f,
+                "line {line}: gives a row of the tape a second time; line {first} gives it first"
+            ),
+            Departure::Early { line, after } => write!(
+                f,
+                "line {line}: is out of the tape's order: it starts ahead of line {after}, whose \
+                 row stands ahead of it on the tape"
+            ),
+            Departure::Untaped { line } => {
+                write!(f, "line {line}: is no row that its phase takes of the tape")
+            }
+            Departure::Cycle { line, key, taped } => write!(
+                f,
+                "line {line}: holds key {key} where the tape's saturation section gives key \
+                 {taped}: a row ahead of it is missing, given twice or out of the tape's order"
+            ),
+            Departure::Unfilled { line } => write!(
+                f,
+                "line {line}: is a miss of steady with no fill, and a whole run fills each miss \
+                 of steady"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Departure {}
+
+const CUTOFF_SLACK_US: u64 = 1_000_000;
+
+struct Taped {
+    intended_us: u64,
+    start_us: u64,
+    key: u64,
+    line: usize,
+}
+
+impl Samples {
+    pub fn taped(&self, workload: &Workload) -> Result<(), Departure> {
+        let tape = Tape::of(workload, self.header.seed).ok_or(Departure::Seed)?;
+        let rate = workload.requests_per_second();
+        let mut opening = 2;
+        for phase in &self.phases {
+            let rows = |op: Op| -> Vec<Taped> {
+                let of_op = |(_, row): &(usize, &Row)| row.op == op;
+                let taped = |(at, row): (usize, &Row)| Taped {
+                    intended_us: row.intended_us,
+                    start_us: row.start_us,
+                    key: row.key,
+                    line: opening + 1 + at,
+                };
+                (phase.rows.iter().enumerate().filter(of_op))
+                    .map(taped)
+                    .collect()
+            };
+            let name = phase.name;
+            let open = (0u64..).zip(tape.open());
+            match name {
+                PhaseName::Load => filled(name, rows(Op::Fill), tape.load(), false)?,
+                PhaseName::Refill => filled(name, rows(Op::Fill), tape.load(), true)?,
+                PhaseName::Steady => {
+                    let count = rate.saturating_mul(workload.steady_s());
+                    let taken = open.take_while(|(row, _)| *row < count);
+                    replayed(name, rows(Op::Get), taken, phase.begin_us, None)?;
+                    answered(phase, opening)?;
+                }
+                PhaseName::Saturation => cycled(rows(Op::Get), tape.saturation())?,
+                PhaseName::Restart => {
+                    let span_us = workload.restart_span_s().saturating_mul(1_000_000);
+                    let origin = phase.command_us.unwrap_or(phase.begin_us);
+                    let taken = open.take_while(|(_, (offset, _))| *offset < span_us);
+                    replayed(name, rows(Op::Get), taken, origin, Some(span_us))?;
+                }
+            }
+            opening += phase.rows.len() + 2;
+        }
+        Ok(())
+    }
+}
+
+fn filled(
+    phase: PhaseName,
+    mut fills: Vec<Taped>,
+    keys: impl Iterator<Item = u64>,
+    again: bool,
+) -> Result<(), Departure> {
+    fills.sort_by_key(|fill| (fill.start_us, fill.key, fill.line));
+    let mut keys = (0u64..).zip(keys).peekable();
+    for (at, fill) in fills.iter().enumerate() {
+        let wanted = keys.peek().copied();
+        if wanted.is_some_and(|(_, key)| key == fill.key) {
+            keys.next();
+            continue;
+        }
+        let first = fills[..at].iter().find(|earlier| earlier.key == fill.key);
+        let line = fill.line;
+        return Err(match (first, wanted) {
+            (Some(_), _) if again && fills[at - 1].key == fill.key => continue,
+            (Some(_), _) if again => Departure::Early {
+                line: fills[at - 1].line,
+                after: line,
+            },
+            (Some(first), _) => Departure::Twice {
+                line,
+                first: first.line,
+            },
+            (None, Some((row, key))) => match fills[at..].iter().find(|later| later.key == key) {
+                Some(later) => Departure::Early {
+                    line,
+                    after: later.line,
+                },
+                None => Departure::Missing {
+                    phase,
+                    section: "load",
+                    row,
+                    key,
+                },
+            },
+            (None, None) => Departure::Untaped { line },
+        });
+    }
+    match keys.next() {
+        Some((row, key)) => Err(Departure::Missing {
+            phase,
+            section: "load",
+            row,
+            key,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn replayed(
+    phase: PhaseName,
+    mut gets: Vec<Taped>,
+    rows: impl Iterator<Item = (u64, (u64, u64))>,
+    origin: u64,
+    span_us: Option<u64>,
+) -> Result<(), Departure> {
+    gets.sort_by_key(|get| (get.intended_us, get.line));
+    let mut at = 0;
+    let mut before: Option<&Taped> = None;
+    for (row, (offset, key)) in rows {
+        let due = origin.checked_add(offset);
+        let section = "open";
+        let missing = Departure::Missing {
+            phase,
+            section,
+            row,
+            key,
+        };
+        let Some(get) = gets.get(at) else {
+            let slack = |span: u64| CUTOFF_SLACK_US.min(span / 10);
+            let left = span_us.is_some_and(|span| offset.saturating_add(slack(span)) > span);
+            return match left {
+                true => Ok(()),
+                false => Err(missing),
+            };
+        };
+        let line = get.line;
+        if due.is_none_or(|due| get.intended_us > due) {
+            return Err(missing);
+        }
+        if Some(get.intended_us) != due || get.key != key {
+            return Err(Departure::Untaped { line });
+        }
+        if let Some(earlier) = before.filter(|earlier| get.start_us < earlier.start_us) {
+            let after = earlier.line;
+            return Err(Departure::Early { line, after });
+        }
+        before = Some(get);
+        at += 1;
+        if let Some(next) = (gets.get(at)).filter(|next| next.intended_us == get.intended_us) {
+            return Err(match next.key == key {
+                true => Departure::Twice {
+                    line: next.line,
+                    first: line,
+                },
+                false => Departure::Untaped { line: next.line },
+            });
+        }
+    }
+    match gets.get(at) {
+        Some(get) => Err(Departure::Untaped { line: get.line }),
+        None => Ok(()),
+    }
+}
+
+fn cycled(mut gets: Vec<Taped>, keys: impl Iterator<Item = u64> + Clone) -> Result<(), Departure> {
+    gets.sort_by_key(|get| get.start_us);
+    let mut keys = keys.cycle();
+    let mut at = 0;
+    while let Some(head) = gets.get(at) {
+        let rest = gets[at..].iter();
+        let tied = rest.take_while(|get| get.start_us == head.start_us).count();
+        let group = &gets[at..at + tied];
+        let mut left: HashMap<u64, usize> = HashMap::new();
+        for get in group {
+            *left.entry(get.key).or_default() += 1;
+        }
+        let mut absent = None;
+        for _ in group {
+            let Some(taped) = keys.next() else {
+                return Err(Departure::Untaped { line: head.line });
+            };
+            match left.get_mut(&taped).filter(|count| **count > 0) {
+                Some(count) => *count -= 1,
+                None => absent = absent.or(Some(taped)),
+            }
+        }
+        let unplaced = |get: &&Taped| left.get(&get.key).is_some_and(|count| *count > 0);
+        if let (Some(taped), Some(get)) = (absent, group.iter().find(unplaced)) {
+            let (line, key) = (get.line, get.key);
+            return Err(Departure::Cycle { line, key, taped });
+        }
+        at += tied;
+    }
+    Ok(())
+}
+
+fn answered(phase: &Phase, opening: usize) -> Result<(), Departure> {
+    let mut fills: HashMap<(u64, u64), usize> = HashMap::new();
+    for row in phase.rows.iter().filter(|row| row.op == Op::Fill) {
+        *fills.entry((row.key, row.intended_us)).or_default() += 1;
+    }
+    let unfilled = phase.rows.iter().position(|row| {
+        let miss = row.op == Op::Get && row.outcome == Outcome::Miss;
+        let fill = fills.get_mut(&(row.key, row.intended_us));
+        miss && match fill.filter(|left| **left > 0) {
+            Some(left) => {
+                *left -= 1;
+                false
+            }
+            None => true,
+        }
+    });
+    match unfilled {
+        Some(at) => Err(Departure::Unfilled {
+            line: opening + 1 + at,
+        }),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

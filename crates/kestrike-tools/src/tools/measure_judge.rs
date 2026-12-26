@@ -588,7 +588,12 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             let samples =
                 Samples::read(&bytes).map_err(|refusal| named_input(refusal.to_string()))?;
             drop(bytes);
-            judge::judge(&workload, &samples).map_err(|refusal| named_input(refusal.to_string()))?
+            let verdict = judge::judge(&workload, &samples)
+                .map_err(|refusal| named_input(refusal.to_string()))?;
+            samples
+                .taped(&workload)
+                .map_err(|departure| named_input(departure.to_string()))?;
+            verdict
         }
         Word::Fio { receipt } => {
             let record = match receipt {

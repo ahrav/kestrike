@@ -63,15 +63,61 @@ fn offset_us(i: u64, rate: u64) -> u64 {
     u64::try_from(u128::from(i) * 1_000_000 / u128::from(rate)).expect("the offset fits in u64")
 }
 
+/// `Tape` yields the rows of one workload and seed in tape order within each section; [`write`]
+/// prints these rows.
+#[derive(Clone, Copy, Debug)]
+pub struct Tape<'w> {
+    workload: &'w Workload,
+    seed: u64,
+}
+
+const _: () = assert!(RATE_MAX <= 1_000_000);
+
+impl<'w> Tape<'w> {
+    pub fn of(workload: &'w Workload, seed: u64) -> Option<Tape<'w>> {
+        let listed = workload.seeds().contains(&seed);
+        listed.then_some(Tape { workload, seed })
+    }
+
+    pub fn load(&self) -> impl Iterator<Item = u64> + use<> {
+        0..self.workload.population_objects()
+    }
+
+    pub fn open_rows(&self) -> u64 {
+        let workload = self.workload;
+        workload.requests_per_second() * workload.steady_s().max(workload.restart_span_s())
+    }
+
+    /// Each item is a row's offset from its phase's origin in microseconds and its key.
+    pub fn open(&self) -> impl Iterator<Item = (u64, u64)> + use<> {
+        let (seed, population) = (self.seed, self.workload.population_objects());
+        let (rate, share) = (
+            self.workload.requests_per_second(),
+            self.workload.miss_share(),
+        );
+        let mut misses = 0;
+        (0..self.open_rows()).map(move |i| {
+            let key = if draw(seed, 1, i) % share.denominator() < share.numerator() {
+                misses += 1;
+                population + misses - 1
+            } else {
+                draw(seed, 2, i) % population
+            };
+            (offset_us(i, rate), key)
+        })
+    }
+
+    pub fn saturation(&self) -> impl Iterator<Item = u64> + Clone + use<> {
+        let (seed, population) = (self.seed, self.workload.population_objects());
+        (0..population).map(move |i| draw(seed, 3, i) % population)
+    }
+}
 /// On [`TapeError::Write`], `out` may hold a partial tape.
 pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(), TapeError> {
-    if !workload.seeds().contains(&seed) {
-        return Err(TapeError::Seed);
-    }
+    let tape = Tape::of(workload, seed).ok_or(TapeError::Seed)?;
     let class_of = classes(workload.weights());
     let population = workload.population_objects();
     let rate = workload.requests_per_second();
-    let share = workload.miss_share();
     writeln!(
         out,
         "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":\"{}\"}}",
@@ -79,29 +125,21 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
         workload.sha256()
     )?;
     writeln!(out, "{{\"section\":\"load\",\"rows\":{population}}}")?;
-    for key in 0..population {
+    for key in tape.load() {
         let class = class_of(seed, key);
         writeln!(out, "[null,\"fill\",{key},{class},1]")?;
     }
-    let rows = rate * workload.steady_s().max(workload.restart_span_s());
+    let rows = tape.open_rows();
     writeln!(
         out,
         "{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}"
     )?;
-    let mut misses = 0;
-    for i in 0..rows {
-        let key = if draw(seed, 1, i) % share.denominator() < share.numerator() {
-            misses += 1;
-            population + misses - 1
-        } else {
-            draw(seed, 2, i) % population
-        };
-        let (offset, class) = (offset_us(i, rate), class_of(seed, key));
+    for (offset, key) in tape.open() {
+        let class = class_of(seed, key);
         writeln!(out, "[{offset},\"get\",{key},{class},1]")?;
     }
     writeln!(out, "{{\"section\":\"saturation\",\"rows\":{population}}}")?;
-    for i in 0..population {
-        let key = draw(seed, 3, i) % population;
+    for key in tape.saturation() {
         let class = class_of(seed, key);
         writeln!(out, "[null,\"get\",{key},{class},1]")?;
     }
