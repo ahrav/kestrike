@@ -256,10 +256,16 @@ const HELD: &str = "give --state-dir the directory that holds this binding's rec
 
 const UNREAD: &str = "where this is the state directory of this volume, escalate with this output to the owner of the host's bindings, and name no other directory in its place: its record and its lock were not read; where another directory was meant, give that one";
 
+const BOUND_BEFORE: &str = "where this state directory held a binding of this volume before, change nothing and escalate with this output to the owner of the host's bindings; otherwise ";
+
 fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
     let named = match release {
         true => HELD,
         false => FRESH,
+    };
+    let ruled = match release {
+        true => HELD.to_owned(),
+        false => format!("{BOUND_BEFORE}{FRESH}"),
     };
     let refusal = StateDirRefusal::of(error)?;
     let (path, dir) = (refusal.path().display(), state_dir.display());
@@ -275,7 +281,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
     };
     let planted = |by: &str| {
         format!(
-            "{named}; {path} can hold entries {by} placed, which a bind or a release there would read"
+            "{ruled}; {path} can hold entries {by} placed, which a bind or a release there would read"
         )
     };
     let resolved = match release {
@@ -302,7 +308,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
                  for an owner outside this user namespace's mapping and for an account that holds \
                  that ID"
             ),
-            format!("run kestrike-bind as root of the host's own user namespace, or {named}"),
+            format!("run kestrike-bind as root of the host's own user namespace, or {ruled}"),
         ),
         StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
@@ -313,7 +319,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
                 "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
                  ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
             ),
-            named,
+            ruled,
         ),
         StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
@@ -2370,6 +2376,45 @@ mod tests {
             assert!(
                 !slip.remedy.contains("creates"),
                 "a directory whose record was not read is no directory to make anew: {slip:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bind_the_state_directory_rule_refuses_escalates_where_the_directory_held_the_volume_s_binding()
+     {
+        let before = "where this state directory held a binding of this volume before, change \
+                      nothing and escalate with this output to the owner of the host's bindings";
+        let another = "name a --state-dir that root alone owns and can write";
+        let faults = [
+            PathFault::Owner(1000),
+            PathFault::Overflow(65534),
+            PathFault::Writable(0o1777),
+            PathFault::FileSystem(0x6969),
+        ];
+        for (fault, path) in faults
+            .into_iter()
+            .flat_map(|fault| [(fault, "/run"), (fault, STATE)])
+        {
+            let error = refused_at(path, StateDirFault::Untrusted(fault));
+            let bound = state_dir_slip(Path::new(STATE), false, &error);
+            let bound = bound.expect("premise: a slip at a bind");
+            let places = (bound.remedy.find(before), bound.remedy.find(another));
+            assert!(
+                matches!(places, (Some(escalation), Some(named)) if escalation < named),
+                "{fault:?} at {path}: the escalation stands ahead of another directory: {bound:?}"
+            );
+            let released = state_dir_slip(Path::new(STATE), true, &error);
+            let released = released.expect("premise: a slip at a release");
+            assert!(!released.remedy.contains(before), "{fault:?}: {released:?}");
+        }
+        for errno in [libc::EEXIST, libc::ENOTDIR] {
+            let made = StateDirFault::Create(io::Error::from_raw_os_error(errno));
+            let bound = state_dir_slip(Path::new(STATE), false, &refused_at(STATE, made));
+            let bound = bound.expect("premise: a slip at a bind");
+            assert!(
+                bound.remedy.starts_with(another),
+                "{errno}: no directory stands at the path, so none held a binding: {bound:?}"
             );
         }
     }

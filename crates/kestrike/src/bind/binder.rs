@@ -773,7 +773,7 @@ impl Resolution {
             self.links += 1;
             target = Some(match self.links > LINKS_FOLLOWED {
                 true => Err(io::Error::from_raw_os_error(libc::ELOOP)),
-                false => examined(link_target(&held)),
+                false => examined(opened.read("readlink", || link_target(&held))),
             });
         } else {
             self.chain.push(self.opened.len());
@@ -890,15 +890,6 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor, so each
 /// level's own parent is checked.
-///
-/// # Errors
-///
-/// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
-/// creating any directory. Every other error carries a [`StateDirRefusal`],
-/// which identifies the refused path. A failed path check returns a
-/// `PermissionDenied` error with the [`PathFault`] of that check; a failed
-/// directory creation returns an error of the creation error's kind that
-/// holds the creation error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
