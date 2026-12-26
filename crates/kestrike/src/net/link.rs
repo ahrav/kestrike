@@ -276,7 +276,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live while the link reads the queued entry; the send's own read runs while the piece's source range still borrows its buffer's handle, which rules out `Buffer::bytes_mut`. The bytes may have changed, which is what the negative control observes.
+            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live, and no device write its bytes, while the link reads the entry; the send's own read runs while the piece's source range still borrows its buffer's handle, which rules out `Buffer::bytes_mut`. The bytes may have changed, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -396,11 +396,11 @@ impl<'a> Net<'a> {
         self.release = release;
     }
 
-    /// Selects [`TxRelease::Premature`]: from here each send returns its retained pieces' device references before it queues the datagram, and the link reads such a piece in place, through its address, at every read of the queued entry.
+    /// Selects [`TxRelease::Premature`]: from here each send returns its retained pieces' device references before it queues the datagram, and the link reads such a piece in place, through its address, at every read of the datagram's entry.
     ///
     /// # Safety
     ///
-    /// A returned source is the range of a retained piece whose reference a send under this mode returned. From that send until the datagram's entry leaves the queue, no mutable view of a returned source's bytes may be live while the link reads the entry, which it does at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). The caller answers for every such view: its own, and one that the code it drives takes. A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read.
+    /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duty runs from the send to the return of the call that takes the entry off the queue: a delivery and a missed delivery take the entry off first and read it after. The link reads the entry at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). At such a read no mutable view of a returned source's bytes may be live, and no device may be writing those bytes. A command pending over them bars other readers by its contract, and a pending read's device may write them at any moment until its completion is picked: such a command is a breach, unless its device moves a command's bytes only inside its own calls, on the thread that reads, as the simulated disk does. The caller answers for every such view and command: its own, and one that the code it drives takes or submits. A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read.
     pub(crate) unsafe fn set_tx_release_premature(&mut self) {
         self.release = TxRelease::Premature;
     }

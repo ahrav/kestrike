@@ -1252,7 +1252,7 @@ fn transfer_twice(
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
     if release == super::link::TxRelease::Premature {
-        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one. The simulated disk's write into a reacquired buffer is a slice that ends inside the disk's own call, and the link reads its queue only inside a receive, so no such view spans a read.
+        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one. The volume reads into a reacquired buffer through the simulated disk, which moves a pending command's bytes only inside its own call, on this thread, through a slice that ends there; the link reads its queue only inside a receive, so no write and no mutable view overlaps a read.
         unsafe { net.borrow_mut().set_tx_release_premature() };
     } else {
         net.borrow_mut().set_tx_release(release);
