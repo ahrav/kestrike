@@ -997,9 +997,20 @@ shares the socket's name; a runner in another network namespace does
 not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
-`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
-address gave; a host leaves the variable unset, and two runners given
-different addresses do not exclude each other.
+`sim-host-run.<instance-id>.<address>`, with the socket address that
+gave the id: the peer address of the connection that answered the id
+request, as the kernel reports it. Both metadata requests connect to the
+first address the variable's text resolves to, in the one lookup of the
+start. So the lock belongs to the id that address gave: two texts that
+the kernel connects to one service address, as `127.1:<port>`,
+`127.0.0.1:<port>` and `0.0.0.0:<port>` for a service on the loopback
+address, name one lock, an IPv4-mapped address names the lock of its
+IPv4 form, and a peer at the default address names the lock of an unset
+variable. A text that
+resolves to no address refuses the start at the id read. A host name
+whose first answer differs between two starts names two locks. A host
+leaves the variable unset, and two runners whose requests reach
+different service addresses do not exclude each other.
 
 The lock orders runner processes and nothing else. A put that a killed
 runner had already sent can still reach the bucket after its successor
@@ -1007,7 +1018,14 @@ stored a record. An abstract name has no owner or mode: any process in
 the host's network namespace that binds the name refuses the runner the
 same way. A `sim-host`
 built before the lock binds no name, so it and a newer runner do not
-exclude each other under two state directories.
+exclude each other under two state directories. A `sim-host` that names
+the lock by the text of `SIM_HOST_METADATA` and one that names it by the
+peer's address share a name where the variable is unset, or where its
+text is that address's own form, is no IPv4-mapped address and names another
+address than the default, as `127.0.0.1:<port>`. Under any other text of
+the variable the two builds
+name two locks: stop every runner of the instance before a runner of the
+other build starts, on an upgrade and on a rollback alike.
 
 ## Confirmation
 
@@ -1017,8 +1035,9 @@ records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
 empty, or when its confirmation is `failed`. A list or cursor that cannot
 be read also starts one, so `campaign` names the fault. A symlink at the
-list's path starts none, since `campaign` reads it without a fault; the
-store pass names it under `upload_error` and keeps the root. Each poll made
+list's path gives no count of unread lines, so that count starts none:
+the store pass names it under `upload_error` and keeps the root. Queued
+jobs and a retry still start a `confirm`, which ends held at the link. Each poll made
 while no `confirm` runs
 considers the current root and one earlier root of this instance in
 order, and starts a `confirm` for the first that needs one. It counts the
@@ -1397,20 +1416,31 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    anything runs:
 
    ```sh
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign
-   tar -xf archive.tar                                  # makes ./archive
-   test "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD"
-   REVISION=$(jq -r .record.provenance.revision archive/build)
-   aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json
-   test "$(jq -r .build commit.json)" = "$BUILD"
-   test "$(sha256sum campaign | cut -d' ' -f1)" = "$(jq -r .campaign commit.json)"
-   chmod 0755 campaign
+   [ -n "${BUILD:-}" ] &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign &&
+     tar -xf archive.tar &&                             # makes ./archive
+     [ "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD" ] &&
+     REVISION=$(jq -er .record.provenance.revision archive/build) &&
+     aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json &&
+     [ "$(jq -er .build commit.json)" = "$BUILD" ] &&
+     SUM=$(jq -er .campaign commit.json) &&
+     [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
+     chmod 0755 campaign &&
+     echo "build $BUILD checked: the build record and campaign match; campaign verifies the archive's other files at each use" ||
+     { echo "build ${BUILD:-} is NOT checked" >&2; false; }
    ```
 
-   Stop at the first `test` that fails. The checks find a binary or an
-   archive that differs from the records in the bucket; they do not
-   authenticate the records.
+   The block ends at the first download or check that fails, an empty
+   `BUILD` first. It then writes `build <BUILD> is NOT checked` to standard
+   error and returns 1, which ends a script that runs under `set -e`. It
+   prints the line `build <BUILD> checked` only when every download and
+   check passed. Run `campaign` only after that line. Without it the binary
+   is unchecked, also where an earlier run left its execute bit set. The
+   block hashes the build record `archive/build` and `campaign`; `campaign`
+   verifies the archive's other files at each use. The checks find a binary
+   or a build record that differs from the records in the bucket; they do
+   not authenticate the records.
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
@@ -2288,9 +2318,10 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks two of the
-   patches, by the symbols of the NVMe archive and of the environment
-   archive, so it links an install built from a patch set that differs
+   the host builds links it. The archive build checks three of the
+   patches, two by the symbols of the NVMe archive and of the environment
+   archive and one by the code of the ENA driver's two queue release
+   functions, so it links an install built from a patch set that differs
    in another patch and reports nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
@@ -2471,7 +2502,8 @@ visible in `systemctl status`. The shell line itself fails with 1 or 2
 when a cgroup write fails; such an exit leaves no new `runs/N/`, and
 `journalctl -u campaign-fuzz` holds its message. After an exit 1 of the
 command, `alarm` stays set in that root: explain the miss first, then
-start a new root with the old corpus, as for a full key table below.
+start a new root with the old corpus, as for a root that counts the key
+`other` below.
 Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
@@ -2509,8 +2541,8 @@ largest pen peak over three one-hour runs was 718 MiB, so the unit
 keeps that count and the default limit. More workers add corpus files,
 and one worker with one CPU merges them within 1,800 seconds, so the
 first run at another count passes step 6's merge check before the
-count stays. A root keeps 16 run directories,
-and the command kills a worker or a merge whose output file it finds
+count stays. A root keeps 16 run directories, and more only where its
+`fuzz.json` was lost or is older than they are, and the command kills a worker or a merge whose output file it finds
 past 64 MiB. It reads the sizes every 100 ms, so a file can end larger
 than that. A run starts at most 15 replacement workers, each with an
 output file of its own, so budget `N + 16` GiB of run output for a root
@@ -2537,7 +2569,7 @@ other than true, and a unit that is not running each need a look. The
 newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
 `fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
 keys its workers failed under, so one read shows each run that ended
-since the last read and is among the 16 a root keeps: a key whose
+since the last read and is among the last 16 below `next`: a key whose
 `rerun` is set there is new in that run, and a run that reads
 `"record": "absent"` below the newest was killed or ended ahead of its
 record. A run in flight at a read is numbered one below that read's
@@ -2545,7 +2577,22 @@ record. A run in flight at a read is numbered one below that read's
 `next`, the run that was in flight at that read is no longer kept and
 its ending went unread. Where the oldest entry's `run` is above that
 `next`, the runs numbered from that `next` up to that entry went unread
-as well. For a merge
+as well.
+
+`runs_from_next` in the output, and a line with `unpruned` in
+`journalctl -u campaign-fuzz` from the start, tell that `runs/` holds
+directories numbered at or above `next`, as behind a lost or an older
+`fuzz.json`. A start can take `next` between the two reads of one
+command, so read again before you act on one. No start files what such a
+directory holds. Each start whose number one of them holds ends with exit
+4, which stops the unit. Once the number has passed them they take kept
+places, up to all 15 below a run, and the root's newest runs are pruned in
+their stead. So stop the unit, move those directories out of `runs/` and
+keep them as records of their own, and start the unit again. A run whose
+number `last.refused` names never ran: the entry of that number in `runs`
+is the older directory's.
+
+For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
@@ -2565,8 +2612,9 @@ no message of the command: `systemctl status` names the signal on its
 main process line, and the journal holds systemd's `Dependency failed`
 line. Save the status output before the next start replaces it.
 
-A root whose key table is full, or whose `alarm` is set, exits 4 at
-every start. As root, stop
+A root whose `fuzz.json` counts the key `other`, which the first failure
+past a full key table leaves, or whose `alarm` is set, exits 4 at every
+start. A root that holds 256 keys and no `other` still starts. As root, stop
 the unit with `systemctl disable --now campaign-fuzz.service`, so that
 a boot starts no run on a root without its corpus. After the move,
 start it with `systemctl start campaign-fuzz.service`, and enable it
@@ -2686,9 +2734,10 @@ archive until it is triaged. Triage each input from step 2 of
 in place of a failure directory: the input file for `input`,
 `first-failure.claim` and `first-failure.bundle` for the first input's
 `claim` and `bundle`, `log` for `stderr.tail`, and the digest alone,
-`BUILD=$(cut -d' ' -f1 "$M/build")`, for the one step 2 reads from
-`record.json`: `build` holds the digest followed by two spaces and `-`,
-as `sha256sum` prints it. A kept input has no key and no stored
+`BUILD=$(cut -d' ' -f1 "$M/build")`, and an empty `INPUT=` for the two
+values step 2 reads from `record.json`: `build` holds the digest followed
+by two spaces and `-`, as `sha256sum` prints it, and no record holds a
+digest of the input, so its copy is rerun unverified. A kept input has no key and no stored
 rerun result. Remove `$M` once `corpus-before` is done with and
 `artifacts` is empty or triaged.
 

@@ -274,12 +274,8 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
 }
 
 /// The fallback rejects sticky directories with group or other write permission.
-/// A link on the fallback's path
-/// is judged by its own descriptor: a link whose own inode reads as FUSE refuses the fallback at the link, and its
-/// target stays empty.
 #[test]
-fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_own_descriptor_reads_a_served_type()
- {
+fn the_fallback_walk_refuses_a_sticky_level_others_can_write() {
     let Some(sticky) = shared_sticky() else {
         return not_run(NO_SHARED_STICKY);
     };
@@ -303,6 +299,13 @@ fn the_fallback_walk_refuses_a_sticky_level_others_can_write_and_a_link_whose_ow
         listed(&below_sticky.0).is_empty(),
         "nothing is made below the sticky directory"
     );
+}
+
+#[test]
+fn the_fallback_walk_refuses_a_link_whose_own_descriptor_reads_a_served_type_and_leaves_its_target_empty()
+ {
+    let own = Own(own_dir(&private_home_base(), "scratch-private-link", 0o700));
+    let open = dir_at(&own.0, "open", 0o777);
     let target = dir_at(&own.0, "target", 0o700);
     let link = own.0.join("link");
     symlink(&target, &link).unwrap();
