@@ -86,6 +86,12 @@ use bind::local_fs;
 mod scratch_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod lease_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

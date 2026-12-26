@@ -842,16 +842,18 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {
-    let mut reach = None;
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    let mut volume = None;
     let read = mappings_serial(state, |mappings| {
         let serial = exercised(mappings)?;
         let nvme = volume_alone(mappings)?;
-        reach = Some(bind::identity_reach(nvme.kind, nvme.pci));
+        let reach = bind::identity_reach(nvme.kind, nvme.pci);
+        let attached = reach == crate::failover::records::Reach::Attached;
+        volume = attached.then(|| nvme.volume.clone());
         Ok(serial)
     })?;
     read.ok_or("the mappings record: none stands")?;
-    Ok(reach.is_some_and(|reach| reach != crate::failover::records::Reach::Shared))
+    Ok(volume)
 }
 
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {

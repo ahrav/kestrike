@@ -720,14 +720,14 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
-/// `single_reach` returns `Ok(false)` for every mappings record that `recorded_serial` accepts.
+/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.
 ///
 /// # Errors
 ///
-/// `single_reach` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
-pub(crate) fn single_reach(state: &Path) -> Result<bool, String> {
+/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)?.ok_or("the mappings record: none stands")?;
-    Ok(false)
+    Ok(None)
 }
 
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {

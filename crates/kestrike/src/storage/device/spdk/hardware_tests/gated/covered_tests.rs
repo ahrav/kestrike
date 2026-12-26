@@ -185,6 +185,7 @@ fn cold(session: u64) -> Opening {
         cycle: CYCLE,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Cache { named: Some(false) },
+        clock: super::super::cell::rules::Clock::Scripted,
     }
 }
 

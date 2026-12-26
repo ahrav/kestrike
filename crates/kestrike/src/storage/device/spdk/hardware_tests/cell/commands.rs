@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, clean, composed, end_record, end_status,
-    identity_serial, in_host_time, last_start, last_start_of_all, open_record, open_row, opening,
-    record_name, serial_held, serial_named, serve, start_reading, start_record, started,
-    successor_pattern, tenure_record, unopened,
+    Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
+    end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
+    open_row, opening, record_name, serial_held, serial_named, serve, start_reading, start_record,
+    started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -106,8 +106,7 @@ impl<'p> Seam<'p> {
     /// judgment, with the `Book` that holds that lock. The rows that the judgment itself appended, one for
     /// each refill that its owner acknowledged, stand in the file and not in that ledger. The lock is the
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
-    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns. The crash
-    /// exercise's `check` is the one caller, and it compiles in tests alone.
+    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
         Self { publisher, kept }
@@ -1608,7 +1607,23 @@ fn open_noted(
     }
 }
 
-pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+/// `Parted` is what a tenure hands the owner's entry at its end: whether it served and stopped clean, and the cause its owner states of an end that is not clean. A `bool` states the first alone, as the fixture owner's tenure does.
+pub(crate) struct Parted {
+    pub(crate) clean: bool,
+    pub(crate) cause: Option<String>,
+}
+
+impl From<bool> for Parted {
+    fn from(clean: bool) -> Self {
+        Self { clean, cause: None }
+    }
+}
+
+pub(crate) fn owned<P: Into<Parted>>(
+    base: &Base,
+    ordinal: u64,
+    tenure: impl FnOnce(OwnerLock) -> P,
+) -> i32 {
     let _said = super::said::Deferred::begin();
     let another = |code: &str| format!("start {ordinal} is another owner's or none's: {code}");
     let claimed = OwnerLock::acquire(&base.state)
@@ -1621,11 +1636,16 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
         .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
     match claimed {
         Ok(lock) => {
-            let ended = match tenure(lock) {
+            let Parted { clean, cause } = tenure(lock).into();
+            let ended = match clean {
                 true => Ended::Clean,
                 false => Ended::Failed,
             };
-            end_published(base, ordinal, ended)
+            let caused = cause.filter(|_| !clean);
+            match caused.and_then(|cause| caused_end_record(base, ordinal, &cause)) {
+                Some(line) => end_caused(base, ordinal, &line),
+                None => end_published(base, ordinal, ended),
+            }
         }
         Err(why) => failed(&why),
     }
@@ -1876,7 +1896,11 @@ fn served(
     })
 }
 
-pub(crate) fn owner_held(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+pub(crate) fn owner_held<P: Into<Parted>>(
+    base: &Base,
+    ordinal: u64,
+    tenure: impl FnOnce(OwnerLock) -> P,
+) -> i32 {
     let (serving, banner) = super::binding::serving();
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { super::binding::HeldLog::begin() };
@@ -1954,6 +1978,13 @@ pub(crate) fn end_published_by(
     // The tenure has ended, so no driver runs behind these diagnostics.
     Deferred(notes).tell();
     i32::from(read != Held::Confirmed)
+}
+
+/// `end_caused` installs `line`, the failed end line that states the tenure's cause, as `end_published` installs
+/// the failed line of a failed tenure, and returns 1.
+fn end_caused(base: &Base, ordinal: u64, line: &str) -> i32 {
+    failed_lodged(&base.state, &record_name("end", ordinal), line);
+    1
 }
 
 /// `failed_lodged` installs the failed end line `spare` at `dir/name` by `state::lodged`, so an entry that stands
@@ -3065,7 +3096,13 @@ pub(crate) fn filled_by<C: Call>(
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
-        super::boundary::read(exercise)?;
+        let marked = super::boundary::read(exercise)?;
+        if marked.is_some_and(|record| !record.taken_over()) {
+            let name = Reader::name(super::boundary::BOUNDARY);
+            return Err(format!(
+                "{name}: fill takes no record of a refused successor"
+            ));
+        }
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let (pattern, follows) = super::returned::second(exercise, &opening, pattern)?;
@@ -3430,7 +3467,7 @@ pub(crate) fn checked<'p, C: Call>(
         let (_, stands) = patterned(exercise, &workload)?;
         let peer = peer(exercise)?;
         let marked = super::boundary::read(exercise)?;
-        // Behind a takeover the peer's ledger states the seed and the key count, so `check` judges a successor ahead of its own fill.
+        // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
         if !stands && opening.open != Opened::Refused && !inherits {
             return Err(format!(
@@ -3454,7 +3491,8 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
-    let former = peer.as_ref().map(|(_, ledger)| ledger);
+    let paths = exercise.peer.as_ref().map(|(_, ledger)| ledger.as_path());
+    let former = peer.as_ref().map(|(_, ledger)| ledger).zip(paths);
     let judged = (last, &opening);
     let boundary = marked
         .as_ref()
@@ -3497,7 +3535,6 @@ pub(crate) fn checked<'p, C: Call>(
         clean,
         event: exercise.event,
         peer: peered,
-        boundary,
         start_us,
     };
     let mut call = match opening.open {
@@ -3516,7 +3553,8 @@ pub(crate) fn checked<'p, C: Call>(
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let read = kept.is_some().then(|| ledger.clone());
-    match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
+    let held = (ledger, &mut book);
+    match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
         Ok((result, unanswered, invalidated)) => {
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);

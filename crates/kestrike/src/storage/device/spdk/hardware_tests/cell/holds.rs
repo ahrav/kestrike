@@ -814,14 +814,15 @@ const REOPENED: &str = "KESTRIKE_CELL_INSTANT: the cycle holds a hold record, an
 const UNPUBLISHED: &str = "publication";
 
 /// `judged_under` returns the instant a check judges the open `open` of the state directory `dir` under: the
-/// word's instant behind a fixture owner's open record under the event arm, and `None` behind a gated
-/// owner's record and under the control arm. With no word under the event arm it returns `None` only where
-/// the directory holds no hold record.
+/// word's instant behind a fixture owner's open record under the event arm. If `dir` has no hold record,
+/// `judged_under` returns `None` for a gated owner's record. For a fixture owner's record, it returns `None`
+/// under the control arm or when the event arm supplies no instant.
 ///
 /// # Errors
 ///
-/// `judged_under` returns the errors of [`worded`], the error kind of the hold records' listing, and
-/// [`UNNAMED`] for a fixture owner's cycle that holds a hold record where the event arm names no instant.
+/// `judged_under` returns the errors of [`worded`] and the error kind of the hold records' listing. Where the
+/// directory holds a hold record it returns [`REOPENED`] behind a gated owner's record, and [`UNNAMED`] behind
+/// a fixture owner's record under the control arm or with no word under the event arm.
 fn judged_under(var: Var<'_>, dir: &Path, open: &Opening) -> Result<Option<Instant>, String> {
     let held = || {
         let held = ordinals(dir, HOLD);
@@ -942,9 +943,8 @@ pub(crate) fn plain_check<'a, C: Call + 'a, L: 'a>(
     }
 }
 
-/// `filled` is the cell's `fill` for `exercise`, run by the user `owner`. Under a word of the event arm it
-/// holds the state directory open and reads and writes through that directory, whatever its configured path
-/// names later. Ahead of its connection it exits 2 for a word [`filled_ahead`] refuses, for a state directory
+/// `filled` is the cell's `fill` for `exercise`, run by the user `owner`.
+/// Ahead of its connection it exits 2 for a word [`filled_ahead`] refuses, for a state directory
 /// [`state_held`] refuses and for a pattern with no act to hold. Behind the connection the open record the
 /// fill admitted decides: with no instant behind it the acts go as [`exercise::filled`] sends them, and under
 /// an instant [`held_fill`] sends them. `out` takes the `INSTANT` line and `clock` bounds the waits.
@@ -1302,10 +1302,7 @@ fn verdict(
 
 /// `held_check` runs the cell's check with its report and its lines held back, judges the cycle by
 /// [`verdict`] where the cell's result reads ok, publishes the report with the result it prints and the
-/// member `hold`, under the ledger's lock, and then writes `RESULT` and `CLOCK` to `out`. A status other
-/// than 0 of the cell's check passes through with no line and no report. It exits 1, with no line and no
-/// report, where [`judged_under`] reads another instant, or none, for the open the cell's check connected
-/// under than `instant`.
+/// member `hold`, under the ledger's lock, and then writes `RESULT` and `CLOCK` to `out`.
 pub(crate) fn held_check<C: Call>(
     var: Var<'_>,
     mut exercise: Exercise,

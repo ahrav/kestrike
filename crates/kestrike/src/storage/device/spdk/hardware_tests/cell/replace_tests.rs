@@ -1055,7 +1055,7 @@ fn a_generation_record_reads_back_by_its_nine_members_and_lets_further_members_s
     }
 }
 
-fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
+pub(super) fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
     Exercise {
         base: base.clone(),
         workload: "/etc/kestrike/workload.json".into(),
@@ -1068,7 +1068,7 @@ fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
     }
 }
 
-fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
+pub(super) fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
     Opening {
         open,
         reason_code: "Open".to_owned(),
@@ -1079,6 +1079,7 @@ fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     }
 }
 
@@ -1568,17 +1569,17 @@ impl Filled {
             clean: true,
             event: Event::Replace,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let judged = judged_under(
             &scene,
+            None,
             (ledger, &mut book),
             Some(&mut b),
             &mut || Some(1),
             arm,
         );
-        (judged.map(|(result, ..)| result), b.held)
+        (judged.map(|(result, _, _)| result), b.held)
     }
 
     fn key_of(&self, fate: Fate) -> u64 {

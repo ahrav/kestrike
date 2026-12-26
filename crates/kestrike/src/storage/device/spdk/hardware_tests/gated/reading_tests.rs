@@ -2726,6 +2726,7 @@ fn a_report_that_can_be_neither_cut_nor_removed_refuses_the_start_s_bind_step() 
             Cased(binder, Given::default()),
             Armed::Later(HELD, 1),
             Some(node),
+            super::clock::Provider::Scripted,
         );
         unbound_free(&worded, &manifest(&scratch))
     };
@@ -4506,6 +4507,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         prebind,
+        super::clock::Provider::Scripted,
     );
     unbound_free(&cased, &manifest(scratch))
 }
@@ -5292,6 +5294,7 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         Some(node),
+        super::clock::Provider::Scripted,
     );
     let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
     let refused = bound.expect_err("a scratch host binds nothing");
@@ -5309,7 +5312,12 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
     let lock = state.join(super::super::cell::exercise::OWNER_LOCK);
     let plain = || {
         let binder = Binder::new(host.clone(), state.clone());
-        let worded = Worded(Cased(binder, Given::default()), Armed::First(HELD), None);
+        let worded = Worded(
+            Cased(binder, Given::default()),
+            Armed::First(HELD),
+            None,
+            super::clock::Provider::Scripted,
+        );
         let bound = Steps::bind(&worded, SERIAL, &manifest_of(scratch.path()), false);
         bound.expect_err("a scratch host binds nothing").why
     };
@@ -5486,7 +5494,12 @@ fn admission_child(dir: &Path) {
         role => panic!("the role {role}"),
     };
     let binder = Binder::new(host.clone(), state.clone());
-    let worded = Worded(Cased(binder, Given::default()), armed, node);
+    let worded = Worded(
+        Cased(binder, Given::default()),
+        armed,
+        node,
+        super::clock::Provider::Scripted,
+    );
     let bound = Steps::bind(&worded, SERIAL, &manifest_of(dir), false);
     drop(cycle);
     let why = bound.expect_err("a scratch host binds nothing").why;
@@ -7469,9 +7482,10 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, and no other command writes them. So one of them that stands at an earlier start with no tenure
-/// record is what is left of a tenure whose own record is gone, and the first-tenure rule takes it as an
-/// entered tenure: the device may hold that tenure's writes. For each of the four, standing alone: a start
+/// record, and a gated owner its endings record, and no other command writes them. So one of them that stands
+/// at an earlier start with no tenure record is what is left of a tenure whose own record is gone, and the
+/// first-tenure rule takes it as an entered tenure: the device may hold that tenure's writes. For each of the
+/// five, standing alone, the endings record as an empty entry: a start
 /// and an owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted, replays and passes the check.
@@ -7487,6 +7501,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("ready", ready_record(&base, ordinal, &"ab".repeat(32))),
             ("took", took_record(ordinal, SECOND_BOOT)),
             ("end", end_record(&base, ordinal, Ended::Failed)),
+            ("endings", String::new()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
@@ -7500,7 +7515,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     };
     let (passed, unread) = ((json!(false), json!(UNHELD)), (json!(false), json!(UNREAD)));
     let first = Armed::First(HELD);
-    for at in 0..4 {
+    for at in 0..5 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -7962,7 +7977,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         // The scope the owner's command holds: the cell's owner entry opens with it, and the gated owner's
         // command runs its tenure through that entry.
         let cell = include_str!("../cell/commands.rs");
-        let owned = &cell[cell.find("\npub(crate) fn owned(").expect("the entry")..];
+        let owned = &cell[cell.find("\npub(crate) fn owned<").expect("the entry")..];
         let owned = &owned[..owned.find("\n}\n").unwrap()];
         let scope = "-> i32 {\n    let _said = super::said::Deferred::begin();\n";
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
@@ -7971,7 +7986,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
         );
-        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &cell[cell.find("\npub(crate) fn owner_held<").expect("the hold")..];
         let held = &held[..held.find("\n}\n").unwrap()];
         assert!(
             held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
@@ -8779,6 +8794,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             let records = Records {
                 host: stood.host,
                 metadata: stood.metadata,
+                successor: None,
             };
             assert_eq!(
                 LocalSource::local(&local_records(&setup.lock, &records)),

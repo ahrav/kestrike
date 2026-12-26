@@ -264,7 +264,7 @@ fn a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older() {
 #[test]
 fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fact() {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 50).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 50, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let command = handoff(&world, 1, 7);
     let first = tick(&mut gate, &mut world, vec![command]);

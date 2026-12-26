@@ -247,10 +247,11 @@ pub(in crate::tla_check) fn java_pid(path: &Path) -> Option<libc::pid_t> {
 }
 
 /// The supervisor shares the test clock with capture threads that adopt it. The clock returns
-/// `origin` until a read observes an open gate or records expiry.
+/// `origin` until a read observes an open gate or records expiry. Once `seen` is set, a reading is
+/// `origin` plus `shift` of its event plus the real time since `seen`.
 pub(in crate::tla_check) struct HeldClock {
     gate: Box<dyn Fn() -> bool + Send + Sync>,
-    shifts: [Duration; 2],
+    shift: Box<dyn Fn(Observed) -> Duration + Send + Sync>,
     budget: Instant,
     state: Mutex<ClockState>,
 }
@@ -262,77 +263,106 @@ struct ClockState {
     origin: Option<Instant>,
     seen: Option<Instant>,
     expired: Option<Instant>,
-    readings: Vec<(Reader, Instant)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tla_check) enum Reader {
-    Supervisor = 0,
-    Capture = 1,
+    readings: Vec<(Observed, Instant)>,
 }
 
 impl HeldClock {
-    fn read(&self, reader: Reader) -> Instant {
-        let real = Instant::now();
+    fn read(&self, observed: Observed) -> Instant {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut real = Instant::now();
         let origin = *state.origin.get_or_insert(real);
         if state.seen.is_none() && state.expired.is_none() {
-            if (self.gate)() {
-                state.seen = Some(real);
-            } else if real >= self.budget {
+            let open = real < self.budget && (self.gate)();
+            real = Instant::now();
+            if real >= self.budget {
                 state.expired = Some(real);
+            } else if open {
+                state.seen = Some(real);
             }
         }
         let reading = match (state.seen, state.expired) {
-            (Some(seen), _) => origin + self.shifts[reader as usize] + (real - seen),
+            (Some(seen), _) => origin + (self.shift)(observed) + (real - seen),
             (None, Some(expired)) => origin + (real - expired),
             (None, None) => origin,
         };
-        state.readings.push((reader, reading));
+        state.readings.push((observed, reading));
         reading
     }
 }
 
+fn unshifted(_: Observed) -> Duration {
+    Duration::ZERO
+}
+
+#[test]
+fn the_held_clock_takes_no_gate_behind_its_budget() {
+    let clock = HeldClock {
+        gate: Box::new(|| true),
+        shift: Box::new(unshifted),
+        budget: Instant::now(),
+        state: Mutex::default(),
+    };
+    clock.read(Observed::Start);
+    let state = clock.state.lock().unwrap();
+    assert!(state.seen.is_none(), "the gate opened behind the budget");
+    assert!(state.expired.is_some());
+    let budget = Instant::now() + Duration::from_millis(50);
+    let late = HeldClock {
+        gate: Box::new(move || {
+            let left = budget.saturating_duration_since(Instant::now());
+            thread::sleep(left + Duration::from_millis(1));
+            true
+        }),
+        shift: Box::new(unshifted),
+        budget,
+        state: Mutex::default(),
+    };
+    late.read(Observed::Start);
+    let state = late.state.lock().unwrap();
+    assert!(state.seen.is_none(), "a gate that answers past the budget");
+    assert!(state.expired.is_some_and(|expired| expired >= budget));
+}
+
 thread_local! {
-    static HELD: std::cell::RefCell<Option<(Arc<HeldClock>, Reader)>> =
+    static HELD: std::cell::RefCell<Option<Arc<HeldClock>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn held_clock() -> Option<Instant> {
-    let held = HELD.with(|slot| slot.borrow().clone())?;
-    Some(held.0.read(held.1))
+pub(super) fn held_clock(observed: Observed) -> Option<Instant> {
+    let held = shared_clock()?;
+    Some(held.read(observed))
 }
 
 pub(super) fn shared_clock() -> Option<Arc<HeldClock>> {
-    HELD.with(|slot| slot.borrow().as_ref().map(|(clock, _)| Arc::clone(clock)))
+    HELD.with(|slot| slot.borrow().clone())
 }
 
 pub(super) fn adopt_clock(clock: Option<Arc<HeldClock>>) {
-    HELD.with(|slot| *slot.borrow_mut() = clock.map(|clock| (clock, Reader::Capture)));
+    HELD.with(|slot| *slot.borrow_mut() = clock);
 }
 
 pub(in crate::tla_check) struct Hold(Arc<HeldClock>);
 
 pub(in crate::tla_check) fn hold_clock(
     gate: impl Fn() -> bool + Send + Sync + 'static,
-    shifts: [Duration; 2],
+    shift: impl Fn(Observed) -> Duration + Send + Sync + 'static,
 ) -> Hold {
-    hold_clock_for(GATE_BUDGET, gate, shifts)
+    hold_clock_for(GATE_BUDGET, gate, shift)
 }
 
 /// [`hold_clock`] with `budget` in the place of [`GATE_BUDGET`].
 fn hold_clock_for(
     budget: Duration,
     gate: impl Fn() -> bool + Send + Sync + 'static,
-    shifts: [Duration; 2],
+    shift: impl Fn(Observed) -> Duration + Send + Sync + 'static,
 ) -> Hold {
     let clock = Arc::new(HeldClock {
         gate: Box::new(gate),
-        shifts,
+        shift: Box::new(shift),
         budget: Instant::now() + budget,
         state: Mutex::default(),
     });
-    HELD.with(|slot| *slot.borrow_mut() = Some((Arc::clone(&clock), Reader::Supervisor)));
+    adopt_clock(Some(Arc::clone(&clock)));
     Hold(clock)
 }
 
@@ -345,32 +375,39 @@ impl Hold {
         self.state().seen
     }
 
-    pub(in crate::tla_check) fn past(&self, reader: Reader, limit: Duration) -> usize {
+    /// Returns the offsets from `origin` for readings tagged with `observed`, in read order.
+    pub(in crate::tla_check) fn readings(&self, observed: Observed) -> Vec<Duration> {
         let state = self.state();
-        let Some(origin) = state.origin else {
-            return 0;
-        };
-        let cutoff = origin + limit;
+        let origin = state.origin;
         state
             .readings
             .iter()
-            .filter(|&&(by, reading)| by == reader && reading > cutoff)
-            .count()
+            .filter(|&&(of, _)| of == observed)
+            .map(|&(_, reading)| reading - origin.expect("a reading sets the origin"))
+            .collect()
     }
 
-    pub(in crate::tla_check) fn read_by(&self, reader: Reader) -> usize {
-        let state = self.state();
-        state
-            .readings
-            .iter()
-            .filter(|&&(by, _)| by == reader)
-            .count()
+    pub(in crate::tla_check) fn ended_at(&self, limit: Duration) {
+        assert!(self.seen().is_some(), "the supervisor reaped Java");
+        let ends = self.readings(Observed::EndOfFile);
+        assert!(ends.is_empty(), "no end of file is read: {ends:?}");
+        let exit = self.readings(Observed::Exit);
+        assert!(
+            matches!(exit[..], [at] if limit / 2 <= at && at < limit),
+            "one exit is read, short of the limit: {exit:?}"
+        );
+        let left = self.readings(Observed::Deadline);
+        assert_eq!(
+            left.iter().filter(|&&at| at >= limit).count(),
+            1,
+            "the first reading at the limit ends the run: {left:?}"
+        );
     }
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        HELD.with(|slot| *slot.borrow_mut() = None);
+        adopt_clock(None);
     }
 }
 
@@ -381,17 +418,43 @@ pub(in crate::tla_check) fn reaped(stamp: PathBuf) -> impl Fn() -> bool + Send +
     }
 }
 
-pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
+pub(in crate::tla_check) fn holder_end(path: &Path) -> File {
+    crate::red_green::evidence::tests::mkfifo(path);
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
+}
+
+/// For the read end of a FIFO opened without blocking, Linux sets `POLLHUP` only after a writer
+/// has opened the FIFO and the last writer has closed it.
+fn hung_up(end: &File) -> bool {
+    let mut polled = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let found = unsafe { libc::poll(&mut polled, 1, 0) };
+    found == 1 && polled.revents & libc::POLLHUP != 0
+}
+
+/// `end` is the read end that [`holder_end`] returned for the holder's FIFO.
+///
+/// # Panics
+///
+/// `end_holder` panics if the stamp holds no process id, or if the process cannot be pinned by
+/// the case's token and `end` shows no hang-up. It also panics if, five seconds after the
+/// SIGKILL, the pinned process has not ended or `end` shows no hang-up.
+pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path, end: &File) {
     let pid = java_pid(stamp).expect("the holder records its PID");
     let pinned = match Pinned::carrying(pid, "PATH", token.as_os_str()) {
         Ok(pinned) => pinned,
         Err(error) => {
-            let stat = crate::process_support::Stat::read(pid)
-                .unwrap_or_else(|read| panic!("the holder {pid} is read: {read}"));
-            let live = stat.is_some_and(|stat| !matches!(stat.state, b'Z' | b'X' | b'x'));
             assert!(
-                !live,
-                "the holder {pid} carries the case's token: {error}; {stat:?}"
+                hung_up(end),
+                "the holder's descriptor stands open and {pid} carries no token of the case: {error}"
             );
             return;
         }
@@ -401,16 +464,21 @@ pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
         "the holder {pid} takes SIGKILL"
     );
     let until = Instant::now() + Duration::from_secs(5);
-    while !pinned.ended() {
-        assert!(Instant::now() < until, "the holder {pid} ends");
+    while !(pinned.ended() && hung_up(end)) {
+        assert!(
+            Instant::now() < until,
+            "the holder {pid} ends and closes its descriptor"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     pinned.released();
 }
 
-/// The foreign arm's `sleep` carries another `PATH`, so `end_holder` refuses it and leaves it
-/// running. The owned arm's `sleep` carries the case's token and stays unreaped until the case
-/// waits, so `end_holder` returns once `Pinned::ended` reports the holder's exit.
+/// The foreign arm's `sleep` carries another `PATH`, and the unnamed arm's stamp names a reaped
+/// child while its `sleep` runs. `end_holder` refuses both and leaves the `sleep` running. The
+/// owned arm's `sleep` carries the case's token and stays unreaped until the case waits, so
+/// `end_holder` returns once `Pinned::ended` reports the holder's exit and the FIFO's read end
+/// reports `POLLHUP`.
 #[test]
 fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
     use std::os::unix::process::ExitStatusExt;
@@ -420,27 +488,51 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
     for (arm, carried) in [
         ("foreign", scratch.0.join("other")),
         ("owned", token.clone()),
+        ("unnamed", token.clone()),
     ] {
-        let mut holder = Command::new("/usr/bin/sleep")
-            .arg("30")
+        sole_waiter();
+        let fifo = scratch.0.join(format!("{arm}.end"));
+        let end = holder_end(&fifo);
+        let holder = Command::new("/usr/bin/env")
+            .args(["--default-signal=TERM", "--", "/usr/bin/sleep", "30"])
             .env_clear()
             .env("PATH", &carried)
             .stdin(Stdio::null())
+            .stdout(OpenOptions::new().write(true).open(&fifo).unwrap())
             .spawn()
             .unwrap();
+        let mut holder = Started::of(holder);
+        let id = holder.held().id();
+        let named = if arm == "unnamed" {
+            let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+            assert!(gone.wait().unwrap().success());
+            gone.id()
+        } else {
+            id
+        };
         let stamp = scratch.0.join(format!("{arm}.pid"));
-        new_file(&stamp, format!("{}\n", holder.id()).as_bytes()).unwrap();
+        new_file(&stamp, format!("{named}\n").as_bytes()).unwrap();
         let began = Instant::now();
-        let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token));
+        let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token, &end));
         assert!(began.elapsed() < Duration::from_secs(4), "{arm}");
         assert_eq!(ended.is_ok(), arm == "owned", "{arm}");
-        let running = holder.try_wait().unwrap().is_none();
-        if arm == "foreign" {
-            assert!(running, "the foreign holder takes no signal");
-            holder.kill().unwrap();
-        }
-        let status = holder.wait().unwrap();
-        assert_eq!(status.signal(), Some(libc::SIGKILL), "{arm}");
+        let taken = if arm == "owned" {
+            libc::SIGKILL
+        } else {
+            let pin = Pinned::unreaped(id);
+            let sent = pin.signal(libc::SIGTERM);
+            pin.released();
+            assert!(
+                matches!(sent, Ok(true)),
+                "the {arm} holder stands: {sent:?}"
+            );
+            libc::SIGTERM
+        };
+        let child = holder.child.as_mut().expect("the fixture holds its child");
+        let status = process::exited_within(child, REAP, None).unwrap();
+        let status = status.unwrap_or_else(|| panic!("{arm}: the holder outlives its signal"));
+        drop(holder.kept());
+        assert_eq!(status.signal(), Some(taken), "{arm}");
     }
 }
 
@@ -1123,13 +1215,8 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
         let stamp = case_dir.join("java.pid");
-        let hold = stalled.map(|_| {
-            hold_clock_for(
-                STARTED,
-                move || java_pid(&stamp).is_some(),
-                [Duration::ZERO; 2],
-            )
-        });
+        let hold =
+            stalled.map(|_| hold_clock_for(STARTED, move || java_pid(&stamp).is_some(), unshifted));
         let result = run_with(
             &case,
             Paths {
@@ -2841,7 +2928,7 @@ fn the_last_capture_wait_is_clipped_to_the_original_cutoff() {
             || panic!("the child has already been reaped"),
             Some(&capture),
             (
-                || clock.get(),
+                |_| clock.get(),
                 |pending, span| {
                     assert!(pending);
                     assert_eq!(span, tick + tick);
@@ -2890,7 +2977,7 @@ fn the_cutoff_rechecks_capture_published_after_the_last_probe() {
             || panic!("the child has already been reaped"),
             Some(&capture),
             (
-                || {
+                |_| {
                     if let Some(finished) = remaining.take() {
                         *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     }
@@ -2931,7 +3018,7 @@ fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
             || Ok(child_exits.then_some(ExitStatus::from_raw(0))),
             Some(&capture),
             (
-                || {
+                |_| {
                     *publisher.lock().unwrap() = Some((cutoff, Ok(b"kept".to_vec())));
                     if interrupted {
                         signal.record(libc::SIGINT);
@@ -2978,7 +3065,7 @@ fn ready_capture_waits_for_java_at_the_original_cutoff() {
             || Ok((now.get() >= cutoff).then_some(exit)),
             Some(&result),
             (
-                || now.get(),
+                |_| now.get(),
                 |pending, span| {
                     assert!(!pending);
                     assert_eq!(span, tick);
@@ -3025,7 +3112,7 @@ fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
         || panic!("Java is reaped"),
         Some(&capture),
         (
-            || started + job.limit,
+            |_| started + job.limit,
             |_, _| panic!("the cutoff has passed"),
         ),
     );
@@ -3197,22 +3284,24 @@ fn made_run(
 fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
     let limit = Duration::from_secs(5);
     let late_by = limit + Duration::from_secs(1);
-    for late in ["exit", "end of file", "neither"] {
+    for (late, event) in [
+        ("exit", Some(Observed::Exit)),
+        ("end of file", Some(Observed::EndOfFile)),
+        ("neither", None),
+    ] {
         let scratch = Scratch::new("tlc-late-observation");
         let stamp = scratch.0.join("java.pid");
-        let (script, shifts) = match late {
-            "exit" => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\nexec >&- 2>&-\n/usr/bin/sleep 0.5\n",
-                [late_by, Duration::ZERO],
+        let script = match late {
+            "exit" => {
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\nexec >&- 2>&-\n/usr/bin/sleep 0.5\n"
+            }
+            "end of file" => concat!(
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\nexec 3>holder.end\n/usr/bin/sleep 0.2\n",
+                "( n=0; while kill -0 \"$$\" 2>/dev/null; do ",
+                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) &\n",
+                "printf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
             ),
-            "end of file" => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 0.3 &\nprintf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
-                [Duration::ZERO, late_by],
-            ),
-            _ => (
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
-                [Duration::ZERO; 2],
-            ),
+            _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
         };
         let env = java(&scratch.0, script);
         let job = Java {
@@ -3223,17 +3312,19 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             interrupt: None,
             expiry: "capture deadline",
         };
-        let hold = if late == "exit" {
-            hold_clock(reaped(stamp.clone()), shifts)
-        } else {
-            let stamped = stamp.clone();
-            hold_clock(move || java_pid(&stamped).is_some(), shifts)
-        };
+        let hold = hold_clock(reaped(stamp.clone()), move |observed| {
+            if Some(observed) == event {
+                late_by
+            } else {
+                Duration::ZERO
+            }
+        });
+        let end = holder_end(&scratch.0.join("holder.end"));
         let began = Instant::now();
         let result = job.captured(1024, "made output");
         let spent = began.elapsed();
         if late == "end of file" {
-            end_holder(&scratch.0.join("holder.pid"), &scratch.0);
+            end_holder(&scratch.0.join("holder.pid"), &scratch.0, &end);
         }
         assert!(spent < Duration::from_secs(8), "{late}");
         assert!(hold.seen().is_some(), "{late}: the clock's gate opened");
@@ -3242,22 +3333,21 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             matches!(process::held(pid as u32), Ok(process::Held::Gone)),
             "{late}: the direct child is reaped"
         );
-        let past = |reader| hold.past(reader, limit);
-        assert!(
-            hold.read_by(Reader::Capture) > 0,
-            "{late}: the end of file is observed"
-        );
-        match late {
-            "exit" => assert_eq!(
-                (past(Reader::Supervisor), past(Reader::Capture)),
-                (1, 0),
-                "{late}: the reap alone stands past the cutoff"
-            ),
-            "end of file" => assert!(
-                past(Reader::Supervisor) == 0 && past(Reader::Capture) > 0,
-                "{late}: the end of file alone stands past the cutoff"
-            ),
-            _ => assert_eq!((past(Reader::Supervisor), past(Reader::Capture)), (0, 0)),
+        for observed in [Observed::Exit, Observed::EndOfFile] {
+            let past: Vec<_> = hold
+                .readings(observed)
+                .iter()
+                .map(|&at| at > limit)
+                .collect();
+            assert_eq!(
+                past,
+                [Some(observed) == event],
+                "{late}: one reading of {observed:?}, past the cutoff in its own arm alone"
+            );
+        }
+        for observed in [Observed::Cancelled, Observed::Failed, Observed::Lost] {
+            let read = hold.readings(observed);
+            assert!(read.is_empty(), "{late}: {observed:?} at {read:?}");
         }
         match late {
             "neither" => {
@@ -3282,7 +3372,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
     let env = java(
         &scratch.0,
-        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; exec 3>../../holder.end; /usr/bin/sleep 10 & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
     );
     let limit = Duration::from_millis(500);
     let limits = Limits {
@@ -3290,30 +3380,19 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
         ..LIMITS
     };
     let case_dir = output.join("bounded");
-    let hold = hold_clock(reaped(case_dir.join("java.pid")), [Duration::ZERO; 2]);
+    let hold = hold_clock(reaped(case_dir.join("java.pid")), move |_| limit / 2);
+    let end = holder_end(&scratch.0.join("holder.end"));
     let began = Instant::now();
     let result = made_run(&case, (&source, &output), &env, limits);
     let spent = began.elapsed();
-    end_holder(&case_dir.join("holder.pid"), &scratch.0);
+    end_holder(&case_dir.join("holder.pid"), &scratch.0, &end);
     let error = result.unwrap_err();
     assert!(spent < Duration::from_secs(5));
     assert_eq!(
         error.to_string(),
         "bounded: tla2sany.SANY did not end within 0.5 seconds"
     );
-    assert!(
-        hold.seen().is_some(),
-        "the supervisor reaped SANY ahead of the count"
-    );
-    assert_eq!(
-        hold.past(Reader::Capture, limit),
-        hold.read_by(Reader::Capture),
-        "no end of file is observed in time"
-    );
-    assert!(
-        hold.past(Reader::Supervisor, limit) > 0,
-        "the deadline passes"
-    );
+    hold.ended_at(limit);
     drop(hold);
     assert!(case_dir.join("model.cfg").is_file());
     assert!(!case_dir.join("sany.log").exists());
@@ -3478,43 +3557,80 @@ fn undecodable_sany_output_and_a_mutated_model_name_their_source() {
     assert!(!output.join("bounded/model.cfg").exists());
 }
 
+struct Served {
+    served: u64,
+    fails: Option<u64>,
+}
+
+impl Read for Served {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.fails == Some(self.served) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        buffer[0] = b'x';
+        self.served += 1;
+        Ok(1)
+    }
+}
+
 #[test]
 fn a_failed_bounded_read_names_what_it_read() {
-    struct Failing;
-    impl Read for Failing {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::from_raw_os_error(libc::EIO))
-        }
-    }
     let jar = Path::new("/made/tlc.jar");
-    let error = read_limited(Failing, 8, "the jar", at(jar)).unwrap_err();
-    assert!(
-        matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
-        "{error:?}"
-    );
-    assert_eq!(
-        (error.class(), error.to_string()),
-        (
-            "OSError",
-            "/made/tlc.jar: Input/output error (os error 5)".to_owned()
-        )
-    );
-    let over = read_limited(&b"012345678"[..], 8, "the jar", at(jar)).unwrap_err();
+    for fails in [0, 3] {
+        let mut source = Served {
+            served: 0,
+            fails: Some(fails),
+        };
+        let error = read_limited(&mut source, 8, &"the jar", jar).unwrap_err();
+        assert!(
+            matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
+            "{error:?}"
+        );
+        assert_eq!(
+            (error.class(), error.to_string()),
+            (
+                "OSError",
+                "/made/tlc.jar: Input/output error (os error 5)".to_owned()
+            )
+        );
+        assert_eq!(source.served, fails);
+    }
+    let mut tenth = Served {
+        served: 0,
+        fails: Some(9),
+    };
+    let over = read_limited(&mut tenth, 8, &"the jar", jar).unwrap_err();
     assert_eq!(over.to_string(), "the jar is larger than 8 bytes");
+    assert_eq!(tenth.served, 9);
 }
 
 #[test]
 fn a_bounded_read_takes_a_reader_of_exactly_the_limit() {
     let jar = Path::new("/made/tlc.jar");
-    let whole = read_limited(&b"01234567"[..], 8, "the jar", at(jar)).unwrap();
+    let whole = read_limited(&b"01234567"[..], 8, &"the jar", jar).unwrap();
     assert_eq!(whole, b"01234567");
-    let empty = read_limited(&b""[..], 0, "the jar", at(jar)).unwrap();
+    let empty = read_limited(&b""[..], 0, &"the jar", jar).unwrap();
     assert_eq!(empty, b"");
-    let over = read_limited(&b"0"[..], 0, "the jar", at(jar)).unwrap_err();
+    let over = read_limited(&b"0"[..], 0, &"the jar", jar).unwrap_err();
     assert_eq!(
         (over.class(), over.to_string().as_str()),
         ("Limit", "the jar is larger than 0 bytes")
     );
+}
+
+#[derive(Debug)]
+struct Outer(io::Error);
+
+impl fmt::Display for Outer {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("outer")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 #[test]
@@ -3528,19 +3644,31 @@ fn each_wrapped_error_is_written_once_in_its_report() {
         }
         text
     };
+    let caused = || io::Error::other(Outer(io::Error::from_raw_os_error(libc::EIO)));
+    let made = Path::new("/made");
     let step = RunFailure::Step {
         step: "the wait for java".to_owned(),
-        error: io::Error::from_raw_os_error(libc::EIO),
+        error: caused(),
     };
+    let case = RunFailure::Case(Error::Os {
+        path: made.to_owned(),
+        error: caused(),
+    });
+    for (error, shown) in [
+        (RunFailure::Io(caused()), "outer"),
+        (at(made)(caused()), "/made: outer"),
+        (step, "the wait for java: outer"),
+        (RunFailure::Stream(caused()), "outer"),
+        (case, "/made: outer"),
+    ] {
+        let chained = format!("{shown}\nInput/output error (os error 5)");
+        assert_eq!(report(&error), chained, "{error:?}");
+    }
     let decode = RunFailure::Decode {
         name: "SANY output".to_owned(),
         error: String::from_utf8(vec![0xff]).unwrap_err().utf8_error(),
     };
-    let at = at(Path::new("/made"))(io::Error::from_raw_os_error(libc::EIO));
-    for error in [step, decode, at] {
-        let report = report(&error);
-        assert_eq!(report, error.to_string(), "{error:?}");
-    }
+    assert_eq!(report(&decode), decode.to_string());
 }
 
 #[test]
@@ -3619,21 +3747,30 @@ fn a_recorded_signal_takes_the_place_of_a_failed_end_of_java() {
             assert!(Instant::now() < until, "the stand-in exits");
             thread::sleep(Duration::from_millis(5));
         }
-        if let Some(signal) = signal {
-            interrupt.record(signal);
-        }
-        let ended = job.supervise(&mut launched, None);
+        let mut failed = None;
+        let ended = match signal {
+            None => job.supervise(&mut launched, None),
+            Some(signal) => job.supervise_with(&mut launched, None, |java| {
+                let ended = java.end();
+                failed = ended.as_ref().err().and_then(io::Error::raw_os_error);
+                interrupt.record(signal);
+                ended
+            }),
+        };
         match signal {
             None => assert!(
                 matches!(&ended, Err(RunFailure::Step { step, error }) if step == "the end of java" && error.raw_os_error() == Some(libc::EBADF)),
                 "{:?}",
                 ended.map(|(status, _)| status.code())
             ),
-            Some(signal) => assert!(
-                matches!(&ended, Err(RunFailure::Interrupted(recorded)) if *recorded == signal),
-                "{:?}",
-                ended.map(|(status, _)| status.code())
-            ),
+            Some(signal) => {
+                assert_eq!(failed, Some(libc::EBADF), "the end of Java fails");
+                assert!(
+                    matches!(&ended, Err(RunFailure::Interrupted(recorded)) if *recorded == signal),
+                    "{:?}",
+                    ended.map(|(status, _)| status.code())
+                );
+            }
         }
     }
 }

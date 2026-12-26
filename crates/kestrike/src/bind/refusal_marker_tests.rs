@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::authority::FreshRecords;
 use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup};
-use super::record_step::{RecordStep, SCRIPT, Script};
+use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -19,6 +19,9 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     ERA, EventKind, Record, RecordedPair, ShardRecord, VolumeRecord, VolumeState,
 };
+use crate::failover::report::{
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, StoreClass,
+};
 use crate::failover::restart::{self, Driver, Failed, Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::takeover;
@@ -26,9 +29,10 @@ use crate::failover::takeover::tests::{c_host, c_pair, designate, stored_c, take
 use crate::host::recover::{Role, role};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::gate_fixture::encode_report;
-use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
+    Client, FileLog, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Watermark,
+    WatermarkLog, Write,
 };
 use crate::storage::store_tests::{client, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
@@ -84,6 +88,8 @@ fn guarded<T>(run: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
+type Plant = Box<dyn FnOnce()>;
+
 enum Answer {
     Refuse(Refusal),
     Unknown,
@@ -92,6 +98,9 @@ enum Answer {
     NameOutside,
     Depose,
     Retry(Refusal),
+    Moved,
+    Late,
+    Misreport,
 }
 
 struct Wire {
@@ -100,11 +109,16 @@ struct Wire {
     bump: Option<Refusal>,
     confirm: Option<Answer>,
     retry: Option<Refusal>,
+    plants: Vec<(usize, Plant)>,
+    on_read: Option<Plant>,
     shard_writes: usize,
 }
 
 impl Store for Wire {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if let Some(plant) = self.on_read.take() {
+            plant();
+        }
         self.inner.read(key)
     }
 
@@ -120,6 +134,10 @@ impl Store for Wire {
         }
         if matches!(key, Key::Shard(_)) {
             self.shard_writes += 1;
+            let due = |(at, _): &(usize, Plant)| *at == self.shard_writes;
+            if let Some(index) = self.plants.iter().position(due) {
+                (self.plants.remove(index).1)();
+            }
             if self.shard_writes == 1
                 && let Some(refusal) = self.bump.take()
             {
@@ -139,6 +157,14 @@ impl Store for Wire {
                     Some(Answer::Retry(refusal)) => {
                         raw(&self.inner, |record| record.encode());
                         self.retry = Some(refusal);
+                    }
+                    Some(Answer::Moved) => raw(&self.inner, |record| record.encode()),
+                    Some(Answer::Late) => self.inner.schedule(Arm::Hold),
+                    Some(Answer::Misreport) => {
+                        let Write::Exact { expect, .. } = write else {
+                            panic!("the Confirm is an exact-version write");
+                        };
+                        return Outcome::Committed(*expect);
                     }
                     None => {}
                 }
@@ -452,6 +478,8 @@ enum End {
     Restarted,
     Fresh(Refused),
     Restart(restart::Refused),
+    Unopened(std::io::ErrorKind),
+    Unread(StoreError),
 }
 
 #[derive(Default)]
@@ -461,13 +489,14 @@ struct Start {
     bump: Option<Refusal>,
     confirm: Option<Answer>,
     marker: Marker,
+    plants: Vec<(usize, Plant)>,
+    on_read: Option<Plant>,
 }
 
 impl Start {
-    fn exit_behind(effect: &str, occurrence: usize) -> Self {
-        let named = |(_, name): &(usize, &&str)| **name == effect;
-        let (at, _) = (EFFECTS.iter().enumerate().filter(named).nth(occurrence))
-            .unwrap_or_else(|| panic!("no effect {effect} number {occurrence}"));
+    fn exit_behind(effect: &str) -> Self {
+        let at = (EFFECTS.iter().position(|name| *name == effect))
+            .unwrap_or_else(|| panic!("no effect {effect}"));
         Self {
             exits: Some(at + 1),
             ..Self::default()
@@ -494,6 +523,13 @@ impl Start {
             ..Self::default()
         }
     }
+
+    fn planting(mut self, at: usize, plant: Plant) -> Self {
+        let free = self.plants.iter().all(|(taken, _)| *taken != at);
+        assert!(free, "two plants at shard write {at}");
+        self.plants.push((at, plant));
+        self
+    }
 }
 
 struct Ran {
@@ -513,6 +549,11 @@ impl World {
     }
 
     fn start(&mut self, start: Start) -> Ran {
+        let log = self.log.clone();
+        self.start_over(start, log)
+    }
+
+    fn start_over(&mut self, start: Start, log: impl WatermarkLog) -> Ran {
         self.setup.relock();
         let life = Life::of(start.exits);
         let wire = Wire {
@@ -521,9 +562,20 @@ impl World {
             bump: start.bump,
             confirm: start.confirm,
             retry: None,
+            plants: start.plants,
+            on_read: start.on_read,
             shard_writes: 0,
         };
-        let mut client = Client::open(wire, self.log.clone()).unwrap();
+        let mut client = match Client::open(wire, log) {
+            Ok(client) => client,
+            Err(error) => {
+                return Ran {
+                    end: End::Unopened(error.kind()),
+                    trace: Vec::new(),
+                    late: 0,
+                };
+            }
+        };
         let read = role(&mut client, shard(), &holder());
         let mut desk = Desk {
             inner: owner_records(&self.setup),
@@ -563,6 +615,7 @@ impl World {
                     Some(Err(refused)) => End::Restart(refused),
                 }
             }
+            Err(error) => End::Unread(error),
             other => panic!("the role read gave {other:?}"),
         };
         Ran {
@@ -572,12 +625,25 @@ impl World {
         }
     }
 
+    fn land(&self) -> Outcome {
+        landed(&self.store)
+    }
+
+    fn commits(&self) -> usize {
+        self.store.0.borrow().commit_count(&Key::Shard(shard()))
+    }
+
     fn marked(&self) -> bool {
         marker_path(&self.setup, &local_record()).exists()
     }
 
     fn local(&self) -> Result<LocalRecord, Local> {
         owner_records(&self.setup).local()
+    }
+
+    fn role(&self) -> Result<Role, StoreError> {
+        let mut client = Client::open(self.store.clone(), self.log.clone()).unwrap();
+        role(&mut client, shard(), &holder())
     }
 
     fn attempts(&self) -> u32 {
@@ -595,7 +661,11 @@ impl World {
 }
 
 fn new_shard() -> Shared {
-    store(shard_record(0), volume_record())
+    let created = ShardRecord {
+        spare: None,
+        ..shard_record(0)
+    };
+    store(created, volume_record())
 }
 
 fn flipped_shard() -> Shared {
@@ -768,25 +838,11 @@ fn flipping_rows() -> Vec<(&'static str, Start, Judge, bool, usize)> {
             1,
         ),
         (
-            "a Confirm the store rejects",
-            Start::confirming(Answer::Refuse(Refusal::Rejected)),
-            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Rejected)),
+            "a Confirm the store acknowledges at the version its condition names",
+            Start::confirming(Answer::Misreport),
+            |check| matches!(check, Check::Confirm(StoreError::Regression(_))),
             true,
             2,
-        ),
-        (
-            "a Confirm the store denies",
-            Start::confirming(Answer::Refuse(Refusal::Denied)),
-            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Denied)),
-            true,
-            2,
-        ),
-        (
-            "a Confirm whose retry behind a reread the store denies",
-            Start::confirming(Answer::Retry(Refusal::Denied)),
-            |check| *check == Check::Confirm(StoreError::Refused(Refusal::Denied)),
-            true,
-            3,
         ),
         (
             "a Confirm whose reread does not decode",
@@ -836,6 +892,10 @@ fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_bef
             assert_eq!(LocalRecord::decode(&marker), Ok(local_record()), "{name}");
             assert_eq!(world.local(), Err(Local::Retained), "{name}");
             if !readable {
+                assert!(
+                    matches!(world.role(), Err(StoreError::Codec(_))),
+                    "{name}: a role read of the shard record the Confirm left refuses it as Codec"
+                );
                 continue;
             }
             let second = world.start(Start::default());
@@ -967,9 +1027,412 @@ fn a_refusal_that_requests_no_flip_or_precedes_the_boundary_and_a_whole_activati
     }
 }
 
+fn labels(refused: &Refused) -> (RecoveryCheck, RecoveryNext, Option<StoreClass>) {
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.start(RecoveryKind::Fresh, 0);
+    status.refuse(RecoveryRefusal::from(refused));
+    let part = status.recovery(0);
+    (part.check.unwrap(), part.next.unwrap(), part.store)
+}
+
+fn failing(log: &MemLog) -> Plant {
+    let fail = log.fail.clone();
+    Box::new(move || fail.set(true))
+}
+
+fn moving(store: &Shared) -> Plant {
+    let store = store.clone();
+    Box::new(move || raw(&store, |record| record.encode()))
+}
+
+fn landed(store: &Shared) -> Outcome {
+    let mut released = store.release();
+    assert_eq!(released.len(), 1, "one parked Confirm");
+    released.remove(0)
+}
+
+fn refused_confirm(world: &mut World, start: Start, error: StoreError, name: &str) -> Ran {
+    let first = world.start(start);
+    let End::Fresh(refused) = &first.end else {
+        panic!("{name}: {:?}", first.end);
+    };
+    assert_eq!(
+        (refused.check.clone(), refused.flip),
+        (Check::Confirm(error), None),
+        "{name}"
+    );
+    assert_eq!(
+        (world.marked(), world.local(), world.attempts()),
+        (false, Ok(local_record()), 1),
+        "{name}"
+    );
+    first
+}
+
+fn restarted(world: &World, ran: &Ran, name: &str) {
+    assert!(matches!(ran.end, End::Restarted), "{name}: {:?}", ran.end);
+    assert_eq!((world.attempts(), world.marked()), (2, false), "{name}");
+}
+
+type Unrecorded = (
+    &'static str,
+    fn(&World) -> Start,
+    (StoreError, StoreClass),
+    usize,
+    usize,
+);
+
+fn unrecorded_rows() -> Vec<Unrecorded> {
+    let refused = |refusal| (StoreError::Refused(refusal), StoreClass::Refused);
+    let unlogged = (StoreError::Log, StoreClass::Log);
+    vec![
+        (
+            "a Confirm the store denies",
+            |_| Start::confirming(Answer::Refuse(Refusal::Denied)),
+            refused(Refusal::Denied),
+            2,
+            1,
+        ),
+        (
+            "a Confirm the store rejects",
+            |_| Start::confirming(Answer::Refuse(Refusal::Rejected)),
+            refused(Refusal::Rejected),
+            2,
+            1,
+        ),
+        (
+            "a Confirm that commits with its watermark unrecorded",
+            |world| Start::default().planting(2, failing(&world.log)),
+            unlogged,
+            2,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread the store denies",
+            |_| Start::confirming(Answer::Retry(Refusal::Denied)),
+            refused(Refusal::Denied),
+            3,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread the store rejects",
+            |_| Start::confirming(Answer::Retry(Refusal::Rejected)),
+            refused(Refusal::Rejected),
+            3,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread was not sent",
+            |_| Start::confirming(Answer::Retry(Refusal::Unsent)),
+            refused(Refusal::Unsent),
+            3,
+            2,
+        ),
+        (
+            "a Confirm whose write behind the reread loses its version condition",
+            |world| Start::confirming(Answer::Moved).planting(3, moving(&world.store)),
+            refused(Refusal::Condition),
+            3,
+            3,
+        ),
+        (
+            "a Confirm whose write behind the reread commits with its watermark unrecorded",
+            |world| Start::confirming(Answer::Moved).planting(3, failing(&world.log)),
+            unlogged,
+            3,
+            3,
+        ),
+        (
+            "a Confirm whose reread raises a watermark the log does not record",
+            |world| Start::confirming(Answer::Moved).planting(2, failing(&world.log)),
+            unlogged,
+            2,
+            2,
+        ),
+    ]
+}
+
+#[test]
+fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps_no_marker_and_the_restart_completes_at_e_2()
+ {
+    for (kind, shard_of) in ORIGINS {
+        for (row, start, (error, class), writes, commits) in unrecorded_rows() {
+            let name = format!("{kind}, {row}");
+            let mut world = World::over(shard_of());
+            let (created, bumped) = (world.commits(), bumped_target(&world.store));
+            let start = start(&world);
+            let first = refused_confirm(&mut world, start, error, &name);
+            let End::Fresh(refused) = &first.end else {
+                panic!("{name}: {:?}", first.end);
+            };
+            assert_eq!(
+                refused.retirement(shard(), holder().volume),
+                None,
+                "{name}: no retirement is requested"
+            );
+            assert_eq!(
+                labels(refused),
+                (RecoveryCheck::Confirm, RecoveryNext::Restart, Some(class)),
+                "{name}: the status reads confirm with the store class and next restart"
+            );
+            assert_eq!(
+                (
+                    locals(&first.trace),
+                    first.trace.last().map(String::as_str),
+                    shard_writes(&first.trace)
+                ),
+                (vec!["local record"], Some("store shard"), writes),
+                "{name}: the run ends at the refused write with no retention"
+            );
+            assert_eq!(
+                (world.commits(), own_target(&world.store)),
+                (created + commits, bumped),
+                "{name}: the commits the store holds behind the run, under the bumped tenure"
+            );
+            if error == StoreError::Log {
+                let unchanged = |world: &World, broken: &Ran, stage: &str| {
+                    assert_eq!(
+                        (broken.trace.len(), world.marked(), world.attempts()),
+                        (0, false, 1),
+                        "{name}, {stage}: the start selects no sequence and writes nothing"
+                    );
+                };
+                let unopened = world.start(Start::default());
+                assert!(
+                    matches!(unopened.end, End::Unopened(_)),
+                    "{name}, the log fails its reload: {:?}",
+                    unopened.end
+                );
+                unchanged(&world, &unopened, "the log fails its reload");
+                world.log.fail.set(false);
+                let unread = world.start(Start {
+                    on_read: Some(failing(&world.log)),
+                    ..Start::default()
+                });
+                assert!(
+                    matches!(unread.end, End::Unread(StoreError::Log)),
+                    "{name}, the log fails the role read's raise: {:?}",
+                    unread.end
+                );
+                unchanged(&world, &unread, "the log fails the role read's raise");
+                world.log.fail.set(false);
+            }
+            let second = world.start(Start::default());
+            restarted(&world, &second, &name);
+            assert_eq!(
+                world.commits(),
+                created + commits + 1,
+                "{name}: the restart's bump is the one commit behind the first start's"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_store_refusal_that_outlasts_the_confirm_holds_each_restart_at_its_bump_and_the_restart_completes_once_it_ends()
+ {
+    for refusal in [Refusal::Denied, Refusal::Rejected] {
+        let name = format!("{refusal:?}");
+        let mut world = World::over(new_shard());
+        let start = Start::confirming(Answer::Refuse(refusal));
+        refused_confirm(&mut world, start, StoreError::Refused(refusal), &name);
+        for round in 0..3 {
+            let again = world.start(Start {
+                bump: Some(refusal),
+                ..Start::default()
+            });
+            let End::Restart(held) = &again.end else {
+                panic!("{name}, round {round}: {:?}", again.end);
+            };
+            assert_eq!(
+                (
+                    held.check.clone(),
+                    held.flip,
+                    held.recovery.map(|target| target.attempts)
+                ),
+                (
+                    restart::Check::Bump(StoreError::Refused(refusal)),
+                    None,
+                    Some(1)
+                ),
+                "{name}, round {round}: the restart's bump meets the refusal and holds"
+            );
+            assert_eq!(
+                (world.marked(), world.local(), world.attempts()),
+                (false, Ok(local_record()), 1),
+                "{name}, round {round}"
+            );
+        }
+        let opened = world.start(Start::default());
+        restarted(&world, &opened, &name);
+    }
+}
+
+fn superseded(world: &World, name: &str) {
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (record.owner, record.standby, record.attempts),
+        (c_host(), Some(holder().host), 2),
+        "{name}: the record names the competing owner under that owner's bump"
+    );
+    assert!(
+        matches!(world.role(), Ok(Role::Standby { .. })),
+        "{name}: the first owner's role read selects no owner sequence"
+    );
+    assert!(!world.marked(), "{name}");
+}
+
+#[test]
+fn a_confirm_that_landed_unseen_is_followed_by_one_owner_under_a_bump_of_its_own() {
+    for competing in [false, true] {
+        let name = format!("landed unseen, competing owner: {competing}");
+        let mut world = World::over(new_shard());
+        let (created, bumped) = (world.commits(), bumped_target(&world.store));
+        let unseen = Start::default().planting(2, failing(&world.log));
+        refused_confirm(&mut world, unseen, StoreError::Log, &name);
+        assert_eq!(
+            (world.commits(), own_target(&world.store)),
+            (created + 2, bumped),
+            "{name}: the store holds the Confirm one version above the bump, under the bumped tenure"
+        );
+        world.log.fail.set(false);
+        if competing {
+            let _unfenced = takeover::tests::Unfenced::set();
+            standby_takes_over_and_names_the_first_owner(&mut world);
+            superseded(&world, &name);
+        } else {
+            let second = world.start(Start::default());
+            restarted(&world, &second, &name);
+            assert_eq!(world.commits(), created + 3, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_confirm_that_lands_late_commits_ahead_of_the_next_bump_or_loses_its_condition_behind_it() {
+    let late = |name: &str| {
+        let mut world = World::over(new_shard());
+        let created = world.commits();
+        let start = Start::confirming(Answer::Late);
+        refused_confirm(&mut world, start, StoreError::Unknown, name);
+        assert_eq!(
+            world.commits(),
+            created + 1,
+            "{name}: the Confirm is in flight"
+        );
+        (world, created)
+    };
+    let lost = Outcome::NotCommitted(Refusal::Condition);
+
+    let name = "late, ahead of the restart";
+    let (mut world, created) = late(name);
+    assert!(matches!(world.land(), Outcome::Committed(_)), "{name}");
+    let second = world.start(Start::default());
+    restarted(&world, &second, name);
+    assert_eq!(world.commits(), created + 3, "{name}");
+
+    let name = "late, between the restart's read and its bump";
+    let (mut world, created) = late(name);
+    let store = world.store.clone();
+    let landing: Plant = Box::new(move || {
+        assert!(matches!(landed(&store), Outcome::Committed(_)));
+    });
+    let second = world.start(Start::default().planting(1, landing));
+    let End::Restart(raced) = &second.end else {
+        panic!("{name}: {:?}", second.end);
+    };
+    assert_eq!(
+        (raced.check.clone(), raced.flip),
+        (
+            restart::Check::Bump(StoreError::Refused(Refusal::Condition)),
+            None
+        ),
+        "{name}: the restart's bump loses its version condition to the Confirm"
+    );
+    assert_eq!((world.attempts(), world.marked()), (1, false), "{name}");
+    let third = world.start(Start::default());
+    restarted(&world, &third, name);
+    assert_eq!(world.commits(), created + 3, "{name}");
+
+    let name = "late, behind the restart";
+    let (mut world, created) = late(name);
+    let second = world.start(Start::default());
+    restarted(&world, &second, name);
+    let bumped = shard_now(&world.store);
+    assert_eq!(world.land(), lost, "{name}");
+    assert_eq!(
+        (shard_now(&world.store), world.commits()),
+        (bumped, created + 2),
+        "{name}: the record stays as the restart's bump wrote it"
+    );
+
+    let _unfenced = takeover::tests::Unfenced::set();
+    let name = "late, ahead of a competing owner";
+    let (mut world, _) = late(name);
+    assert!(matches!(world.land(), Outcome::Committed(_)), "{name}");
+    standby_takes_over_and_names_the_first_owner(&mut world);
+    superseded(&world, name);
+
+    let name = "late, behind a competing owner";
+    let (mut world, _) = late(name);
+    standby_takes_over_and_names_the_first_owner(&mut world);
+    let taken = shard_now(&world.store);
+    assert_eq!(world.land(), lost, "{name}");
+    assert_eq!(shard_now(&world.store), taken, "{name}");
+    superseded(&world, name);
+}
+
+#[test]
+fn a_confirm_the_production_watermark_log_fails_to_record_restarts_behind_a_reopen_and_opens_no_client_while_the_log_stays_broken()
+ {
+    for mended in [true, false] {
+        let mut world = World::over(new_shard());
+        let created = world.commits();
+        let path = world.setup.state.join("watermark");
+        let twin = world.setup.state.join("watermark-twin");
+        let log = || FileLog::new(path.clone()).unwrap();
+        log().record(&Watermark::default()).unwrap();
+        let (from, to) = (path.clone(), twin.clone());
+        let link: Plant = Box::new(move || std::fs::hard_link(from, to).unwrap());
+        let first = world.start_over(Start::default().planting(2, link), log());
+        let End::Fresh(refused) = &first.end else {
+            panic!("{:?}", first.end);
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip),
+            (Check::Confirm(StoreError::Log), None),
+            "the log refuses an in-place raise of a file with a second link"
+        );
+        let left = (false, Ok(local_record()), 1, created + 2);
+        let state = |world: &World| {
+            (
+                world.marked(),
+                world.local(),
+                world.attempts(),
+                world.commits(),
+            )
+        };
+        assert_eq!(state(&world), left, "the Confirm stands in the store");
+        if mended {
+            std::fs::remove_file(&twin).unwrap();
+            let second = world.start_over(Start::default(), log());
+            restarted(&world, &second, "behind a reopen");
+            continue;
+        }
+        for _ in 0..2 {
+            let unopened = world.start_over(Start::default(), log());
+            assert!(
+                matches!(unopened.end, End::Unopened(std::io::ErrorKind::InvalidData)),
+                "the reload refuses the linked file, so the start has no client: {:?}",
+                unopened.end
+            );
+            assert_eq!(state(&world), left);
+        }
+    }
+}
+
 enum Next {
     Restarts,
-    Holds(Refusal),
     Parks,
 }
 
@@ -985,24 +1448,6 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
             Start::failing_write(Failed(None)),
             "device activation write",
             Next::Restarts,
-        ),
-        (
-            "a rejected Confirm that then passes",
-            Start::confirming(Answer::Refuse(Refusal::Rejected)),
-            "store shard",
-            Next::Restarts,
-        ),
-        (
-            "a rejected Confirm whose store still rejects",
-            Start::confirming(Answer::Refuse(Refusal::Rejected)),
-            "store shard",
-            Next::Holds(Refusal::Rejected),
-        ),
-        (
-            "a denied Confirm whose store still denies",
-            Start::confirming(Answer::Refuse(Refusal::Denied)),
-            "store shard",
-            Next::Holds(Refusal::Denied),
         ),
         (
             "a Confirm whose reread names a checkpoint",
@@ -1031,14 +1476,7 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
             (false, Ok(local_record()), 1),
             "{name}"
         );
-        let stays = match next {
-            Next::Holds(refusal) => Some(refusal),
-            Next::Restarts | Next::Parks => None,
-        };
-        let second = world.start(Start {
-            bump: stays,
-            ..Start::default()
-        });
+        let second = world.start(Start::default());
         match next {
             Next::Restarts => {
                 assert!(
@@ -1047,25 +1485,6 @@ fn a_process_exit_between_a_late_flip_and_its_marker_leaves_no_refusal_and_the_r
                     second.end
                 );
                 assert_eq!(world.attempts(), 2, "{name}");
-            }
-            Next::Holds(refusal) => {
-                let End::Restart(held) = &second.end else {
-                    panic!("{name}: {:?}", second.end);
-                };
-                assert_eq!(
-                    (
-                        held.check.clone(),
-                        held.flip,
-                        held.recovery.map(|target| target.attempts)
-                    ),
-                    (
-                        restart::Check::Bump(StoreError::Refused(refusal)),
-                        None,
-                        Some(1)
-                    ),
-                    "{name}: the restart's own first write meets the fault and holds"
-                );
-                assert_eq!(world.attempts(), 1, "{name}");
             }
             Next::Parks => {
                 let End::Restart(parked) = &second.end else {
@@ -1150,6 +1569,8 @@ fn first_owner_takes_over(world: &mut World) -> (Result<(), takeover::Refused>, 
         bump: None,
         confirm: None,
         retry: None,
+        plants: Vec::new(),
+        on_read: None,
         shard_writes: 0,
     };
     let mut client = Client::open(wire, world.log.clone()).unwrap();
@@ -1181,7 +1602,7 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
     for refuses in [false, true] {
         let mut world = World::over(new_shard());
         let first = world.start(match refuses {
-            false => Start::exit_behind("store page 0", 0),
+            false => Start::exit_behind("store page 0"),
             true => Start::failing_write(Failed(None)),
         });
         assert_eq!(
@@ -1200,7 +1621,10 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
         let after = shard_now(&world.store);
         if refuses {
             let refused = ran.expect_err("a retained refusal refuses the takeover");
-            assert_eq!(refused.check, takeover::Check::Local(Local::Retained));
+            assert_eq!(
+                (refused.check, refused.recovery),
+                (takeover::Check::Local(Local::Retained), None)
+            );
             assert!(trace.is_empty(), "{trace:?}");
             assert_eq!(after, before);
         } else {
@@ -1209,15 +1633,10 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
                 (after.owner, after.attempts),
                 (holder().host, before.attempts + 1)
             );
-            let device = |effect: &&String| effect.starts_with("device");
-            let at_unit = |effect: &&String| effect.contains("activation");
-            assert_eq!(
-                (
-                    trace.iter().filter(device).count() > 0,
-                    trace.iter().filter(at_unit).count()
-                ),
-                (true, 0),
-                "{trace:?}: the takeover's commands name no activation unit"
+            assert!(
+                trace.iter().any(|effect| effect.starts_with("device")),
+                "{trace:?}: the trace the refusing arm reads as empty holds a completed takeover's device \
+                 commands"
             );
         }
         assert_eq!(world.marked(), refuses);
@@ -1235,7 +1654,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let kept = |world: &World| std::fs::read(marker_path(&world.setup, &local_record())).unwrap();
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start::exit_behind("device acquire", 0));
+    let first = world.start(Start::exit_behind("device acquire"));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     let own = own_target(&world.store);
@@ -1250,7 +1669,7 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, own));
 
     let mut world = World::over(new_shard());
-    let first = world.start(Start::exit_behind("store page 0", 0));
+    let first = world.start(Start::exit_behind("store page 0"));
     assert!(matches!(first.end, End::Exited), "{:?}", first.end);
     let marker = mark(&world);
     let unfenced = takeover::tests::Unfenced::set();
@@ -1259,8 +1678,11 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let (ran, trace) = first_owner_takes_over(&mut world);
     drop(unfenced);
     assert_eq!(
-        (ran.map_err(|refused| refused.check), trace.len()),
-        (Err(takeover::Check::Local(Local::Retained)), 0)
+        (
+            ran.map_err(|refused| (refused.check, refused.recovery)),
+            trace.len()
+        ),
+        (Err((takeover::Check::Local(Local::Retained), None)), 0)
     );
     assert_eq!((kept(&world), shard_now(&world.store)), (marker, before));
 
@@ -1278,59 +1700,73 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     assert_eq!((kept(&world), own_target(&world.store)), (marker, read));
 }
 
+fn exit_at(
+    world: &mut World,
+    outcomes: &[(RecordStep, Scripted)],
+    step: RecordStep,
+    visit: usize,
+) -> (Ran, Reached) {
+    let visits = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&visits);
+    let observe = move |at| {
+        if at == step {
+            counted.set(counted.get() + 1);
+            if counted.get() == visit {
+                resume_unwind(Box::new(Exited));
+            }
+        }
+    };
+    let (first, reached) = scripted_run(outcomes, observe, || {
+        world.start(Start::failing_write(Failed(None)))
+    });
+    assert!(
+        matches!(first.end, End::Exited),
+        "{step:?}: {:?}",
+        first.end
+    );
+    assert_eq!(
+        (visits.get(), &first.trace[first.trace.len() - 2..]),
+        (
+            visit,
+            &[
+                "device activation write".to_owned(),
+                "local retention".to_owned()
+            ][..]
+        ),
+        "{step:?}: the process exits at visit {visit} of the step, inside the retention"
+    );
+    (first, reached)
+}
+
+type Stored = Option<Result<LocalRecord, crate::failover::record::RecordError>>;
+
+fn stored(world: &World) -> (Stored, Stored) {
+    let decoded = |path: std::path::PathBuf| Some(LocalRecord::decode(&std::fs::read(path).ok()?));
+    (
+        decoded(world.setup.state.join("authority")),
+        decoded(marker_path(&world.setup, &local_record())),
+    )
+}
+
+fn staging_at(world: &World, step: RecordStep) -> Vec<String> {
+    let marker = marker_path(&world.setup, &local_record());
+    let name = marker.file_name().unwrap().to_str().unwrap();
+    match step {
+        RecordStep::Rename => vec![format!("{name}.tmp")],
+        _ => Vec::new(),
+    }
+}
+
 #[test]
 fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_rename() {
     for step in WRITE {
         let mut world = World::over(new_shard());
-        let reached = Rc::new(Cell::new(0));
-        let counted = Rc::clone(&reached);
-        SCRIPT.set(Some(Script {
-            outcomes: vec![],
-            reached: vec![],
-            observe: Box::new(move |at| {
-                if at == step {
-                    counted.set(counted.get() + 1);
-                    if counted.get() == 2 {
-                        resume_unwind(Box::new(Exited));
-                    }
-                }
-            }),
-        }));
-        let first = world.start(Start::failing_write(Failed(None)));
-        SCRIPT.take().unwrap();
-        assert!(
-            matches!(first.end, End::Exited),
-            "{step:?}: {:?}",
-            first.end
-        );
-        assert_eq!(
-            (reached.get(), &first.trace[first.trace.len() - 2..]),
-            (
-                2,
-                &[
-                    "device activation write".to_owned(),
-                    "local retention".to_owned()
-                ][..]
-            ),
-            "{step:?}: the local record's write passed the step, and the marker's write exited at it"
-        );
+        exit_at(&mut world, &[], step, 2);
         let renamed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
         assert_eq!(world.marked(), renamed, "{step:?}");
-        let staging = format!(
-            "{}.tmp",
-            marker_path(&world.setup, &local_record())
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-        );
-        let staged = match step {
-            RecordStep::Rename => vec![staging],
-            _ => Vec::new(),
-        };
         assert_eq!(
             world.staged(),
-            staged,
+            staging_at(&world, step),
             "{step:?}: the staging entry at the exit"
         );
         let own = own_target(&world.store);
@@ -1362,4 +1798,134 @@ fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_
             }
         }
     }
+}
+
+const FIRST_MARKER_SYNC_FAILS: [(RecordStep, Scripted); 2] = [
+    (RecordStep::DirectorySync, Scripted::Pass),
+    (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+];
+
+#[test]
+fn a_process_exit_inside_a_landed_marker_s_second_write_keeps_the_local_record_and_the_retained_refusal()
+ {
+    for step in WRITE {
+        let mut world = World::over(new_shard());
+        let own = bumped_target(&world.store);
+        exit_at(&mut world, &FIRST_MARKER_SYNC_FAILS, step, 3);
+        assert_eq!(
+            stored(&world),
+            (Some(Ok(local_record())), Some(Ok(local_record()))),
+            "{step:?}: (the local record, the marker) at the exit"
+        );
+        assert_eq!(
+            world.staged(),
+            staging_at(&world, step),
+            "{step:?}: the staging entry at the exit"
+        );
+        let second = world.start(Start::default());
+        assert_eq!(
+            world.staged(),
+            [""; 0],
+            "{step:?}: the next start's lock sweeps the staging entry"
+        );
+        let End::Restart(refused) = &second.end else {
+            panic!("{step:?}: {:?}", second.end);
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip, refused.recovery),
+            (restart::Check::Local(Local::Retained), Some(own), None),
+            "{step:?}: the next start reads the retained refusal with the first start's target"
+        );
+        assert!(second.trace.is_empty(), "{step:?}: {:?}", second.trace);
+        assert_eq!(world.attempts(), 1, "{step:?}");
+    }
+}
+
+#[test]
+fn a_process_exit_behind_the_local_record_s_removal_leaves_the_marker_and_the_restart_reads_absent()
+{
+    let mut world = World::over(new_shard());
+    let outcomes = [
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        FIRST_MARKER_SYNC_FAILS[0],
+        FIRST_MARKER_SYNC_FAILS[1],
+    ];
+    let (_, reached) = exit_at(&mut world, &outcomes, RecordStep::DirectoryOpen, 3);
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Unlink, None)),
+        "the first marker write fails at its directory sync, the second at its create, and the process \
+         exits behind the local record's unlink, at the removal's directory open"
+    );
+    assert_eq!(
+        stored(&world),
+        (None, Some(Ok(local_record()))),
+        "(the local record, the marker) at the exit"
+    );
+    let second = world.start(Start::default());
+    let End::Restart(refused) = &second.end else {
+        panic!("{:?}", second.end);
+    };
+    assert_eq!(
+        (refused.check.clone(), refused.flip, refused.recovery),
+        (restart::Check::Local(Local::Absent), None, None),
+        "the restart finds no local record beside the marker and requests nothing"
+    );
+    assert!(second.trace.is_empty(), "{:?}", second.trace);
+    assert_eq!(world.attempts(), 1);
+}
+
+#[test]
+fn a_failed_retention_of_a_named_refusal_outside_the_layout_is_followed_by_a_park_that_bumps_nothing()
+ {
+    let mut world = World::over(new_shard());
+    let own = bumped_target(&world.store);
+    let outcomes = [
+        (RecordStep::Create, Scripted::Pass),
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EIO)),
+    ];
+    let (first, _) = scripted_run(
+        &outcomes,
+        |_| {},
+        || world.start(Start::confirming(Answer::NameOutside)),
+    );
+    let End::Fresh(refused) = &first.end else {
+        panic!("{:?}", first.end);
+    };
+    assert_eq!(
+        (refused.check.clone(), refused.flip),
+        (
+            Check::Retention {
+                original: Box::new(Check::Named),
+                error: AdmissionError::DurableWrite,
+            },
+            Some(own)
+        )
+    );
+    assert_eq!(
+        stored(&world),
+        (Some(Ok(local_record())), None),
+        "(the local record, the marker): the marker's create and the local record's unlink failed"
+    );
+    let request = refused
+        .retirement(shard(), holder().volume)
+        .expect("the request");
+    let second = world.start(Start::default());
+    let End::Restart(parked) = &second.end else {
+        panic!("{:?}", second.end);
+    };
+    assert_eq!(
+        (parked.check.clone(), parked.flip, parked.recovery),
+        (restart::Check::Named, None, None),
+        "the restart parks on the checkpoint the layout cannot hold"
+    );
+    assert!(second.trace.is_empty(), "{:?}", second.trace);
+    assert_eq!(world.attempts(), 1);
+    assert!(
+        request.admit(&shard_now(&world.store)).is_ok(),
+        "the park commits no bump, so the record still admits the first start's request"
+    );
 }

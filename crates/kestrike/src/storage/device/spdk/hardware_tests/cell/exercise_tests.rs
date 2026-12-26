@@ -293,12 +293,11 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
-        super::exercise::judged_under(&scene, held, None, &mut || None, arm)
+        super::exercise::judged_under(&scene, None, held, None, &mut || None, arm)
             .map(|(result, ..)| result)
     }
 
@@ -330,7 +329,6 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
-            boundary: None,
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -567,7 +565,6 @@ fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_
         clean: true,
         event: Event::Return,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -953,7 +950,6 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
         clean: true,
         event: Event::Plain,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -1013,7 +1009,6 @@ fn admitted_times_of(
             clean: clean(dir, last, &noted, &cycle.base).unwrap(),
             event: Event::Plain,
             peer: None,
-            boundary: None,
             start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
@@ -2350,7 +2345,6 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             clean: true,
             event: Event::Replace,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         let lines = ledger.lines.len();
@@ -2707,6 +2701,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: super::rules::Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [
@@ -3317,7 +3312,6 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         clean: true,
         event: Event::Successor,
         peer: beside(&peer, &foreign),
-        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -4189,7 +4183,6 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             clean: false,
             event: Event::Plain,
             peer: None,
-            boundary: None,
             start_us: None,
         };
         check(
@@ -4248,7 +4241,6 @@ fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fai
         clean: true,
         event: Event::Return,
         peer: None,
-        boundary: None,
         start_us: Some(0),
     };
     for hits in [false, true] {
@@ -4286,6 +4278,7 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: super::rules::Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     };
     let refused = super::owner::OpenRecord {
         open: Opened::Refused,
@@ -4710,5 +4703,116 @@ fn a_generation_that_returns_behind_a_later_one_is_refused_as_a_stale_session() 
         assert_eq!(value["order"], order, "{row}");
         let control = cycle.judged_under(Event::Return, Arm::Control);
         assert_eq!(verdict(&control), (false, "check:open".to_owned()), "{row}");
+    }
+}
+
+/// The four lines are written out here by hand, for the run `made-run-1`, cycle 4 and start 1 of [`base`].
+#[test]
+fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form_is_no_end_record()
+{
+    use super::exercise::{caused_end_record, ended, ending, pending_end_record};
+    const CLEAN: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":0}\n";
+    const FAILED: &str =
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
+    const PENDING: &str = concat!(
+        "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"pending\":true,",
+        "\"run\":\"made-run-1\",\"status\":0}\n"
+    );
+    const CAUSED: &str = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    assert_eq!(end_record(base, 1, Ended::Clean), CLEAN);
+    assert_eq!(end_record(base, 1, Ended::Failed), FAILED);
+    assert_eq!(pending_end_record(base, 1), PENDING);
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    assert_eq!(caused_end_record(base, 1, lost).as_deref(), Some(CAUSED));
+    assert_eq!(ended(dir, 1, base), Ok(None), "no end record");
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_798_106_403_700);
+    let lodge = |line: &str| {
+        cycle.publish("end", 1, line);
+        let path = dir.join(record_name("end", 1));
+        let entry = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        entry.set_modified(written).unwrap();
+    };
+    for (line, status, claimed, cause) in [
+        (CLEAN, 0, true, None),
+        (FAILED, 1, false, None),
+        (PENDING, 1, true, None),
+        (CAUSED, 1, false, Some(lost.to_owned())),
+    ] {
+        lodge(line);
+        assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
+        assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
+        assert_eq!(ended(dir, 1, base), Ok(Some((cause, written))), "{line}");
+    }
+    let longest = "c".repeat(256);
+    let line = CAUSED.replace(lost, &longest);
+    assert_eq!(
+        caused_end_record(base, 1, &longest).as_deref(),
+        Some(&*line)
+    );
+    lodge(&line);
+    assert_eq!(ended(dir, 1, base), Ok(Some((Some(longest), written))));
+    assert_eq!(caused_end_record(base, 1, &"c".repeat(257)), None);
+    assert_eq!(caused_end_record(base, 1, ""), None);
+    let refused = Err("cell-end.1 is no record of this run, cycle and ordinal".to_owned());
+    for (what, line) in [
+        (
+            "a cause of 257 bytes",
+            CAUSED.replace(lost, &"c".repeat(257)),
+        ),
+        ("an empty cause", CAUSED.replace(lost, "")),
+        (
+            "a cause that is a number",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "7"),
+        ),
+        (
+            "a cause that is null",
+            CAUSED.replace("\"Exit::Rerun(ControllerEvent): DeviceRequest\"", "null"),
+        ),
+        (
+            "a cause beside a clean status",
+            CAUSED.replace("\"status\":1", "\"status\":0"),
+        ),
+        (
+            "a cause beside the pending member",
+            CAUSED.replace("\"ordinal\":1,", "\"ordinal\":1,\"pending\":true,"),
+        ),
+        (
+            "a cause stated twice",
+            CAUSED.replace("{\"cause\"", "{\"cause\":\"Exit::Stopped\",\"cause\""),
+        ),
+        (
+            "a cause behind a space",
+            CAUSED.replace("{\"cause\":", "{\"cause\": "),
+        ),
+        (
+            "a caused line of another ordinal",
+            CAUSED.replace("\"ordinal\":1", "\"ordinal\":2"),
+        ),
+        (
+            "a caused line of another cycle",
+            CAUSED.replace("\"cycle\":4", "\"cycle\":5"),
+        ),
+        (
+            "a caused line of another run",
+            CAUSED.replace("made-run-1", "made-run-2"),
+        ),
+        (
+            "a caused line with no line feed",
+            CAUSED.trim_end().to_owned(),
+        ),
+        (
+            "a clean line of another run",
+            CLEAN.replace("made-run-1", "made-run-2"),
+        ),
+    ] {
+        lodge(&line);
+        assert_eq!(ending(dir, 1, base), refused, "{what}");
+        assert_eq!(ended(dir, 1, base), Ok(None), "{what}");
     }
 }

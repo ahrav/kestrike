@@ -75,15 +75,42 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
             .map(|line| (line.key, line.version))
             .collect(),
         excluded: Excluded::Listing {
+            asked: "2026-12-24T09:59:58Z".to_owned(),
             detached: "2026-12-24T10:00:00Z".to_owned(),
             at: [
                 "2026-12-24T10:05:00Z".to_owned(),
                 "2026-12-24T10:10:00Z".to_owned(),
             ],
+            marked: "2026-12-24T10:10:05Z".to_owned(),
+            listened: true,
+            ledger: Some(
+                super::super::boundary::closed(&cell.exercise.peer.as_ref().unwrap().1).unwrap(),
+            ),
         },
         replies: replies.to_vec(),
         silent: None,
+        former_end: None,
     }
+}
+
+const LOST: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
+
+/// A record of a former owner that nobody heard at `mark` and at `probe`, whose end record states `cause` and bears the instant `at`.
+fn ended_by(record: Record, cause: Option<&str>, at: &str) -> Record {
+    let mut record = Record {
+        replies: Vec::new(),
+        silent: Some(Silent::Ended),
+        former_end: Some((cause.map(str::to_owned), at.to_owned())),
+        ..record
+    };
+    *record.listened_mut() = false;
+    record
+}
+
+fn resulted(cell: &Cell, mem: &mut Mem) -> Value {
+    let (exit, out) = cell.check(&seen("b1", true), Some(mem));
+    assert_eq!(exit, 0, "{out}");
+    super::tagged(&out, "RESULT").expect("the check's result")
 }
 
 pub(super) fn given(cell: &mut Cell, record: &Record) -> PathBuf {
@@ -182,6 +209,11 @@ fn a_former_that_acknowledged_or_served_behind_the_boundary_reads_check_6() {
     let last = former(&cell).lines.len() - 1;
     let record = marked_at(&cell, last - 1, &ANSWERED);
     given(&mut cell, &record);
+    let late = former(&cell).lines[last];
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
     let (exit, result, _) = judged(&cell, &mut mem);
     assert_eq!(
         (exit, result),
@@ -201,7 +233,11 @@ fn a_silent_former_reads_check_6_whichever_word_its_record_states() {
             };
             given(&mut cell, &record);
             let (exit, result, _) = judged(&cell, &mut mem);
-            assert_eq!((exit, result), (0, failed("6")), "{silent:?} {replies:?}");
+            assert_eq!(
+                (exit, result),
+                (0, failed("6-silent")),
+                "{silent:?} {replies:?}"
+            );
         }
     }
 }
@@ -273,7 +309,13 @@ fn refused(cell: &Cell, mem: &mut Mem, what: &str) {
 #[test]
 fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_any_connect() {
     type Change = fn(&mut Record);
-    let changes: [(&str, Change); 8] = [
+    let changes: [(&str, Change); 10] = [
+        ("another ledger length", |record| {
+            record.ledger_mut().as_mut().unwrap().0 += 1;
+        }),
+        ("another ledger digest", |record| {
+            record.ledger_mut().as_mut().unwrap().1 = "0".repeat(64);
+        }),
         ("another run", |record| record.run = "other-run".to_owned()),
         ("another cycle", |record| record.cycle = 9),
         ("another former session", |record| {
@@ -284,6 +326,7 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
         }),
         ("no successor session", |record| {
             record.successor.1 = None;
+            *record.ledger_mut() = None;
             record.replies.clear();
         }),
         ("the two cells in each other's place", |record| {
@@ -352,7 +395,8 @@ fn a_boundary_that_marks_a_line_the_peer_s_ledger_lacks_is_refused_in_the_rules_
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let open = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
     let read = read(&cell.exercise).unwrap().unwrap();
-    let marked = boundary(&read, &base, (1, &open), Some(&acknowledged)).unwrap();
+    let path = cell.exercise.peer.clone().unwrap().1;
+    let marked = boundary(&read, &base, (1, &open), Some((&acknowledged, &path))).unwrap();
     let former = Peer {
         open: &theirs,
         ledger: &acknowledged,
@@ -495,4 +539,316 @@ fn the_first_check_judges_the_successor_ahead_of_its_own_fill_and_a_second_check
         (0, Some((true, OPENED_WARM.to_owned()))),
         "a check behind the successor's fill meets the successor's own values"
     );
+}
+
+#[test]
+fn the_result_states_how_many_of_the_former_s_keys_were_owed_and_how_many_hit() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let record = probed(&cell, &ANSWERED);
+    given(&mut cell, &record);
+    let filled = (0..KEYS)
+        .filter(|key| pattern().fate(*key) != Fate::Invalidated)
+        .count() as u64;
+    let lost = key_of(Fate::Once);
+    mem.held.remove(&lost);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    let owed = json!({"owed": filled, "hit": filled - 1, "missed": [lost], "excused": []});
+    assert_eq!((exit, &result["inherited"]), (0, &owed), "{out}");
+    let report = super::check_reported(&cell);
+    assert_eq!(
+        report["missed_fills"], 1,
+        "the count holds the former's key"
+    );
+    assert_eq!(report["result"]["inherited"], owed);
+
+    mem.held.insert(lost, 1);
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    let none = json!({"owed": 0, "hit": 0, "missed": [], "excused": []});
+    assert_eq!(
+        (exit, &result["inherited"]),
+        (0, &none),
+        "behind the successor's own fill no key of the former is owed: {out}"
+    );
+    drop(cell);
+    let plain = Cell::new(Opened::Warm);
+    let mut owner = Mem::new();
+    assert_eq!(plain.fill(&mut owner), 0);
+    let (_, out) = plain.check(&seen("b1", true), Some(&mut owner));
+    let result = super::tagged(&out, "RESULT").unwrap();
+    assert_eq!(
+        result.get("inherited"),
+        None,
+        "a check of no takeover: {out}"
+    );
+}
+
+#[test]
+fn a_last_acknowledgment_behind_the_second_listing_reads_check_6() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let mut record = probed(&cell, &ANSWERED);
+    record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:10:01Z".to_owned();
+    given(&mut cell, &record);
+    let late = *former(&cell).lines.last().unwrap();
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
+    let (exit, result, _) = judged(&cell, &mut mem);
+    assert_eq!((exit, result), (0, failed("6")));
+    drop(cell);
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let mut record = probed(&cell, &ANSWERED);
+    record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:10:00Z".to_owned();
+    given(&mut cell, &record);
+    let (exit, result, _) = judged(&cell, &mut mem);
+    let passed = Some((true, OPENED_WARM.to_owned()));
+    assert_eq!(
+        (exit, result),
+        (0, passed),
+        "at the second listing's instant"
+    );
+}
+
+#[test]
+fn a_former_the_product_ended_on_its_device_s_loss_passes_and_the_result_says_which_way_it_was_judged()
+ {
+    let warm = json!(OPENED_WARM);
+    for (asked, acknowledged, at) in [
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T10:00:03Z",
+        ),
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:58Z",
+        ),
+        (
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T09:59:30Z",
+        ),
+        (
+            "2026-12-24T09:59:58Z",
+            "2026-12-24T09:59:30Z",
+            "2026-12-24T10:09:59Z",
+        ),
+    ] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let mut record = ended_by(probed(&cell, &[]), Some(LOST), at);
+        *record.asked_mut() = asked.to_owned();
+        record.last_acknowledged.as_mut().unwrap().at = acknowledged.to_owned();
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        let what = format!("{asked} {acknowledged} {at}: {result}");
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(true), &warm),
+            "{what}"
+        );
+        let former = json!({
+            "judged": "ended",
+            "cause": "Exit::Rerun(ControllerEvent): DeviceRequest",
+            "at": at,
+        });
+        assert_eq!(result["former"], former, "{what}");
+    }
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let record = probed(&cell, &ANSWERED);
+    given(&mut cell, &record);
+    let result = resulted(&cell, &mut mem);
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&json!(true), &warm)
+    );
+    let answered = json!({"judged": "answered", "replies": [["fill", "refused"], ["get", "miss"]]});
+    assert_eq!(result["former"], answered, "a former that answered");
+}
+
+#[test]
+fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_of_its_device_ahead_of_the_boundary()
+ {
+    type Change<'c> = &'c dyn Fn(Record) -> Record;
+    let lost_at = |at: &'static str| move |record| ended_by(record, Some(LOST), at);
+    let caused =
+        |cause: &'static str| move |record| ended_by(record, Some(cause), "2026-12-24T10:00:03Z");
+    let rows: [(&str, Change<'_>); 20] = [
+        (
+            "a former its caller stopped, whose end record states no cause",
+            &|record| ended_by(record, None, "2026-12-24T10:00:03Z"),
+        ),
+        (
+            "a lost device whose driver's event the cause does not state",
+            &caused("Exit::Rerun(ControllerEvent)"),
+        ),
+        (
+            "a controller that was reset",
+            &caused("Exit::Rerun(ControllerEvent): Reset"),
+        ),
+        (
+            "a command the controller aborted",
+            &caused("Exit::Rerun(ControllerEvent): Abort"),
+        ),
+        (
+            "a queue the controller deleted",
+            &caused("Exit::Rerun(ControllerEvent): QueueDelete"),
+        ),
+        (
+            "a stop that was requested ahead of the device's loss",
+            &caused("Exit::Rerun(ControllerEvent): DeviceRequest; a stop was requested"),
+        ),
+        (
+            "a kind behind the request's",
+            &caused("Exit::Rerun(ControllerEvent): DeviceRequested"),
+        ),
+        ("a deposed former", &caused("Exit::Deposed")),
+        ("a former that parked retired", &caused("Exit::Retired")),
+        (
+            "a former that withdrew",
+            &caused("Exit::Rerun(RecordedHolder)"),
+        ),
+        ("a former that unwound", &caused("Exit::Rerun(Unwound)")),
+        (
+            "a former that faulted",
+            &caused("Exit::Fault: Exit::Rerun(ControllerEvent): DeviceRequest"),
+        ),
+        (
+            "a lost device beside a failed clock",
+            &caused("clock, Exit::Rerun(ControllerEvent): DeviceRequest"),
+        ),
+        (
+            "a lost device beside a store lane whose end unwound",
+            &caused("Exit::Rerun(ControllerEvent); the store lane's end unwound: DeviceRequest"),
+        ),
+        (
+            "the cause in another case",
+            &caused("exit::rerun(controllerevent): devicerequest"),
+        ),
+        (
+            "an end ahead of the detach's ask",
+            &lost_at("2026-12-24T09:59:57Z"),
+        ),
+        (
+            "an end at the second listing",
+            &lost_at("2026-12-24T10:10:00Z"),
+        ),
+        (
+            "an end behind the second listing",
+            &lost_at("2026-12-24T10:10:01Z"),
+        ),
+        ("an end ahead of the last acknowledgment", &|record| {
+            let mut record = ended_by(record, Some(LOST), "2026-12-24T10:00:03Z");
+            record.last_acknowledged.as_mut().unwrap().at = "2026-12-24T10:00:04Z".to_owned();
+            record
+        }),
+        (
+            "an owner that listened at mark and was gone at probe",
+            &|record| {
+                let mut record = ended_by(record, Some(LOST), "2026-12-24T10:00:03Z");
+                *record.listened_mut() = true;
+                record
+            },
+        ),
+    ];
+    for (what, change) in rows {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let record = change(probed(&cell, &[]));
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(false), &json!("check:6-silent")),
+            "{what}"
+        );
+        assert_eq!(result.get("former"), None, "{what}: {result}");
+    }
+}
+
+/// An owner that died leaves no end record, and nobody listens behind it either: with no word of the product on
+/// why its tenure ended, the silence shows no exclusion.
+#[test]
+fn a_former_that_died_and_left_no_end_record_reads_check_6_silent() {
+    for listened in [false, true] {
+        let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+        let mut record = Record {
+            replies: Vec::new(),
+            silent: Some(Silent::Ended),
+            former_end: None,
+            ..probed(&cell, &[])
+        };
+        *record.listened_mut() = listened;
+        given(&mut cell, &record);
+        let result = resulted(&cell, &mut mem);
+        assert_eq!(
+            (&result["ok"], &result["reason_code"]),
+            (&json!(false), &json!("check:6-silent")),
+            "listened at mark: {listened}"
+        );
+        assert_eq!(result.get("former"), None, "{result}");
+    }
+}
+
+#[test]
+fn a_line_behind_last_seq_beside_a_former_s_rightful_end_reads_check_6() {
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let last = former(&cell).lines.len() - 1;
+    let record = ended_by(
+        marked_at(&cell, last - 1, &[]),
+        Some(LOST),
+        "2026-12-24T10:00:03Z",
+    );
+    given(&mut cell, &record);
+    let late = former(&cell).lines[last];
+    match late.op {
+        Op::Fill => drop(mem.held.remove(&late.key)),
+        _ => drop(mem.held.insert(late.key, late.version)),
+    }
+    let result = resulted(&cell, &mut mem);
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&json!(false), &json!("check:6"))
+    );
+    let ended = json!({"judged": "ended", "cause": LOST, "at": "2026-12-24T10:00:03Z"});
+    assert_eq!(result["former"], ended, "the way the former was judged");
+}
+
+#[test]
+fn the_result_states_the_former_only_where_rule_6_judged_it() {
+    use super::super::rules::Arm;
+    type Planted<'p> = &'p dyn Fn(&mut Mem);
+    let stale: Planted<'_> = &|mem| {
+        mem.held.insert(key_of(Fate::Invalidated), 1);
+    };
+    let lost: Planted<'_> = &|mem| {
+        mem.held.remove(&key_of(Fate::Once));
+    };
+    let sound: Planted<'_> = &|_| {};
+    let rows: [(&str, Arm, Planted<'_>, &str, bool); 6] = [
+        ("a pass", Arm::Event, sound, OPENED_WARM, true),
+        ("a pass", Arm::Control, sound, OPENED_WARM, false),
+        ("a stale hit", Arm::Event, stale, "check:2", false),
+        ("a stale hit", Arm::Control, stale, "check:2", false),
+        ("a lost fill", Arm::Event, lost, "check:3", false),
+        ("a lost fill", Arm::Control, lost, "check:3", false),
+    ];
+    for ended in [false, true] {
+        for (what, arm, plant, reason, stated) in rows {
+            let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+            cell.exercise.arm = arm;
+            let record = match ended {
+                true => ended_by(probed(&cell, &[]), Some(LOST), "2026-12-24T10:00:03Z"),
+                false => probed(&cell, &ANSWERED),
+            };
+            given(&mut cell, &record);
+            plant(&mut mem);
+            let result = resulted(&cell, &mut mem);
+            let what = format!("{what} under {arm:?}, a former that ended: {ended}: {result}");
+            assert_eq!(result["reason_code"], json!(reason), "{what}");
+            assert_eq!(result.get("former").is_some(), stated, "{what}");
+        }
+    }
 }

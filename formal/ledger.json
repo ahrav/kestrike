@@ -578,24 +578,6 @@
       "state": "open"
     },
     {
-      "id": "decide-drops-before-fencing-boundary",
-      "text": "decide is given an Account whose load ended Unloadable with the cause Saved, nothing unread, the identity, the coverage and the cold root standing, and an authority in State::PreBoundary, a machine that has not crossed its fencing boundary; the authority row holds only for Withdrawn and Closed, so decide returns Verdict::Drop for a tenure that never fenced.",
-      "evidence": [
-        {
-          "path": "crates/kestrike/src/host/fallback.rs",
-          "line": 63,
-          "quote": "matches!(account.authority, State::Withdrawn | State::Closed),"
-        },
-        {
-          "path": "crates/kestrike/src/host/fallback.rs",
-          "line": 312,
-          "quote": "let withdrawn = matches!(owner.authority_state(), State::Withdrawn | State::Closed);"
-        }
-      ],
-      "confidence": "low",
-      "state": "open"
-    },
-    {
       "id": "encode-accepts-entry-the-load-guard-refuses",
       "text": "A capture entry that owns more than EXTENT_LIMIT and at most u16::MAX extents, or whose tail is a whole unit or more, reaches the encode, which refuses only an entry with no extent or more than u16::MAX, the slot is published, and at recovery that entry's opening row fails the per-entry shape rule, so the verdict is Bounds and every entry of the slot loads cold.",
       "evidence": [
@@ -1734,10 +1716,6 @@
       "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the hypothesis d-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
-      "item": "decide-drops-before-fencing-boundary-question",
-      "why": "A question for the owner on the hypothesis decide-drops-before-fencing-boundary. decide returns Drop for an Account whose authority is PreBoundary and whose every other condition holds, and the test the_decision_drops_exactly_when_every_condition_holds (crates/kestrike/src/host/fallback_tests.rs:120) asserts that verdict for the three standing authority states, PreBoundary among them. The selection also gave the target an inferred property that such an Account holds; it contradicts the test-backed property of the same target, so it is left out, and the hypothesis stays open here until the owner says which rule holds."
-    },
-    {
       "item": "driver-unwind-ends-incarnation-without-exit",
       "why": "About `start_up_with_nonce` in crates/kestrike/src/host/serve.rs: The driver's code unwinds inside the attach shape's check or the attach of a start-up, or inside the volume's release that Owner::shutdown makes at the end of teardown, and the function resumes or passes the unwind: bring_up, serve or teardown returns no value, so the incarnation's step ends with no Exit and the driver drops in the unwinding frame in place of reaching the caller's stop in a custody. Needs the driver's code to unwind inside the attach shape's check, the attach or the release of teardown (serve.rs:818, serve.rs:1238). No backend of this build follows an unwind, and ONE-EXIT (host/mod.rs:62) is about what the caller receives behind one. A test with a driver that panics in those calls decides it."
     },
@@ -1887,7 +1865,7 @@
     },
     {
       "item": "report-window-bound-leaves-no-slack-for-late-submit",
-      "why": "About `new` in crates/kestrike/src/failover/bounds.rs: Bounds::new accepts a window of P_report + T_report + tau + 1, the owner submits its next Report more than tau + 1 after the Report period because a tick or a full queue delays it, and that Report is certified at its deadline, so the window of the previous Report ends before the certification and the owner refuses admissions in between with no fault. Needs a Report submitted later than the slack the bound is sized for. Bounds::new refuses a window at or below the needed sum (bounds.rs:69), as the rule says; whether a tick or a full queue delays a submission beyond that slack is a timing premise outside the arithmetic. For the owner, with a measurement of the submit delay."
+      "why": "About `new` in crates/kestrike/src/failover/bounds.rs: Bounds::new accepts a window of max(P_report, T_report) + T_report + tau + 1, a Report is certified at its deadline, the owner submits its next Report more than tau + 1 after the later of the Report period and that certification because a tick or a full queue delays it, and that Report is certified at its deadline as well, so the window of the previous Report ends before the certification and the owner refuses admissions in between with no fault. Needs a Report submitted later than the slack the bound is sized for. Bounds::new refuses a window at or below the needed sum (bounds.rs:74), as the rule says; whether a tick or a full queue delays a submission beyond that slack is a timing premise outside the arithmetic. For the owner, with a measurement of the submit delay."
     },
     {
       "item": "retirement-frame-for-spare-darkens-live-route",
@@ -2047,7 +2025,7 @@
     },
     {
       "item": "suffix-lsn-range-exhausts-after-long-history",
-      "why": "About `open` in crates/kestrike/src/storage/recovery/suffix.rs: Tenures of one shard record append delta blocks for long enough without an ownership flip that the record's suffix ends, which only grow (a new tenure's suffix starts one past every recorded suffix and every reservation and block takes a higher LSN), pass `LSN_LIMIT`, 2^32 - 2: no later tenure can place or open a suffix log, so a tenure whose history is required refuses every membership change until a flip resets the record. Needs a proof over a history of any length, and no bounded search reaches it: the suffix ends pass LSN_LIMIT (durable.rs:20) only after 2^32 - 2 delta blocks under one shard record. No source states the rule, and as the reader states it (a later tenure can record its next change) it is temporal. A candidate for a lean row on a model of the LSN ranges, once the owner states the rule as safety."
+      "why": "About `open` in crates/kestrike/src/storage/recovery/suffix.rs: Tenures of one shard record append delta blocks for long enough without an ownership flip that the record's suffix ends, which only grow (a new tenure's suffix starts one past every recorded suffix and every reservation and block takes a higher LSN), pass `LSN_LIMIT`, 2^48 - 2: no later tenure can place or open a suffix log, so a tenure whose history is required refuses every membership change until a flip resets the record. Needs a proof over a history of any length, and no bounded search reaches it: the suffix ends pass LSN_LIMIT (durable.rs:32) only after 2^48 - 2 delta blocks under one shard record. No source states the rule, and as the reader states it (a later tenure can record its next change) it is temporal. A candidate for a lean row on a model of the LSN ranges, once the owner states the rule as safety."
     },
     {
       "item": "table-refusal-behind-claim-leaves-attach-bit-set",
