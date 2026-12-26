@@ -2992,6 +2992,7 @@
             "failover::zone_loop::tests::successor::a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role",
             "failover::zone_loop::tests::no_device::a_named_standby_that_reads_detached_fails_its_slot_at_the_bound_and_another_host_is_named",
             "failover::zone_loop::tests::no_device::a_named_standby_whose_listing_omits_its_attach_once_fails_its_slot_at_the_bound_of_the_first_sighting",
+            "failover::zone_loop::tests::no_device::a_slot_timeout_yields_to_a_pair_the_host_enrolls_between_the_survey_and_the_reservation",
             "failover::zone_loop::tests::survey::a_named_standby_s_listed_attach_fails_at_the_bound_through_an_unread_listing_and_an_omission",
             "failover::zone_loop::tests::survey::a_waiting_slot_host_that_a_listing_omits_fails_at_the_attach_bound_and_stays_failed_until_it_is_shown",
             "failover::zone_loop::tests::survey::an_enrolled_slot_host_whose_report_reads_its_volume_detached_takes_no_designation",

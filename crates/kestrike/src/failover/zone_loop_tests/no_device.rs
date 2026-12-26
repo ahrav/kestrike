@@ -5,7 +5,7 @@ use crate::failover::records::Host;
 use crate::failover::report::VolumeEntry;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
-use crate::failover::zone_loop::actuate::Outcome;
+use crate::failover::zone_loop::actuate::{Outcome, Verdict};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
@@ -228,5 +228,32 @@ fn a_named_standby_whose_listing_omits_its_attach_once_fails_its_slot_at_the_bou
         assert!(!failed, "round {judged}");
         assert_eq!(slot_host(&cell), Some(standby));
     }
+    cell.clean();
+}
+
+#[test]
+fn a_slot_timeout_yields_to_a_pair_the_host_enrolls_between_the_survey_and_the_reservation() {
+    let (mut cell, standby) = named_and_attached();
+    let failing = loop {
+        let entry = detached(&cell, standby.get());
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        if survey.failed().contains(&(shard(1), standby)) {
+            break survey;
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+    };
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host != standby);
+    assert!(failing.plan().steps.iter().any(reserves));
+    cell.unenrolled.clear();
+    cell.enroll_listed();
+    assert!(cell.volume(1).enrolled(standby).is_some());
+    let outcomes = cell.actuate(&failing);
+    let reserved = outcomes.iter().find(|of| reserves(&of.step)).unwrap();
+    assert_ne!(reserved.verdict, Verdict::Advance);
+    assert_eq!(slot_host(&cell), Some(standby));
     cell.clean();
 }
