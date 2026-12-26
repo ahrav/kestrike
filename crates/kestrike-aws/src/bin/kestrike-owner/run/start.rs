@@ -16,6 +16,10 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
+//!   available and required byte counts. The check covers this owner alone.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -60,7 +64,7 @@
 //!   own (`lines::written`).
 
 use std::ffi::OsString;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
@@ -134,6 +138,8 @@ pub(crate) struct Start<'a> {
     pub(crate) metadata: &'a dyn Metadata,
     /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
+    /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
+    pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -200,10 +206,45 @@ pub(crate) fn on(
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
+        memory: &|| host.available_memory().map_err(|error| error.to_string()),
         err,
         lines,
     };
     start.run(words)
+}
+
+/// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// The reading failed; the field holds the error message.
+    Unread(String),
+    /// The host reports `available` bytes, fewer than the `budgets` bytes one owner needs.
+    Short { available: u64, budgets: u64 },
+}
+
+impl Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unread(failed) => {
+                write!(f, "the host's available memory does not read: {failed}")
+            }
+            Self::Short { available, budgets } => write!(
+                f,
+                "the host reports {available} bytes of memory available, fewer than the {budgets} bytes the \
+                 plan's budgets admit to one owner"
+            ),
+        }
+    }
+}
+
+/// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
+pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
+    let budgets = plan::budgets();
+    match reading {
+        Err(failed) => Err(Unheld::Unread(failed)),
+        Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
@@ -359,6 +400,10 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
+        // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
+        if let Err(unheld) = held((self.memory)()) {
+            return self.ended(End::Failed, unheld);
+        }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
