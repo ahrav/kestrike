@@ -1198,6 +1198,29 @@ fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_win
 }
 
 #[test]
+fn an_ended_handoff_completes_on_the_readings_its_row_latched_while_it_stood_unverified() {
+    for above in [0, 1] {
+        let (mut gate, mut world, _) = ended_handoff(10, true);
+        world.departed.clear();
+        world.records.get_mut(&shard(1)).unwrap().attempts += above;
+        world.later(1);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&first), kept_shards(&gate)),
+            (ALARMED, Vec::new()),
+            "{above} above host 3's bump: no report shows host 1's exit, and the row holds both readings"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "{above} above host 3's bump"
+        );
+    }
+}
+
+#[test]
 fn an_ended_handoff_is_read_on_its_first_fitting_tick_alone() {
     let (mut gate, mut world, action) = ended_handoff(10, false);
     world.complete(&action);
@@ -1749,7 +1772,7 @@ fn a_successor_takes_no_row_and_no_sent_mark_of_a_handoff_that_verified_through_
     let under_its_id = handoff(&world, 2, 7);
     let decided = gate.tick(&world.observation(), vec![command, under_its_id]);
     assert_eq!(
-        (decided.decisions[0], admitted_pairs_of(&decided.admitted)),
+        (decided.decisions[0], admitted_pairs(&decided)),
         (Decision::Refused(Reason::Moved), vec![(2, 2)]),
         "the successor decides each handoff under the replaced handoff's id as new"
     );

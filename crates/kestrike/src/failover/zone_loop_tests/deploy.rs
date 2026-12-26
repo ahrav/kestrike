@@ -4231,8 +4231,8 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         "the readback holds both rows in admission order, each as its tick admitted it"
     );
     let unreleased = |cell: &Actuated| -> Vec<u64> {
-        let gate = cell.zone.deploy.as_ref().unwrap().gate();
-        gate.unreleased().map(|action| action.host.get()).collect()
+        let rows = cell.zone.unreleased().unwrap();
+        rows.iter().map(|action| action.host.get()).collect()
     };
     let step = |cell: &Actuated, number: u32, named: u64| Step::Designate {
         shard: crate::net::ownership::Shard::new(number).unwrap(),

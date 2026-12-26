@@ -196,8 +196,9 @@ pub enum Handed {
     Record(Handover),
 }
 
+#[cfg(test)]
 impl Handed {
-    pub fn record(self) -> Option<Handover> {
+    pub(crate) fn record(self) -> Option<Handover> {
         match self {
             Self::Record(record) => Some(record),
             Self::Closed | Self::NeverRebuilt => None,
