@@ -118,7 +118,11 @@
 //!   it under its locks, ahead of the removal, and leaves it and the records
 //!   as they are. So it is with the socket's staging name, `requests.new`:
 //!   what an earlier start left of its bind there goes, and any other entry
-//!   under that name refuses the start, unchanged. A start
+//!   under that name refuses the start, unchanged. A whole end record
+//!   whose release held is the one durable word of a stop that is
+//!   unresolved, which a start that parked publishes with no `END` line:
+//!   a start that finds one is refused under its locks, ahead of the sweep
+//!   and the removal, and leaves every entry as it is. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -2307,6 +2311,17 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    // RECORDS: a whole end record whose release held is the one durable word of a stop that is unresolved, and a start that parked publishes it with no `END` line. The removal below would take it, so a start that finds it is refused here, under its locks and ahead of the sweep, with every entry as it stands.
+    if let Ok(end) = End::read(state, trusted)
+        && end.held != "none"
+    {
+        let (held, rest) = clipped(&end.held, SHOWN);
+        return Err(format!(
+            "the state directory: its end record names run={}, whose release held at {}{rest}: that stop is unresolved, and a start begins here only once that record is gone",
+            end.run,
+            held.escape_debug()
+        ));
+    }
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);

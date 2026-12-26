@@ -5126,6 +5126,51 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
     );
 }
 
+/// A start refuses a state directory whose whole end record names a held release: the refusal names the
+/// record's run and the stage, and the `ready` and `end` records stand byte for byte, so the one durable
+/// word of an unresolved stop outlives the attempt. The same records with `held=none` admit the start, which
+/// removes both. A start that removes the records without reading the end record admits the first directory
+/// as well and leaves no record in it.
+#[test]
+fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
+    let [(_, ready), (_, end)] = published_records();
+    let freed = String::from_utf8(end).unwrap();
+    let held = freed
+        .replacen("held=none", "held=PortStop", 1)
+        .replacen("ok=true", "ok=false", 1);
+    assert!(
+        freed.contains("held=none") && freed.ends_with("ok=true\n"),
+        "the premise: {freed}"
+    );
+    let planted = |end: &str| {
+        let client = Client::new("serve", false);
+        mappings(false)
+            .write(&client.bound.join("mappings"))
+            .unwrap();
+        // A `Client` plants an earlier start's records, which these replace.
+        std::fs::write(client.state.join("ready"), &ready).unwrap();
+        std::fs::write(client.state.join("end"), end).unwrap();
+        client
+    };
+    let records = |client: &Client| -> Vec<_> {
+        let records = files(&client.state).into_iter();
+        records.filter(|(name, _)| name != "bind.lock").collect()
+    };
+    let client = planted(&held);
+    let stood = records(&client);
+    let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let named = format!(
+        "the state directory: its end record names run={RUN}, whose release held at PortStop: that stop is \
+         unresolved, and a start begins here only once that record is gone"
+    );
+    assert_eq!(refused, Err(named));
+    assert_eq!(records(&client), stood, "both records stand");
+    let client = planted(&freed);
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    assert_eq!(admitted, Ok(()), "a release that ran to its end");
+    assert_eq!(records(&client), Vec::new(), "the admitted start's removal");
+}
+
 #[test]
 fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader_s_differs() {
     let client = Client::new("serve", false);

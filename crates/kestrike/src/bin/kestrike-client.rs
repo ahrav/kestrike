@@ -42,7 +42,11 @@
 //! stand. While it binds its socket a served start makes and removes the
 //! directory `requests.new` there. A start removes what an earlier start
 //! left of that directory, one that holds nothing or its socket alone, and
-//! refuses any other entry `requests.new`, with exit 1, as it stands. The lock file of `<dir>`, and of
+//! refuses any other entry `requests.new`, with exit 1, as it stands. A start
+//! refuses as well, with exit 1 and every entry as it stands, a state
+//! directory whose whole `end` record names the stage a release held at:
+//! that record is the word of an unresolved stop, and a start begins there
+//! only once the record is gone. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with
