@@ -7786,9 +7786,9 @@ fn a_controller_listing_under_a_mount_or_that_fails_to_open_is_unverifiable() {
 
 /// An absent controller listing that no mount covers is the kernel's own absence: the kernel lists no controller,
 /// so no controller holds the serial. Under a mount the same absence is the mount's, and resolution answers
-/// `Unverifiable("controllers")`. With no `sysfs` in the table a listing that holds the serial is read only
-/// where the fixture plants no mount ID at the base and so states nothing of the mount the base stands on; with
-/// the root file system's ID planted there the listing is refused.
+/// `Unverifiable("controllers")`. With no `sysfs` in the table a listing that holds the serial is refused: no
+/// record stands at or below the base, with no mount ID planted there and with the root file system's, a mount
+/// of another kind.
 #[test]
 fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifiable_under_one() {
     let fixture = Fixture::new(4096);
@@ -7850,10 +7850,10 @@ fn an_absent_controller_listing_is_not_found_with_no_mount_over_it_and_unverifia
         Err(IdentityError::Unverifiable("controllers")),
         "a clean end with no match and no sysfs at the base"
     );
-    assert!(
-        listed.host.resolve(&DeviceRequest::ebs(VOLUME)).is_ok(),
-        "a found answer with no sysfs at the base and no mount ID planted there, where the fixture states nothing \
-         of the mount the base stands on"
+    assert_eq!(
+        listed.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Unverifiable("controllers")),
+        "a listing that holds the serial, with no sysfs at the base and no mount ID planted there"
     );
     fs::write(listed.host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
     assert_eq!(
