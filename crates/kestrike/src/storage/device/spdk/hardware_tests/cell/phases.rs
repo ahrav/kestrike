@@ -209,7 +209,7 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
     }
 }
 
-/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker handles all pipe I/O: a peer stalled during a copy can hold the kernel pipe lock and block even `O_NONBLOCK` reads and writes.
+/// The unit announces each phase by writing a [`PHASES`] entry and a line feed to `ready`. The starter writes the same line to `go` to release the unit. The `Step` worker reads `go`, writes `ready` and closes `go`; [`Closer`] closes `ready`. A peer stalled during a copy can hold the kernel pipe lock, which blocks `O_NONBLOCK` reads and writes and the last close of an end.
 ///
 /// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if the shutdown has begun. On exit, the worker closes `go` before it closes the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
 ///
@@ -223,11 +223,32 @@ pub(crate) struct Step {
     looks: Receiver<Option<usize>>,
     look: Look,
     ended: Arc<AtomicBool>,
-    ready: Ready,
+    closer: Option<Closer>,
 }
 
 /// The worker holds this lock across each write to `ready` and frees it before it reads `go`.
 type Ready = Arc<Mutex<Option<PipeWriter>>>;
+
+/// Dropping `close` asks the `Closer` thread to close `ready`. The [`Ready`] lock orders the close after any write in progress. `closed` disconnects after the close returns.
+struct Closer {
+    close: mpsc::Sender<()>,
+    closed: Receiver<()>,
+}
+
+impl Closer {
+    fn of(ready: &Ready) -> io::Result<Self> {
+        let (close, asked) = mpsc::channel::<()>();
+        let (closing, closed) = mpsc::channel::<()>();
+        let held = ready.clone();
+        threaded(Box::new(move || {
+            let _ = asked.recv();
+            let ready = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+            drop(ready);
+            drop(closing);
+        }))?;
+        Ok(Self { close, closed })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -244,7 +265,7 @@ enum Ask {
 /// The turn that requests a look waits up to `WATCH` for its reply. After a timeout, later turns wait up to `POLL` each for the same reply. [`released`] further caps each wait at the greater of [`FLOOR`] and the time remaining until the limit.
 pub(crate) const WATCH: Duration = Duration::from_secs(1);
 
-/// [`Step::end`] reports `STEP_HELD` when its [`WATCH`] deadline expires before it observes the reply channel disconnect.
+/// [`Step::end`] reports `STEP_HELD` when its [`WATCH`] deadline expires before both pipes close.
 pub(crate) const STEP_HELD: &str = "step-held";
 
 /// When less than `FLOOR` remains before the limit, [`released`] caps the reply timeout at `FLOOR`. That timeout can extend past the limit and covers the `POLL` interval of an empty-pipe look.
@@ -260,7 +281,7 @@ pub(crate) trait Peer: Send + 'static {
 
 /// `line` holds the latest `say`'s line where its write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`; there, with a saved line, `heard` at or before its end and an empty `go` buffer, `look` returns `Some(0)`.
 struct Pipes {
-    go: PipeReader,
+    go: Arc<PipeReader>,
     unmatched: Vec<u8>,
     ready: Ready,
     line: Option<Vec<u8>>,
@@ -282,46 +303,20 @@ impl Peer for Pipes {
             if !(self.readable)(&self.go).ok()? {
                 return Some(0);
             }
-            let read = pipe_bytes(&self.go).and_then(|room| read_whole(&self.go, room));
-            self.unmatched = match read {
-                Ok(read) if read.is_empty() => return None,
-                Ok(read) => read,
+            let read = pipe_bytes(&self.go)
+                .and_then(|room| read_whole(&self.go, room, &mut self.unmatched));
+            match read {
+                Ok(0) => return None,
+                Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Some(0),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Some(0),
                 Err(_) => return None,
-            };
+            }
         }
         let got = self.unmatched.len().min(left.len());
         (self.unmatched[..got] == left[..got]).then_some(got)?;
         self.unmatched.drain(..got);
         Some(got)
-    }
-}
-
-impl Pipes {
-    fn over(ends: StepEnds, readable: Readable) -> io::Result<(Self, Ready)> {
-        let (go, ready) = ends.ends();
-        for fd in [go.as_raw_fd(), ready.as_raw_fd()] {
-            // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
-            let set = unsafe {
-                match libc::fcntl(fd, libc::F_GETFL) {
-                    flags if flags < 0 => flags,
-                    flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
-                }
-            };
-            if set < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        let ready = Arc::new(Mutex::new(Some(ready)));
-        let pipes = Self {
-            go,
-            unmatched: Vec::new(),
-            ready: ready.clone(),
-            line: None,
-            readable,
-        };
-        Ok((pipes, ready))
     }
 }
 
@@ -354,15 +349,27 @@ fn pipe_bytes(go: &PipeReader) -> io::Result<usize> {
     usize::try_from(size).map_err(|_| io::Error::last_os_error())
 }
 
-/// `read_whole` makes one read of `go`, which returns the stream bytes ahead of a packet and then that packet. The kernel discards the part of a packet that exceeds the read's buffer. `room` is the pipe's capacity from [`pipe_bytes`], so a buffer of `room + 1` bytes holds the pipe's whole content. A read that fills the buffer shows that the pipe grew after `pipe_bytes` read its capacity; the kernel can have cut its packet, so `read_whole` returns `InvalidData`.
-pub(crate) fn read_whole(mut go: &PipeReader, room: usize) -> io::Result<Vec<u8>> {
-    let mut read = vec![0; room.saturating_add(1)];
-    let got = go.read(&mut read)?;
-    if got > room {
-        return Err(io::ErrorKind::InvalidData.into());
+pub(crate) const ROOM_MOST: usize = 1 << 20;
+
+/// `read_whole` reuses the allocation of `read` for a single read from `go`. The kernel returns any stream bytes preceding the first packet, then the packet, and discards any packet bytes that exceed the remaining buffer space. The extra byte beyond `room`, the capacity reported by [`pipe_bytes`], lets `read_whole` detect a read that exceeds that capacity.
+pub(crate) fn read_whole(
+    mut go: &PipeReader,
+    room: usize,
+    read: &mut Vec<u8>,
+) -> io::Result<usize> {
+    read.clear();
+    if room > ROOM_MOST {
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    read.truncate(got);
-    Ok(read)
+    let size = room + 1;
+    read.try_reserve_exact(size)?;
+    read.resize(size, 0);
+    let got = match go.read(read) {
+        Ok(got) if got > room => Err(io::ErrorKind::InvalidData.into()),
+        got => got,
+    };
+    read.truncate(got.as_ref().map_or(0, |got| *got));
+    got
 }
 
 impl Step {
@@ -388,25 +395,58 @@ impl Step {
             looks,
             look: Look::Idle,
             ended: Arc::new(AtomicBool::new(false)),
-            ready: Ready::default(),
+            closer: None,
         };
         (step, asked)
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
-        let (pipes, ready) = Pipes::over(ends, readable)?;
-        let mut step = Self::apart(pipes)?;
-        step.ready = ready;
-        Ok(step)
+        Self::over(ends, readable, |pipes| pipes)
     }
 
     #[cfg(test)]
     pub(crate) fn observed(ends: StepEnds, looked: Looked) -> io::Result<Self> {
-        let (peer, ready) = Pipes::over(ends, Box::new(readable))?;
-        let mut step = Self::apart(Observed { peer, looked })?;
-        step.ready = ready;
-        Ok(step)
+        Self::over(ends, Box::new(readable), |peer| Observed { peer, looked })
+    }
+
+    fn over<P: Peer>(
+        ends: StepEnds,
+        readable: Readable,
+        peer: impl FnOnce(Pipes) -> P,
+    ) -> io::Result<Self> {
+        let (go, ready) = ends.ends();
+        let fds = [go.as_raw_fd(), ready.as_raw_fd()];
+        let (go, ready) = (Arc::new(go), Arc::new(Mutex::new(Some(ready))));
+        let unblocked = |fd| {
+            // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
+            let set = unsafe {
+                match libc::fcntl(fd, libc::F_GETFL) {
+                    flags if flags < 0 => flags,
+                    flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
+                }
+            };
+            match set {
+                set if set < 0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        };
+        let set = fds.into_iter().try_for_each(unblocked);
+        let made = set.and_then(|()| Closer::of(&ready)).and_then(|closer| {
+            let mut step = Self::apart(peer(Pipes {
+                go: go.clone(),
+                unmatched: Vec::new(),
+                ready: ready.clone(),
+                line: None,
+                readable,
+            }))?;
+            step.closer = Some(closer);
+            Ok(step)
+        });
+        if made.is_err() {
+            std::mem::forget((go, ready));
+        }
+        made
     }
 
     pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {
@@ -438,27 +478,23 @@ impl Step {
             looks,
             look: Look::Idle,
             ended,
-            ready: Ready::default(),
+            closer: None,
         })
     }
 
-    /// `end` uses one monotonic deadline of [`WATCH`] for the worker's shutdown; receiving a reply preserves the deadline. After the wait, `end` closes `ready` if it acquires the lock. A reply-channel disconnect signals success; deadline expiry returns a `Cut` carrying [`STEP_HELD`].
+    /// `end` signals the worker to stop and drops [`Closer`]'s `close`. One monotonic [`WATCH`] deadline bounds the wait for both pipes to close. Later calls return `Ok` immediately.
     pub(crate) fn end(&mut self) -> Result<(), Cut> {
-        self.ended.store(true, Ordering::Release);
-        let _ = self.asks.try_send(Ask::End);
         let until = Instant::now() + WATCH;
-        let ended = loop {
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
-                break Err(Cut::new(STEP_HELD));
-            };
-            if self.looks.recv_timeout(left) == Err(RecvTimeoutError::Disconnected) {
-                break Ok(());
-            }
-        };
-        if let Ok(mut ready) = self.ready.try_lock() {
-            *ready = None;
+        if self.ended.swap(true, Ordering::AcqRel) {
+            return Ok(());
         }
-        ended
+        let _ = self.asks.try_send(Ask::End);
+        let closed = self.closer.take().map(|closer| {
+            drop(closer.close);
+            closer.closed
+        });
+        let ended = gone(&self.looks, until) && closed.is_none_or(|closed| gone(&closed, until));
+        ended.then_some(()).ok_or_else(|| Cut::new(STEP_HELD))
     }
 
     fn ask(&mut self, ask: Ask) -> Result<(), Cut> {
@@ -487,10 +523,23 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        if !self.ended.load(Ordering::Acquire) {
-            let _ = self.end();
+        let _ = self.end();
+    }
+}
+
+/// `gone` discards messages from `from` until its senders disconnect or `until` passes. It returns `true` on disconnect.
+fn gone<T>(from: &Receiver<T>, until: Instant) -> bool {
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        if matches!(from.recv_timeout(left), Err(RecvTimeoutError::Disconnected)) {
+            return true;
         }
     }
+    false
+}
+
+pub(crate) fn ended_behind(why: String, step: Option<&mut Step>) -> String {
+    let ended = step.map_or(Ok(()), Step::end);
+    Cut::new(why).behind(ended).what
 }
 
 /// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok` of the reading taken before the write, the wait's opening reading; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
@@ -994,7 +1043,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
-            cut: Some(Cut::new("concurrency")),
+            cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
     let mut runner = Runner {

@@ -5161,6 +5161,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
+        "let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));",
         "published_pinned(",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
         "let judging = (&inputs, tools);",
@@ -6331,7 +6332,9 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
     let command = body("fn measured(");
     let gate = [
         concat!(
-            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
+            "lethost=Host::system();",
+            "ifletSome(handed)=inputs.step{unsafe{handed_closed(handed)};}",
+            "ifunsafe{libc::geteuid()}!=0",
             "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
             "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
             "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
@@ -6599,7 +6602,7 @@ fn the_measure_command_s_admission_holds_the_lifecycle_lock_or_refuses_ahead_of_
     assert_eq!(held(), Ok(()), "the lock ends with the returned file");
 
     let source = include_str!("measure.rs");
-    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &source[source.find("\nunsafe fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",

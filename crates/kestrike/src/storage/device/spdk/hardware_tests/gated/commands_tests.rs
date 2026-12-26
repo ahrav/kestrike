@@ -1647,41 +1647,12 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
-#[test]
-fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
-    struct Bomb;
-    impl Drop for Bomb {
-        fn drop(&mut self) {
-            panic!("the payload's destructor ran on the joining thread");
-        }
-    }
-    struct Thrower;
-    impl Drop for Thrower {
-        fn drop(&mut self) {
-            std::panic::resume_unwind(Box::new(Bomb));
-        }
-    }
-    let setup = owner_setup();
-    let base = based(&setup.state);
-    let digest = "ab".repeat(32);
-    let thrower = Thrower;
-    let publish = Box::new(
-        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
-            let _ = &thrower;
-            put(dir, name, bytes, form)
-        },
-    );
-    let held = std::fs::File::open(&setup.state);
-    let stop = Arc::new(AtomicBool::new(false));
-    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
-    let note = "the ready record's writer panicked behind its answer".to_owned();
-    assert_eq!(started.finished(), Ok(vec![note]));
-}
-
 struct Unlocked(std::path::PathBuf);
 
 fn unlocked() -> Unlocked {
-    Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700))
+    let dir = Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700));
+    crate::exact_child::report(&format!("ready {}", dir.display()));
+    dir
 }
 
 impl std::ops::Deref for Unlocked {
@@ -1717,13 +1688,13 @@ impl Drop for Unlocked {
     }
 }
 
-fn left_by(prefix: &str, pid: u32) -> Vec<String> {
-    let named = crate::scratch::named(prefix, pid, 0);
-    let (made, _) = named.rsplit_once('-').unwrap();
-    let made = format!("{made}-");
-    let entries = std::fs::read_dir(custody::states()).unwrap();
-    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
-    names.filter(|name| name.starts_with(&made)).collect()
+fn made_by(lines: &[String], prefix: &str) -> std::path::PathBuf {
+    let told = format!("{prefix} {}/{prefix}-", custody::states().display());
+    let mut made = (lines.iter()).filter_map(|line| Some(&line[line.find(&told)?..]));
+    let (Some(made), None) = (made.next(), made.next()) else {
+        panic!("premise: the child names the one directory it made: {lines:?}");
+    };
+    made[prefix.len() + 1..].into()
 }
 
 #[test]
@@ -1734,11 +1705,17 @@ fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case
         "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
     );
     let child = ExactChild::spawn(HELD, &[]).unwrap();
-    let pid = child.id();
     let outcome = child.finish(std::time::Instant::now() + 2 * WATCHDOG);
-    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
-    let left = left_by("ready", pid);
-    assert!(left.is_empty(), "the case removes its directory: {left:?}");
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let made = made_by(reports, "ready");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the case removes its directory: {made:?}"
+    );
 
     let made = RefCell::new(std::path::PathBuf::new());
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1748,10 +1725,40 @@ fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case
         std::panic::resume_unwind(Box::new(()));
     }));
     let made = made.into_inner();
-    assert!(
-        unwound.is_err() && made.is_absolute() && !made.exists(),
-        "{made:?}"
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert!(unwound.is_err() && made.is_absolute(), "{made:?}");
+    assert_eq!(stands, Ok(false), "{made:?}");
+}
+
+#[test]
+fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor ran on the joining thread");
+        }
+    }
+    struct Thrower;
+    impl Drop for Thrower {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let thrower = Thrower;
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &thrower;
+            put(dir, name, bytes, form)
+        },
     );
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    let note = "the ready record's writer panicked behind its answer".to_owned();
+    assert_eq!(started.finished(), Ok(vec![note]));
 }
 
 /// A gated start requires `<state>/owner.sock` to fit within the 107-byte Unix socket pathname limit. The longest
@@ -2892,7 +2899,7 @@ struct HeldServing {
 
 type Served<T> = std::thread::JoinHandle<(String, T)>;
 
-type ReadServing<T> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
+type Captured<T> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2913,10 +2920,19 @@ enum Cut {
 
 fn read_serving<T>(
     owner: Served<T>,
+    reader: &std::fs::File,
+    reached: impl Fn() -> bool,
+    limit: Duration,
+) -> Captured<T> {
+    read_serving_by(owner, || packet(reader), reached, limit)
+}
+
+fn read_serving_by<T>(
+    owner: Served<T>,
     mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
     reached: impl Fn() -> bool,
     limit: Duration,
-) -> ReadServing<T> {
+) -> Captured<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -3042,11 +3058,13 @@ fn held_owner(row: Row) -> HeldRow {
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     let root = cycle.root.clone();
+    crate::exact_child::report(&format!("cycle {}", root.display()));
     let exercise = Exercise::read(&cycle.var()).unwrap();
     let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let (state, base) = (cycle.state.clone(), exercise.base.clone());
+    let state = cycle.state.clone();
+    let base = exercise.base.clone();
     let ended = || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
@@ -3096,7 +3114,7 @@ fn held_owner(row: Row) -> HeldRow {
         };
         let reached = || logged.load(Ordering::Acquire) && over();
         let served = std::thread::spawn(owner);
-        read_serving(served, || packet(&reader), reached, limit)
+        read_serving(served, &reader, reached, limit)
     });
     std::panic::set_hook(hook);
     let read = seen.unwrap_or_else(|panic| {
@@ -3203,7 +3221,7 @@ fn the_stream_s_reader_returns_the_serving_thread_it_was_given_live_at_its_limit
     let (done, read) = std::sync::mpsc::channel();
     let reading = std::thread::spawn(move || {
         let began = Instant::now();
-        let read = read_serving(owner, || packet(&reader), || true, limit);
+        let read = read_serving(owner, &reader, || true, limit);
         let _ = done.send((read.err(), began.elapsed()));
     });
     let read = read.recv_timeout(SPAN);
@@ -3221,36 +3239,6 @@ fn the_stream_s_reader_returns_the_serving_thread_it_was_given_live_at_its_limit
     );
     assert!(took >= limit, "the reader reads to its limit: {took:?}");
     assert_eq!(owner.join().unwrap(), ("released".to_owned(), ()));
-}
-
-#[test]
-fn a_serving_thread_that_ends_inside_the_poll_that_crosses_the_limit_is_joined() {
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let (tell, told) = std::sync::mpsc::channel();
-    let owner = std::thread::spawn(move || {
-        // SAFETY: `gettid` takes no argument.
-        let _ = tell.send(unsafe { libc::gettid() });
-        let _ = held.recv();
-        ("released".to_owned(), ())
-    });
-    let task = format!("/proc/self/task/{}", told.recv_timeout(SPAN).unwrap());
-    let mut release = Some(release);
-    let poll = || {
-        drop(release.take());
-        let begun = std::time::Instant::now();
-        while std::path::Path::new(&task).exists() {
-            assert!(begun.elapsed() < SPAN, "the released thread ends");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Ok(None)
-    };
-    let read = read_serving(owner, poll, || true, Duration::ZERO);
-    let read = read.map(|(held, text, ())| (held.exit, text));
-    let read = read.map_err(|(cut, owner)| (cut, owner.is_finished()));
-    assert_eq!(
-        read.map_err(|cut| format!("{cut:?}")),
-        Ok(("released".to_owned(), Vec::new()))
-    );
 }
 
 /// The worker stores its result before thread-local teardown drops `Ended`. The first poll waits for the drop
@@ -3292,7 +3280,7 @@ fn joined_inside_the_poll() {
         }
         Ok(None)
     };
-    let read = read_serving(owner, take, || true, Duration::ZERO);
+    let read = read_serving_by(owner, take, || true, Duration::ZERO);
     let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
         let joined = owner.join();
         panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
@@ -3334,7 +3322,7 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
             Serves::Closes => Vec::new(),
         };
         let stream = (serves != Serves::Closes).then_some(writer);
-        for _ in 0..WRITES {
+        while counted.load(Ordering::Acquire) < WRITES {
             let Some(mut stream) = stream.as_ref() else {
                 break;
             };
@@ -3349,7 +3337,7 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
         ("released".to_owned(), ())
     });
     let reached = || serves == Serves::Closes || wrote.load(Ordering::Acquire) > 0;
-    let read = read_serving(owner, || packet(&reader), reached, limit);
+    let read = read_serving(owner, &reader, reached, limit);
     let Err((cut, owner)) = read else {
         panic!("the reader joined a serving thread that had not ended");
     };
@@ -3405,7 +3393,6 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         return;
     }
     let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
-    let pid = child.id();
     let outcome = child.finish(Instant::now() + Duration::from_secs(120));
     let Outcome::Failed { stdout, stderr, .. } = &outcome else {
         panic!("the child fails at its first row: {outcome:?}");
@@ -3419,10 +3406,12 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
     );
-    let left = left_by("cycle", pid);
-    assert!(
-        left.is_empty(),
-        "the failed row removes its cycle: {left:?}"
+    let made = made_by(stdout, "cycle");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the failed row removes its cycle: {made:?}"
     );
 }
 
@@ -3456,7 +3445,8 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let places = [begun, ended].map(|span| {
+    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
     });

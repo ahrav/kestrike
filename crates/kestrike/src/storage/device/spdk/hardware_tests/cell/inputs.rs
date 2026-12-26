@@ -243,9 +243,9 @@ distinct descriptor numbers of 3 or above that the starter left open, go the rea
 write end of another pipe. Another form, a descriptor that is not open or not such a pipe end (one opened with
 O_PATH among them), or the two ends of one pipe is refused at the input check, ahead of the state directory's
 creation. The starter hands both numbers to the command, which works through close-on-exec copies of them,
-sets those non-blocking and closes the two numbers at that check. A thread of the command's own makes every
-write to ready and every read of go, so a peer that stalls inside the kernel's copy of a pipe write or read
-holds that thread and not the owner's. At each of five
+sets those non-blocking and closes the two numbers behind that check. A thread of the command's own makes every
+write to ready and every read of go and closes go, and a second one closes ready, so a peer that stalls inside
+the kernel's copy of a pipe write or read holds those threads and not the owner's. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
@@ -267,13 +267,16 @@ and a failed reading or one at the limit ends the wait with clock or limit. Each
 pipe's whole size, which the thread reads ahead of it, so a packet of a packet-mode pipe is taken whole
 whatever stream bytes stand ahead of it; the command keeps the bytes behind a word for the next wait, which
 compares them ahead of its look. A wait ends with the cut
-step at other bytes, at the end of go, at a read of more bytes than that size, where the pipe grew behind the
-size's reading and a packet can be cut, or at a refused write or read, a ready with no room for the word among
+step at other bytes, at the end of go, at a go whose pipe holds more than 1 MiB, at a read of more bytes than the
+size read ahead of it, where the pipe grew behind that reading and a packet can be cut, or at a refused write or
+read, a ready with no room for the word among
 them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
 the tenure. Behind the refill, or behind the cut and the tenure's stop, the command ends its gate: it waits up
-to 1 s on the monotonic clock, past its own limit where that is reached, for the thread to close go, and closes
-ready. A thread that a stalled peer still holds inside a pipe call passes that bound. The run's cut then ends
-with `; stop step-held`, ready stays open where the held call is the write to it, and the command goes on to its
+to 1 s on the monotonic clock, past its own limit where that is reached, for the two threads to close go and
+ready. A command that is refused ahead of its first phase and writes a record ends its gate the same way, behind
+the device's release and ahead of the record. A thread that a stalled peer still holds inside a pipe call passes
+that bound. The run's cut is then step-held where the run had no cut, and else its cut with `; stop step-held`
+behind it. ready stays open where the held call is the write to it or its close, and the command goes on to its
 teardown, its record and exit 1; the kernel keeps the process, behind a SIGKILL too, until the peer's copy ends.
 The starter keeps one pipe pair a unit: it holds the write end of each unit's go and the read end
 of its ready, and no other process holds a copy of a unit's go reader or ready writer, so that a closed go and

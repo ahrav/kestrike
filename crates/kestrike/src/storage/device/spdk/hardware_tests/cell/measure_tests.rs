@@ -2705,7 +2705,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
     let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
-    at(body_of("\nfn measured("), recorded);
+    at(body_of("\nunsafe fn measured("), recorded);
     let carried = [
         "\n        driven(of, io, bound, run, last)\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
