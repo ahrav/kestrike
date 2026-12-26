@@ -6206,6 +6206,39 @@ fn a_retained_registration_error_latches_the_rig_s_unstopped_state_and_an_unreta
 }
 
 #[test]
+fn a_driver_start_clears_the_event_the_rig_kept_at_its_last_halt() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let session = crate::storage::recovery::session_at(3, 0);
+    let authority = ServingAuthority::fixture_pair_under(limits().unwrap(), session, own);
+    super::binding::head_form! {
+        use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted, refuse_submit_as_gone};
+        SCRIPT.take();
+        let limits = crate::storage::device::spdk::disk_tests::limits(4);
+        let mut gone = crate::storage::device::spdk::disk::SpdkDisk::<Scripted>::scripted(
+            "scripted:kept-event",
+            limits,
+        );
+        refuse_submit_as_gone(&mut gone);
+        super::device::held(&gone);
+        let kept = super::device::halted_event();
+        assert_eq!(kept, Some(crate::storage::ControllerEvent::Reset), "premise");
+    }
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let refused = rig.start_under(
+        &authority,
+        |_, _, _| Err(registration_refused(false)),
+        |_, _, _, _, _, _| panic!("the bind step runs behind a refused registration"),
+    );
+    let refused = refused.err().map(|refused| refused.code);
+    assert_eq!(refused.as_deref(), Some("registration"));
+    assert_eq!(super::device::halted_event(), None);
+}
+
+#[test]
 fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owner_s_stop_reads_it()
 {
     let (plan, scratch) = (plan(), BuildScratch::new());

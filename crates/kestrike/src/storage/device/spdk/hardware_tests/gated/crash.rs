@@ -180,7 +180,7 @@ fn domain(ledger: &Ledger) -> BTreeSet<u64> {
 }
 
 /// `sessioned` requires the owner's reply to stand under `session`, the session of the open record.
-fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
+pub(super) fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
     match reply.session == session {
         true => Ok(()),
         false => Err(format!(

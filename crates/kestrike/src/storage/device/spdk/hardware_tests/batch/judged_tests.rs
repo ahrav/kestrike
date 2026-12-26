@@ -675,6 +675,7 @@ fn cell_result() -> Value {
         cycle: CYCLE,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::super::cell::rules::Clock::Scripted,
     };
     let scene = Scene {
         pattern: &pattern,
