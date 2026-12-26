@@ -969,6 +969,7 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             session,
             records,
             line,
+            label,
         } = super::bound::activated(prepared, &mut client, line).unwrap();
         let persisted = super::store::tests::shard_record(&state);
         assert_eq!(
@@ -980,6 +981,11 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             (session.get(), line.as_str()),
             ((1 << 32) | 2, "session 4294967298"),
             "{name}: the session g * 2^32 + 2E of generation 1 and E = 1, and the line built from it"
+        );
+        assert_eq!(
+            label.map(|label| label.kept()),
+            (reach == Reach::Shared).then_some(crate::storage::StoreLabel::Nothing),
+            "{name}: the store's label of a first run, which a shared volume's store alone keeps"
         );
         let kept = super::bound::reserved(reach, Some(limits));
         match reach {
