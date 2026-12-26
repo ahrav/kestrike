@@ -112,7 +112,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
-        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
+        "while another error of its open, file system type read, `fstat` or read prints `Manifest(\"file\")` alone and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
         "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",

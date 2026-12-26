@@ -2225,6 +2225,7 @@
             "failover::zone_loop::tests::reclaim::an_end_takes_the_ticks_one_write_and_the_next_ticks_reservation_moves_the_slot",
             "failover::zone_loop::tests::reclaim::an_end_that_the_listing_refuses_leaves_the_ticks_one_write_to_a_reservation",
             "failover::zone_loop::tests::reclaim::an_end_that_waits_unlisted_leaves_the_ticks_one_write_to_another_shard_s_reservation",
+            "failover::zone_loop::tests::reclaim::an_end_that_writes_nothing_returns_one_write_and_no_second",
             "failover::zone_loop::tests::reclaim::an_end_with_an_unknown_outcome_stops_the_shards_reservation_for_the_tick",
             "failover::zone_loop::tests::reclaim::an_ended_entry_of_a_host_attached_to_another_volume_is_released_on_its_own_volumes_listings",
             "failover::zone_loop::tests::reclaim::an_ended_entry_that_names_no_instance_takes_no_detach_and_no_release_and_its_slot_moves",

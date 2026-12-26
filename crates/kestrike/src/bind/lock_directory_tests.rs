@@ -853,7 +853,12 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
-    use super::fixture::data_opened;
+    use std::cell::Cell;
+    use std::os::unix::fs::FileTypeExt;
+    use std::rc::Rc;
+
+    use super::fixture::{OpenWatch, data_opened};
+    use super::held_directory::{PINNED, path_descriptor};
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
@@ -863,12 +868,21 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         drop(super::host::Host::regular(&fifo));
     });
     let seen = [&file, &fifo, &directory].map(|path| {
-        let mut read = None;
-        let opened = data_opened(path, || {
-            read = Some(overflow_uid_at(path).map_err(|error| error.kind()));
+        let pin_alone = data_opened(path, || {
+            drop(path_descriptor(path, libc::O_NOFOLLOW));
         });
-        (read.unwrap(), opened)
+        let watch = Rc::new(OpenWatch::on(path));
+        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(Cell::new(None)));
+        let noted = Rc::clone(&raised);
+        PINNED.set(Some(Box::new(move || noted.set(Some(at_pin.opened())))));
+        let read = overflow_uid_at(path).map_err(|error| error.kind());
+        PINNED.set(None);
+        (read, raised.get() == Some(pin_alone), watch.opened())
     });
+    let null = Path::new("/dev/null");
+    let device = fs::symlink_metadata(null).map(|found| found.file_type().is_char_device());
+    let from_device = overflow_uid_at(null)
+        .map_err(|error| super::OverflowUserRefusal::of(&error).map(|refusal| refusal.to_string()));
     fs::remove_dir_all(&base).unwrap();
     assert!(
         control,
@@ -877,8 +891,61 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     let refused = Err(io::ErrorKind::InvalidData);
     assert_eq!(
         seen,
-        [(Ok(65534), true), (refused, false), (refused, false)],
-        "(the read, whether it opened the file for data) for [a regular file, a FIFO, a directory]"
+        [
+            (Ok(65534), true, true),
+            (refused, true, false),
+            (refused, true, false)
+        ],
+        "(the read, its pin ran the action and the watch held there what an `O_PATH` open of the path raises \
+         alone, an open of the path behind the pin raised an event) for [a regular file, a FIFO, a directory]"
+    );
+    assert!(
+        matches!(device, Ok(true)),
+        "the premise: `/dev/null` is a character device: {device:?}"
+    );
+    assert_eq!(
+        from_device,
+        Err(Some("path=/dev/null unread error=InvalidData".to_owned())),
+        "the read of a character device: a read that opened it for data would answer its empty text as \
+         malformed"
+    );
+}
+
+#[test]
+fn a_watch_answers_for_an_open_of_its_file_and_not_for_the_file_s_removal() {
+    use super::fixture::data_opened;
+    let base = scratch("lock-directory-watch");
+    let file = base.join("file");
+    fs::write(&file, "kept").unwrap();
+    let opened = data_opened(&file, || drop(fs::File::open(&file)));
+    let removed = data_opened(&file, || fs::remove_file(&file).unwrap());
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (opened, removed),
+        (true, false),
+        "(a watch behind an open of its file for reading, a watch behind the removal of its file, which the \
+         kernel reports with a record that is no open)"
+    );
+}
+
+#[test]
+fn the_overflow_user_id_read_answers_the_pinned_file_where_another_is_renamed_onto_its_path() {
+    use super::held_directory::PINNED;
+    let base = scratch("lock-directory-overflow-pinned");
+    let (path, other) = (base.join("overflowuid"), base.join("other"));
+    fs::write(&path, "111\n").unwrap();
+    fs::write(&other, "222\n").unwrap();
+    let (from, to) = (other.clone(), path.clone());
+    PINNED.set(Some(Box::new(move || fs::rename(&from, &to).unwrap())));
+    let read = overflow_uid_at(&path).map_err(|error| error.kind());
+    let renamed = PINNED.take().is_none();
+    let named = overflow_uid_at(&path).map_err(|error| error.kind());
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (read, renamed, named),
+        (Ok(111), true, Ok(222)),
+        "(the read under which the rename ran behind the pin, the rename ran, a read of the path behind it): a \
+         read that opened the path a second time would answer 222"
     );
 }
 

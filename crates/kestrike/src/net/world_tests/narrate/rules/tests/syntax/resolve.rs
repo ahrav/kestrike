@@ -769,12 +769,23 @@ impl Corpus {
     /// import in either file makes the imported name visible in both.
     fn imported_beside(&self, file: usize, site: &Site, name: &str) -> bool {
         let group = self.group(file, &site.inline);
-        self.events().any(|(other, at, event)| {
-            matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
-                && other != file
-                && self.same_root(file, other)
-                && (self.group(other, &at.inline) == group
-                    || self.includes_at(other, &at.inline, file, &site.inline))
+        let path = &self.files[file].path;
+        self.files.iter().enumerate().any(|(other, source)| {
+            if other == file || !self.same_root(file, other) {
+                return false;
+            }
+            let inline = group.strip_prefix(self.modules[&source.path].as_str());
+            let includes = source
+                .include_modules
+                .iter()
+                .any(|(target, _)| target == path);
+            (inline.is_some() || includes)
+                && source.found.iter().any(|(at, event)| {
+                    matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
+                        && !self.pruned[other][at.owner]
+                        && (inline == Some(at.inline.as_str())
+                            || self.includes_at(other, &at.inline, file, &site.inline))
+                })
         })
     }
 
