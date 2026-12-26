@@ -119,10 +119,11 @@ pub(super) const COLLECTED: [&str; 5] = [
 ];
 /// The marks, in the layout's order, that the seal names where they stand when it is written: each file
 /// of `injection/` but the seal itself.
-pub(super) const MARKS: [&str; 5] = [
+pub(super) const MARKS: [&str; 6] = [
     "injection/roles.json",
     "injection/stop.json",
     "injection/stopped.json",
     "injection/abort.json",
     "injection/restoration.json",
+    "injection/watch.json",
 ];

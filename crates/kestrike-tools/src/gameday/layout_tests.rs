@@ -43,6 +43,7 @@ fn held_names() -> Names {
         "injection/roles.json",
         "injection/stop.json",
         "injection/stopped.json",
+        "injection/watch.json",
     ];
     names.insert("observed", set(&observed));
     names.insert("sealed", set(&[&observed[..], &marks[..]].concat()));
@@ -89,7 +90,7 @@ fn every_file_of_the_held_fixture_conforms_to_its_schema() {
         }
         read += 1;
     }
-    assert_eq!(read, 17, "five records, twelve files of the layout");
+    assert_eq!(read, 18, "five records, thirteen files of the layout");
 }
 
 #[test]
@@ -97,7 +98,8 @@ fn each_file_of_the_layout_is_optional_as_the_judge_states() {
     #[rustfmt::skip]
     let judged = [
         ("injection/roles.json", false), ("injection/stop.json", true), ("injection/stopped.json", true),
-        ("injection/abort.json", true), ("injection/restoration.json", true), ("injection/collected.json", false),
+        ("injection/abort.json", true), ("injection/restoration.json", true), ("injection/watch.json", true),
+        ("injection/collected.json", false),
         ("records/receipts.jsonl", false), ("activations.jsonl", false), ("witness.jsonl", false),
         ("origin.jsonl", false), ("provider.jsonl", false), ("blockers.jsonl", false), ("coverage.json", false),
     ];
@@ -132,7 +134,7 @@ fn the_marks_refuse_each_changed_copy_with_the_judges_sentence() {
         ("injection/stopped.json", &[("request", Some("1"))], Err("injection/stopped.json request is no object")),
         ("injection/restoration.json", &[("reviewed_sha256", Some(r#""x""#))], Err("injection/restoration.json reviewed_sha256 is no digest of the layout: 'x'")),
         ("injection/restoration.json", &[("reviewed_sha256", Some(DIGEST))], Ok(())),
-        ("injection/collected.json", &[("files/x", Some(DIGEST))], Err("injection/collected.json files names ['activations.jsonl', 'blockers.jsonl', 'coverage.json', 'injection/restoration.json', 'injection/roles.json', 'injection/stop.json', 'injection/stopped.json', 'origin.jsonl', 'provider.jsonl', 'records/receipts.jsonl', 'records/s1.jsonl', 'records/s2.jsonl', 'records/s3.jsonl', 'records/s4.jsonl', 'records/s5.jsonl', 'witness.jsonl', 'x'], not only the sealeds ['activations.jsonl', 'blockers.jsonl', 'coverage.json', 'injection/abort.json', 'injection/restoration.json', 'injection/roles.json', 'injection/stop.json', 'injection/stopped.json', 'origin.jsonl', 'provider.jsonl', 'records/receipts.jsonl', 'records/s1.jsonl', 'records/s2.jsonl', 'records/s3.jsonl', 'records/s4.jsonl', 'records/s5.jsonl', 'witness.jsonl']")),
+        ("injection/collected.json", &[("files/x", Some(DIGEST))], Err("injection/collected.json files names ['activations.jsonl', 'blockers.jsonl', 'coverage.json', 'injection/restoration.json', 'injection/roles.json', 'injection/stop.json', 'injection/stopped.json', 'injection/watch.json', 'origin.jsonl', 'provider.jsonl', 'records/receipts.jsonl', 'records/s1.jsonl', 'records/s2.jsonl', 'records/s3.jsonl', 'records/s4.jsonl', 'records/s5.jsonl', 'witness.jsonl', 'x'], not only the sealeds ['activations.jsonl', 'blockers.jsonl', 'coverage.json', 'injection/abort.json', 'injection/restoration.json', 'injection/roles.json', 'injection/stop.json', 'injection/stopped.json', 'injection/watch.json', 'origin.jsonl', 'provider.jsonl', 'records/receipts.jsonl', 'records/s1.jsonl', 'records/s2.jsonl', 'records/s3.jsonl', 'records/s4.jsonl', 'records/s5.jsonl', 'witness.jsonl']")),
     ];
     for &(rel, patches, expected) in rows {
         let changed = patched(&file(rel).expect("a held mark"), patches);

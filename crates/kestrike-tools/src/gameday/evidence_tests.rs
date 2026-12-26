@@ -175,7 +175,7 @@ fn held_directory_loads_with_its_digests_and_indices() {
     );
     assert_eq!(
         evidence.seal_sha256(),
-        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
+        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
     );
     let anchors: Vec<(String, Option<usize>)> = evidence
         .anchors()
@@ -512,7 +512,7 @@ fn an_empty_root_and_a_load_without_a_seal_are_refused() {
     let loaded = load_evidence(&files, &bounds()).expect("the held bytes load");
     assert_eq!(
         loaded.seal_sha256(),
-        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
+        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
     );
     files.remove(&Text::from("injection/collected.json"));
     let refused = load_evidence(&files, &bounds()).expect_err("a load without the seal");
@@ -620,11 +620,15 @@ fn restoration_at(time: &'static str) -> Op {
     Op::Replace("injection/restoration.json", "\"time\": 420,", time)
 }
 
+fn watch(old: &'static str, new: &'static str) -> Op {
+    Op::Replace("injection/watch.json", old, new)
+}
+
 #[test]
 fn each_order_rule_reads_each_mark_it_names() {
     let precedes = "injection/restoration.json precedes the stop request, the stopped report or the \
                     abort mark";
-    let refused: [(&str, Vec<Op>, &str); 4] = [
+    let refused: [(&str, Vec<Op>, &str); 11] = [
         (
             "a restoration of the target after a stop of another instance",
             vec![STOP_OF_H2],
@@ -656,6 +660,41 @@ fn each_order_rule_reads_each_mark_it_names() {
             "injection/abort.json guardrail is not a GD-2 guardrail text with cause guardrail and \
              null otherwise",
         ),
+        (
+            "a watch of another instance than the target's",
+            vec![watch("\"instance\": \"i-h1\"", "\"instance\": \"i-h2\"")],
+            "injection/watch.json names another instance than the target's",
+        ),
+        (
+            "a watch that reads the target running",
+            vec![watch("\"state\": \"stopped\"", "\"state\": \"running\"")],
+            "injection/watch.json reads a state other than stopped",
+        ),
+        (
+            "a watch that counts no read",
+            vec![watch("\"reads\": 2", "\"reads\": 0")],
+            "injection/watch.json counts no read or spans its reads backwards",
+        ),
+        (
+            "a watch whose last read precedes its first",
+            vec![watch("\"to\": 400,", "\"to\": 111.5,")],
+            "injection/watch.json counts no read or spans its reads backwards",
+        ),
+        (
+            "a watch that starts before the stopped report at 112",
+            vec![watch("\"from\": 112,", "\"from\": 111.5,")],
+            "injection/watch.json follows no stopped report of its instance",
+        ),
+        (
+            "a watch with no stopped report",
+            vec![Op::Remove("injection/stopped.json")],
+            "injection/watch.json follows no stopped report of its instance",
+        ),
+        (
+            "a watch that reads past the seal at 430",
+            vec![watch("\"to\": 400,", "\"to\": 430.5,")],
+            "injection/watch.json reads to 430.5, after the seal's time 430",
+        ),
     ];
     for (row, ops, expected) in refused {
         assert_eq!(refusal(&ops, true), expected, "{row}");
@@ -681,6 +720,7 @@ fn each_order_rule_reads_each_mark_it_names() {
             "a restoration before a stopped report at the run window's end",
             vec![
                 Op::Replace("injection/stopped.json", "\"time\": 112,", "\"time\": 400,"),
+                watch("\"from\": 112,", "\"from\": 400,"),
                 restoration_at("\"time\": 300,"),
             ],
         ),
@@ -963,7 +1003,7 @@ fn each_file_is_read_through_the_directory_that_listed_it() {
     let evidence = evidence.expect("the deep copy loads");
     assert_eq!(
         evidence.seal_sha256(),
-        "7979ade2516adcd9b854b9d5776bc492ecf487b60acfe02de21911b78bfc1e5c"
+        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
     );
     assert!(deep.join("injection/collected.json").as_os_str().len() > 4095);
 }

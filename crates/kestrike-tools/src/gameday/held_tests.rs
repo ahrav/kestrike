@@ -5,7 +5,7 @@ use crate::gameday::facts::{Facts, Observed, RuleResult, reading};
 use crate::gameday::test_support::{
     Fixture, Judging, Plant, aborted, budgets, control, controls, edits, entry, field, field_mut,
     flood, guardrail, int, list_mut, names, origin_rows, planted, receipt, replaced, results,
-    simulation, text, unenrolled, update, value, witness_rows,
+    simulation, text, unenrolled, unwatched, update, value, witness_rows,
 };
 use crate::json::{Object, Value, text_sorted};
 use crate::python::str_of;
@@ -497,7 +497,11 @@ fn an_unmet_reach_fails_to_inject_and_keeps_a_safety_violation() {
     );
     let stopping = mark("injection/stopped.json", vec![("state", text("stopping"))]);
     let before = mark("injection/stopped.json", vec![("time", int(90))]);
-    let after_run = mark("injection/stopped.json", vec![("time", int(5000))]);
+    let report_after_run = mark("injection/stopped.json", vec![("time", int(5000))]);
+    let after_run = |ev: &mut Fixture| {
+        report_after_run(ev);
+        unwatched(ev);
+    };
     let at_end = mark("injection/stopped.json", vec![("time", int(400))]);
     let (at_stop, after_stop) = (read_at(110), read_at(111));
     let unmet: [(&str, Plant<'_>); 21] = [

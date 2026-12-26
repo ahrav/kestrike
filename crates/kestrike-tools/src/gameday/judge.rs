@@ -461,6 +461,9 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     if seen.restored() && !rule.closes {
         gaps.push(said!("observation ends on the restoration at ", shown(end)));
     }
+    if !seen.restored() && !rule.closes {
+        gaps.extend(unwatched(seen, facts));
+    }
     if rule.reads.contains(&"records") {
         gaps.extend(shards(p).filter_map(|shard| facts.unread_reference(seen, shard)));
     }
@@ -484,6 +487,31 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     } else {
         (DISPROVEN, standing, met)
     }
+}
+
+/// For a staging day with a recorded stop, the watch mark covers the end of observation when its
+/// last target read, adjusted for clock error, reaches that end.
+fn unwatched(seen: &Observed<'_>, facts: &Facts) -> Option<Text> {
+    let end = seen.end();
+    let stopped = facts.stop().is_some_and(|stop| number(stop) < *end);
+    if !(stopped && is(checked_member(seen.package(), "kind"), "staging")) {
+        return None;
+    }
+    let Some(watch) = seen.file("injection/watch.json") else {
+        return Some(said!(
+            "no injection/watch.json reads the target stopped to the end of observation ",
+            shown(end)
+        ));
+    };
+    let to = checked_field(watch, "to");
+    (&number(to) - facts.error() < *end).then(|| {
+        said!(
+            "injection/watch.json reads the target stopped to ",
+            str_of(to),
+            ", short of the end of observation ",
+            shown(end)
+        )
+    })
 }
 
 struct Graded<'r> {

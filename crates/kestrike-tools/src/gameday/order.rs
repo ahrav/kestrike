@@ -130,6 +130,10 @@ pub(super) fn check_order(
         )
     })?;
     check_coverage(files, sealed)?;
+    if let Some(watch) = file("injection/watch.json") {
+        let stopped = file("injection/stopped.json");
+        check_watch(package("target"), watch, stopped, sealed)?;
+    }
     let activations = checked_list(required("activations.jsonl"));
     let hosts: BTreeSet<&Text> = activations
         .iter()
@@ -245,6 +249,45 @@ fn check_restoration(
         said!(
             "injection/restoration.json precedes the stop request, the stopped report or the abort \
              mark"
+        )
+    })
+}
+
+/// The stopped report for the watch mark's instance and the seal time bound the read interval
+/// inclusively.
+fn check_watch(
+    target: &Value,
+    watch: &Value,
+    stopped: Option<&Value>,
+    sealed: &Value,
+) -> Result<(), Refusal> {
+    let instance = checked_field(watch, "instance");
+    need(instance == checked_field(target, "instance"), || {
+        said!("injection/watch.json names another instance than the target's")
+    })?;
+    let is_stopped = |mark: &Value| *checked_text(checked_field(mark, "state")) == "stopped";
+    need(is_stopped(watch), || {
+        said!("injection/watch.json reads a state other than stopped")
+    })?;
+    let (from, to) = (checked_field(watch, "from"), checked_field(watch, "to"));
+    let counted = *checked_field(watch, "reads") != Value::Integer(Integer::from(0_usize));
+    need(counted && number(from) <= number(to), || {
+        said!("injection/watch.json counts no read or spans its reads backwards")
+    })?;
+    let follows = stopped.is_some_and(|stopped| {
+        checked_field(stopped, "instance") == instance
+            && is_stopped(stopped)
+            && time(stopped) <= number(from)
+    });
+    need(follows, || {
+        said!("injection/watch.json follows no stopped report of its instance")
+    })?;
+    need(number(to) <= number(sealed), || {
+        said!(
+            "injection/watch.json reads to ",
+            repr(to),
+            ", after the seal's time ",
+            repr(sealed),
         )
     })
 }

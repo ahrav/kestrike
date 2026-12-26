@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use super::constants::{
     CATALOG, COLLECTED, FILE_LIMIT, OBSERVATION_FILES, TBD, WRITTEN_GUARDRAILS,
 };
+use super::exact::{exact, shown};
 use super::facts::{Facts, Observed, RuleResult, found_or_held};
 use super::judge::{Evaluator, RULES, Rule, Span, encode, judged_by, parse_input};
 use super::order::time;
@@ -146,7 +147,47 @@ pub(crate) enum Edit {
 pub(crate) enum Stale {
     Digest,
     Coverage,
+    Watch,
     Seal,
+}
+
+/// `watch_for` builds a two-read watch mark from a stopped report of the target's instance. The
+/// mark spans from the report's time to the later of that time and the run window's end plus
+/// `clock_error_seconds`. It returns `None` where the report is absent, names another instance or
+/// state, or `watch_for` cannot read a required field or parse `time`, `end`, or
+/// `clock_error_seconds` with `exact`.
+pub(crate) fn watch_for(files: &BTreeMap<String, Value>) -> Option<Value> {
+    let member = |rel: &str, key: &str| match files.get(rel)? {
+        Value::Object(file) => file.get(key),
+        _ => None,
+    };
+    let instance = match member("package.json", "target")? {
+        Value::Object(target) => target.get("instance")?,
+        _ => return None,
+    };
+    let stopped = "injection/stopped.json";
+    if member(stopped, "instance")? != instance || *member(stopped, "state")? != text("stopped") {
+        return None;
+    }
+    let from = member(stopped, "time")?;
+    let end = match member("package.json", "run")? {
+        Value::Object(run) => run.get("end")?,
+        _ => return None,
+    };
+    let error = member("package.json", "clock_error_seconds")?;
+    let reach = &exact(end)? + &exact(error)?;
+    let to = if reach < exact(from)? {
+        from.clone()
+    } else {
+        value(&shown(&reach))
+    };
+    let mut watch = Object::new();
+    watch.insert("instance", instance.clone());
+    watch.insert("state", text("stopped"));
+    watch.insert("from", from.clone());
+    watch.insert("to", to);
+    watch.insert("reads", int(2));
+    Some(Value::Object(watch))
 }
 
 fn step<'v>(value: &'v mut Value, key: &str) -> &'v mut Value {
@@ -173,7 +214,7 @@ fn steps(path: &str) -> Vec<&str> {
     }
 }
 
-fn encoded(rel: &str, file: &Value) -> Vec<u8> {
+pub(crate) fn encoded(rel: &str, file: &Value) -> Vec<u8> {
     let rows = match file {
         Value::Array(rows) if rel.ends_with(".jsonl") => rows.iter().collect(),
         _ => vec![file],
@@ -280,7 +321,9 @@ impl Fixture {
     /// `bytes` returns encoded files after refreshing, in order, each derived value that `self.keep`
     /// leaves out: the package digest in `injection/roles.json`; the line count of each span in
     /// `coverage.json`, with a span from 0 to the run window's end added for a collected file that lacks
-    /// one and the span of an absent file dropped; and the digests in `injection/collected.json`.
+    /// one and the span of an absent file dropped; `injection/watch.json`, set to the value
+    /// [`watch_for`] returns and removed where it returns `None`; and the digests in
+    /// `injection/collected.json`.
     pub(crate) fn bytes(&self) -> BTreeMap<Text, Vec<u8>> {
         self.refreshed()
             .1
@@ -352,6 +395,13 @@ impl Fixture {
                 }
             }
             files.insert("coverage.json".to_owned(), Value::Object(spans));
+        }
+        if !self.keep.contains(&Stale::Watch) {
+            let watch = "injection/watch.json".to_owned();
+            match watch_for(&files) {
+                Some(mark) => drop(files.insert(watch, mark)),
+                None => drop(files.remove(&watch)),
+            }
         }
         let mut out: BTreeMap<String, Vec<u8>> = files
             .iter()
@@ -548,6 +598,11 @@ pub(crate) fn edits(list: Vec<Edit>) -> impl Fn(&mut Fixture) {
             fixture.apply(*edit);
         }
     }
+}
+
+pub(crate) fn unwatched(fixture: &mut Fixture) {
+    fixture.drop_file("injection/watch.json");
+    fixture.apply(Edit::Keep(Stale::Watch));
 }
 
 pub(crate) const OUTSIDE_REASONS: [(&str, &str); 3] = [

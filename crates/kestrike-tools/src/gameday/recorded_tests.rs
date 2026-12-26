@@ -7,10 +7,42 @@
 //! removes `catalog_sha256` and each rule's `text` from the stored record: the checkout's catalog supplies
 //! both. A row with a `difference` member shows a stated difference of the library from the reference.
 
-use crate::gameday::test_support::{Fixture, Judged, Judging, RECORDED, field, object};
-use crate::json::{Integer, Object, Value, line_sorted};
-use crate::python::str_of;
+use std::collections::BTreeMap;
+
+use crate::gameday::test_support::{
+    Fixture, Judged, Judging, RECORDED, encoded, field, object, text, watch_for,
+};
+use crate::json::{Integer, Object, Value, line_sorted, parse_strict};
+use crate::python::{hexdigest, str_of};
 use crate::text::Text;
+
+const SEAL: &str = "injection/collected.json";
+const WATCH: &str = "injection/watch.json";
+
+/// If `watch_for` returns `None`, the seal fails to parse as an object, or `seal.files` is missing
+/// or has another type, `watched` leaves `WATCH` absent and preserves the original seal bytes.
+fn watched(files: &mut BTreeMap<Text, Vec<u8>>) {
+    files.remove(&Text::from(WATCH));
+    let parsed = |rel: &str| {
+        let data = files.get(&Text::from(rel))?;
+        parse_strict(std::str::from_utf8(data).ok()?).ok()
+    };
+    let read: BTreeMap<String, Value> = ["package.json", "injection/stopped.json"]
+        .into_iter()
+        .filter_map(|rel| Some((rel.to_owned(), parsed(rel)?)))
+        .collect();
+    let (Some(mark), Some(Value::Object(mut seal))) = (watch_for(&read), parsed(SEAL)) else {
+        return;
+    };
+    let Some(Value::Object(mut sealed)) = seal.get("files").cloned() else {
+        return;
+    };
+    let mark = encoded(WATCH, &mark);
+    sealed.insert(WATCH, text(&hexdigest(&mark)));
+    seal.insert("files", Value::Object(sealed));
+    files.insert(Text::from(SEAL), encoded(SEAL, &Value::Object(seal)));
+    files.insert(Text::from(WATCH), mark);
+}
 
 fn trimmed(record: &Value) -> Value {
     let mut kept = object(record).without("catalog_sha256");
@@ -67,9 +99,16 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
                 other => panic!("row {at} holds {other:?} for {rel}"),
             }
         }
+        watched(&mut files);
         let mut expected = Object::new();
         for key in ["code", "record", "refusal"] {
             expected.insert(key, field(row, key).clone());
+        }
+        if let (Some(Value::Object(record)), Some(seal)) =
+            (expected.get_mut("record"), files.get(&Text::from(SEAL)))
+            && let Some(Value::Object(named)) = record.get_mut("seal")
+        {
+            named.insert("sha256", text(&hexdigest(seal)));
         }
         let mut expected = line_sorted(&Value::Object(expected));
         let given = stated(&judging.judged_files(&files));

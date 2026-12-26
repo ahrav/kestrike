@@ -285,6 +285,7 @@ fn resealed(plants: &[Plant<'_>], after: Plant<'_>) -> Fixture {
     let mut fixture = planted(plants);
     fixture.refresh();
     fixture.apply(Edit::Keep(Stale::Seal));
+    fixture.apply(Edit::Keep(Stale::Watch));
     after(&mut fixture);
     fixture
 }
@@ -403,6 +404,7 @@ fn sentence_or_judged(judging: &Judging, fixture: &Fixture) -> String {
 fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error() {
     let judging = Judging::blocked_alone();
     let unstopped: Plant<'_> = &unstopped;
+    let watch_kept: Plant<'_> = &|fixture: &mut Fixture| fixture.apply(Edit::Keep(Stale::Watch));
     // As doubles, 1400.1 - 1000.1 is 399.9999999999999 and 400 + 0.10000000000000002 is 400.1. In exact
     // decimal arithmetic, 1400.1 - 1000.1 = 400 and 400.1 - 0.10000000000000002 = 399.99999999999999998.
     let rows: [(&str, &str, &[Plant<'_>], bool); 12] = [
@@ -416,7 +418,7 @@ fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error(
         ("0", "400", &[], true),
         ("0.5", "400.25", &[], false),
         ("0.5", "400.5", &[], true),
-        ("1000.1", "1400.1", &[], true),
+        ("1000.1", "1400.1", &[watch_kept], true),
         ("0.10000000000000002", "400.1", &[], false),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
@@ -1786,6 +1788,12 @@ fn a_late_reads_result_is_that_of_every_place_of_the_stop_among_the_undecided_ve
     list_mut(field_mut(fixture.package(), "witness")).push(k5);
     let mut loaded = fixture.load().unwrap_or_else(|refusal| panic!("{refusal}"));
     loaded.replace_file("origin.jsonl", Value::Array(Vec::new()));
+    let mut watch = loaded
+        .file("injection/watch.json")
+        .expect("the watch stands")
+        .clone();
+    update(&mut watch, &[("to", int(401))]);
+    loaded.replace_file("injection/watch.json", watch);
     let s5 = loaded.file("records/s5.jsonl").expect("s5 stands");
     let first = list_of(s5)[0].clone();
     let inputs = (blocked_catalog(), profiles());
