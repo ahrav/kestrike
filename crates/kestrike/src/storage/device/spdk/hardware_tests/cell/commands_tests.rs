@@ -20686,7 +20686,8 @@ fn a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
         let gated = include_str!("../gated/commands.rs");
         let body = &gated[gated.find("\nfn tenure(").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
-        let guarded = "\n    let guard = AbortOnUnwind;\n    let unwound = super::super::cell::said::Deferred::begin();\n";
+        let guarded = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
+        assert_eq!(gated.matches("\nuse super::super::cell::said::Deferred;\n").count(), 1);
         let ends = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
         for text in [guarded, ends, "AbortOnUnwind"] {
             assert_eq!(body.matches(text).count(), 1, "the gated tenure: {text}");
