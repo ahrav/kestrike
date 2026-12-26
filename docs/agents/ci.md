@@ -628,7 +628,8 @@ Pull requests and pushes to `main` run, in dependency order:
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
    step compiles the worker's dependencies, the library and the worker.
-   In a hand run on the same host, from an empty directory at two Cargo
+   In a hand run on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs),
+   from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
    twice that.
@@ -7075,10 +7076,16 @@ pull request that cites a mutation report, follow
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-- Every ignored test has one row in `scripts/test-registry.json` with a class
+- Every ignored test of a target that `scripts/test-inventory.json` declares
+  has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
-  `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
+  `baseline` revision. The driver and the check of `campaign-perf/bench/`
+  are packages outside the workspace and the inventory, and the selector
+  refuses a row for a target the inventory does not declare: an ignored
+  case of theirs states its cause in its attribute, and the commit that
+  ignores it carries the `Weakens-Test` line of
+  [the pre-push checks](#pre-push-checks). A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference. Its row has the class `flaky-quarantine` and
   the five members `ticket`, `date`, `expiry`, `recipe` and `first_failure`,

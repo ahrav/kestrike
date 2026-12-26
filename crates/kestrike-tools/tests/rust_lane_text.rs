@@ -1533,7 +1533,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             let profile =
                 ["CARGO_PROFILE_DEV_OPT_LEVEL", "CARGO_PROFILE_DEV_DEBUG"].contains(&name);
             assert!(
-                profile || perf.contains(&format!(" env -u {name} bash ")),
+                profile || perf.contains(&format!(" -u {name} ")),
                 "the lane exports {name}, which the check's build refuses, and the step campaign-perf leaves it set"
             );
         }

@@ -1127,17 +1127,27 @@ fn a_run_with_a_saturation_error_row_fails_verify_by_an_assertion() {
 }
 
 #[test]
-fn a_run_with_one_mismatched_get_in_the_steady_phase_or_the_saturation_fails_verify_by_an_assertion_that_names_its_line()
+fn a_run_with_a_mismatched_get_in_the_steady_phase_the_saturation_or_the_restart_fails_verify_by_an_assertion_with_the_count_and_the_first_line()
  {
     let cell = Cell::new("refused-bytes");
     let steady = "{\"phase\":\"steady\",\"begin_us\":3}\n";
     let hit = "[5,5,6,\"get\",1,8192,\"hit\"]\n";
-    for (behind, row, line) in [
-        (steady, "[3,3,4,\"get\",2,8192,\"mismatched\"]\n", 5),
-        (hit, "[6,6,7,\"get\",2,8192,\"mismatched\"]\n", 8),
+    let restart = "{\"phase\":\"restart\",\"begin_us\":8}\n";
+    let in_steady = (steady, "[3,3,4,\"get\",2,8192,\"mismatched\"]\n");
+    let in_saturation = (hit, "[6,6,7,\"get\",2,8192,\"mismatched\"]\n");
+    let in_restart = (restart, "[8,8,9,\"get\",2,8192,\"mismatched\"]\n");
+    for (rows, count, line) in [
+        (&[in_steady][..], 1, 5),
+        (&[in_saturation], 1, 8),
+        (&[in_restart], 1, 10),
+        (&[in_steady, in_restart], 2, 5),
     ] {
-        assert_eq!(CLEAN.matches(behind).count(), 1, "{behind}");
-        cell.plan(0, Some(&CLEAN.replace(behind, &format!("{behind}{row}"))));
+        let mut samples = CLEAN.to_owned();
+        for (behind, row) in rows {
+            assert_eq!(CLEAN.matches(behind).count(), 1, "{behind}");
+            samples = samples.replace(behind, &format!("{behind}{row}"));
+        }
+        cell.plan(0, Some(&samples));
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.run()));
         let refusal = ended.expect_err("verify fails by an assertion");
         let said = refusal.downcast_ref::<String>().expect("a message");
@@ -1145,8 +1155,9 @@ fn a_run_with_one_mismatched_get_in_the_steady_phase_or_the_saturation_fails_ver
             .split_once(": ")
             .expect("the run's name and the refusal");
         assert!(run.starts_with("the measure run check-"), "{said}");
-        let wanted =
-            format!("1 get rows read mismatched, the first at line {line} of its samples file");
+        let wanted = format!(
+            "{count} get rows read mismatched, the first at line {line} of its samples file"
+        );
         assert_eq!(what, wanted);
     }
 }

@@ -254,7 +254,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   late, with its length kept, where the chunk's range ends at byte 65,536 of its buffer
   or beyond. `check verify` refuses it through an assertion, as the correctness command
   must refuse each row's oracle mutant. The survey's record on c-ebs-6 with the mutant in
-  place: `check build --survey` exits 0, and `check verify` exits 101, with 231,127 of the
+  place, of a measure that wrote a mismatch as `error`: `check build --survey` exits 0,
+  and `check verify` exits 101, with 231,127 of the
   saturation's 916,796 get rows reading `error`. The trigger is one the short workload
   reaches: the cell's records use windows of 8,192 bytes, so a get of the largest class
   (a payload of 241,059 bytes) hands its chunk from byte 232 of a 262,144-byte buffer,
