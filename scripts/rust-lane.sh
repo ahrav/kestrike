@@ -1132,8 +1132,9 @@ workspace() {
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
   # 1,595 s, 1,607 s and 1,633 s in three runs.
   # The lane's
-  # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
-  # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
+  # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold, the 30 s of
+  # those listings and the 60 s of the lane case's four probes among them, sum to 298 minutes, leaving 5 minutes
+  # in the workflow's 303-minute step.
   # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s, and with the
   # binary already built the `tool` step took less than a second. The 60-second deadlines allow 2.4 times the
   # measured `fmt` runtime and more than 60 times the measured `tool` runtime.
@@ -1254,13 +1255,12 @@ workspace() {
   # target and build directory in the lane's output.
   # A second line there states the third command's flags, with both encoded forms unset, and the kernel crate's
   # package.
-  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
-  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
-  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
-  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
-  # runner's
-  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s.
+  # From an empty lab directory at two Cargo jobs on an aarch64 host (Neoverse V2, 16 CPUs) with no CPU quota and
+  # no memory maximum, `lab-clippy` took 27 s, `lab-test` 95 s and, behind those two, `lab-doc` 90 s: the
+  # documentation cases take the kernel crate's development dependencies, so the third command compiles those
+  # and the kernel library again ahead of its few cases. The minute of `lab-clippy` and the three minutes of
+  # `lab-doc` each hold twice the command's run, and the three minutes of `lab-test` hold 1.89 times its run.
+  # None of the three is measured in a runner's cgroup.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1280,7 +1280,7 @@ workspace() {
   # truncates no file there; the step's two commands keep the open that every step of the lane has.
   # The step's third command, `lab-doc`, stands between those two and the lane case and keeps that open as well.
   # Each of the four commands behind `lab-owner` is the command of the tool `lane-probe`, which its step starts
-  # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
+  # under a deadline of 15 seconds. The tool starts the command with its standard output at the null device, copies
   # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
   # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
   # the line the lane gives, whole and by its bytes, or, behind the word `pair`, is that line with a pair of
@@ -1321,12 +1321,14 @@ workspace() {
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
-  # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
-  # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
-  # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, and each of the other four is one minute, the least whole minute that
-  # holds twice its command's run. Those four were read with each command started under its deadline alone; the
-  # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
+  # From an empty lab directory, behind `lab-doc`, at two Cargo jobs on an aarch64 host (Neoverse V2, 16 CPUs)
+  # with no CPU quota and no memory maximum, `lab-owner` took 72 s, and behind it `lab-line` took 1 s,
+  # `lab-refused-flags` 2 s, `lab-refused-encoded` 3 s and `lab-refused-empty` 3 s, each with the tool
+  # `lane-probe` and the launcher's check of the built tools inside its figure. The deadline of `lab-owner` holds
+  # twice its build and at most three times it. Each of the four probes has 15 seconds, five times its recorded
+  # run or more, and a case of the tools crate holds each to that multiple, so a probe that slows fails the case
+  # ahead of its deadline. A whole minute for each probe would take from the lane's sum the three minutes that
+  # `lab-doc` and `lab-owner` need from an empty directory.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
   # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
@@ -1357,7 +1359,7 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 1m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
@@ -1365,7 +1367,7 @@ workspace() {
   done
   rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
   set -o noclobber
-  step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  step lab-owner deadline 3m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
@@ -1374,13 +1376,13 @@ workspace() {
   lab_encoded=${lab_flags// /$'\037'}
   set -o noclobber
   rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
-  step lab-line deadline 1m bash scripts/tool.sh lane-probe pair 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  step lab-line deadline 15s bash scripts/tool.sh lane-probe pair 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
   rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
-  step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  step lab-refused-flags deadline 15s bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
-  step lab-refused-encoded deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  step lab-refused-encoded deadline 15s bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$lab_encoded" "${lab_cargo[@]}" build --locked -p kestrike-aws
   rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
-  step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
+  step lab-refused-empty deadline 15s bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   set +o noclobber
   unheld_kept
 }
