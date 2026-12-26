@@ -28,6 +28,7 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
+use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
@@ -53,8 +54,8 @@ pub(super) fn usage(why: &str) -> i32 {
     2
 }
 
-/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, which the start
-/// hands its owner's unit.
+/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
+/// endings record, which the start hands its owner's unit.
 pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -293,6 +294,7 @@ impl Owner for Cased {
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
+        names.push(Reader::name(instants::ENDINGS));
         names
     }
 
@@ -616,6 +618,10 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
+    let crash = match crash.recording(var) {
+        Ok(crash) => crash,
+        Err(why) => return usage(&why),
+    };
     // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
     // take the one value observed here, behind the crash's read, which knows no arm.
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
@@ -824,7 +830,7 @@ pub(crate) fn served(
             loaded,
             (shape, pattern),
             binder,
-            records,
+            (records, crash),
             armed,
         )
     });
@@ -935,7 +941,7 @@ fn tenure(
     (serial, workload_sha256): (&str, &str),
     (shape, carried): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
-    records: &Records<'_>,
+    (records, crash): (&Records<'_>, &Given),
     armed: hold::Armed,
 ) -> bool {
     let (wide, pattern) = handed(shape, carried);
@@ -1076,6 +1082,7 @@ fn tenure(
         timed: &timed,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
+        endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
@@ -1339,7 +1346,8 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the workload or the crash. The start
+/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word and where
+/// [`ahead_of_launch`] refuses the workload or the crash. The start
 /// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
@@ -1362,6 +1370,10 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
+    };
+    let crash = match crash.recording(var) {
+        Ok(crash) => crash,
+        Err(why) => return usage(&why),
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
