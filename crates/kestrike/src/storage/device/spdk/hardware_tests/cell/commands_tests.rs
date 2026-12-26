@@ -3590,11 +3590,20 @@ fn the_owner_s_launch_on_low_cpus() {
     let (device, inode) = identity.split_once(':').unwrap();
     let elsewhere = launch_at(scratch.path()).unwrap().passed()[1].1.clone();
     let formed = |id: &str| Some(format!("{launch}: {id}: 32 lowercase hexadecimal digits"));
-    let (unpaired, unplaced) = (Some(launch.to_owned()), Some(held.to_owned()));
+    let lone = |unset: &str, set: &str| {
+        Some(format!(
+            "{unset} is not set: a launch sets it beside {set}, which is set"
+        ))
+    };
+    let (unpaired, unplaced) = (lone(launch, held), lone(held, launch));
+    let misformed = |value: &str| {
+        let rule = "<device>:<inode>, two whole numbers of digits alone, each at most 18446744073709551615 with no leading zero";
+        Some(format!("{held}: {value}: {rule}"))
+    };
     type Row<'r> = (&'r str, Option<&'r str>, Option<&'r str>, Option<String>);
     let rows: [Row<'_>; 10] = [
         ("no launch", None, None, None),
-        ("an identifier alone", Some(LAUNCH), None, unplaced.clone()),
+        ("an identifier alone", Some(LAUNCH), None, unplaced),
         (
             "a directory identity alone",
             None,
@@ -3617,25 +3626,25 @@ fn the_owner_s_launch_on_low_cpus() {
             "an identity of one number",
             Some(LAUNCH),
             Some(device),
-            unplaced.clone(),
+            misformed(device),
         ),
         (
             "an identity with a sign",
             Some(LAUNCH),
             Some(&format!("+{identity}")),
-            unplaced.clone(),
+            misformed(&format!("+{identity}")),
         ),
         (
             "an identity with a leading zero",
             Some(LAUNCH),
             Some(&format!("0{identity}")),
-            unplaced.clone(),
+            misformed(&format!("0{identity}")),
         ),
         (
             "an identity that is no number",
             Some(LAUNCH),
             Some(&format!("{device}:x{inode}")),
-            unplaced,
+            misformed(&format!("{device}:x{inode}")),
         ),
         (
             "the identity of another directory",
@@ -3720,7 +3729,10 @@ fn a_parent_change_on_low_cpus() {
         std::fs::rename(at("aside"), at("inputs")).unwrap();
     };
     substituted();
-    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let refused = Err(format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a path that names the file the walk opened",
+        exercise.workload.display()
+    ));
     assert_eq!(admitted_workload(&exercise), refused);
     restored();
     let unchanged = admitted_workload(&exercise);
@@ -3813,7 +3825,10 @@ fn a_parent_swap_on_low_cpus() {
     assert_eq!(admitted_workload(&exercise), within, "a path that stays");
     swapped();
     let before = SNAPSHOTS.get();
-    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let refused = Err(format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a path that names the file the walk opened",
+        exercise.workload.display()
+    ));
     assert_eq!(
         admitted_workload(&exercise),
         refused,

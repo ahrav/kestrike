@@ -264,6 +264,8 @@ pub(crate) enum Arm {
 }
 
 impl Arm {
+    pub(crate) const WORDS: &str = "event or control";
+
     pub(crate) fn parse(word: Option<&str>) -> Option<Self> {
         match word {
             None | Some("event") => Some(Self::Event),

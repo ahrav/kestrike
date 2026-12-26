@@ -1197,10 +1197,20 @@ fn the_exercises_variables_are_refused_by_name() {
         Err(format!("KESTRIKE_CELL_KEYS: 0x40: {number}"))
     );
     assert_eq!(with(&[("EVENT", "cut")]).unwrap().event, Event::Cut);
-    assert_eq!(
-        with(&[("EVENT", "power")]),
-        Err("KESTRIKE_CELL_EVENT".to_owned())
-    );
+    let events = "replace, return, successor or cut, or unset";
+    for word in ["power", "", "Cut"] {
+        assert_eq!(
+            with(&[("EVENT", word)]),
+            Err(format!("KESTRIKE_CELL_EVENT: {word}: {events}"))
+        );
+    }
+    assert_eq!(with(&[("ARM", "control")]).unwrap().arm, Arm::Control);
+    for word in ["both", "", "Event"] {
+        assert_eq!(
+            with(&[("ARM", word)]),
+            Err(format!("KESTRIKE_CELL_ARM: {word}: event or control"))
+        );
+    }
     for optional in ["KEYS", "EVENT", "PEER_OPEN", "PEER_LEDGER"] {
         use std::os::unix::ffi::OsStringExt;
         let name = format!("KESTRIKE_CELL_{optional}");
@@ -1215,31 +1225,52 @@ fn the_exercises_variables_are_refused_by_name() {
         ("PEER_OPEN", "/var/lib/peer/open"),
         ("PEER_LEDGER", "/var/lib/peer/ledger"),
     ];
-    assert_eq!(with(&peer), Err("KESTRIKE_CELL_PEER_OPEN".to_owned()));
+    let unset = |name: &str, record: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_{name} is not set: the event successor takes the peer's {record}"
+        ))
+    };
+    let stray = |name: &str, path: &str, record: &str| {
+        Err(format!(
+            "KESTRIKE_CELL_{name}: {path}: the peer's {record} beside the event successor alone"
+        ))
+    };
+    assert_eq!(
+        with(&peer),
+        stray("PEER_OPEN", "/var/lib/peer/open", "open record")
+    );
     assert_eq!(
         with(&[("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_OPEN".to_owned())
+        unset("PEER_OPEN", "open record")
     );
     let both = [peer[0], peer[1], ("EVENT", "successor")];
     assert!(with(&both).unwrap().peer.is_some());
     assert_eq!(
         with(&[peer[1], ("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_OPEN".to_owned())
+        unset("PEER_OPEN", "open record")
     );
     assert_eq!(
         with(&[peer[0], ("EVENT", "successor")]),
-        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+        unset("PEER_LEDGER", "ledger")
     );
     assert_eq!(
         with(&[peer[1]]),
-        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+        stray("PEER_LEDGER", "/var/lib/peer/ledger", "ledger")
     );
-    let deep = format!("/{}", "s".repeat(100));
-    assert_eq!(
-        with(&[("STATE", deep.as_str())]),
-        Err("KESTRIKE_CELL_STATE".to_owned()),
-        "a socket path past the address's room"
-    );
+    // `/`, the state's name, `/` and the 10 bytes of `owner.sock`: a name of 95 bytes gives a socket path of 107.
+    let roomy = format!("/{}", "s".repeat(95));
+    assert!(with(&[("STATE", roomy.as_str())]).is_ok(), "107 bytes");
+    for (name, socket) in [(96, 108), (100, 112)] {
+        let deep = format!("/{}", "s".repeat(name));
+        let rule = format!(
+            "a directory whose owner.sock path fits a Unix socket address: that path is {socket} bytes, and an address takes at most 107 bytes with no NUL byte"
+        );
+        assert_eq!(
+            with(&[("STATE", deep.as_str())]),
+            Err(format!("KESTRIKE_CELL_STATE: {deep}: {rule}")),
+            "a socket path past the address's room"
+        );
+    }
 }
 
 #[test]
@@ -1256,7 +1287,12 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         arm: super::rules::Arm::Event,
         peer: None,
     };
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
+    let size = |bytes: u64| {
+        Err(format!(
+            "KESTRIKE_CELL_BYTES: {bytes}: the workload's volume size, 1073741824 bytes"
+        ))
+    };
+    assert_eq!(exercise.loaded(), size(67108864));
     exercise.base.bytes = 1 << 30;
     let (pattern, shape) = exercise.loaded().unwrap();
     assert_eq!(pattern, self::pattern());
@@ -1276,7 +1312,11 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
             .starts_with("KESTRIKE_CELL_KEYS")
     );
     exercise.workload = scratch.path().join("absent.json");
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    let absent = format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a regular file of at most 1048576 bytes: the read gave NotFound",
+        exercise.workload.display()
+    );
+    assert_eq!(exercise.loaded(), Err(absent));
 }
 
 /// `kinded` takes the kind word, the pattern and the shape from the bytes it is given: a second text gives its own word
@@ -1325,7 +1365,8 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
     let sized = exercise
         .kinded(text.as_bytes(), None)
         .map(|(word, _, _)| word);
-    assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+    let size = "KESTRIKE_CELL_BYTES: 1: the workload's volume size, 1073741824 bytes";
+    assert_eq!(sized, Err(size.to_owned()));
 }
 
 /// `kinded` plans the shape using the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, and the filter terminates the child with `SIGSYS`.
@@ -2557,10 +2598,17 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
     assert!(exercise.loaded().is_ok());
     exercise.workload = scratch.path().join("long.json");
     std::fs::write(&exercise.workload, padded((1 << 20) + 1)).unwrap();
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    let unread = |workload: &Path| {
+        let rule = "a regular file of at most 1048576 bytes: the read gave InvalidData";
+        Err(format!(
+            "KESTRIKE_CELL_WORKLOAD: {}: {rule}",
+            workload.display()
+        ))
+    };
+    assert_eq!(exercise.loaded(), unread(&exercise.workload));
     exercise.workload = scratch.path().join("fifo");
     super::inputs_tests::fifo(&exercise.workload);
-    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    assert_eq!(exercise.loaded(), unread(&exercise.workload));
 }
 
 /// With a start ordinal of `u64::MAX`, `clean` skips the refused open at 5 and uses the clean end at 2.
