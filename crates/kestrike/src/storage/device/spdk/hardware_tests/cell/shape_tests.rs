@@ -1090,7 +1090,14 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
     let bare = |ops: usize| charge_of(&with(&built, &record(ops)), None);
     let envelope = charge_of(&built, Some(1)) - charge_of(&built, None);
     let each = (bare(2000) - bare(1000)) / 1000;
-    let ops = 1000 + (ENGINE_BUDGET - envelope / 2 - bare(1000)) / each;
+    let band_middle = ENGINE_BUDGET - envelope / 2;
+    let mut ops = 1000 + (band_middle - bare(1000)) / each;
+    while bare(ops) > band_middle {
+        ops -= 1;
+    }
+    while bare(ops + 1) <= band_middle {
+        ops += 1;
+    }
     let candidate = with(&built, &record(ops));
     let (cold, warm) = (charge_of(&candidate, None), charge_of(&candidate, Some(1)));
     assert!(

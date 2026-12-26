@@ -2645,20 +2645,43 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             )
             .unwrap()
         };
-        let envelope = super::Planned::of(
+        let planned = super::Planned::of(
             &storage,
             (IO_UNIT as u32, BUFFER),
             &source(&authority(false).session).unwrap(),
         )
-        .unwrap()
-        .envelope;
+        .unwrap();
+        let envelope = planned.envelope;
+        let reader = super::super::super::checkpoint::SlotReader::estimate(
+            &layout,
+            (named, 0, &[]),
+            (&planned.limits, planned.destinations),
+            (planned.read_len, planned.windows),
+        )
+        .unwrap();
+        let recovery = storage.recovery;
+        assert_eq!(
+            (
+                recovery.input_bytes,
+                recovery.output_bytes,
+                planned.read_len
+            ),
+            (16_384, 393_216, 4096),
+            "premise: the limits hold four window charges of 4,096 input and 98,304 output bytes"
+        );
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
         let cells = (maintenance as usize).min(READ_DEPTH) - 1;
         let expected = charge(true);
-        assert_eq!(
-            expected - charge(false),
-            envelope + cells * command,
-            "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
+        let beyond = expected - charge(false) - cells * command;
+        assert!(
+            beyond >= envelope - reader,
+            "every part of the envelope beside the reader's is charged whole: {beyond} of {envelope}, reader {reader}"
+        );
+        let once = envelope - beyond;
+        assert!(
+            (4 * 4096..=4 * (4096 + 98_304)).contains(&once),
+            "the four windows are charged once: {once} bytes of the envelope stand in the limits' sum, at least the \
+             windows' buffers and at most their charges, over {maintenance} free buffers of {pool}"
         );
         let spare = sourced();
         let attach = |storage, limit: usize| {
@@ -2871,7 +2894,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
             session.get(),
             (planned.limits, &EngineBudget::unlimited()),
             (index.hasher.clone(), planned.destinations),
-            planned.read_len,
+            (planned.read_len, planned.windows),
         )
         .unwrap();
         (planned.envelope, reader.bytes())
@@ -2911,7 +2934,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
         session.get(),
         (planned.limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), planned.destinations),
-        read_len,
+        (read_len, planned.windows),
     )
     .unwrap();
     let mut reads = 0;
@@ -3015,7 +3038,7 @@ fn split_compact(
         authority.get(),
         (planned.limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), planned.destinations),
-        planned.read_len,
+        (planned.read_len, planned.windows),
     )
     .unwrap();
     HELD.set(Some(Vec::new()));
@@ -3055,7 +3078,7 @@ fn split_compact(
             authority.get(),
             (planned.limits, &EngineBudget::unlimited()),
             (index.hasher.clone(), planned.destinations),
-            planned.read_len,
+            (planned.read_len, super::super::super::checkpoint::WINDOWS),
         );
         opened.unwrap().bytes() as i128
     };
@@ -3555,10 +3578,10 @@ fn attach_refuses_a_warm_source_whose_slot_read_exceeds_the_recovery_io_share() 
     );
 }
 
-/// A warm load through the production attach whose helper pool holds one read window beside the guard charge the
-/// reader's first job takes, and whose helper terminals never return for 500 ticks: the pool issues one slot read,
-/// then holds exactly its input-byte bound with the slot's next read waiting, reserves nothing past the bound at any
-/// tick, writes nothing and stays in its load; once the terminals return it installs every captured entry. The
+/// During warm attach, the first job's guard charge leaves the input budget one byte short of two read windows.
+/// During the 500-tick helper terminal stall, the pool issues one slot read and holds one window plus the guard
+/// charge. The slot's next read waits, each reservation stays within the input bound, and the load's write count
+/// stays at zero. The
 /// `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
 #[test]
 fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_entry() {
@@ -3587,7 +3610,8 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
     );
     let storage = sourced();
     let mut limits = storage.recovery;
-    limits.input_bytes = window + guard;
+    limits.input_bytes = 2 * window + guard - 1;
+    let filled = window + guard;
     let storage = storage_with(|volume| volume.recovery = limits);
     let stall = |storage, store: &Media| {
         relaunch_sourced_on(storage, store, 2, source, |storage, volume, control| {
@@ -3607,14 +3631,14 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                 );
                 let reads = prefix_reads(control).len();
                 assert!(reads <= 1, "tick {now}: {reads} slot reads issued");
-                if held.input == limits.input_bytes {
+                if held.input == filled {
                     reached = reached.or(Some(now));
                 }
                 if let Some(at) = reached {
                     assert_eq!(
                         (held.input, reads),
-                        (limits.input_bytes, 1),
-                        "tick {now}: the pool reached its bound at tick {at} and holds it with one slot read issued"
+                        (filled, 1),
+                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with one slot read issued"
                     );
                 }
                 assert!(
@@ -3625,7 +3649,7 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
             }
             assert!(
                 reached.is_some(),
-                "the stalled pool reaches its input-byte bound"
+                "the stalled pool holds a window and the guard"
             );
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
@@ -7753,6 +7777,10 @@ impl Written {
     /// suffix's damage holes, tails, dropped inserts, unread markers and missed blocks as the attach's report does,
     /// so the first hole it gives is a hole of a decode that agrees with the attach in those five counts.
     fn attach(&self, given: &Given) -> Shown {
+        self.attach_on(given, super::sim_tests::storage(1))
+    }
+
+    fn attach_on(&self, given: &Given, wide: Storage<TestPlatform>) -> Shown {
         let before = self.store.borrow().clone();
         let record = manifest(given.named, 0, &[given.suffix], 1);
         let kept = record;
@@ -7760,7 +7788,6 @@ impl Written {
             assert_eq!(session.generation().get(), 1, "the record's generation");
             WarmSource::new(&record, given.layout, session, &fenced(&[]))
         };
-        let wide = super::sim_tests::storage(1);
         let shown =
             relaunch_sourced_on(wide, &self.store, 1, source, |storage, volume, control| {
                 let mut fault = given.fault;
@@ -8415,6 +8442,28 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
             case.row,
             format!("{outcome:?}"),
         );
+    }
+}
+
+/// The 4,096-byte recovery input budget covers one window charge.
+#[test]
+fn each_walked_row_of_the_attach_table_shows_its_case_under_limits_of_one_window_charge() {
+    let one = || {
+        super::sim_tests::storage_changed(|config| {
+            let recovery = &mut config.volume.recovery;
+            (recovery.input_bytes, recovery.output_bytes) = (4096, 98_304);
+        })
+    };
+    for case in &CASES {
+        let (Mark::Damage(walk) | Mark::Planted(walk)) = &case.mark else {
+            continue;
+        };
+        let written = Written::new();
+        let given = written.applied(case.row, walk);
+        let shown = written.attach_on(&given, one());
+        let counts = judged(walk, &written, &shown);
+        let counts = counts.unwrap_or_else(|differs| panic!("{}: {differs}", case.row));
+        assert_eq!(counts, walk.shows.1, "{}", case.row);
     }
 }
 

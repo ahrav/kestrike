@@ -419,7 +419,7 @@ fn a_read_copied_into_a_spare_buffer_decodes_the_same_slot() {
             SESSION,
             (load_limits(entries.len()), &EngineBudget::unlimited()),
             routing(4),
-            read_len,
+            (read_len, WINDOWS),
         )
         .unwrap()
     };
@@ -1889,6 +1889,23 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         Err(ReaderRefusal::Slot),
         "a layout below its floor"
     );
+    for (windows, built) in [(0, false), (1, true), (32, true), (33, false)] {
+        let counted = SlotReader::with_read_len(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            &layout,
+            shard(),
+            (ck, 0, &[]),
+            SESSION,
+            (load_limits(entries.len()), &unlimited),
+            routing(4),
+            (READ_LEN, windows),
+        );
+        assert_eq!(
+            counted.map(|_| ()).err(),
+            (!built).then_some(ReaderRefusal::Slot),
+            "a reader of {windows} windows"
+        );
+    }
     // A suffix LSN count past `u64` is refused, and so is a layout whose bytes overflow `u64`, before the budget.
     // The layout's bytes fit `u64`, so only the suffix LSN count of 2^14 region-long suffixes overflows.
     let vast = Layout {
@@ -5766,6 +5783,119 @@ fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window(
     let suffix_first = load_with_a_lagging_window_at_the_cap(true)
         .expect("the slot reread behind a waiting suffix reread is issued, and the load ends");
     assert_eq!(suffix_first, slot_first);
+}
+
+struct Windowed {
+    load: SlotLoad,
+    estimate: usize,
+    peak: usize,
+    held: usize,
+    slot_again: usize,
+    suffix_again: usize,
+}
+
+fn windowed_load(windows: usize) -> Windowed {
+    let read_len = 4 * IO_UNIT as u64;
+    let count = 41 * 4 * 6;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 2 * count + 1200;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let fresh = (1000..1400).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
+    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
+    let torn_slot = (0, true);
+    let (layout, ck, mut ancestry, mut bytes) =
+        suffix_image_at(&entries, &levels, (&[], false), torn_slot);
+    let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
+    bytes[delta as usize + IO_UNIT..].fill(0xEE);
+    ancestry[0].certified = 1;
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let mut reader = SlotReader::with_read_len(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &layout,
+        shard(),
+        (ck, 0, &ancestry),
+        SUFFIX_READER,
+        (limits, &EngineBudget::unlimited()),
+        routing(4),
+        (read_len, windows),
+    )
+    .unwrap();
+    let estimate = reader.bytes();
+    let (mut held, mut slot_again, mut suffix_again) = (0, 0, 0);
+    let mut seen = std::collections::BTreeSet::new();
+    while !reader.done() {
+        let mut moved = false;
+        while let Some(range) = reader.next_read() {
+            moved = true;
+            held = held.max(reader.issued - reader.decode.released());
+            if !seen.insert(range.start()) {
+                match range.start() < delta {
+                    true => slot_again += 1,
+                    false => suffix_again += 1,
+                }
+            }
+            let read = &bytes[range.start() as usize..range.end() as usize];
+            if let Some(job) = reader.completed_copy(range, read) {
+                reader.decode().landed(run(job));
+            }
+        }
+        while let Some(job) = reader.decode().work() {
+            moved = true;
+            reader.decode().landed(run(job));
+        }
+        assert!(
+            moved,
+            "{windows} windows: the reader issues a read or holds a job until it is done"
+        );
+    }
+    let load = reader.finish().expect("no helper failed");
+    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    Windowed {
+        load,
+        estimate,
+        peak,
+        held,
+        slot_again,
+        suffix_again,
+    }
+}
+
+/// With one window, the reader completes both slot and suffix rereads while holding at most one issued read at a
+/// time.
+#[test]
+fn a_reader_of_one_window_reads_a_torn_window_and_a_suffix_behind_a_tail_twice_within_its_estimate()
+{
+    let one = windowed_load(1);
+    assert_eq!(one.held, 1, "one window behind each issued read");
+    assert_eq!(one.slot_again, 1, "the torn window's second read");
+    assert!(
+        one.suffix_again > 1,
+        "{} suffix reads behind the tail issued twice",
+        one.suffix_again
+    );
+    let damage = one.load.damage.as_ref().expect("the torn unit");
+    assert_eq!((damage.failed.len(), damage.unread.len()), (1, 0));
+    assert_eq!(one.load.suffix.tails.len(), 1, "one suffix tail");
+    assert!(
+        one.peak <= one.estimate,
+        "peak {} within the estimate {}",
+        one.peak,
+        one.estimate
+    );
+    let many = windowed_load(WINDOWS);
+    assert!(many.held > 1, "control: {} windows held", many.held);
+    assert_eq!(one.load, many.load);
+    let two = windowed_load(2);
+    assert_eq!(two.held, 2);
+    assert!(
+        two.estimate - one.estimate >= 4 * IO_UNIT,
+        "a second window adds its buffer to the estimate: {} over {}",
+        two.estimate,
+        one.estimate
+    );
+    assert!(two.peak <= two.estimate, "{} {}", two.peak, two.estimate);
 }
 
 /// A matching capture number identifies a pass only within its shard and session.

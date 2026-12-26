@@ -1862,7 +1862,10 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .expect("the arena validates")
         .pool(PoolKind::Maintenance);
     assert_eq!(window.buffer_len, 16_384);
-    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
+    // The plan budgets two 16 KiB input windows at 24 output bytes per input byte.
+    let funds = super::recovery(cpus(), 12, 0).expect("the smallest guard");
+    assert_eq!((funds.input_bytes, funds.output_bytes), (32_768, 786_432));
+    let read = SlotReader::estimate(&layout, manifest, (&limits, 1), (16_384, 2));
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
     let warm = 1_835_008 * 136 + 2 * (1 << 26);

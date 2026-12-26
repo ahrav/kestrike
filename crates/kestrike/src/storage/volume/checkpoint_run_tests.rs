@@ -2,7 +2,7 @@
 
 use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
 use super::super::checkpoint::{
-    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
+    Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, WINDOWS, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
 use super::super::device::{BlockWrite, Classification, DeviceStatus, Operation, QuiesceProgress};
@@ -457,7 +457,7 @@ fn read_slot(
         SESSION,
         (load_limits(entries), &EngineBudget::unlimited()),
         routing(4),
-        READ_LEN,
+        (READ_LEN, WINDOWS),
     )
     .unwrap();
     while let Some(range) = reader.next_read() {

@@ -40,7 +40,7 @@
 //!   with the scale in the recovering host's [`ClockContract`].
 //! - BOUNDED (read): a read is staged only under a window's reserved helper charge, a destination job under the
 //!   decode's guard bytes, and the reader's decode and replay estimate and [`warm_bytes`] are charged to the volume's
-//!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
+//!   budget, which equals the plan's warm envelope (empty for a cold
 //!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
 //!   that hold less than one window or one guard.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
@@ -209,8 +209,8 @@ impl WarmSource {
 /// decode and replay estimate plus the [`warm_bytes`] for `min(entries, slot_count)` entries with, per
 /// destination, one chunk for each read window the slot can touch, `ceil(slot bytes / window) + 1` for a slot that
 /// starts inside a window, and one for the suffix's live entries, and one stitched chunk for each boundary between
-/// those windows, which one entry's rows can cross; attach charges it to the engine budget, and the
-/// attempt charges its actual estimates to a volume budget of exactly that size.
+/// those windows, which one entry's rows can cross; the attempt charges its actual estimates to a volume budget of
+/// the envelope's size.
 /// [`warm_bytes`] counts the sum of [`Chunk::len`] over the load's destinations after the replay, and a load that
 /// reaches that count holds at most one entry per slot, each with a slot index below `slot_count`: the load guard's
 /// `Slot` rule in `recovery::load_guard` refuses a slot named twice or at or above the count, [`convert`] refuses an
@@ -220,8 +220,10 @@ impl WarmSource {
 pub(super) struct Planned {
     limits: LoadLimits,
     read_len: u64,
+    windows: usize,
     destinations: usize,
     pub(super) envelope: usize,
+    shared: usize,
 }
 
 impl Planned {
@@ -245,13 +247,18 @@ impl Planned {
             record_chunk_len: storage.record.chunk_len(),
         };
         let read_len = read_len(buffer_len, max_transfer);
+        let held = (storage.recovery.decodes(read_len as usize)).min(WINDOWS);
         let destinations = storage
             .index()
             .map_or(1, |index| index.geometry.enabled().len());
         let manifest = (source.named, source.cut, source.ancestry.as_slice());
-        let reader =
-            SlotReader::estimate(&source.layout, manifest, (&limits, destinations), read_len)
-                .ok()?;
+        let reader = SlotReader::estimate(
+            &source.layout,
+            manifest,
+            (&limits, destinations),
+            (read_len, held),
+        )
+        .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
         let units = (source.named.units, source.layout.slot_units);
@@ -273,11 +280,21 @@ impl Planned {
             .map_or(0, |index| index.geometry.inventory().geometry_bytes)
             .checked_add(source.coverage.heap_bytes())?;
         let warm = warm_estimate(load, payload_units, (lanes, groups, shared))?;
+        let window = Charge::decode(read_len as usize);
+        let charged = held.checked_mul(window.input.checked_add(window.output)?)?;
+        let counted = super::super::recovery::checkpoint::SlotDecode::window_bytes(
+            source.named.units,
+            &limits,
+            destinations,
+            (held, read_len as usize),
+        )?;
         Some(Self {
             limits,
             read_len,
+            windows: held,
             destinations,
             envelope: reader.checked_add(warm)?,
+            shared: charged.min(counted),
         })
     }
 
@@ -303,6 +320,11 @@ impl Planned {
     /// The live jobs a warm read needs: every window it holds and one job per destination.
     pub(super) fn jobs(&self) -> usize {
         WINDOWS + self.destinations
+    }
+
+    /// The held windows' bytes that the envelope and the recovery limits' window charges both count.
+    pub(super) fn shared(&self) -> usize {
+        self.shared
     }
 }
 
@@ -1451,7 +1473,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             source.reader,
             (planned.limits, &self.budget),
             (index.hasher.clone(), planned.destinations),
-            planned.read_len,
+            (planned.read_len, planned.windows),
         );
         let reader = match reader {
             Ok(reader) => reader,

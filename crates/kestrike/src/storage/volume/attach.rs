@@ -303,9 +303,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) recovery: super::report::Recorder,
     /// The volume's recovery I/O share, the one owner of its accounting.
     pub(super) recovery_io: super::super::recovery::IoShare,
-    /// The volume's budget: exactly the warm envelope attach charged to the caller's engine budget, and empty for a cold
-    /// attach. A warm bootstrap's reader estimate and install allocations are charged to it and stay charged for the
-    /// volume's life.
+    /// A warm bootstrap charges its reader estimate and install allocations to the volume's budget for the volume's
+    /// lifetime.
     pub(super) budget: EngineBudget,
     pub(super) record: ValidRecordConfig,
     pub(super) tick: TickConfig,
@@ -409,8 +408,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
     /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot; over
     /// every other pair they read the named slot and its suffix blocks through the metadata cells, install the load
-    /// and commit readiness with no root write, and attach charges the source's warm envelope to `budget` beside
-    /// the arrays.
+    /// and commit readiness while preserving the probed root slots. Attach charges the source's warm plan to `budget`.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -912,10 +910,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             None => (None, cold, charge(cold, 0, 0)),
             Some(plan) => {
                 let read = cells(storage.metadata_commands, warm_buffers);
-                match (charge(read, plan.envelope, later), charge(cold, 0, later)) {
+                let envelope = plan.envelope.saturating_sub(plan.shared());
+                match (charge(read, envelope, later), charge(cold, 0, later)) {
                     (Ok(charged), _) => (Some(plan), read, Ok(charged)),
                     (Err(_), Ok(charged)) => (Some(plan.unfit()), cold, Ok(charged)),
-                    (Err(_), Err(_)) => (Some(plan), read, charge(read, plan.envelope, 0)),
+                    (Err(_), Err(_)) => (Some(plan), read, charge(read, envelope, 0)),
                 }
             }
         };

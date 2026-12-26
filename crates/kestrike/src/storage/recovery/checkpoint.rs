@@ -1080,8 +1080,7 @@ impl Damage {
     }
 }
 
-/// Emptied read buffers a decode keeps for reuse: one per read a caller keeps in flight.
-pub const SPARES: usize = super::super::checkpoint::READ_DEPTH;
+pub const SPARES: usize = 1;
 
 /// One whole entry of a load: its identity, expiry and tail, the count of its extents in its chunk's run, and its
 /// key's routing fingerprint.
@@ -2564,7 +2563,10 @@ impl SlotDecode {
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
     /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
-    /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
+    /// marks, each list holding up to its reservation or twice its length. Each unit of a held window counts the
+    /// comparison's state: the first read's `Seen` record, the `opened` pair and the `undecoded` number. Each held
+    /// window counts three `confirming` entries, the two counts of its `Seen` slice, and two `Reread` values in each
+    /// of `rereads` and `issued`. `None` when the estimate overflows `usize`.
     pub fn bytes(
         (units, slot_units): (u32, u32),
         limits: &LoadLimits,
@@ -2572,18 +2574,8 @@ impl SlotDecode {
         (windows, window_len): (usize, usize),
     ) -> Option<usize> {
         let count = destinations.max(1);
-        let share = shares(limits, count);
-        let pieces = (u64::from(DIRECT_UNITS).div_ceil(share.1) + 1).min(count as u64) as usize;
         let per_row = size_of::<Loaded>() + size_of::<u64>();
-        let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
-        let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
-        let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
-            + 2 * size_of::<(u32, Option<Failed>)>()
-            + ROWS * (window_row + facts_row);
-        let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
-        let (window_len, window_unit) = (window_len as u128, window_unit as u128);
-        let buffer = window_len + size_of::<(Window, WindowOut)>() as u128;
-        let dests = count as u128 * per_dest as u128;
+        let window_len = window_len as u128;
         // A guard's list of spent buffers holds up to four handles.
         let guard = size_of::<Option<DestGuard>>()
             + size_of::<usize>()
@@ -2599,19 +2591,8 @@ impl SlotDecode {
             + replay;
         let rows = rows_bound(units, slot_units);
         let chunks = chunk_bytes((units, slot_units), count, window_len);
-        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
-        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
-        let (per, touched) = touched(units, window_len);
-        let decoding = (windows as u128).min(touched);
         let spare = window_len + size_of::<Vec<u8>>() as u128;
-        let held = (windows as u128)
-            .checked_mul(buffer)?
-            .checked_add(decoding.checked_mul(dests)?)?
-            .checked_add(
-                u128::from(units)
-                    .min(decoding * per)
-                    .checked_mul(window_unit)?,
-            )?
+        let held = Self::held_windows(units, limits, count, (windows, window_len))?
             .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
@@ -2621,6 +2602,59 @@ impl SlotDecode {
             )?
             .checked_add(fixed as u128 + count as u128 * queues as u128)?;
         usize::try_from(total).ok()
+    }
+
+    /// [`bytes`](Self::bytes) includes this bound on memory for held-window buffers, metadata, and decoded rows.
+    pub fn window_bytes(
+        units: u32,
+        limits: &LoadLimits,
+        destinations: usize,
+        (windows, window_len): (usize, usize),
+    ) -> Option<usize> {
+        let held = (windows, window_len as u128);
+        usize::try_from(Self::held_windows(
+            units,
+            limits,
+            destinations.max(1),
+            held,
+        )?)
+        .ok()
+    }
+
+    fn held_windows(
+        units: u32,
+        limits: &LoadLimits,
+        count: usize,
+        (windows, window_len): (usize, u128),
+    ) -> Option<u128> {
+        let share = shares(limits, count);
+        let pieces = (u64::from(DIRECT_UNITS).div_ceil(share.1) + 1).min(count as u64) as usize;
+        let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
+        let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
+        let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
+            + 2 * size_of::<(u32, Option<Failed>)>()
+            + size_of::<(u32, Seen)>()
+            + size_of::<(u32, u32)>()
+            + size_of::<u32>()
+            + ROWS * (window_row + facts_row);
+        let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
+        let compared = 3 * size_of::<(u32, Arc<[(u32, Seen)]>)>()
+            + 2 * size_of::<usize>()
+            + 4 * size_of::<Reread>();
+        let buffer = window_len + (size_of::<(Window, WindowOut)>() + compared) as u128;
+        let dests = count as u128 * per_dest as u128;
+        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
+        // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
+        let (per, touched) = touched(units, window_len);
+        let decoding = (windows as u128).min(touched);
+        (windows as u128)
+            .checked_mul(buffer)?
+            .checked_add(decoding.checked_mul(dests)?)?
+            .checked_add(
+                u128::from(units)
+                    .min(decoding * per)
+                    .checked_mul(window_unit as u128)?,
+            )
     }
 
     /// The damage found so far, if any.

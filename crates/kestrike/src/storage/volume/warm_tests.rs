@@ -306,7 +306,7 @@ pub(super) fn decoded_from(
         reader,
         (limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), DESTINATIONS),
-        read_len,
+        (read_len, crate::storage::checkpoint::WINDOWS),
     )
     .unwrap();
     while !slot.done() {
@@ -2326,7 +2326,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         &layout,
         (named, 0, &[]),
         (&planned.limits, planned.destinations),
-        planned.read_len,
+        (planned.read_len, planned.windows),
     )
     .unwrap();
     (planned, planned.envelope - reader)
@@ -2339,6 +2339,30 @@ fn the_plan_counts_a_member_for_each_row_up_to_the_pools_slots() {
     let share = |rows| warm_share(&storage, rows).1;
     assert_eq!(share(2 * slots), share(slots), "rows past the slots");
     assert!(share(slots - 1) < share(slots), "rows below the slots");
+}
+
+#[test]
+fn the_plan_counts_the_windows_its_recovery_limits_fund() {
+    let envelope = |windows: usize| {
+        let storage = super::sim_tests::storage_changed(|config| {
+            let recovery = &mut config.volume.recovery;
+            (recovery.input_bytes, recovery.output_bytes) = (windows * 4096, windows * 98_304);
+        });
+        warm_share(&storage, 8).0.envelope
+    };
+    let (one, two, most, past) = (envelope(1), envelope(2), envelope(32), envelope(40));
+    assert!(
+        two - one >= 4096,
+        "a second window charge of 4,096 input and 98,304 output bytes adds a window's buffer: {one} {two}"
+    );
+    assert!(
+        most - two >= 30 * 4096,
+        "each of thirty more window charges adds a window's buffer: {two} {most}"
+    );
+    assert_eq!(
+        past, most,
+        "limits of forty window charges plan the thirty-two windows a reader holds at most"
+    );
 }
 
 /// With `2 * slots` layout rows, one member per slot fits the warm share and reaches `Stage::Convert`. A load
