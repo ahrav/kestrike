@@ -1886,20 +1886,22 @@ guest_inputs() {
 # guest.json joins the receipt.
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0 at
-  local what=("the guest inputs file" "the artifact reference") provisioned
+  local what=("the guest inputs file" "the artifact reference" "the guest kernel" "the guest initrd") provisioned
   earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json} \
     "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json} \
     "$EVIDENCE"/{build.txt,envelope.txt,guest.txt,guest-initrd.img})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
-  # The lane checks existing `provisioned` files against `earlier` until `provisioned-apart` returns a nonzero
-  # status. On exit 1 the lane fails before the removal, and the provisioned file stays in place. On every other
-  # nonzero status the lane removes the files in `earlier` and then fails. When all `provisioned-apart` checks
+  # The lane checks existing `provisioned` files against `earlier` and the `guest` directory until
+  # `provisioned-apart` returns a nonzero status. On exit 1 the lane fails before the removal, and the
+  # provisioned file stays in place. On every other nonzero status the lane removes the files in `earlier` and
+  # `guest` and then fails. When all `provisioned-apart` checks
   # succeed or are skipped and `guest_inputs` refuses the inputs file, the lane fails after the removal.
-  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT")
-  for at in 0 1; do
+  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT" "$GUEST_KERNEL" "$GUEST_INITRD")
+  for at in "${!provisioned[@]}"; do
     [ "$apart" -eq 0 ] && [ -f "${provisioned[at]}" ] || continue
-    refused=$(bash scripts/tool.sh lane-read provisioned-apart "${what[at]}" "${provisioned[at]}" "${earlier[@]}") \
+    refused=$(bash scripts/tool.sh lane-read provisioned-apart "${what[at]}" "${provisioned[at]}" "${earlier[@]}" \
+      "$EVIDENCE/guest") \
       || apart=$?
     [ "$apart" -ne 1 ] || fail "$refused"
   done

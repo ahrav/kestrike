@@ -3291,13 +3291,14 @@ archive in two rows. A refusal is one line on standard output and exit 1. `refer
 The word `provisioned-apart WHAT FILE ENTRY...` reads no file's bytes. It takes the directory entry
 of a path as the path's resolved directory with its last name. It walks from `FILE` through each
 symbolic link to the link's target, at most 40 links, and prints nothing where no name on that
-walk is the directory entry of an `ENTRY`; a hard link to the file under another name is another
+walk is the directory entry of an `ENTRY` or stands below one; a hard link to the file under another name is another
 entry. For the first name that is one it prints
-`<WHAT> <FILE> is at <ENTRY>, a file the lane removes at its start; provision it under another name`
+`<WHAT> <FILE> is at or below <ENTRY>, which the lane removes at its start; provision it elsewhere`
 and exits 1, and it exits 3 where a directory does not resolve, a name on the walk cannot be read
 or the walk holds more than 40 links. The QEMU lane starts it ahead of its removal of the eighteen
-files of an earlier attempt, first on the inputs file `KESTRIKE_GUEST_INPUTS` names and then on the
-reference the inputs name, each where it is a regular file.
+files of an earlier attempt and of the directory `guest`, first on the inputs file
+`KESTRIKE_GUEST_INPUTS` names and then on the reference, the kernel and the initrd the inputs name,
+each where it is a regular file.
 The word `measured-rows ROWS SHA256` reads `ROWS`, the `native-archive-rows.txt` the ASan lane
 measured of its install, under the refusals the word `artifact-rows` holds for `ROWS` and `SHA256`,
 and prints `- measured archives_sha256 <digest>: the SHA-256 of the install's archive rows` for the
@@ -3401,7 +3402,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
-| 1 | `lane-read provisioned-apart`: an `ENTRY` is the directory entry of `FILE` or of a link on the way to its target | The sentence on standard output |
+| 1 | `lane-read provisioned-apart`: `FILE`, or a link on the way to its target, is or stands below the directory entry of an `ENTRY` | The sentence on standard output |
 | 2 | A command line of another form | The usage on standard error |
 | 3 | `lane-read provisioned-apart`: a directory does not resolve, a name on the walk from `FILE` cannot be read, or the walk holds more than 40 links | One line on standard error behind `lane-read: `: the path, a colon and the system's text |
 | 120 | A write to standard output or standard error fails | What the stream took |

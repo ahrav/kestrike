@@ -259,8 +259,8 @@ fn apart(artifact: &std::path::Path, entries: &[&std::path::Path]) -> Result<Str
 
 fn taken(artifact: &std::path::Path, entry: &std::path::Path) -> Result<String, Stop> {
     refused(format!(
-        "the artifact reference {} is at {}, a file the lane removes at its start; provision it \
-         under another name",
+        "the artifact reference {} is at or below {}, which the lane removes at its start; \
+         provision it elsewhere",
         artifact.display(),
         entry.display()
     ))
@@ -289,6 +289,11 @@ fn a_reference_at_a_removed_entry_is_refused_under_each_spelling_of_its_director
     }
     let through = scratch.0.join("linked/pins.txt");
     assert_eq!(apart(&pins, &[&through]), taken(&pins, &through));
+    let guest = evidence.join("guest");
+    fs::create_dir(&guest).expect("the removed directory is made");
+    let below = guest.join("reference.json");
+    fs::write(&below, published()).expect("the reference is written");
+    assert_eq!(apart(&below, &[&exit, &guest]), taken(&below, &guest));
 }
 
 #[test]
@@ -300,10 +305,12 @@ fn a_reference_that_a_removal_leaves_in_place_gives_an_empty_answer() {
     }
     let (exit, pins) = (evidence.join("exit.txt"), evidence.join("pins.txt"));
     let outside = provisioned.join("pins.txt");
+    let guest = evidence.join("guest");
     let beside = evidence.join("artifact-reference.json");
-    for artifact in [&outside, &beside] {
+    let longer = evidence.join("guest-reference.json");
+    for artifact in [&outside, &beside, &longer] {
         fs::write(artifact, published()).expect("the reference is written");
-        assert_eq!(apart(artifact, &[&exit, &pins]), Ok(String::new()));
+        assert_eq!(apart(artifact, &[&exit, &pins, &guest]), Ok(String::new()));
     }
     fs::hard_link(&outside, &pins).expect("the second name is made");
     assert_eq!(apart(&outside, &[&exit, &pins]), Ok(String::new()));

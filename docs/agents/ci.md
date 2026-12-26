@@ -1826,8 +1826,9 @@ when the step's test selection or the nightly pin changes.
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
   provisioned path. The lane removes eighteen files of an earlier attempt
-  from the evidence directory at its start, `envelope.txt` among them. An
-  inputs file or a reference at one of those files, by its name or through
+  from the evidence directory at its start, `envelope.txt` among them, and
+  the directory `guest`. An inputs file, a reference, a kernel or an initrd
+  at one of those files or below `guest`, by its name or through
   a symbolic link on the way to its target, ends the lane ahead of that
   removal (the word `provisioned-apart` of the tool `lane-read`), and the
   file stays in place; the script's own start has by then removed
