@@ -1,6 +1,7 @@
 //! A tick the gate refuses at the bound of its kept baselines keeps each reading against a move, a transfer and a
 //! name, and answers each copy of a command as an ordinary tick does.
 
+use super::baseline::rollback_of;
 use super::complete::{
     APART, DONE, HELD, TAKEOVER, apart, crowd, crowded, kept_shards, read, removal, run,
 };
@@ -542,6 +543,36 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let again = tick(&mut reopened, &mut world, vec![anew(renewed)]);
     assert_eq!(again.decisions, [Decision::Accepted]);
     assert_eq!(reopened.halt(), None);
+}
+
+#[test]
+fn a_refused_tick_ahead_of_the_first_rebuild_decides_no_order() {
+    let mut world = solo();
+    world.inputs.operator = true;
+    let extra = crowd_reported(&mut world);
+    let mut earlier = gate();
+    let held = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    let mut gate = Gate::new(bounds());
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let sent = rollback_of(release(2, NEW));
+    let over = tick(&mut gate, &mut world, vec![sent.clone()]);
+    let refused = (State::Held, Some(Reason::Rebuilding));
+    assert_eq!(
+        (read(&over), over.decisions),
+        (refused, vec![Decision::Refused(Reason::Inventory)])
+    );
+    world.omitted.clear();
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], earlier.handover(), world.now_us)
+        .unwrap();
+    world.later(1);
+    let fitting = tick(&mut gate, &mut world, vec![sent]);
+    assert_eq!(fitting.decisions, [Decision::Accepted]);
+    assert_eq!(gate.installed().map(|(release, _)| release.id), Some(2));
 }
 
 #[test]

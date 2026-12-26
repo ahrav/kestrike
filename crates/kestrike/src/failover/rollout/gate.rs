@@ -1743,9 +1743,9 @@ impl Gate {
     fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
         let mut earlier = earlier;
         let handed = earlier.decided.take();
-        let own = (self.decided.clone())
+        let own = (self.decided.as_ref())
             .filter(|own| handed.as_ref().is_none_or(|handed| own.over(handed)));
-        let decided = own.or(handed);
+        let decided = own.cloned().or(handed);
         Gate {
             bounds: self.bounds,
             refused: self.refused,
@@ -2508,6 +2508,8 @@ impl Gate {
 
     /// At the gate's highest decided order, `ordered` replays the recorded answer for a matching command.
     /// `ordered` returns `Overtaken` for every other command at or below the gate's highest decided order.
+    /// While `seeded` is `None`, `ordered` returns the decision of a command above the held order and leaves
+    /// `decided` unchanged, so the first rebuild can adopt a handover record at the command's order.
     fn ordered(
         &mut self,
         command: Command,
@@ -2523,6 +2525,7 @@ impl Gate {
                 Some((first, answer)) if *first == command => *answer,
                 _ => overtaken,
             },
+            _ if self.seeded.is_none() => decide(self, command),
             _ => {
                 let answer = decide(self, command.clone());
                 self.decided = Some(Decided {

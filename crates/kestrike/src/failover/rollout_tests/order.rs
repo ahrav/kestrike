@@ -339,7 +339,7 @@ fn a_stale_record_behind_an_unread_open_holds_the_higher_of_its_order_and_the_fl
 }
 
 #[test]
-fn a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_record_s_order() {
+fn an_answer_given_ahead_of_the_first_rebuild_decides_no_order() {
     let (mut earlier, mut world) = (gate(), held());
     let held = at(Order::of(100, 5), command(Sent::Rollback, 1));
     assert_eq!(
@@ -353,34 +353,86 @@ fn a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_
         (
             "above the record's order",
             at(Order::of(100, 6), command(Sent::Rollback, 2)),
-            early[0],
+            Decision::Accepted,
+            (Some(2), None),
         ),
         (
             "below the record's order",
             at(Order::of(100, 4), command(Sent::Rollback, 2)),
             OVERTAKEN,
+            stands,
         ),
         (
             "another command at the record's order",
             at(Order::of(100, 5), command(Sent::Rollback, 2)),
             OVERTAKEN,
+            stands,
         ),
         (
             "a copy of the record's command",
             held.clone(),
             Decision::Accepted,
+            stands,
         ),
     ];
-    for (name, sent, behind) in rows {
+    for (name, sent, behind, left_behind) in rows {
         let mut world = world.clone();
         let mut gate = Gate::new(bounds());
-        let ahead = decided(&mut gate, &mut world, sent.clone());
-        assert_eq!(ahead, early, "{name}");
+        for _ in 0..2 {
+            let ahead = decided(&mut gate, &mut world, sent.clone());
+            assert_eq!(ahead, early, "{name}");
+        }
         let record = earlier.handover();
         gate.rebuild([], [], record, world.now_us).unwrap();
-        let copy = decided(&mut gate, &mut world, sent);
-        assert_eq!((copy, left(&gate)), (vec![behind], stands), "{name}");
+        for _ in 0..2 {
+            let read = decided(&mut gate, &mut world, sent.clone());
+            assert_eq!((read, left(&gate)), (vec![behind], left_behind), "{name}");
+        }
     }
+}
+
+#[test]
+fn a_resume_refused_ahead_of_an_unread_gate_s_first_rebuild_clears_the_halt_behind_it() {
+    let (mut earlier, mut world) = (gate(), held());
+    let held = at(Order::of(100, 5), command(Sent::Rollback, 1));
+    assert_eq!(
+        decided(&mut earlier, &mut world, held),
+        [Decision::Accepted]
+    );
+    let resume = at(Order::of(200, 1), command(Sent::Resume, 1));
+    let mut gate = Gate::new(bounds());
+    gate.presume(Order::of(200, 0));
+    let ahead = decided(&mut gate, &mut world, resume.clone());
+    assert_eq!(ahead, [Decision::Refused(Reason::Rebuilding)]);
+    gate.rebuild([], [], earlier.handover(), world.now_us)
+        .unwrap();
+    world.later(1);
+    let surveyed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(surveyed.reason, PRESUMED);
+    let behind = decided(&mut gate, &mut world, resume);
+    assert_eq!(
+        (behind, left(&gate)),
+        (vec![Decision::Accepted], (Some(1), None))
+    );
+}
+
+#[test]
+fn a_gate_that_waits_for_a_later_rebuild_decides_the_order_it_refuses() {
+    let (mut earlier, mut world, _) = first(Sent::Start);
+    alarm(&mut earlier, &mut world);
+    let mut gate = Gate::succeeding(bounds(), &earlier);
+    let sent = command(Sent::Rollback, 2);
+    let refused = vec![Decision::Refused(Reason::Rebuilding)];
+    let stands = (Some(1), HALTED);
+    let waiting = decided(&mut gate, &mut world, sent.clone());
+    assert_eq!((waiting, left(&gate)), (refused.clone(), stands));
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], None, world.now_us).unwrap();
+    let copy = decided(&mut gate, &mut world, sent.clone());
+    assert_eq!((copy, left(&gate)), (refused, stands));
+    let renewed = decided(&mut gate, &mut world, anew(sent));
+    let installed = (vec![Decision::Accepted], (Some(2), None));
+    assert_eq!((renewed, left(&gate)), installed);
 }
 
 #[test]
