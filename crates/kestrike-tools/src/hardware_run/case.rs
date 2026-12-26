@@ -16,8 +16,9 @@
 //! evidence is taken over a streamed read through a block of fixed size, so the entry's `evidence`
 //! holds the SHA-256 of every byte of a file of any length. Each listing is read through the host
 //! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
-//! fails the role and leaves the case unstarted, with neither count recorded. Behind the start, a
-//! case's two transcripts and the observer's log are read whole.
+//! fails the role and leaves the case unstarted, with neither count recorded. A case's two
+//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
+//! start and behind it.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
