@@ -121,6 +121,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
@@ -256,7 +257,8 @@ fn answer(
 pub(super) enum Word {
     /// The watcher took the word ahead of its first line: a call's error that finds it taken can be the cut.
     Taken,
-    /// A call ended in an error, or the fill ended: the watcher prints no line.
+    /// A call ended in an error or in a reply that is no acknowledgment, or the fill ended: the watcher prints no
+    /// line.
     Closed,
 }
 
@@ -266,8 +268,9 @@ pub(super) enum Word {
 /// connection runs the hook of a call. The cell's connection runs it behind a request that it wrote whole and
 /// ahead of the wait for that request's reply, so there `sent` says that the first request of an act was written.
 /// `word` is set once: the fill's watcher takes it ahead of its first write of a line, [`Relay`] closes it where
-/// a call ends in an error, and [`Ended`] closes it where the fill ends. The fill raises `lost` on the watcher's
-/// thread where the watcher ended with an error, behind which no relay can follow.
+/// a call ends in an error or in a reply that is no acknowledgment under the session, and [`Ended`] closes it
+/// where the fill ends. The fill raises `lost` on the watcher's thread where the watcher ended with an error,
+/// behind which no relay can follow.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
@@ -311,7 +314,8 @@ impl<C> Noted<C> {
 /// awaits its reply and stays down where the channel ended ahead of that request. A call that ends in an error
 /// closes [`Noted::word`] where it is open, and `Relay` records the first such error with whether the hook ran.
 /// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
-/// taken.
+/// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
+/// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -340,7 +344,9 @@ impl<C: Call> Call for Relay<'_, C> {
                     }
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                let _ = noted.word.set(Word::Closed);
+            }
             Err(why) => {
                 let _ = noted.word.set(Word::Closed);
                 let mut failed = noted.failed.borrow_mut();
@@ -591,9 +597,10 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// Where a call's error or the fill's own end closes the word ahead of the watcher's take, it exits 1 and neither
 /// line follows, whatever record the watcher sees afterwards. The fill ends where its wait for the relay reaches
 /// its limit, and at an act that failed though its call returned a reply, such as a refused act or an
-/// acknowledged one whose row cannot be written. That limit bounds the watcher's read of the record as well, and
-/// it bounds no write of the two lines: a standard output that takes no byte holds the fill at its join of the
-/// watcher.
+/// acknowledged one whose row cannot be written. The error stream's line of such a failure stands behind the close,
+/// so no watcher takes the word behind a failure that `filling` has told. That limit bounds the watcher's read of
+/// the record as well, and it bounds no write of the two lines: a standard output that takes no byte holds the
+/// fill at its join of the watcher.
 /// It exits 1 as well where the system gives the watcher no thread: the fill then ends ahead of the standing
 /// fill, connects to no owner and sends no act of the pattern.
 /// The call's error is told on the error stream in the channel's own words, so a reader of the fill's output
@@ -746,6 +753,9 @@ pub(super) fn filling_with<C: Call>(
         Ok(Relay { noted: &noted, ask })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
+        // The standing fill tells its own failure, and that write can block. Its lines are held until `ended` has
+        // closed the word, also where the scope unwinds, so no watcher takes the word behind a failure that is told.
+        let held = Deferred::begin();
         let ended = Ended(done, word);
         let watcher = (given.instant).map(|instant| {
             let (asks, ends) = ((asking, sent), (done, word));
@@ -793,6 +803,7 @@ pub(super) fn filling_with<C: Call>(
             }
         }
         drop(ended);
+        drop(held);
         let relayed = watcher.map_or(Ok(false), |watcher| {
             let joined = watcher.join();
             joined.unwrap_or_else(|_| Err("the fill's watcher ended in a panic".to_owned()))

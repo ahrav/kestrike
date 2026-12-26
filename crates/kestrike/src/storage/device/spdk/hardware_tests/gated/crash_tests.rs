@@ -29,8 +29,9 @@ use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
     Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Signals, Stream, Timing, UNPROVEN_STOP, checking, filled, filling, filling_with, kill_run,
-    kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached, watched,
+    Signals, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling, filling_with,
+    kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
+    watched,
 };
 use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
@@ -11549,110 +11550,157 @@ fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wa
     }
 }
 
+/// `stopped` runs `body` with an error stream that takes no byte until `over` reads true, and returns what `body`
+/// returned with what it wrote there. A write of the error stream blocks meanwhile, so its caller is a child that
+/// writes the cell's lines to its own descriptors. The bound frees a body that never raises `over`.
+fn stopped<T>(over: &AtomicBool, body: impl FnOnce() -> T) -> (T, String) {
+    use std::io::{Read, Write};
+    use std::os::{fd::AsFd, unix::net::UnixStream};
+    let (mut drain, mut full) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    while full.write(&[b'\n'; 4096]).is_ok() {}
+    full.set_nonblocking(false).unwrap();
+    std::thread::scope(|threads| {
+        let drained = threads.spawn(move || {
+            let begun = Reading::now();
+            while !over.load(Ordering::Acquire) && begun.elapsed() < 3 * SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut told = String::new();
+            drain.read_to_string(&mut told).unwrap();
+            told
+        });
+        let ran = crate::exact_child::on_standard_error(full.as_fd(), body);
+        drop(full);
+        let told = drained.join().unwrap();
+        let ran = ran.unwrap_or_else(|_| panic!("the body panicked: {told}"));
+        (ran, told)
+    })
+}
+
 /// A fill ends also at an act that failed though its call returned a reply, and it prints no line for a record that
-/// its watcher first sees behind that end. The owner's record stands from the start. The first act is answered with
-/// a refusal, or acknowledged with no row that the ledger could take. The watcher gets its first turn once the fill
-/// let its ledger go behind that answer and the fill's thread sleeps, which it does next in its join of the watcher.
+/// its watcher first sees behind the report of that failure. The owner's record stands from the start. The first act
+/// is answered with a refusal, or acknowledged with no row that the ledger could take. The error stream takes no
+/// byte until the watcher has ended. The watcher gets its first turn once the fill let its ledger go behind that
+/// answer and the fill's thread sleeps, which it does next in the write of that failure's line: a fill that told the
+/// failure ahead of its close of the word stands in that write with the word open.
 #[test]
 fn a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end()
  {
-    use super::super::cell::ledger::FAILED_SYNCS;
-    let instant = Instant::PayloadWrite;
-    for refused in [true, false] {
-        let (held, unheld) = (
-            Given {
-                instant: Some(instant),
-                ..Given::default()
-            },
-            Given::default(),
-        );
-        let cycle = Cycle::new();
-        let (exercise, dir) = (&cycle.exercise, cycle.dir());
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let (mut rig, _) = rig(&arena);
-        let mut doubled = Doubled::new();
-        let (first, (exit, out, call, turned), parks) =
-            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
-                let mut record = held_record(instant.word(), (1, 0), &[]);
-                record.session = connected(exercise);
-                let name = record_name("instant", 1);
-                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-                let (begun, turned) = (Arc::new(AtomicBool::new(false)), Arc::default());
-                let task = std::fs::read_link("/proc/thread-self").unwrap();
-                let stat = Path::new("/proc").join(task).join("stat");
-                let (sent, noted, path) = (Arc::clone(&begun), Arc::clone(&turned), dir.to_owned());
-                let turn = move || {
-                    let sleeps = || {
-                        let stat = std::fs::read_to_string(&stat).unwrap();
-                        (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('S'))
-                    };
-                    let ended = sent.load(Ordering::Acquire) && !ledger_locked(&path) && sleeps();
-                    AtomicBool::fetch_or(&noted, ended, Ordering::AcqRel);
-                    ended
-                };
-                let first = std::cell::OnceCell::new();
-                let begins = || begun.store(true, Ordering::Release);
-                let (ahead, first): (&dyn Fn(), _) = (&begins, &first);
-                let mut out = Vec::new();
-                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-                let exit = match refused {
-                    true => {
-                        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                            let call = commands::remote(exercise, acts, opening)?;
-                            let call = Unacked { call, refused };
-                            Ok(Noting { call, ahead, first })
-                        };
-                        filling_behind(exercise, &held, connect, timing, &mut out, turn)
-                    }
-                    false => {
-                        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                            let call = commands::remote(exercise, acts, opening)?;
-                            Ok(Noting { call, ahead, first })
-                        };
-                        // The fill reaches the failing sync in its append behind the owner's acknowledgment.
-                        FAILED_SYNCS.set(1);
-                        filling_behind(exercise, &held, connect, timing, &mut out, turn)
-                    }
-                };
-                let unspent = FAILED_SYNCS.replace(0);
-                assert_eq!(unspent, 0, "refused {refused}: the append's sync failed");
-                kill.store(true, Ordering::Release);
-                let (out, call) = (String::from_utf8(out).unwrap(), first.get().cloned());
-                (exit, out, call, turned.load(Ordering::Acquire))
-            });
-        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-        assert_eq!(
-            (cycle.ledger().lines.len(), call, turned),
-            (0, Some((true, None)), true),
-            "refused {refused}: the first act's call returned a reply, the act has no row, and the watcher's \
-             first turn came behind the fill's end"
-        );
-        assert_eq!(
-            (exit, out.as_str()),
-            (1, ""),
-            "refused {refused}: a record of the fill's own start, instant and session, first seen behind the \
-             fill's end"
-        );
-    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end",
+        Duration::from_secs(120),
+        || {
+            for refused in [true, false] {
+                ended_at_a_failed_act(refused);
+            }
+        },
+    );
 }
 
-/// An error of a call closes the fill's word where the relay reads it, and not only at the fill's end behind it: a
-/// record that the watcher sees between the two is not relayed, whatever the error says and whether or not that
-/// call wrote its request. The stream runs here with no fill around it, so no end of a fill closes the word.
+fn ended_at_a_failed_act(refused: bool) {
+    use super::super::cell::ledger::FAILED_SYNCS;
+    let instant = Instant::PayloadWrite;
+    let (held, unheld) = (
+        Given {
+            instant: Some(instant),
+            ..Given::default()
+        },
+        Given::default(),
+    );
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (exit, out, call, turned, told), parks) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+            assert_eq!(super::commands::armed(exercise, &held), 0);
+            let mut record = held_record(instant.word(), (1, 0), &[]);
+            record.session = connected(exercise);
+            let name = record_name("instant", 1);
+            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            let (begun, turned) = (Arc::new(AtomicBool::new(false)), Arc::default());
+            let over = Arc::new(AtomicBool::new(false));
+            let ends = Arc::clone(&over);
+            let task = std::fs::read_link("/proc/thread-self").unwrap();
+            let stat = Path::new("/proc").join(task).join("stat");
+            let (sent, noted, path) = (Arc::clone(&begun), Arc::clone(&turned), dir.to_owned());
+            let turn = move || {
+                at_end(&ends);
+                let sleeps = || {
+                    let stat = std::fs::read_to_string(&stat).unwrap();
+                    (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('S'))
+                };
+                let ended = sent.load(Ordering::Acquire) && !ledger_locked(&path) && sleeps();
+                AtomicBool::fetch_or(&noted, ended, Ordering::AcqRel);
+                ended
+            };
+            let first = std::cell::OnceCell::new();
+            let begins = || begun.store(true, Ordering::Release);
+            let (ahead, first): (&dyn Fn(), _) = (&begins, &first);
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let (exit, told) = stopped(&over, || match refused {
+                true => {
+                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                        let call = commands::remote(exercise, acts, opening)?;
+                        let call = Unacked { call, refused };
+                        Ok(Noting { call, ahead, first })
+                    };
+                    filling_behind(exercise, &held, connect, timing, &mut out, turn)
+                }
+                false => {
+                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                        let call = commands::remote(exercise, acts, opening)?;
+                        Ok(Noting { call, ahead, first })
+                    };
+                    // The fill reaches the failing sync in its append behind the owner's acknowledgment.
+                    FAILED_SYNCS.set(1);
+                    filling_behind(exercise, &held, connect, timing, &mut out, turn)
+                }
+            });
+            let unspent = FAILED_SYNCS.replace(0);
+            assert_eq!(unspent, 0, "refused {refused}: the append's sync failed");
+            kill.store(true, Ordering::Release);
+            let (out, call) = (String::from_utf8(out).unwrap(), first.get().cloned());
+            (exit, out, call, turned.load(Ordering::Acquire), told)
+        });
+    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+    let told = told.trim_start();
+    assert_eq!(
+        (cycle.ledger().lines.len(), call, turned),
+        (0, Some((true, None)), true),
+        "refused {refused}: the first act's call returned a reply, the act has no row, and the watcher's \
+         first turn came while the fill told its failure: {told}"
+    );
+    assert_eq!(
+        (exit, out.as_str(), told.lines().count()),
+        (1, "", 1),
+        "refused {refused}: a record of the fill's own start, instant and session, first seen behind the \
+         failed act: {told}"
+    );
+}
+
+/// A call that ends with no acknowledgment under the session closes the fill's word where the relay reads that end,
+/// and not only at the fill's end behind it: for an error, whatever it says and whether or not that call wrote its
+/// request, and for a refusal and an acknowledgment under another session. The stream runs here with no fill around
+/// it, so no end of a fill closes the word.
 #[test]
-fn a_call_s_error_closes_the_fill_s_word_ahead_of_the_fill_s_end_whatever_the_error_says() {
+fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_fill_s_end() {
     let given = Given {
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 0,
         ..Given::default()
     };
-    for (error, unsent) in [
-        ("the channel ended", false),
-        ("the reply is of session 9", false),
-        ("the channel ended", true),
-        ("the clock is unreadable", true),
+    for (erred, refused) in [
+        (Some(("the channel ended", false)), false),
+        (Some(("the reply is of session 9", false)), false),
+        (Some(("the channel ended", true)), false),
+        (Some(("the clock is unreadable", true)), false),
+        (None, true),
+        (None, false),
     ] {
         let cycle = Cycle::new();
         let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
@@ -11661,36 +11709,25 @@ fn a_call_s_error_closes_the_fill_s_word_ahead_of_the_fill_s_end_whatever_the_er
             book.append(act.op, act.key, act.version, SESSION).unwrap();
         }
         drop(book);
-        let (sent, raised) = (Cell::new(0), AtomicBool::new(true));
+        let (sent, ended) = (Cell::new(0), AtomicBool::new(erred.is_some()));
+        let (error, unsent) = erred.unwrap_or_default();
+        let call = Counting(&sent, SESSION);
         let call = Erring {
-            call: Counting(&sent, SESSION),
-            ended: &raised,
+            call: Unacked { call, refused },
+            ended: &ended,
             error,
             unsent,
         };
         let noted = Noted::connected(call, acts.clone(), SESSION);
         let streamed = streamed(exercise, &given, &noted, &mut |_| {});
-        assert_eq!(streamed, Err(error.to_owned()), "the first refill's call");
-        let instant = Instant::PayloadWrite;
-        let record = held_record(instant.word(), (1, 0), &[]);
-        let name = record_name("instant", 1);
-        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-        let (asked, limit, mut out) = (AtomicU64::new(0), std::sync::OnceLock::new(), Vec::new());
-        let ends = (&raised, &noted.word);
-        let of = (instant, Some(SESSION));
-        let at = (dir, cycle.base(), 1);
-        let relayed = watched(
-            at,
-            of,
-            (&asked, &raised),
-            ends,
-            (&limit, &mut clock_us),
-            &mut out,
+        let why = streamed.expect_err("the first refill ends the stream");
+        assert!(
+            erred.is_none_or(|(error, _)| why == error),
+            "{erred:?}: {why}"
         );
-        assert_eq!(
-            (relayed, out),
-            (Ok(false), Vec::new()),
-            "{error}, unsent {unsent}: a matching record that stands behind the call's error"
+        assert!(
+            matches!(noted.word.get(), Some(Word::Closed)),
+            "{erred:?}, refused {refused}: the word behind the call: {why}"
         );
     }
 }
