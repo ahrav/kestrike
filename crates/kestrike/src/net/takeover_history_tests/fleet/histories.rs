@@ -29,12 +29,13 @@ const DEFINITION: &str = "definition\tA round is one turn of the fleet: 0.0001 s
      host the history's script faults; every count runs from the round the hosts start in. unserved, moves, \
      restarts and starts sum over the faulted shards, other_moves and other_unserved over every other shard, \
      max_moves is the highest count of moves of one shard, unhealthy_rounds sums each running host's rounds with \
-     its agent's health bit false, page_unsettled is the first round the catalog row shard-unserved fired in, and \
+     its agent's health bit false, flip_requests is the fleet's count of flip requests that tenures and recoveries of the \
+     faulted shards raised, page_unsettled is the first round the catalog row shard-unserved fired in, and \
      pages and tickets name each catalog row that fired with its first round.";
 
 const COLUMNS: &str = "columns\thistory\troot\trounds\tunserved\tunserved_by_shard\tmoves\trestarts\tstarts\t\
      starts_by_label\tother_moves\tother_unserved\tmax_moves\tunhealthy_hosts\tunhealthy_rounds\t\
-     unhealthy_by_host\tpage_unsettled\tpages\ttickets\tblockers\tverdict";
+     unhealthy_by_host\tflip_requests\tpage_unsettled\tpages\ttickets\tblockers\tverdict";
 
 /// The catalog row that pages for a shard unserved past the zone loop's unserved bound.
 const UNSETTLED: &str = "shard-unserved";
@@ -65,6 +66,27 @@ struct Samples {
     hosts: Vec<u64>,
     starts: Vec<Vec<String>>,
     booted: Vec<usize>,
+    flips: Vec<usize>,
+    flipped: Vec<usize>,
+    closed: Vec<String>,
+}
+
+pub(super) fn closed(serving: &Serving<'_>, authority: &crate::storage::AuthorityReport) {
+    if authority.flip.is_none() {
+        return;
+    }
+    SAMPLES.with(|samples| {
+        if let Some(samples) = samples.borrow_mut().as_mut() {
+            samples.closed.push(format!(
+                "s{} tenure {:?} closes with a flip request: state {:?} withdrawal {:?} bring-up {:?}",
+                serving.shard.get(),
+                serving.tenure,
+                authority.state,
+                authority.withdrawal,
+                serving.risen
+            ));
+        }
+    });
 }
 
 pub(super) fn share_interval() -> Option<u64> {
@@ -110,6 +132,15 @@ impl Samples {
                 self.last[at] = now;
             }
         }
+        self.flips = (fleet.cells.iter())
+            .map(|cell| cell.flip_requests)
+            .collect();
+        if self.flipped.is_empty() {
+            self.flipped = self.flips.clone();
+        }
+        let closed = std::mem::take(&mut self.closed);
+        self.trace
+            .extend(closed.into_iter().map(|line| format!("{since}: {line}")));
         self.records = (fleet.cells.iter())
             .map(|cell| cell.history(&fleet.store))
             .collect();
@@ -299,7 +330,7 @@ impl History {
 }
 
 struct Figures {
-    counts: [u64; 10],
+    counts: [u64; 11],
     unserved_by: String,
     starts_by: String,
     tickets: String,
@@ -331,6 +362,7 @@ impl Figures {
         let unserved = |at: usize| samples.unserved[at];
         let moves = |at: usize| samples.moves(at);
         let restarts = |at: usize| samples.restarts(at);
+        let flips = |at: usize| (samples.flips[at] - samples.flipped[at]) as u64;
         let unhealthy: Vec<(usize, u64)> = (samples.unhealthy.iter().copied().enumerate())
             .filter(|(_, rounds)| *rounds > 0)
             .collect();
@@ -364,6 +396,7 @@ impl Figures {
                 (0..cells).map(moves).max().unwrap_or(0),
                 unhealthy.len() as u64,
                 unhealthy.iter().map(|(_, rounds)| rounds).sum(),
+                sum(&flips, true),
             ],
             unserved_by: listed(
                 (history.faulted.iter())
@@ -403,13 +436,14 @@ impl Figures {
             most,
             hosts,
             unhealthy,
+            flips,
         ] = self.counts;
         let unsettled = self
             .unsettled
             .map_or("-".to_owned(), |round| round.to_string());
         format!(
             "history\t{name}\t{root}\t{rounds}\t{unserved}\t{}\t{moves}\t{restarts}\t{starts}\t{}\t\
-             {other_moves}\t{other_unserved}\t{most}\t{hosts}\t{unhealthy}\t{}\t{unsettled}\t{}\t{}\t{}\t{}",
+             {other_moves}\t{other_unserved}\t{most}\t{hosts}\t{unhealthy}\t{}\t{flips}\t{unsettled}\t{}\t{}\t{}\t{}",
             self.unserved_by,
             self.starts_by,
             self.unhealthy_by,
@@ -451,7 +485,7 @@ fn summary(name: &str, rows: &[Figures]) -> Vec<String> {
     let stats = ["median", "lowest", "highest"].iter().enumerate();
     stats
         .map(|(which, label)| {
-            let counts: Vec<String> = (0..10).map(|at| stat(column(at), which)).collect();
+            let counts: Vec<String> = (0..11).map(|at| stat(column(at), which)).collect();
             let c = |at: usize| counts[at].as_str();
             let (pages, verdict) = match which {
                 0 => (
@@ -461,7 +495,7 @@ fn summary(name: &str, rows: &[Figures]) -> Vec<String> {
                 _ => ("-".to_owned(), "-".to_owned()),
             };
             format!(
-                "history\t{name}\t{label}\t{}\t{}\t-\t{}\t{}\t{}\t-\t{}\t{}\t{}\t{}\t{}\t-\t{}\t{pages}\t-\t-\t{verdict}",
+                "history\t{name}\t{label}\t{}\t{}\t-\t{}\t{}\t{}\t-\t{}\t{}\t{}\t{}\t{}\t-\t{}\t{}\t{pages}\t-\t-\t{verdict}",
                 c(0),
                 c(1),
                 c(2),
@@ -472,6 +506,7 @@ fn summary(name: &str, rows: &[Figures]) -> Vec<String> {
                 c(7),
                 c(8),
                 c(9),
+                c(10),
                 stat(rose.clone(), which),
             )
         })
@@ -638,7 +673,7 @@ fn kills() -> Vec<Episode> {
 fn control_a_healthy_fleet_with_no_fault() {
     let history = History::standing("control", Config::settle, &[FAULTED]);
     for (root, row) in roots().zip(table(&history)) {
-        assert_eq!(row.counts[1..], [0; 9], "root {root}");
+        assert_eq!(row.counts[1..], [0; 10], "root {root}");
         assert_eq!(
             (row.unsettled, row.pages.as_str()),
             (None, "-"),

@@ -3470,6 +3470,8 @@ impl Cell {
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         ended::closed(serving, &authority);
+        #[cfg(test)]
+        histories::closed(serving, &authority);
         self.flip_requests += usize::from(authority.flip.is_some());
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
