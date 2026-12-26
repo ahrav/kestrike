@@ -263,6 +263,22 @@ fn a_kani_run_removes_an_earlier_build_from_its_target_directory_ahead_of_the_li
 }
 
 #[test]
+fn a_relative_kani_target_directory_holds_the_build_where_it_resolves_from_the_top() {
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[("RUNNER_TEMP", "../beside")]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let record = "beside/kani-target/kani/stub/debug/libkestrike.d";
+    assert!(
+        exists(&fixture.lane.path(record)),
+        "the last batch left no record where the name resolves from the top"
+    );
+    assert!(
+        !exists(&fixture.top.join("crates/beside")),
+        "the listing built where the name resolves from the package's directory"
+    );
+}
+
+#[test]
 fn a_kani_target_directory_in_the_checkout_fails_the_lane_ahead_of_provisioning() {
     let fixture = BatchLane::new();
     let top = fs::canonicalize(&fixture.top).expect("the top resolves");

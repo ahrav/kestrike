@@ -2163,7 +2163,7 @@ kani_setup() {
   [[ "$placed/" != "$top"/* ]] \
     || fail "the Kani target directory $placed stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
   step provision deadline 40m bash scripts/rust-lane.sh kani-toolchain
-  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$target"
+  export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$placed"
   # Two malloc arenas keep kani-driver's resident set about 1 GiB lower at
   # three workers.
   export MALLOC_ARENA_MAX=2

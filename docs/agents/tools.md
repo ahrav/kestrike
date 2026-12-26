@@ -1558,7 +1558,9 @@ earlier run left there, from another checkout or behind a copy that keeps file t
 of this checkout's sources. It removes the record ahead of
 each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
 no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
-`/tmp` where that is unset; the lane fails ahead of provisioning where it resolves to a place at
+`/tmp` where that is unset. The lane resolves that name from the top and builds in the resolved
+directory, so a relative name means one place for the listing, which Cargo starts in the
+package's directory, and for the batches. The lane fails ahead of provisioning where the name resolves to a place at
 or below the checkout, since the record would name the files a build generates there and the
 judge refuses a path below the checkout that Git does not track. The record is one rule, the library's path and a colon, then the absolute path
 of each file the compiler read for the library and for each local package it depends on, build
