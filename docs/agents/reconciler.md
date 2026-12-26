@@ -653,9 +653,9 @@ A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
 serving-clock unit, and the service checks them among themselves. The
-checks hold the times to each other and hold two of them to a fixed bound:
-`detach_settle_us` above 120 s, and `tick_us` at 1000, one millisecond, or
-more. A `tick_us` of 10, ten seconds written as a count of seconds, is
+checks hold the times to each other and hold two of them to a bound:
+`detach_settle_us` above 120 s plus `tick_us`, and `tick_us` at 1000, one
+millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 10 ms. `init` prints one line of the times in force on standard output,
@@ -1108,7 +1108,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1133,13 +1133,21 @@ The files:
   `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
-  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
+  `unserved_us` (the time the loop has counted with nobody serving the
+  shard, `null` where it holds no count: it has not judged the shard yet,
+  or 30 surveys have read it served, with none between them that read it
+  down; the count needs a source of host reports, and this service
+  installs none, so every document it writes prints `null`),
+  `unserved_past` (whether nobody serves the shard and that time is past
+  the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
   `Fresh`). The rows of one class number what the same tick's
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
-  own. A document carries `class` from format 4 on. An `Unobserved` shard's
+  own. A document carries `class` from format 4 on, and `unserved_us` and
+  `unserved_past` from format 7 on. An `Unobserved` shard's
   `error` is the store error for source `Store` (`Unavailable`, the error
   of a read that failed, reads `Unavailable(<fault>)` where every failed
   store read of the tick returned one fault, the word of that tick's
@@ -1310,7 +1318,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 5` for schema 5. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 6` for schema 6. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status

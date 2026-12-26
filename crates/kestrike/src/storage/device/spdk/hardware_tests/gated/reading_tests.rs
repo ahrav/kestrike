@@ -7465,9 +7465,10 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, and no other command writes them. So one of them that stands at an earlier start with no tenure
-/// record is what is left of a tenure whose own record is gone, and the first-tenure rule takes it as an
-/// entered tenure: the device may hold that tenure's writes. For each of the four, standing alone: a start
+/// record, and a gated owner its endings record, and no other command writes them. So one of them that stands
+/// at an earlier start with no tenure record is what is left of a tenure whose own record is gone, and the
+/// first-tenure rule takes it as an entered tenure: the device may hold that tenure's writes. For each of the
+/// five, standing alone, the endings record as an empty entry: a start
 /// and an owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted, replays and passes the check.
@@ -7483,6 +7484,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("ready", ready_record(&base, ordinal, &"ab".repeat(32))),
             ("took", took_record(ordinal, SECOND_BOOT)),
             ("end", end_record(&base, ordinal, Ended::Failed)),
+            ("endings", String::new()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
@@ -7496,7 +7498,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     };
     let (passed, unread) = ((json!(false), json!(UNHELD)), (json!(false), json!(UNREAD)));
     let first = Armed::First(HELD);
-    for at in 0..4 {
+    for at in 0..5 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
