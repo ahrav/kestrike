@@ -27,8 +27,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::{Command, ExitStatus, Output, Stdio};
-#[cfg(test)]
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -40,7 +38,7 @@ use super::fake_links;
 #[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
-use super::host::{Fed, Host};
+use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
 use super::host::{Kernel, Started};
 #[cfg(test)]
@@ -1305,9 +1303,10 @@ impl OpenWatch {
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
-/// at that read. A ring reading opens no FIFO as a record, so where the
-/// path is a ring's `fdinfo` the reading takes what the writer wrote
-/// through [`piped_record`].
+/// at that read. A ring reading refuses a FIFO at a record's path as
+/// unread, without a wait. A case that times a change by a reading's read
+/// of a ring's `fdinfo` leaves the record a regular file and holds the
+/// reader inside its open of it ([`held_at_opens`]).
 #[cfg(test)]
 pub(crate) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
@@ -1372,27 +1371,12 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// What a ring reading opens for the record at `record` where a FIFO stands
-/// at that path itself, and `None` elsewhere. The call waits for the FIFO's
-/// writer as a read that waits does, so a test's writer changes the fixture
-/// at that read, and it returns what the writer wrote as a regular file
-/// beside the FIFO, opened as the reading opens a record and with no name
-/// left. A FIFO behind a link at the path is left to the reading, which
-/// opens it without waiting.
+/// `None` for every path. A ring reading opens each record itself, as
+/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
+/// path.
 #[cfg(test)]
-pub(super) fn piped_record(record: &Path) -> Option<io::Result<File>> {
-    use std::os::unix::fs::FileTypeExt;
-    static COPIES: AtomicU64 = AtomicU64::new(0);
-    let piped = fs::symlink_metadata(record).is_ok_and(|found| found.file_type().is_fifo());
-    piped.then(|| {
-        let written = fs::read(record)?;
-        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
-        let copy = record.with_extension(format!("piped{copy}"));
-        fs::write(&copy, written)?;
-        let opened = Host::regular(&copy);
-        fs::remove_file(&copy)?;
-        opened
-    })
+pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
+    None
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
@@ -2372,6 +2356,80 @@ pub(super) fn answered<T: Send>(
         }
         run.join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Runs `body` as [`listened`] does, under a filter that reports two kinds
+/// of call on an open descriptor: a query of the descriptor's own
+/// attributes, which [`Host::regular`] makes of each file it has opened,
+/// and a read of [`CHUNK`] bytes, the piece a ring's record is read
+/// through. `judge` is handed the number of each reported call and the
+/// path its descriptor is open on, as the kernel shows it, and answers as
+/// [`listened`]'s judge does. A reported call whose descriptor shows no
+/// path runs. The path is read from this process's descriptor table, so
+/// each thread `body` runs or starts shares that table.
+#[cfg(test)]
+pub(super) fn listened_behind_opens<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(libc::c_long, &Path) -> Option<libc::c_int>,
+) -> T {
+    let word = |value: i64| u32::try_from(value).expect("a word of the filter");
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | test | libc::BPF_K, k)
+    };
+    let load = |offset: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, offset);
+    // The system call's number is the first word of `seccomp_data`. The
+    // third argument, the flags of `statx` and the count of `read`, starts
+    // at byte 32, and its low word stands there on a little-endian host.
+    let third = if cfg!(target_endian = "big") { 36 } else { 32 };
+    let piece = i64::try_from(CHUNK).expect("a piece's length");
+    let filter = [
+        load(0),
+        jump(libc::BPF_JEQ, word(libc::SYS_statx), 0, 2),
+        load(third),
+        jump(libc::BPF_JSET, word(libc::AT_EMPTY_PATH.into()), 4, 3),
+        jump(libc::BPF_JEQ, word(libc::SYS_read), 0, 2),
+        load(third),
+        jump(libc::BPF_JEQ, word(piece), 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    listened(&filter, body, |call| {
+        // Either call names its descriptor as its first argument.
+        let fd = i32::try_from(call.args[0]).ok()?;
+        let open = fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
+        judge(libc::c_long::from(call.nr), &open)
+    })
+}
+
+/// Runs `body` as [`listened_behind_opens`] does and holds it inside each
+/// open that queries the opened file's type, as [`Host::regular`] does,
+/// and a ring reading through it for each ring's record. `at` runs with
+/// the opened file's path, as the kernel shows it, while the reader stands
+/// behind its `openat` and ahead of that query, with no byte of the file
+/// read. `at` runs on the calling thread, so a case changes the fixture at
+/// that open: a path it replaces by a rename leaves the held reader the
+/// file it opened, and a file it writes in place reads to the held reader
+/// as written. A case calls this in a child of its own, as [`listened`]
+/// states.
+#[cfg(test)]
+pub(super) fn held_at_opens<T: Send>(
+    body: impl FnOnce() -> T + Send,
+    mut at: impl FnMut(&Path),
+) -> T {
+    listened_behind_opens(body, |call, open| {
+        if call == libc::SYS_statx {
+            at(open);
+        }
+        None
     })
 }
 
