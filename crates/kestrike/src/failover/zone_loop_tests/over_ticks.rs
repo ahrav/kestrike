@@ -375,6 +375,11 @@ fn a_held_nomination_ends_at_a_read_with_no_report_and_at_a_report_that_fails_it
                 .world
                 .reports
                 .extend(kept.map(|kept| (standby, kept)));
+            let again = spaced(&mut cell, spacing_us, |cell| cell.tick().0);
+            let live = view_of(&again, standby).verdict == HostEvidence::Live;
+            assert_eq!(live, spacing_us == TICK, "{row}: again");
+            let expected = (expected.0, stands && live);
+            assert_eq!(reading(&again, owner, standby), expected, "{row}: again");
             cell.silent.clear();
             spaced(&mut cell, spacing_us, nominate);
             let next = spaced(&mut cell, spacing_us, nominate);
