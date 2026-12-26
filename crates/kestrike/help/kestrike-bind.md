@@ -504,8 +504,9 @@ the bind answers `Unrestored` and keeps the record. Where the record's
 removal fails, a bind of an ENI alone prints that failure at its
 `mappings` step in the lock's place, and a bind that had moved a
 controller still prints the lock's line. The record stays where its
-unlink failed, and the next bind in the directory then refuses with
-`AlreadyBound`; it is gone where the removal failed behind the unlink.
+unlink failed, and the next bind in the directory without
+`--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
+removal failed behind the unlink.
 A bind with `--earlier-boot` removes no record there: it writes a
 record of the earlier boot in the place of its own, and where that
 write fails it prints `mappings failed`, whether or not it had moved a
