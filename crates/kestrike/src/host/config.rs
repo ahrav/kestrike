@@ -202,11 +202,12 @@ fn admit(owner: u32, mode: u32, len: u64, user: u32) -> Result<(), FileError> {
     Ok(())
 }
 
-/// A key of the file: a field of the format's table, or `client.<n>`.
+/// A key of the file: a field of the format's table, or `client.<n>`, whose number is one of 32 bits, the width
+/// of a principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Field(&'static str),
-    Client(u16),
+    Client(u32),
 }
 
 /// Why a configuration was refused.
@@ -217,9 +218,10 @@ pub enum ConfigError {
     Format,
     /// The line at this number, counted from 1, holds no `=`.
     Line(usize),
-    /// The line at this number, counted from 1, names a key outside the format.
+    /// The line at this number, counted from 1, names a key outside the format, a `client.<n>` whose number does
+    /// not fit 32 bits among them.
     Unknown(usize),
-    /// The key names a client at or past [`CLIENTS_MAX`].
+    /// The key names a client at or past [`CLIENTS_MAX`], whatever number of 32 bits it holds.
     Clients(Key),
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
@@ -410,16 +412,18 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
 }
 
 /// The value of each field of [`FIELDS`] and of each `client.<n>` the file holds.
-type Lines<'t> = ([Option<&'t str>; FIELDS.len()], BTreeMap<u16, &'t str>);
+type Lines<'t> = ([Option<&'t str>; FIELDS.len()], BTreeMap<u32, &'t str>);
 
 /// Where a key's value is kept: the place of a field in [`FIELDS`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
-    Client(u16),
+    Client(u32),
 }
 
-/// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format.
+/// The slot the bytes ahead of a line's `=` name, `None` for bytes that are no key of the format. A client's
+/// number is read into the 32 bits [`Key::Client`] holds, so the refusal of a client past the ceiling can name
+/// each such number, and a number that does not fit them is no key.
 fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
     match key.strip_prefix("client.") {
@@ -451,7 +455,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let key = match slot {
             Slot::Field(index) => Key::Field(FIELDS[index]),
             // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
-            Slot::Client(peer) if peer >= CLIENTS_MAX => {
+            Slot::Client(peer) if peer >= u32::from(CLIENTS_MAX) => {
                 return Err(ConfigError::Clients(Key::Client(peer)));
             }
             Slot::Client(peer) => Key::Client(peer),
@@ -469,9 +473,9 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
-fn peers(clients: BTreeMap<u16, &str>) -> Result<Vec<Client>, ConfigError> {
+fn peers(clients: BTreeMap<u32, &str>) -> Result<Vec<Client>, ConfigError> {
     let mut peers = Vec::with_capacity(clients.len());
-    for (at, (peer, value)) in (0..=u16::MAX).zip(clients) {
+    for (at, (peer, value)) in (0..=u32::MAX).zip(clients) {
         if peer != at {
             return Err(ConfigError::Missing(Key::Client(at)));
         }

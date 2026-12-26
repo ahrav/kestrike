@@ -481,7 +481,7 @@ fn negative_control_a_loader_that_takes_an_unknown_field_fails_the_table() {
                 FIELDS.contains(&key)
                     || key
                         .strip_prefix("client.")
-                        .is_some_and(|peer| peer.parse::<u16>().is_ok())
+                        .is_some_and(|peer| peer.parse::<u32>().is_ok())
             })
         };
         let kept: Vec<&str> = text.lines().filter(known).collect();
@@ -700,12 +700,8 @@ fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() 
     // A client's number is one of 32 bits, the width of a principal: 65,536 and the top of 32 bits are refused
     // by their key, as every number at or past the ceiling is. A number above 32 bits names no client, so
     // the bytes ahead of its `=` are no key of the format and the line is refused by its number.
-    for peer in [65_536_u64, 4_294_967_295] {
-        let loaded = parse(&and(&format!("client.{peer}=x"))).map(drop);
-        let named =
-            matches!(loaded, Err(ConfigError::Clients(Key::Client(key))) if u64::from(key) == peer);
-        assert!(named, "client.{peer}: {loaded:?}");
-    }
+    refused(and("client.65536=x"), 65_536);
+    refused(and("client.4294967295=x"), u32::MAX);
     assert_eq!(
         parse(&and("client.4294967296=x")).map(drop),
         Err(ConfigError::Unknown(26))
