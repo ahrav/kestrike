@@ -1,10 +1,13 @@
 //! Outside test sources, a file under `crates/*/src` names `DeviceKind` only
 //! under `bind/`, `storage/device/` or `bin/kestrike-bind.rs` of the
-//! `kestrike` crate. The check reads tokens from the oracle's tokenizer, so
-//! a name inside a comment or a string literal yields no token. It skips
-//! `tests.rs`, files ending in `_tests.rs` and directories ending in
-//! `_tests`.
+//! `kestrike` crate. The check reads each file that a binary takes from
+//! outside those trees by a followed `path` attribute
+//! (`clients_closed_tests::reached`) as a source outside the listed paths.
+//! It reads tokens from the oracle's tokenizer, so a name inside a comment
+//! or a string literal yields no token. It skips `tests.rs`, files ending
+//! in `_tests.rs` and directories ending in `_tests`.
 
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const LISTED: [&str; 2] = [
@@ -32,6 +35,13 @@ fn findings<'a>(tree: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<Strin
     found
 }
 
+/// The check's findings over the workspace's `src` trees and `outside`, the
+/// files that a binary takes from outside them.
+fn checked(outside: &[(String, String)]) -> Vec<String> {
+    let tree = workspace().iter().chain(outside);
+    findings(tree.map(|(path, text)| (path.as_str(), text.as_str())))
+}
+
 /// `planted` checks the workspace snapshot using `text` as the sole source at `path`.
 fn planted(path: &str, text: &str) -> Vec<String> {
     let tree = workspace()
@@ -44,11 +54,7 @@ fn planted(path: &str, text: &str) -> Vec<String> {
 #[test]
 fn device_kind_is_named_only_under_bind_storage_device_and_the_bind_binary() {
     let tree = workspace();
-    let findings = findings(
-        tree.iter()
-            .map(|(path, text)| (path.as_str(), text.as_str())),
-    );
-    assert_eq!(findings, Vec::<String>::new());
+    assert_eq!(checked(reached()), Vec::<String>::new());
     for judged in [
         "crates/kestrike/src/index/",
         "crates/kestrike/src/storage/record/",
@@ -99,6 +105,13 @@ fn a_planted_device_kind_under_index_fails_the_check_by_name_and_passes_under_a_
         planted(index, "pub(crate) fn kind() -> r#DeviceKind { todo!() }"),
         [format!("{index} names DeviceKind outside the listed paths")],
         "a raw identifier names the kind"
+    );
+    assert_eq!(
+        checked(&reached_outside(&reaching(text))),
+        [format!(
+            "{REACHED} names DeviceKind outside the listed paths"
+        )],
+        "a file that a binary takes from outside `src`, which a check of the `src` trees alone passes"
     );
     for listed in [
         "crates/kestrike/src/bind/planted_kind.rs",

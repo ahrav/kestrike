@@ -19,6 +19,7 @@ use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
@@ -1716,6 +1717,17 @@ fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
     sites
 }
 
+/// [`wrapper_sites`] over the crate's sources and over `outside`, the files
+/// that a binary takes from outside the `src` trees by a followed `path`
+/// attribute (`clients_closed_tests::reached`), each under its path from
+/// the workspace's root.
+fn sites_with<'a>(
+    scanned: &'a [(String, String)],
+    outside: &'a [(String, String)],
+) -> Vec<(&'a str, String)> {
+    [wrapper_sites(scanned), wrapper_sites(outside)].concat()
+}
+
 /// The cases' seccomp filter installer, whose module `mod.rs` declares
 /// under `cfg(test)`, calls the `syscall` wrapper.
 const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
@@ -1729,7 +1741,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
     scanned.sort();
     let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
     let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
-    assert_eq!(wrapper_sites(&scanned), standing);
+    assert_eq!(sites_with(&scanned, reached()), standing);
     let (_, tree) = scanned
         .iter()
         .find(|(path, _)| path == "mod.rs")
@@ -1781,10 +1793,13 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         scanned.push((path.to_owned(), text));
         expected.extend(holder.map(|holder| (path, holder.to_owned())));
     }
+    let taken = reached_outside(&reaching(CALL));
+    expected.push((REACHED, "planted".to_owned()));
     assert_eq!(
-        wrapper_sites(&scanned),
+        sites_with(&scanned, &taken),
         expected,
-        "each planted site outside a test module, and none inside one or in text"
+        "each planted site outside a test module, the one in a file that a binary takes from outside `src` \
+         among them, which a scan of the crate's `src` alone passes, and none inside one or in text"
     );
 }
 

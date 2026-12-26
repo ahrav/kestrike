@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::failover::assignment::{self, AssignmentError};
 use crate::failover::evidence::{NotSole, Pair};
 use crate::failover::records::{Ancestry, EventKind, RecordedPair, Suffix};
@@ -3147,8 +3148,10 @@ fn test_source(path: &str) -> bool {
 /// `VolumeEntry` as a token, so a new source that names a report type joins the list in review, and every listed
 /// source names one, so the list holds exactly the sources that do. A comment and a longer identifier name no type,
 /// a planted source that names `VolumeEntry` outside the list fails the check, and a listed source that is absent
-/// or names a type only in a comment reads as stale. The check reads type names, so a source that holds an accepted
-/// report through an inferred type passes it.
+/// or names a type only in a comment reads as stale. A file that a binary takes from outside the `src` trees by a
+/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the list, under its path
+/// from the workspace's root. The check reads type names, so a source that holds an accepted report through an
+/// inferred type passes it.
 #[test]
 fn report_types_appear_only_in_the_allowed_readers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -3161,7 +3164,21 @@ fn report_types_appear_only_in_the_allowed_readers() {
             .iter()
             .any(|(path, _)| path == "failover/report/tests.rs")
     );
-    assert_eq!(unlisted_readers(&sources), Vec::<String>::new());
+    // The unlisted readers among the crate's sources and `outside`, the files that a binary takes from outside
+    // the `src` trees.
+    let unlisted = |outside: &[(String, String)]| {
+        let outside = outside.iter().filter(|(path, _)| !test_source(path));
+        let outside: Vec<_> = outside.cloned().collect();
+        [unlisted_readers(&sources), unlisted_readers(&outside)].concat()
+    };
+    assert_eq!(unlisted(reached()), Vec::<String>::new());
+    assert_eq!(
+        unlisted(&reached_outside(&reaching(
+            "fn plan(entry: &VolumeEntry) {}"
+        ))),
+        [REACHED],
+        "control: a reader that a binary takes from outside `src`, which a check of the crate's `src` alone passes"
+    );
     assert_eq!(stale_readers(&sources), Vec::<&str>::new());
     let plant = |text: &str| ("failover/zone_loop/unlisted.rs".to_owned(), text.to_owned());
     for named in [
@@ -3223,8 +3240,9 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// REPORTS-CONFER-NO-AUTHORITY at the status's readers: outside the status module's files, no non-test source names
 /// `StatusReader` or `ReconcilerStatus` as a token, so production code accepts no status and holds no decoded one.
 /// A comment and a longer identifier name neither type, a planted source that accepts a status fails the check, and
-/// the status module's own files are outside it. The check reads type names, so a source that holds a decoded
-/// status through an inferred type passes it.
+/// the status module's own files are outside it. A file that a binary takes from outside the `src` trees by a
+/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the status module. The
+/// check reads type names, so a source that holds a decoded status through an inferred type passes it.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
     let sources = crate::oracle::guard_tests::workspace();
@@ -3242,7 +3260,11 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             "the scan reads {fleet}"
         );
     }
-    assert_eq!(status_readers(sources), Vec::<String>::new());
+    // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
+    // the `src` trees.
+    let scan =
+        |outside: &[(String, String)]| [status_readers(sources), status_readers(outside)].concat();
+    assert_eq!(scan(reached()), Vec::<String>::new());
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
@@ -3264,6 +3286,11 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
             status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
             [elsewhere],
             "control: {reader} under the status module's path in another crate"
+        );
+        assert_eq!(
+            scan(&reached_outside(&reaching(reader))),
+            [REACHED],
+            "control: {reader} in a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
         );
     }
 }
