@@ -280,7 +280,8 @@ fn cells(line: &str) -> Result<Vec<&str>, String> {
 }
 
 /// The state of one pass over a runbook's lines: what the form says of more than one line.
-/// [`Form::class`] takes each line in order, and [`Form::ends_paragraph`] the text's end.
+/// [`Form::class`] takes each line in order, and an empty line behind the last for the text's
+/// end.
 #[derive(Default)]
 pub(super) struct Form<'a> {
     part: Part,
@@ -316,9 +317,9 @@ impl<'a> Form<'a> {
         Ok(class)
     }
 
-    /// `ends_paragraph` refuses a link's text that the paragraph above leaves open: at a line
-    /// that is no further line of that paragraph, and at the text's end.
-    pub(super) fn ends_paragraph(&self) -> Result<(), String> {
+    /// `ends_paragraph` refuses a link's text that the paragraph above leaves open, at a line
+    /// that is no further line of that paragraph.
+    fn ends_paragraph(&self) -> Result<(), String> {
         let open = || "a link's text that its paragraph does not close".to_owned();
         (!self.link).then_some(()).ok_or_else(open)
     }
@@ -379,13 +380,16 @@ impl<'a> Form<'a> {
             if !self.blank {
                 return Err("a table with no empty line ahead of it".to_owned());
             }
-            // The header table alone stands under its head, so a page shows one such table.
+            // The header table alone stands under its head, and a later table's head is plain,
+            // so a page shows no second table under a head that reads as the header table's.
             match (header, line == HEAD) {
                 (true, false) => return Err(format!("a header table whose head is no `{HEAD}`")),
                 (false, true) => return Err(format!("a later table under the head `{HEAD}`")),
                 _ => {}
             }
-            cells.iter().try_for_each(|cell| whole(cell))?;
+            cells
+                .iter()
+                .try_for_each(|cell| plain(cell, "a table's head"))?;
             let (cells, lines) = (cells.len(), 1);
             self.table = Some(Table { cells, lines });
             return Ok(Line::Table(None));
@@ -471,16 +475,17 @@ impl<'a> Form<'a> {
             return Err(format!("the label `{label}` a second time in its step"));
         }
         self.effect = label == EFFECT_ITEM;
-        if !self.effect {
-            inline(text, &mut self.link)?;
-        } else if !text.bytes().all(|byte| {
-            byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"-, ".contains(&byte)
-        }) {
+        let worded =
+            |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"-, ".contains(&byte);
+        if self.effect && !text.bytes().all(worded) {
             return Err(
                 "an Effect item that holds other than capitals, digits, `-`, `,` and blanks"
                     .to_owned(),
             );
         }
+        // A label and an Effect item hold no mark of the inline rows but two blanks in a row.
+        whole(label)?;
+        inline(text, &mut self.link)?;
         self.open.clear();
         self.open.push(Open {
             column: 2,

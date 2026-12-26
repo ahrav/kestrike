@@ -148,16 +148,15 @@ fn classes(text: &str) -> Result<Vec<Line<'_>>, String> {
     let refused = |count: usize, construct: String| format!("line {count}: {construct}");
     for line in lines(text) {
         count += 1;
-        match form
-            .class(line)
-            .map_err(|construct| refused(count, construct))?
-        {
+        let class = form.class(line);
+        match class.map_err(|construct| refused(count, construct))? {
             Line::Empty | Line::Title | Line::Paragraph | Line::Table(None) => {}
             class => read.push(class),
         }
     }
-    form.ends_paragraph()
-        .map_err(|construct| refused(count, construct))?;
+    // The text's end closes a paragraph and a table as an empty line does.
+    let end = form.class("");
+    end.map_err(|construct| refused(count, construct))?;
     Ok(read)
 }
 

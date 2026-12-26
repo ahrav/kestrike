@@ -246,6 +246,14 @@ fn a_header_table_without_its_two_column_head_is_refused() {
             "a table's head with no delimiter line",
         ),
     ]);
+    // The text's end closes a table as an empty line does, and an empty text holds no line 1.
+    let bare = "line 3: a table's head with no delimiter line of `---` cells behind it";
+    assert_eq!(
+        read("# A runbook\n\n| Row | Content |\n"),
+        Err(bare.to_owned())
+    );
+    let empty = "line 1: a first line that is no `# ` and the runbook's title";
+    assert_eq!(read(""), Err(empty.to_owned()));
 }
 
 /// A page reads every line behind a table as a row of it, up to an empty line, whether the
@@ -310,6 +318,8 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, `TWO-PERSON-REQUIRED`\n", 76, EFFECT_FORM),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, [TWO-PERSON-REQUIRED](README.md)\n", 76, EFFECT_FORM),
         (EFFECT_9, "- **Effect:** irreversible, TWO-PERSON-REQUIRED\n", 76, EFFECT_FORM),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE,  TWO-PERSON-REQUIRED\n", 76, "two blanks in a row outside a code span"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Target  proof:** one run\n", 69, "two blanks in a row outside a code span"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n  TWO-PERSON-REQUIRED\n", 69, "a further line of an Effect item"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n\n  TWO-PERSON-REQUIRED\n", 70, "a further line of an Effect item"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:** TWO-PERSON-REQUIRED\n", 69, "the label `Effect` a second time in its step"),
@@ -591,6 +601,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
         (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
+        (lead, &format!("{lead}\n| **Row** | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
         ("| Row | Content |\n| --- | --- |\n", "| Row | Content |\n| --- |\n", 4, &cells(1, 2)),
     ]);
 }
@@ -735,7 +746,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 72] = [
+const TABLE: [(&str, bool, [&str; 5]); 73] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -763,7 +774,7 @@ const TABLE: [(&str, bool, [&str; 5]); 72] = [
     ("\"quoted\"", false, ["", "", "", EFFECT_FORM, ""]),
     ("**bold**", false, marked_up("")),
     ("`code`", false, marked_up("")),
-    ("`$HOME 5% \"x\" a=b_c [e] *f* www.g h://i`", false, marked_up("")),
+    ("`$HOME  5% \"x\" a=b_c [e] *f* www.g h://i`", false, marked_up("")),
     ("[a link](README.md)", false, marked_up("")),
     ("a*b", false, marked_up(STAR)),
     ("*a*", false, marked_up(STAR)),
@@ -803,6 +814,7 @@ const TABLE: [(&str, bool, [&str; 5]); 72] = [
     ("  1. ---", true, lined(false, RULE)),
     ("  :-:", true, [TABLED, RULE, RULE, RULE, RULE]),
     (":--", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("--:", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("  - nested", true, lined(false, "")),
     ("  1. first", true, lined(false, "")),
     ("  more text", true, lined(false, "")),
