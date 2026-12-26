@@ -248,6 +248,7 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
         holder: crate::failover::takeover::tests::holder_of(crate::failover::restart::tests::host()),
         shard: crate::storage::store_tests::shard(),
         run: crate::host::link::tests::run(2),
+        ended: None,
         status: &link.status,
         recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         tries: 1,
@@ -625,10 +626,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
         let (attachment, endpoint) = (attachment(&storage), endpoint(&wire, &receive));
         let started = match scripted {
             Some(nonce) => {
-                let fill = |drawn: &mut [u8; 16]| {
-                    *drawn = nonce;
-                    Ok(())
-                };
+                let fill = crate::entropy::fixed_draws(nonce);
                 start_up_with_nonce(
                     &gate,
                     tenure,
@@ -2293,6 +2291,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         holder: holder_of(a_host()),
         shard: shard(),
         run: run(2),
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,

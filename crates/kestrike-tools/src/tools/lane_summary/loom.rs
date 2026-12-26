@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::report::{Summary, line, read_text, refused, spelled};
+use super::report::{Summary, line, refused, spelled};
 use super::suites::count;
 use super::values::{members_of, shown};
 use crate::json::Value;
@@ -188,13 +188,13 @@ fn walk(
     Ok(())
 }
 
-fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
+fn sources(summary: &Summary<'_>, tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
     let file = format!("{module}.rs");
     let mut sources = Vec::new();
     walk(tree, &identity, &mut |directory| {
         let path = directory.join(&file);
         match status(&path) {
-            Ok(Some(_)) => sources.push(read_text(&path)?),
+            Ok(Some(_)) => sources.push(summary.source(&path)?),
             Ok(None) => {}
             Err(denied) if denied.error().kind() == ErrorKind::PermissionDenied => {}
             Err(failed) => return Err(refused(&path, failed.error())),
@@ -205,7 +205,7 @@ fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
         for (path, _) in listed(directory, &identity)? {
             let name = path.file_name().unwrap_or_default();
             if name.as_bytes().ends_with(b".rs") {
-                let text = read_text(&path)?;
+                let text = summary.source(&path)?;
                 sources.extend(blocks(&text, module).into_iter().map(str::to_owned));
             }
         }
@@ -399,7 +399,7 @@ pub(super) fn lines(
         ))
     })?;
     let tree = tree(summary.host.top, &crate_name);
-    let sources = sources(&tree, module_name)?;
+    let sources = sources(summary, &tree, module_name)?;
     let [source] = sources.as_slice() else {
         return Err(Stop::refused(format!(
             "expected one source for Loom {module_name}, found {}",
@@ -452,6 +452,7 @@ mod tests {
 
     use super::*;
     use crate::paths::tests::Scratch;
+    use crate::tools::lane_summary::report::Host;
 
     #[test]
     fn the_tree_of_a_crate_drops_the_dot_components_and_doubled_slashes_of_its_name() {
@@ -506,7 +507,13 @@ mod tests {
         ] {
             fs::write(path, text).expect("the file is written");
         }
-        let found = sources(&scratch.0, "word_model").expect("the tree reads");
+        let host = Host {
+            top: &scratch.0,
+            env: &|_| None,
+            run: &|_| panic!("a read of the sources starts no command"),
+        };
+        let summary = Summary::new(&host, &Text::new(), PathBuf::new(), &Text::new());
+        let found = sources(&summary, &scratch.0, "word_model").expect("the tree reads");
         assert_eq!(found, ["plain", block]);
     }
 

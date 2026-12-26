@@ -541,25 +541,38 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(Some(named.session), open["session"].as_u64());
 }
 
-/// A seccomp filter that answers `sched_getaffinity` with `action` and admits every other call.
-pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 4] {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+/// `affinity_filter` returns a seccomp filter that answers `sched_getaffinity` with `action` when the call names
+/// the calling thread by PID 0, and admits every other call.
+pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 6] {
+    let statement = |code: u32, (jt, jf): (u8, u8), k: u32| libc::sock_filter {
         code: u16::try_from(code).unwrap(),
         jt,
-        jf: 0,
+        jf,
         k,
     };
     let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
-    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
+    // The kernel reads the PID from the low 32 bits of the first argument: the first four bytes of `args` on a
+    // little-endian target and the next four on a big-endian one.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let pid = u32::try_from(std::mem::offset_of!(libc::seccomp_data, args) + low).unwrap();
+    let (load, equal) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+    );
+    // The system call's number is the first word of `seccomp_data`.
     [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, action),
+        statement(load, (0, 0), 0),
+        statement(equal, (0, 2), read),
+        statement(load, (0, 0), pid),
+        statement(equal, (1, 0), 0),
+        statement(libc::BPF_RET, (0, 0), libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, (0, 0), action),
     ]
 }
 
-/// The gated owner starts its store lane on its storage's recovery CPUs. A tenure on a thread whose `sched_getaffinity` fails with `EINVAL` opens fresh and stops clean.
+/// The gated owner starts its store lane on its storage's recovery CPUs. A tenure on a thread whose read of its
+/// own CPUs fails with `EINVAL` opens fresh and stops clean. A thread started under the filter reads its own
+/// attributes with `pthread_getattr_np`.
 #[test]
 fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_recovery_cpus() {
     let tenure = std::thread::spawn(|| {
@@ -577,16 +590,33 @@ fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_r
         crate::seccomp::install(&affinity_filter(invalid), 0);
         let unread = crate::storage::CpuSet::current();
         let unread = unread.err().and_then(|error| error.raw_os_error());
+        let attributes = std::thread::spawn(|| {
+            let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+            // SAFETY: `attributes` is writable for one `pthread_attr_t`, which `pthread_getattr_np` initializes
+            // when it returns 0, and `pthread_self` names the calling thread.
+            let read =
+                unsafe { libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()) };
+            if read == 0 {
+                // SAFETY: the read above initialized `attributes`, and this call is its one release.
+                unsafe { libc::pthread_attr_destroy(attributes.as_mut_ptr()) };
+            }
+            read
+        });
+        let attributes = attributes.join().unwrap();
         let run = Run {
             shape: placed,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
         let opened = (tenured.open, tenured.code, tenured.stopped);
-        (unread, opened, tenured.ended)
+        (unread, attributes, opened, tenured.ended)
     });
-    let (unread, opened, ended) = tenure.join().unwrap();
+    let (unread, attributes, opened, ended) = tenure.join().unwrap();
     assert_eq!(unread, Some(libc::EINVAL), "premise: the filter's answer");
+    assert_eq!(
+        attributes, 0,
+        "premise: a thread started under the filter reads its own attributes"
+    );
     let fresh = (Opened::Cold, "opened fresh".to_owned(), Stopped::Clean);
     assert_eq!((opened, ended), (fresh, None));
     let placed = "Lane::start(&gate, threads, client, storage, storage.recovery.cpus)";

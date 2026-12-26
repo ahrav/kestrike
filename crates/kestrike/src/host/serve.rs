@@ -49,6 +49,7 @@
 //!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
 //!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
 //!   since none shows the format.
+//!   `short_of_live` gives a withdrawn authority's flip request precedence over the root's outcome: `Exit::Retire(flip)`.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
@@ -65,7 +66,9 @@ use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::agent::PROGRESS_US;
 use super::cause;
+use super::duties::STATUS_US;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
@@ -78,7 +81,7 @@ use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::{Ended, Phase, RecoveryStatus};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
@@ -198,6 +201,7 @@ pub struct Handover<'w> {
     pub shard: Shard,
     /// The incarnation's process id and incarnation, as its `Starting` status carried them.
     pub run: Run,
+    pub ended: Option<Ended>,
     /// The status cell of the incarnation's link.
     pub status: &'w StatusCell,
     /// The volume's recovery status as [`recover`](super::recover::recover) or
@@ -314,6 +318,11 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
 /// - every other end is [`Exit::Held`] at that tenure.
 ///
+/// When `records` is `None` and `owner.window_basis()` is `Some(Basis::Record)`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()))` before calling `owner.poll(now)`.
+/// When `records.read(owner, now)` returns `Err(error)` and `error != StoreError::Unavailable`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(..))` whose text is the `Debug` form of `StoreClass::from(&error)`.
+///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
 /// the tenure's unused authority, with its serving clock, until the volume's attach takes it, as `start_up`
@@ -369,6 +378,7 @@ where
     };
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
+    let mut progress = Progress::behind(held.recovery.started_us());
     let ended = contain(|| {
         loop {
             let now = || {
@@ -376,7 +386,18 @@ where
                 at
             };
             match turn_up(gate, &mut owner, records.as_deref_mut(), now) {
-                Rising::Initializing => {}
+                Rising::Initializing => {
+                    if progress.due(&owner, at) {
+                        let (shard, volume) = (held.shard, held.holder.volume);
+                        let status = Status {
+                            ended: held.ended,
+                            ..Status::idle(shard, volume, held.run, Phase::Recovering)
+                        };
+                        if held.status.publish(status) {
+                            progress.published(&owner, at);
+                        }
+                    }
+                }
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
             }
@@ -498,6 +519,42 @@ pub(crate) enum Rising {
     Live,
     /// The bring-up ended short of `Live` with this exit, and the owner is the caller's custody.
     Short(Exit),
+}
+
+#[derive(Debug)]
+struct Progress {
+    done: u64,
+    due_us: u64,
+    until_us: Option<u64>,
+}
+
+impl Progress {
+    fn behind(started_us: Option<u64>) -> Self {
+        Self {
+            done: 0,
+            due_us: started_us.map_or(0, |started| started.saturating_add(STATUS_US)),
+            until_us: started_us.map(|started| started.saturating_add(PROGRESS_US)),
+        }
+    }
+
+    fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        at_us: u64,
+    ) -> bool {
+        let renews = self.until_us.is_some_and(|until| at_us <= until);
+        let loading = renews && at_us >= self.due_us && owner.readiness().initializing();
+        loading && owner.volume_report().metadata_done > self.done
+    }
+
+    fn published<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        at_us: u64,
+    ) {
+        self.done = owner.volume_report().metadata_done;
+        self.due_us = at_us.saturating_add(STATUS_US);
+    }
 }
 
 /// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
@@ -792,7 +849,7 @@ pub(crate) fn start_up_with_nonce<'s, 'a, 'm, P, D, T>(
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     (budget, records): (&mut EngineBudget, Option<&mut Renewal<'_>>),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
     P: Platform,
@@ -1189,6 +1246,7 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
+/// - `ended` returns [`Exit::Fault`] for a `Cause::HolderVolume` withdrawal, for a holder of another volume;
 ///
 /// `ended` inlines into its caller.
 #[inline(always)]
@@ -1490,6 +1548,9 @@ mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
+#[cfg(test)]
+#[path = "serve_progress_tests.rs"]
+mod progress_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
 pub(crate) mod record_tests;
