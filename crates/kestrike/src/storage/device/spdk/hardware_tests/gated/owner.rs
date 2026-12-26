@@ -1060,8 +1060,8 @@ fn prepared(
         // The seeded arm built its storage and checked its pool for the sized layout ahead of the survey's read.
         // A record that reads another layout there was replaced behind the seed's write; the check above passes
         // one that differs by a larger prefix alone, for the arm that builds its storage from the record. This
-        // tenure's storage carries the sized layout alone, so it ends under the layout check's code, ahead of
-        // every write of its sequence.
+        // tenure's storage carries the sized layout alone, so the tenure ends under the layout check's code,
+        // ahead of every write of its sequence.
         if built.is_some() && recorded.layout != sized.layout {
             let why = format!(
                 "pattern: the volume record's layout {:?} differs from the layout {:?} that this tenure seeded \
