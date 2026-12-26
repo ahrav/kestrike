@@ -4514,6 +4514,9 @@ pub(crate) mod tests {
             // around the callback as well. A glibc that holds it there
             // keeps this process from its exit, and the case fails at the
             // deadline of the process that started it.
+            // An inherited `SIG_IGN` would discard the child's status and
+            // end the callback's wait with the error of a failed fork.
+            super::child_exits().unwrap();
             // SAFETY: the callback lives for this isolated process, which
             // forks only the child this case tests and has no other waiter.
             let registered = unsafe { libc::pthread_atfork(None, Some(keep_spawner), None) };
@@ -5045,10 +5048,10 @@ pub(crate) mod tests {
         let number = note.as_raw_fd();
         let mut command = exits_7();
         // SAFETY: the hook runs in the forked child, which holds one
-        // thread, and this test binary registers no fork handler, so its
-        // `fork` runs no code of another thread. `note` outlives the
-        // spawn, so `number` names its descriptor in the child, and
-        // `report` is a number the child holds open.
+        // thread, and this process runs the case alone and registers no
+        // fork handler, so its `fork` runs no code of another thread.
+        // `note` outlives the spawn, so `number` names its descriptor in
+        // the child, and `report` is a number the child holds open.
         unsafe {
             command.command.pre_exec(move || match libc::fork() {
                 -1 => Err(io::Error::last_os_error()),
