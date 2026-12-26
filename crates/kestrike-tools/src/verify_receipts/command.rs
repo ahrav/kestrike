@@ -551,7 +551,7 @@ fn credited(
     let mut committed: Vec<Text> = COMMITTED.iter().map(|name| Text::from(*name)).collect();
     if let Some(checker) = Checker::of(word) {
         committed.extend(
-            checker_inputs(starts, REJUDGE, checker)?
+            checker_inputs(starts, REJUDGE, checker, evidence)?
                 .iter()
                 .map(|path| relative(top, path)),
         );

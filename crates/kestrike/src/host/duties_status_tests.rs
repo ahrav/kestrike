@@ -208,6 +208,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
+        let mut changed = 0;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 let rolled = last
@@ -220,6 +221,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {
                     last.set(Some(status));
                 }
@@ -1824,9 +1826,12 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 /// An owner with no capture policy cannot publish, so a chain at its cap stops its open: no suffix step runs, every
 /// status reads `publication_due` and `roll_due` unavailable, and `publication-stuck` stays silent through twice its
 /// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
-/// catalog that reads an entry signal stays silent over these statuses. `store-unknown-rate`, the one such row whose
-/// window is a time and not a count of reports, reads the gain of `entries.store.unknown`, and every status reads
-/// that count the same.
+/// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
+/// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
+/// baseline. `store-unknown-rate`, the one such row whose window is a time and not a count of reports, reads the
+/// gain of `entries.store.unknown`, and every status reads that count the same, so that monitor reads no gain. A
+/// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
+/// from zero, and this case does not judge it.
 #[test]
 fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
     use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};

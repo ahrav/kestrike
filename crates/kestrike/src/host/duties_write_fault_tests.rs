@@ -307,8 +307,8 @@ impl<'w> Mutations<'w> {
     }
 
     fn applied(&mut self, storage: &Storage<TestPlatform>, held: &Held) {
-        let head = storage.with_suffix(|log| log.head());
-        self.states.push((head.unwrap_or(u64::MAX), held.clone()));
+        let last = storage.with_suffix(|log| log.last_block());
+        self.states.push((last.unwrap_or(u64::MAX), held.clone()));
         self.target = None;
     }
 
@@ -1143,6 +1143,7 @@ fn a_planned_request_whose_drain_meets_the_failed_block_ends_in_the_tenures_reru
         };
         let ran = World::seeded(1).run(Identity::owner(), plan);
         assert!(ran.planted && ran.roll_active, "{trigger:?}");
+        assert_eq!(ran.marks, NONE, "{trigger:?}");
         assert!(ran.ended_at.is_some(), "{trigger:?}");
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{trigger:?}");
         let status = (ran.entries.last()).and_then(|entry| entry.exit.map(|exit| exit.status));
@@ -1165,6 +1166,7 @@ fn a_restart_and_a_takeover_behind_the_rerun_open_warm_on_the_durable_prefix() {
         };
         let ran = world.run(Identity::owner(), plan);
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{taken}");
+        assert_eq!(ran.marks, NONE, "{taken}");
         let identity = match taken {
             true => {
                 inline(|| take_over(&world.registry, &world.volume.1, &world.volume.0));
@@ -1244,11 +1246,13 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
     let control = clean.run(Identity::owner(), capturing);
     assert!(control.publications > 0);
     assert_eq!(abandoned(&control), Some(0));
+    assert_eq!(control.marks, NONE);
     for (results, passes) in [(3_u64, 0_u64), (4, 1)] {
         let mut world = World::seeded(1);
         let plan = capturing.failing(Class::Unit, 1, Span::Block { results });
         let ran = world.run(Identity::owner(), plan);
         assert_eq!(ran.failed, results);
+        assert_eq!(ran.marks, NONE, "{results}");
         assert_eq!(abandoned(&ran), Some(passes), "{results}");
         assert_eq!(ran.publications, control.publications - passes, "{results}");
         assert_eq!(ran.ended_at, None, "{results}");
@@ -1267,6 +1271,7 @@ fn a_failed_payload_write_refuses_its_fill_alone() {
     let plan = ROLLS.failing(Class::Payload, 5, Span::Block { results: 1 });
     let ran = world.run(Identity::owner(), plan);
     assert_eq!(ran.failed, 1);
+    assert_eq!(ran.marks, NONE);
     assert_eq!(ran.refusals.get("live fill write failed"), Some(&1));
     assert_eq!(ran.ended_at, None);
     assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned));
@@ -1285,6 +1290,7 @@ fn met(meeting: Meeting) -> Ran {
     };
     let ran = World::seeded(1).run(Identity::owner(), plan);
     assert!(ran.ended_at.is_some(), "{meeting:?}");
+    assert_eq!(ran.marks, NONE, "{meeting:?}");
     assert!(
         ran.state.contains("metadata MetadataFailed"),
         "{meeting:?}: {}",
@@ -1351,7 +1357,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     };
     let mut passes = BTreeMap::<&str, u64>::new();
     let (mut covered, mut given_up) = (0_usize, 0_usize);
-    const LAST: u64 = 29;
+    const LAST: u64 = 30;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
     let behind = World::seeded(1).run(Identity::owner(), behind);
     assert_eq!(
@@ -1370,7 +1376,12 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         *passes.entry(pass).or_default() += 1;
         let (named, published) = ran.named_at_end.expect("the record at the end");
         assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(ran.publications, published, "{from}: {pass}");
+        let adopted = u64::from(pass == "publishing");
+        assert_eq!(
+            ran.publications,
+            published + adopted,
+            "{from}: {pass}: the Publish in flight at the end is counted once adopted"
+        );
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
         let (again, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
@@ -1383,7 +1394,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         "{passes:?}"
     );
     assert!(
-        passes.get("finishing").is_some_and(|runs| *runs >= 1),
+        passes.get("publishing").is_some_and(|runs| *runs >= 1),
         "{passes:?}"
     );
     assert!(

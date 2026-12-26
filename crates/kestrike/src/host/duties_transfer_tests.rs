@@ -1711,10 +1711,10 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
 
 const PINNED: [&str; 3] = [
     "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 16; removals 17; checks 48; identity c1740d5c32be795e",
+     restarts 1; fills 17; removals 18; checks 48; identity 22afafdaa1147ba3",
     "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 16; removals 15; checks 48; identity ae9e101ecf37e181",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 32; removals 32; checks 96",
+     restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 34; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
@@ -3843,6 +3843,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     use crate::failover::reconcile::{ReconcileError, Reconciler};
     use crate::failover::records::{EventKind, Record, VolumeState};
     use crate::failover::restart::{Check, Local};
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     use crate::host::recover::Recovery;
     use crate::host::{Refusal, recover_tests::Identity};
@@ -3909,7 +3910,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(&record_of(&store), volume.volume, c_host(), &[])
+                .detachable(Zone(1), &record_of(&store), volume.volume, c_host(), &[])
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"

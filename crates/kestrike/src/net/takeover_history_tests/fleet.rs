@@ -160,6 +160,8 @@ pub(crate) mod zones;
 #[cfg(test)]
 mod alarm_tests;
 #[cfg(test)]
+mod cut_standby_tests;
+#[cfg(test)]
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
@@ -1558,7 +1560,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended";
+    b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3418,6 +3420,14 @@ impl Cell {
             .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
     }
 
+    pub(super) fn marked_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
+        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+        let store = self.world.records.0.borrow();
+        let item = store.current(&Key::Volume(record.active));
+        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        own && volume.is_some_and(|volume| volume.marked(record.owner).is_some())
+    }
+
     /// The shard's current record, read with no store request.
     pub(super) fn record_read(&self) -> ShardRecord {
         let store = self.world.records.0.borrow();
@@ -3457,6 +3467,7 @@ impl Cell {
         self.settle_held(serving.tenure);
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
+        ended::closed(serving, &authority);
         self.flip_requests += usize::from(authority.flip.is_some());
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
@@ -3844,6 +3855,7 @@ where
         holder,
         shard,
         run,
+        ended: None,
         status,
         recovery: *recovery,
         tries: tries.get(),

@@ -77,9 +77,10 @@ use crate::failover::arbiter::{
     Partition, Vote,
 };
 use crate::failover::records::{Host, ShardRecord};
+use crate::failover::report::held_tenure;
 use crate::failover::retire::Target;
 use crate::failover::serving::Event;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, VolumeState};
 
 /// The most probe votes one suspect keeps, one per prober.
 pub const MAX_PROBERS: usize = 8;
@@ -310,6 +311,7 @@ struct StandbyTarget {
     target: Target,
     /// The owner's probe cycle this target was published in.
     published: Option<u64>,
+    listed: bool,
 }
 
 /// The observer's host detector.
@@ -569,6 +571,7 @@ impl Watch {
                 shard: r.shard,
                 target,
                 published: kept.and_then(|t| t.published),
+                listed: kept.is_some_and(|t| t.listed),
             });
             if kept.is_none()
                 && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner)
@@ -690,7 +693,7 @@ impl Watch {
         &mut self,
         i: usize,
         header: beat::Header,
-        entries: impl Iterator<Item = beat::Entry>,
+        entries: impl Iterator<Item = beat::Entry> + Clone,
         now: u64,
     ) -> Result<(), WatchRefusal> {
         let boot = (header.boot, header.booted_at_us);
@@ -759,6 +762,19 @@ impl Watch {
         self.detector
             .heartbeat(p.slot, header.sequence, progress, header.healthy)
             .expect("watched peers stay tracked");
+        if !header.healthy {
+            let host = p.host;
+            for t in self.targets.iter_mut().filter(|t| t.target.owner == host) {
+                let tenure = held_tenure(t.target);
+                t.listed = tenure.is_some_and(|tenure| {
+                    entries.clone().any(|e| {
+                        e.shard == t.shard
+                            && (e.generation, e.epoch) == tenure
+                            && e.volume == VolumeState::Active
+                    })
+                });
+            }
+        }
         if let Some(sent_at) = acked {
             // The least reported age gives the latest read; when it exceeds the send time, every age does.
             let least = entries.filter_map(|e| e.read_age_us).min();
@@ -1013,6 +1029,12 @@ impl Watch {
         peer_of(&self.detector, p.slot).declares()
     }
 
+    fn kept(&self, p: &Watched, t: &StandbyTarget) -> bool {
+        let declared =
+            matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Declared);
+        t.listed && declared
+    }
+
     /// Whether DECLARED-BRAKE holds: the declarations of at least `self_suspect` peers stand.
     fn braked(&self) -> bool {
         let stands =
@@ -1028,6 +1050,23 @@ impl Watch {
             Liveness::Dead(suspicion) => Some(braking(suspicion, braked)),
             _ => None,
         }
+    }
+
+    /// The DEAD votes of `p`'s cycle that still count at `now`, each with its suspicion as DECLARED-BRAKE reads it.
+    fn counting<'a>(
+        &self,
+        p: &'a Watched,
+        now: u64,
+        braked: bool,
+    ) -> impl Iterator<Item = (Vote, Suspicion)> + use<'a> {
+        let reach = self.reach();
+        let votes = p.votes[..p.count].iter().zip(&p.issued);
+        votes.filter_map(move |(vote, issued)| match vote.reading {
+            Liveness::Dead(s) if issued.saturating_add(reach) >= now => {
+                Some((*vote, braking(s, braked)))
+            }
+            _ => None,
+        })
     }
 
     /// The arbiter's verdict on `p`'s evidence for `target`.
@@ -1050,19 +1089,14 @@ impl Watch {
         {
             return Err(Decline::StaleSuspicion);
         }
-        let reach = self.reach();
         let mut votes = [NO_VOTE; MAX_PROBERS];
         let mut counted = 0;
-        for j in 0..p.count {
-            if let Liveness::Dead(s) = p.votes[j].reading
-                && p.issued[j].saturating_add(reach) >= now
-            {
-                votes[counted] = Vote {
-                    reading: Liveness::Dead(braking(s, braked)),
-                    ..p.votes[j]
-                };
-                counted += 1;
-            }
+        for (vote, suspicion) in self.counting(p, now, braked) {
+            votes[counted] = Vote {
+                reading: Liveness::Dead(suspicion),
+                ..vote
+            };
+            counted += 1;
         }
         if counted == 0 {
             return Err(Decline::Quorum);
@@ -1107,7 +1141,7 @@ impl Watch {
         let generation = peer_of(&self.detector, p.slot).generation();
         for j in 0..self.targets.len() {
             let t = self.targets[j];
-            if t.target.owner != host || t.published == Some(p.cycle) {
+            if t.target.owner != host || t.published == Some(p.cycle) || self.kept(p, &t) {
                 continue;
             }
             if self.outbox.len() == self.bounds.per_tick {
@@ -1205,11 +1239,28 @@ impl Watch {
         })
     }
 
+    /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
+    /// owner is silent to this observer.
+    ///
+    /// The arbiter refuses for want of a quorum ahead of its gray and clock checks, and a cycle with no counting vote
+    /// never reaches it. The second arm therefore reads those checks here: the observer is healthy, its clock is
+    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class. A silent
+    /// suspicion outlives heartbeats that arrive in every other window, so the arm also asks that [`Watch::hears`]
+    /// reads false.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
+        let braked = self.braked();
         match self.answer(n, now, clock, healthy) {
-            Some((p, Err(Decline::Quorum))) => self
-                .suspicion(p, self.braked())
-                .is_some_and(|suspicion| !suspicion.failure.needs_second_class()),
+            Some((p, Err(Decline::Quorum))) => {
+                let own = self.suspicion(p, braked);
+                let votes = self
+                    .counting(p, now, braked)
+                    .map(|(_, suspicion)| suspicion);
+                healthy
+                    && clock.trusted(&self.bounds.arbiter, now)
+                    && own.is_some()
+                    && (own.into_iter().chain(votes)).all(|s| !s.failure.needs_second_class())
+                    && !self.hears(p.host, now)
+            }
             Some((_, answer)) => answer == Ok(n.nomination),
             None => false,
         }
@@ -1231,7 +1282,10 @@ impl Watch {
             p.host == target.owner
                 && matches!(p.phase, Phase::Held(_))
                 && self.targets.iter().any(|t| {
-                    t.shard == n.shard && t.target == target && t.published == Some(p.cycle)
+                    t.shard == n.shard
+                        && t.target == target
+                        && t.published == Some(p.cycle)
+                        && !self.kept(p, t)
                 })
                 && peer_of(&self.detector, p.slot).generation() == n.generation
         };
