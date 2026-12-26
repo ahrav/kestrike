@@ -30310,6 +30310,8 @@
         "failover::zone_loop::tests::limit::a_start_the_full_window_leaves_out_names_the_window_and_an_admitted_start_names_no_limit",
         "failover::zone_loop::tests::limit::a_start_past_the_in_flight_limit_names_the_units_and_the_status_lists_the_hosts_that_hold_them",
         "failover::zone_loop::tests::limit::a_zone_whose_starts_all_fit_names_no_limit_and_lists_the_host_of_each_reservation",
+        "failover::zone_loop::tests::limit::a_start_that_the_operator_s_hold_stops_at_the_full_unit_count_names_no_limit",
+        "failover::zone_loop::tests::units::a_waiting_slot_whose_attach_the_operator_s_hold_stops_names_no_limit",
         "failover::zone_loop::tests::actuate::recorded_enrollments_finish_under_the_zone_host_hold_and_none_starts",
         "failover::zone_loop::tests::actuate::one_tick_makes_at_most_its_write_and_call_budgets_of_effects",
         "failover::zone_loop::tests::actuate::actuate_refuses_a_superseded_rewound_overrun_or_repeated_survey",

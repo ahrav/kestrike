@@ -2316,13 +2316,15 @@ The files:
   attach request waits and the row reads phase `Reserved` or `Recorded`.
   A row reads `AttachStartsPerWindow` where a unit was free, the shard's
   start opens a new attach, and the loop already holds
-  `attach_starts_per_window` starts inside `attach_window_us`, or, for a
-  shard whose named standby reads silent, the half of them that such
-  shards take. The admission judges the units ahead of the window
+  `attach_starts_per_window` starts inside `attach_window_us`. A shard
+  whose named standby reads silent takes half of those starts with the
+  other such shards, and its row names the window only once the window
+  holds every start. The admission judges the units ahead of the window
   (`Zone::admit` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so
   a row that names the units can name the window on a later tick, once a
   unit is free. A start that the operator hold or the zone host hold
-  stops names no limit, and `holds` reports the hold. A row that names a
+  stops names no limit, and neither does a census slot that waits for a
+  unit while a hold stops its attach step; `holds` reports the hold. A row that names a
   limit keeps the state and the blocker it has: a limit is no blocker,
   and the sealed status counts none for it. `unit_holders` lists the
   units the admission counted, each as the `shard` and the `host` of its

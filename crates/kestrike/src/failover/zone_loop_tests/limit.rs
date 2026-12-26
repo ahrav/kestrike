@@ -116,3 +116,20 @@ fn a_zone_whose_starts_all_fit_names_no_limit_and_lists_the_host_of_each_reserva
     assert_eq!(survey.status().holders, Some(admitted));
     cell.clean();
 }
+
+#[test]
+fn a_start_that_the_operator_s_hold_stops_at_the_full_unit_count_names_no_limit() {
+    let (mut cell, survey) = first_starts(6, |config| config.enroll_inflight_max = 2);
+    assert_eq!(waiting(&survey, Limit::EnrollInflightMax).len(), 4);
+    cell.actuate(&survey);
+    cell.after_actuate();
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let under = cell.survey();
+    assert!(under.plan().holds.operator);
+    assert_eq!(reserved(&under), []);
+    let rows = &under.status().shards;
+    assert!(rows.iter().all(|row| row.limit.is_none()), "{rows:?}");
+}

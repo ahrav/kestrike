@@ -3242,17 +3242,18 @@ impl<'a> Zone<'a> {
             let exchange = exchanges.contains(&shard);
             let standby = charged > 0 && start.need == Need::Standby;
             if reserved >= config.enroll_inflight_max as usize && !exchange {
-                if matches!(shards[at].state, ShardState::Enrolling { .. }) {
+                // A hold or the full window that would stop this start's new attach with a unit free judges
+                // it: a start under a hold enters neither list, and one the window stops is the window's.
+                let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
+                let shared = shares(start.need, shard, held);
+                let bar = (chosen.ok()).and_then(|(host, attach)| {
+                    bars(attach, &(shard, host, record.active), shared, opened).err()
+                });
+                let enrolling = matches!(shards[at].state, ShardState::Enrolling { .. });
+                if enrolling && !matches!(bar, Some(Bar::Hold)) {
                     shards[at].limit = Some(Limit::EnrollInflightMax);
                 }
                 if standby {
-                    // A hold or the full window that would stop this start's new attach with a unit free judges
-                    // it: a start under a hold enters neither list, and one the window stops is the window's.
-                    let chosen = self.choose(start.records, start.need, start.incumbent, &tally);
-                    let shared = shares(start.need, shard, held);
-                    let bar = (chosen.ok()).and_then(|(host, attach)| {
-                        bars(attach, &(shard, host, record.active), shared, opened).err()
-                    });
                     match bar {
                         Some(Bar::Hold | Bar::Share) => {}
                         Some(Bar::Window) => paced.push(at),
@@ -3289,7 +3290,10 @@ impl<'a> Zone<'a> {
                 Ok(credit) => credit,
                 Err(Bar::Hold) => continue,
                 Err(bar) => {
-                    plan.limit = Some(Limit::AttachStartsPerWindow);
+                    let full = opened >= config.attach_starts_per_window as usize;
+                    if full || matches!(bar, Bar::Window) {
+                        plan.limit = Some(Limit::AttachStartsPerWindow);
+                    }
                     if standby && matches!(bar, Bar::Window) {
                         paced.push(at);
                     }
@@ -4127,13 +4131,18 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             Work::InFlight(_, Step::RecordAttach { host, .. })
                 if hold.is_some_and(|target| target != host) => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
-            Work::InFlight(_, Step::RecordAttach { host, .. } | Step::Attach { host, .. })
-                if shards[at].unit == Unit::Waiting
-                    && census
-                        .slot(shards[at].shard)
-                        .is_some_and(|slot| slot.host == host) =>
+            Work::InFlight(
+                _,
+                step @ (Step::RecordAttach { host, .. } | Step::Attach { host, .. }),
+            ) if shards[at].unit == Unit::Waiting
+                && census
+                    .slot(shards[at].shard)
+                    .is_some_and(|slot| slot.host == host) =>
             {
-                shards[at].limit = Some(Limit::EnrollInflightMax);
+                let recording = matches!(step, Step::RecordAttach { .. });
+                if !(holds.operator || (holds.zone_host && recording)) {
+                    shards[at].limit = Some(Limit::EnrollInflightMax);
+                }
             }
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),

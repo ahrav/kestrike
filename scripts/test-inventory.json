@@ -1933,6 +1933,8 @@
             "failover::zone_loop::tests::limit::a_start_the_full_window_leaves_out_names_the_window_and_an_admitted_start_names_no_limit",
             "failover::zone_loop::tests::limit::a_start_past_the_in_flight_limit_names_the_units_and_the_status_lists_the_hosts_that_hold_them",
             "failover::zone_loop::tests::limit::a_zone_whose_starts_all_fit_names_no_limit_and_lists_the_host_of_each_reservation",
+            "failover::zone_loop::tests::limit::a_start_that_the_operator_s_hold_stops_at_the_full_unit_count_names_no_limit",
+            "failover::zone_loop::tests::units::a_waiting_slot_whose_attach_the_operator_s_hold_stops_names_no_limit",
             "failover::zone_loop::tests::actuate::two_census_releases_under_one_write_per_tick_take_two_ticks",
             "failover::zone_loop::tests::actuate::two_loops_racing_at_the_census_designate_one_host",
             "failover::zone_loop::tests::charge::a_census_reread_after_another_reconciler_acted_credits_only_the_surveyed_active_volume",

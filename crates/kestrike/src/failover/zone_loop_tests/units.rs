@@ -1269,3 +1269,20 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
         assert_eq!(held_back, [shard(1)], "{plan:?}");
     }
 }
+
+#[test]
+fn a_waiting_slot_whose_attach_the_operator_s_hold_stops_names_no_limit() {
+    let (mut cell, _) = waiting_standby();
+    stall_other(&mut cell);
+    let survey = cell.survey();
+    let limit = Some(Limit::EnrollInflightMax);
+    assert_eq!(survey.status().shards[0].limit, limit);
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let under = cell.survey();
+    assert!(under.plan().holds.operator);
+    assert_eq!(under.plan().shards[0].unit, Unit::Waiting);
+    assert_eq!(under.status().shards[0].limit, None);
+}
