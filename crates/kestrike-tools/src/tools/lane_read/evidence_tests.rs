@@ -1,16 +1,18 @@
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
-use super::{Kind, Reader, Refusal, bounded, physical};
+use super::{Kind, Reader, Refusal, bounded, physical, read, within};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 
 const LEAD: &str = "a lane writes and removes its records under EVIDENCE";
 const WHOSE: &str = "whose records a lane writes and removes";
 const LIMIT: Duration = Duration::from_secs(30);
+const GRACE: Duration = Duration::from_secs(10);
 
 fn made(path: &Path) -> PathBuf {
     DirBuilder::new()
@@ -36,6 +38,8 @@ fn judged(bin: &Path, evidence: &Path, limit: Duration) -> (Option<String>, Stri
         environ: &environ,
         top: Path::new("/"),
         limit,
+        grace: GRACE,
+        start: read,
         said: Vec::new(),
     };
     let refusal = reader.judged(Kind::Lane, evidence, None, &[]);
@@ -174,6 +178,8 @@ fn named(kind: Kind, evidence: &Path, names: &[&str]) -> Option<String> {
         environ: &environ,
         top: Path::new("/"),
         limit: LIMIT,
+        grace: GRACE,
+        start: read,
         said: Vec::new(),
     };
     let refusal = reader.judged(kind, evidence, None, names);
@@ -274,6 +280,8 @@ fn judged_as(kind: Kind, evidence: &Path, names: &[&str]) -> Option<Refusal> {
         environ: &environ,
         top: Path::new("/"),
         limit: LIMIT,
+        grace: GRACE,
+        start: read,
         said: Vec::new(),
     };
     reader.judged(kind, evidence, None, names)
@@ -394,16 +402,68 @@ fn a_lane_s_evidence_that_holds_a_tracked_file_is_refused_and_an_untracked_one_p
 
 #[test]
 fn a_read_that_gives_no_answer_ends_at_its_wait_and_one_that_answers_is_returned() {
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     let unanswered = bounded(Duration::from_millis(200), || {
         std::thread::sleep(Duration::from_secs(30));
         7
-    });
+    })
+    .expect("the thread starts");
     assert_eq!(unanswered, None);
     assert!(
         began.elapsed() < Duration::from_secs(10),
         "{:?}",
         began.elapsed()
     );
-    assert_eq!(bounded(Duration::from_secs(10), || 7), Some(7));
+    assert_eq!(
+        bounded(Duration::from_secs(10), || 7).expect("the thread starts"),
+        Some(7)
+    );
+}
+
+fn late(_: &Environ, _: &[OsString], _: Duration) -> Result<Output, String> {
+    std::thread::sleep(Duration::from_secs(5));
+    Err("the start answered".to_owned())
+}
+
+#[test]
+fn a_start_that_waits_spends_the_read_s_limit_and_one_with_no_answer_ends_at_the_cleanup_timeout() {
+    let began = Instant::now();
+    let ended = within(Duration::from_secs(4), || {
+        std::thread::sleep(Duration::from_secs(3));
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    });
+    let took = began.elapsed();
+    assert_eq!(
+        ended.map(drop),
+        Err("git did not end within 4 seconds".to_owned())
+    );
+    assert!(
+        (Duration::from_millis(3900)..Duration::from_millis(5500)).contains(&took),
+        "a start of 3 s and a limit of 4 s took {took:?}"
+    );
+    let environ = Environ::new();
+    let mut reader = Reader {
+        environ: &environ,
+        top: Path::new("/"),
+        limit: Duration::from_millis(100),
+        grace: Duration::from_millis(100),
+        start: late,
+        said: Vec::new(),
+    };
+    let began = Instant::now();
+    assert!(reader.git(&[]).is_none());
+    assert_eq!(
+        String::from_utf8_lossy(&reader.said),
+        "lane-read: cleanup timeout: git gave no answer within 0.2 seconds of its start\n"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
 }

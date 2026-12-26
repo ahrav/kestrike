@@ -11,7 +11,7 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -122,8 +122,12 @@ pub(super) struct Reader<'a> {
     pub(super) environ: &'a Environ,
     pub(super) top: &'a Path,
     pub(super) limit: Duration,
+    pub(super) grace: Duration,
+    pub(super) start: Start,
     pub(super) said: Vec<u8>,
 }
+
+pub(super) type Start = fn(&Environ, &[OsString], Duration) -> Result<Output, String>;
 
 fn bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
@@ -190,17 +194,29 @@ fn line(output: &Output) -> Option<&[u8]> {
         .flatten()
 }
 
-fn read(environ: &Environ, words: &[OsString], limit: Duration) -> Result<Output, String> {
+pub(super) fn read(
+    environ: &Environ,
+    words: &[OsString],
+    limit: Duration,
+) -> Result<Output, String> {
+    within(limit, || {
+        git_spawned(environ, |git| {
+            git.args(words)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        })
+    })
+}
+
+pub(super) fn within(
+    limit: Duration,
+    started: impl FnOnce() -> io::Result<Child>,
+) -> Result<Output, String> {
     refuse_ignored_sigchld()?;
     let cutoff = Instant::now().checked_add(limit);
-    let child = git_spawned(environ, |git| {
-        git.args(words)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Ok(())
-    })
-    .map_err(|error: io::Error| format!("git did not start: {error}"))?;
+    let child = started().map_err(|error| format!("git did not start: {error}"))?;
     let left = cutoff.map_or(limit, |cutoff| {
         cutoff.saturating_duration_since(Instant::now())
     });
@@ -219,26 +235,26 @@ fn read(environ: &Environ, words: &[OsString], limit: Duration) -> Result<Output
 pub(super) fn bounded<T: Send + 'static>(
     wait: Duration,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> io::Result<Option<T>> {
     let (answer, answered) = mpsc::channel();
-    thread::Builder::new()
-        .spawn(move || drop(answer.send(work())))
-        .ok()?;
-    answered.recv_timeout(wait).ok()
+    thread::Builder::new().spawn(move || drop(answer.send(work())))?;
+    Ok(answered.recv_timeout(wait).ok())
 }
 
 impl Reader<'_> {
     fn git(&mut self, words: &[&OsStr]) -> Option<Output> {
         let environ = self.environ.clone();
         let owned: Vec<OsString> = words.iter().map(|word| (*word).to_owned()).collect();
-        let limit = self.limit;
-        let wait = limit.saturating_add(REAP_GRACE);
-        let ended = bounded(wait, move || read(&environ, &owned, limit)).unwrap_or_else(|| {
-            Err(format!(
+        let (limit, start) = (self.limit, self.start);
+        let wait = limit.saturating_add(self.grace);
+        let ended = match bounded(wait, move || start(&environ, &owned, limit)) {
+            Ok(Some(ended)) => ended,
+            Ok(None) => Err(format!(
                 "cleanup timeout: git gave no answer within {} seconds of its start",
                 wait.as_secs_f64()
-            ))
-        });
+            )),
+            Err(error) => Err(format!("the thread that starts git was not made: {error}")),
+        };
         ended
             .map_err(|reason| {
                 self.said
@@ -727,6 +743,8 @@ pub(super) fn evidence(
         environ: &environ,
         top: &top,
         limit: GIT_LIMIT,
+        grace: REAP_GRACE,
+        start: read,
         said: Vec::new(),
     };
     match reader.judged(kind, Path::new(path), shard, names) {
