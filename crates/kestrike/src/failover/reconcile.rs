@@ -1614,7 +1614,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let owner = tenure.value().owner;
-        let (next, removed) = standby_successor(held, host, era, binding, owner)?;
+        let (next, removed) = standby_successor(held, host, era, binding, tenure.value())?;
         let unowned = held.live(owner).is_none();
         let (rows, listing) = (binding.unbound, binding.listing);
         if unowned && !mark_kept(&next, tenure.value(), host, rows, listing) {
@@ -1624,7 +1624,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.
         let twice_bound = || {
-            let again = standby_successor(held, host, era, binding, owner).ok();
+            let again = standby_successor(held, host, era, binding, tenure.value()).ok();
             again.is_none_or(|(next, _)| !bindings_hold(&next))
         };
         let written = (self.client.replace(&read, next))
@@ -4305,7 +4305,7 @@ fn standby_successor(
     host: Host,
     era: u32,
     binding: &Binding<'_>,
-    owner: Host,
+    tenure: &ShardRecord,
 ) -> Result<(VolumeRecord, usize), ReconcileError> {
     let shown = |rows: &[String]| !omits(rows, Some(binding.instance));
     if binding.listing.is_some_and(shown) {
@@ -4313,7 +4313,7 @@ fn standby_successor(
     }
     let filled = bind_stated(held, host, binding)?;
     let entry = (host, binding.instance);
-    let fence = (owner, binding.unbound);
+    let fence = (tenure, binding.unbound);
     first_successor(&filled, entry, era, fence, binding.listing, binding.stated)
 }
 
@@ -4321,7 +4321,7 @@ pub(crate) fn first_successor(
     filled: &VolumeRecord,
     entry: (Host, InstanceId),
     era: u32,
-    fence: (Host, &[Peer]),
+    fence: (&ShardRecord, &[Peer]),
     listing: Option<&[String]>,
     stated: &[Peer],
 ) -> Result<(VolumeRecord, usize), ReconcileError> {
@@ -4436,10 +4436,11 @@ pub(crate) fn rows_spare(held: &VolumeRecord, entries: usize) -> bool {
 pub(crate) fn shed_of(
     filled: &VolumeRecord,
     entry: (Host, InstanceId),
-    (owner, rows): (Host, &[Peer]),
+    (tenure, rows): (&ShardRecord, &[Peer]),
     listing: Option<&[String]>,
     stated: &[Peer],
 ) -> Result<Shed, ReconcileError> {
+    let owner = tenure.owner;
     let least = usize::from(filled.events.len() >= MAX_EVENTS);
     if listing.is_some_and(|shown| !omits(shown, Some(entry.1))) {
         return Err(CONFLICT);
@@ -4453,9 +4454,13 @@ pub(crate) fn shed_of(
         .and_then(|(_, event)| event.instance);
     let own = own.or_else(|| row_of(rows, owner));
     let shown = listing.unwrap_or(UNREAD);
+    let unowned = filled.live(owner).is_none();
     let roomy = |gone: &[u32]| {
         let next = successor(filled, gone, entry, 0);
-        next.is_some_and(|next| mark_room(&next, (entry.0, owner), own, rows, shown))
+        next.is_some_and(|next| match unowned {
+            true => mark_kept(&next, tenure, entry.0, rows, listing),
+            false => mark_room(&next, (entry.0, owner), own, rows, shown),
+        })
     };
     let Some(listing) = listing else {
         let gone = Vec::new();

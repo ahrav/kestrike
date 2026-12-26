@@ -11961,6 +11961,29 @@ fn a_slot_s_first_record_is_parked_while_a_listed_gone_entry_holds_the_row_of_th
 }
 
 #[test]
+fn a_slot_s_first_record_removes_the_gone_entry_on_its_instance_where_a_listed_one_holds_the_row_of_the_ended_owner_s_mark()
+ {
+    use crate::failover::records::MAX_EVENTS;
+    let mut held = volume_record();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Ended, Some(instance(OWNER)));
+    gone_entry(&mut held, 300, Some(12));
+    gone_entry(&mut held, 302, Some(302));
+    while held.events.len() < MAX_EVENTS - 1 {
+        held.push(EventKind::Detach, host(301), ERA).unwrap();
+    }
+    assert!(held.pinned(host(OWNER), held.events[0].seq).is_some());
+    let scene = crowded_slot(held, &[302]);
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let plan = scene.plan();
+    assert!(plan.steps.contains(&record), "{:?}", plan.steps);
+    assert_eq!(plan.parked, []);
+}
+
+#[test]
 fn a_plan_copies_no_record_to_learn_that_a_full_record_has_an_entry_to_remove() {
     use crate::failover::records::MAX_EVENTS;
     let allocations = |len: usize| {

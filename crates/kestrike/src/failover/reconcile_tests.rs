@@ -2703,6 +2703,86 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
 }
 
 #[test]
+fn a_first_record_behind_the_owner_s_fenced_end_removes_the_gone_entry_that_leaves_the_mark_its_row()
+ {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let own = crate::failover::sim::instance_of_host(host(SPARE));
+    let listed = InstanceId::new("i-0000000000000004f").unwrap();
+    let shown = [listed.as_str().to_owned()];
+    let store = activated();
+    bump(&store);
+    edit_volume(&store, active, |held| {
+        let mut next = ended(held, OWNER);
+        let at = next.latest(host(OWNER)).unwrap().0;
+        let entry = next.events.iter_mut().find(|event| event.seq == at);
+        entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+        next
+    });
+    for (number, bound) in [(78, own), (79, listed)] {
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Attach, host(number), ERA).unwrap();
+            next.events.last_mut().unwrap().instance = Some(bound);
+            next
+        });
+        for kind in [EventKind::Ended, EventKind::Gone] {
+            edit_volume(&store, active, |held| {
+                let mut next = held.clone();
+                let entry = next
+                    .events
+                    .iter_mut()
+                    .rfind(|event| event.host == host(number));
+                entry.unwrap().kind = kind;
+                next
+            });
+        }
+    }
+    edit_volume(&store, active, |held| {
+        let mut next = held.clone();
+        while next.events.len() < MAX_EVENTS - 1 {
+            next.push(EventKind::Detach, host(77), ERA).unwrap();
+        }
+        next
+    });
+    let held = stored_volume(&store, active);
+    let planned = Attach::reserving(&held, &record(), (host(SPARE), Some(own)), &wide());
+    assert_eq!(planned, Attach::Open, "the record alone admits the attach");
+    let binding = crate::failover::reconcile::Binding {
+        listing: Some(&shown[..]),
+        ..crate::failover::sim::binding(host(SPARE))
+    };
+    let recorded = reconciler(&store).record_standby(
+        &gate,
+        sid(),
+        active,
+        host(SPARE),
+        ERA,
+        &wide(),
+        &binding,
+    );
+    assert_eq!(recorded.map(|written| written.removed()), Ok(1));
+    let after = stored_volume(&store, active);
+    let gone = |event: &&AttachmentEvent| event.kind == EventKind::Gone;
+    let kept: Vec<Host> = after
+        .events
+        .iter()
+        .filter(gone)
+        .map(|event| event.host)
+        .collect();
+    assert_eq!(kept, [host(79)], "the listed gone entry stays");
+    assert_eq!(
+        after.events.len(),
+        MAX_EVENTS - 1,
+        "the mark's row stays free"
+    );
+    let live = after.live(host(SPARE)).and_then(|seq| after.event(seq));
+    assert_eq!(live.and_then(|entry| entry.instance), Some(own));
+}
+
+#[test]
 fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();
     let active = record().active;
@@ -15989,7 +16069,8 @@ fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
     let theirs = peers[1].instance;
     let held = around_the_owner_s_attach(&[(STANDBY, theirs); 15], &[]);
     let entry = (host(STANDBY), theirs);
-    let fence = (host(OWNER), &peers[..]);
+    let tenure = record();
+    let fence = (&tenure, &peers[..]);
     let unread = shed_of(&held, entry, fence, Some(UNREAD), &[]);
     assert_eq!(unread, Err(ReconcileError::Conflict));
     let read = shed_of(&held, entry, fence, Some(&[]), &[]);
