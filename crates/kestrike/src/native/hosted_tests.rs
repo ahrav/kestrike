@@ -4545,7 +4545,9 @@ fn written_by_the_echo(terminal: File) -> i32 {
     0
 }
 
-fn written_from_a_background_group(write: fn(File) -> i32, shown: &str) -> i32 {
+type BackgroundWriter = fn(File) -> i32;
+
+fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 {
     let mut name = [0 as libc::c_char; 64];
     // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
     // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
@@ -4649,7 +4651,7 @@ fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writ
             "kestrike: {}; custody stays held until the host is contained\n",
             LINE.trim_end()
         );
-        let rows: [(&str, fn(File) -> i32, &str, i32); 4] = [
+        let rows: [(&str, BackgroundWriter, &str, i32); 4] = [
             ("a plain write", plainly_written, LINE, WRITER_STOPPED),
             ("the lines' helper", written_by_the_helper, LINE, 0),
             ("the park's notice", written_by_the_park, &notice, 0),

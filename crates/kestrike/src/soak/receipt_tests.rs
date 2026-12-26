@@ -5115,10 +5115,7 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
                 let (refused, stages) = staging(|| open_receipt(path, &lock).err());
                 (refused, stages, read(path))
             });
-            let entries = fs::read_dir(&outside)
-                .unwrap()
-                .map(|entry| entry.expect("the receipts' directory lists each entry"))
-                .count();
+            let entries = counted(&outside);
             drop(lock);
             fs::remove_dir_all(&outside).unwrap();
             remove(&state);
