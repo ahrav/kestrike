@@ -102,54 +102,57 @@ fn a_row_handed_on_inside_its_bound_halts_once_its_gates_have_counted_the_bound(
     );
 }
 
-fn handed_past_the_bound(alarm: bool) -> (Gate, World) {
+fn handed_past_the_bound(held: Option<Reason>) -> (Gate, World) {
     let mut world = World::new();
     let mut earlier = gate();
     let command = handoff(&world, 1, 7);
     tick(&mut earlier, &mut world, vec![command]);
-    world.inputs.store_alarm = alarm;
+    world.inputs.store_alarm = held == Some(Reason::StoreRegression);
     world.later(5_000);
     tick(&mut earlier, &mut world, Vec::new());
     world.later(7_000);
-    let halted = tick(&mut earlier, &mut world, Vec::new());
-    let reason = match alarm {
-        true => Reason::StoreRegression,
-        false => Reason::ProgressUnverified,
+    let last = match held {
+        Some(_) => tick(&mut earlier, &mut world, Vec::new()),
+        None => earlier.unobserved(world.now_us),
     };
-    assert_eq!(read(&halted), (State::Halted, Some(reason)));
+    let expected = match held {
+        Some(reason) => (State::Halted, Some(reason)),
+        None => (State::Held, Some(Reason::Store)),
+    };
+    assert_eq!(read(&last), expected);
     world.inputs.store_alarm = false;
     let gate = successor(&earlier, &world);
-    assert_eq!(gate.halt(), Some(reason));
+    assert_eq!(gate.halt(), held);
     (gate, world)
 }
 
 #[test]
-fn a_length_past_the_bound_counts_as_the_bound_s_end_behind_the_halt_it_caused_and_as_absent_elsewhere()
- {
-    let (mut gate, mut world) = handed_past_the_bound(false);
-    world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-    assert_eq!(
-        (read(&resumed), resumed.decisions),
-        (UNVERIFIED, vec![Decision::Accepted]),
-        "the successor of a gate that halted for the bound halts for it again behind a resume; a successor \
-         that reads each length past the bound as absent gives the row a second bound"
-    );
-
-    let (mut gate, mut world) = handed_past_the_bound(true);
-    world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-    assert_eq!(resumed.decisions, [Decision::Accepted]);
-    world.later(9_999);
-    let within = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(
-        (read(&within), gate.halt()),
-        ((State::Verifying, None), None),
-        "the first gate halted for its store alarm, so the successor counts the row a whole bound"
-    );
-    world.later(1);
-    let past = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&past), UNVERIFIED, "10,001 us behind the rebuild");
+fn a_length_past_the_bound_counts_as_the_bound_s_end_whatever_halt_the_earlier_gate_held() {
+    let halts = [
+        Some(Reason::ProgressUnverified),
+        Some(Reason::StoreRegression),
+        None,
+    ];
+    for held in halts {
+        let (mut gate, mut world) = handed_past_the_bound(held);
+        world.later(9);
+        let inside = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (read(&inside), inside.decisions),
+            ((State::Verifying, None), vec![Decision::Accepted]),
+            "{held:?}: 9 us behind the rebuild, inside the successor's window of 10 us"
+        );
+        world.later(1);
+        let opened = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&opened),
+            UNVERIFIED,
+            "{held:?}: the handoff stood 12,000 us on the first gate, which held {held:?} and on its last tick \
+             read no halt for the bound unless that was its halt; the successor halts for the bound where its \
+             window opens, as the first gate would at its next reading. A successor that counts such a length \
+             as absent gives the handoff a second whole bound"
+        );
+    }
 }
 
 #[test]
@@ -199,4 +202,42 @@ fn a_copy_that_the_action_s_own_checks_withhold_spends_its_progress_bound() {
 fn read_answer(outcome: &TickOutcome, waiting: Read) -> Result<(), Reason> {
     assert_eq!(read(outcome), waiting);
     Err(Reason::Stale)
+}
+
+#[test]
+fn a_successor_halts_a_handed_row_for_its_bound_only_behind_its_own_window() {
+    for completes in [true, false] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+        world.later(9_995);
+        let counted = tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(read(&counted), (State::Verifying, None));
+        if completes {
+            world.complete(&action);
+        }
+        world.later(1);
+        let mut gate = successor(&earlier, &world);
+        world.later(6);
+        let inside = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&inside), gate.unreleased().count()),
+            ((State::Verifying, None), 1),
+            "completes {completes}: 6 us behind the rebuild the row has stood 10,001 us and the successor's \
+             window of 10 us still withholds its grade; a halt for the length alone stops a transfer that ran \
+             to its end"
+        );
+        world.later(4);
+        let opened = tick(&mut gate, &mut world, Vec::new());
+        let expected = match completes {
+            true => ((State::Idle, Some(Reason::NoWave)), 0),
+            false => (UNVERIFIED, 1),
+        };
+        assert_eq!(
+            (read(&opened), gate.unreleased().count()),
+            expected,
+            "completes {completes}: 10 us behind the rebuild, where the successor's window opens"
+        );
+    }
 }

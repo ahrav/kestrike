@@ -790,28 +790,27 @@ impl<'c> Fleet<'c> {
         let done = zone_loop
             .deployed()
             .is_some_and(|outcome| outcome.state == State::Done);
-        let renewed = std::mem::take(&mut controller.renew);
+        let opens = (self.waves.records.get(&zone.0)).map_or(0, |record| record.opens);
+        let until_us = u64::MAX - u64::from(u32::MAX) + u64::from(opens);
+        let granted = (zone_loop.gate().and_then(|gate| gate.installed()))
+            .is_some_and(|(_, held)| held.until_us == until_us);
+        controller.renew &= !granted;
         let next = match controller.started {
             None if booted && shown => Some(0),
             Some(at) if done && ready && at + 1 < COLORS.len() => Some(at + 1),
-            Some(at) if renewed => Some(at),
+            Some(at) if controller.renew => Some(at),
             _ => None,
         };
         let Some(next) = next else {
             return;
         };
-        let opens = self
-            .waves
-            .records
-            .get(&zone.0)
-            .map_or(0, |record| record.opens);
         let authorization = Authorization {
             wave: Wave {
                 zone,
                 color: COLORS[next],
             },
             target: DIGEST,
-            until_us: u64::MAX - u64::from(u32::MAX) + u64::from(opens),
+            until_us,
         };
         let started = zone_loop.command(Command::Start {
             release: release(),

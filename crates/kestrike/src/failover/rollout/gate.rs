@@ -1318,7 +1318,7 @@ pub struct Gate {
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
-    now_us: u64,
+    ticked_us: u64,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     kept: BTreeSet<Shard>,
     debts: BTreeMap<Shard, Debt>,
@@ -1514,7 +1514,7 @@ impl Gate {
             actions: Vec::new(),
             halt: None,
             held_us: None,
-            now_us: 0,
+            ticked_us: 0,
             owners: BTreeMap::new(),
             kept: BTreeSet::new(),
             debts: BTreeMap::new(),
@@ -1671,15 +1671,9 @@ impl Gate {
         }
         self.actions.retain(|row| !left(row));
         let bound_us = self.bounds.progress_us;
-        let halted = self.halt == Some(Reason::ProgressUnverified);
         for admitted in &mut self.actions {
             if admitted.progress == Progress::Unverified {
-                let stood_us = admitted.stood(self.now_us);
-                admitted.stood_us = match stood_us > bound_us {
-                    false => stood_us,
-                    true if halted => bound_us,
-                    true => 0,
-                };
+                admitted.stood_us = admitted.stood(self.ticked_us).min(bound_us);
             }
             admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
@@ -1693,7 +1687,7 @@ impl Gate {
             refused: false,
             surveyed: false,
             held_us: None,
-            now_us,
+            ticked_us: now_us,
             began: Began::default(),
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
@@ -2022,7 +2016,7 @@ impl Gate {
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
-        self.now_us = observation.now_us;
+        self.ticked_us = observation.now_us;
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
@@ -2087,7 +2081,7 @@ impl Gate {
     /// the alarm.
     /// The tick read no ownership, so it clears `current` on each standing move and keeps each `read_us`.
     pub fn unobserved(&mut self, now_us: u64) -> TickOutcome {
-        self.now_us = now_us;
+        self.ticked_us = now_us;
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
@@ -2799,7 +2793,9 @@ impl Gate {
                 Some(_) if action.retry > 0 => return Some(Reason::ResumedTwice),
                 Some(_) => {}
                 None => {
-                    if admitted.stood(observation.now_us) > self.bounds.progress_us {
+                    let opens_us = action.admitted_us.saturating_add(self.bounds.window_us);
+                    let overdue = admitted.stood(observation.now_us) > self.bounds.progress_us;
+                    if overdue && observation.now_us >= opens_us {
                         return Some(Reason::ProgressUnverified);
                     }
                 }
@@ -3534,8 +3530,7 @@ impl Gate {
     ///
     /// A standing halt input on the graded rows ([`Gate::graded`]) blocks delivery. Where the grading of
     /// `observation` changes a row, the halt inputs are read against the watch the gate holds on `observation`
-    /// ahead of that grading, as a tick reads them ([`Gate::begin`]). The gate retains its halt state and row
-    /// values.
+    /// ahead of that grading, as a tick reads them ([`Gate::begin`]). The gate retains its halt state.
     ///
     /// # Errors
     ///

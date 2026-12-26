@@ -1237,6 +1237,15 @@ fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predece
     }
 }
 
+fn rounds_in_zone_1(report: &Report) -> (Vec<u64>, Option<u64>) {
+    let admitted = (report.waves.admitted.iter())
+        .filter(|(_, zone, ..)| *zone == 1)
+        .map(|&(round, ..)| round)
+        .collect();
+    let done = gate_of_zone_1(report).last().map(|&(round, ..)| round);
+    (admitted, done)
+}
+
 #[test]
 fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
@@ -1255,7 +1264,34 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
             "the loop lost at round {lost}: {states:?}"
         );
         assert_eq!((report.recon.restarts, report.credit()), (1, Verdict::Pass));
+        if lost == 252 {
+            assert_eq!(
+                rounds_in_zone_1(&report),
+                rounds_in_zone_1(&whole),
+                "the loop lost at round 252, between the fourth admission and the fifth: the successor holds \
+                 each verified restart by its record, so the wave admits and ends at the rounds of the run with \
+                 no loss; a successor that grades those restarts again from the log's rows holds the fifth \
+                 admission behind its canary: {states:?}"
+            );
+        }
     }
+}
+
+#[test]
+fn a_successor_loop_of_a_zone_no_controller_serves_surveys_with_no_phase() {
+    let config = Config::settle(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.start_hosts();
+    fleet.survey_turn(0);
+    fleet.drop_loop(0);
+    fleet.round += 1;
+    fleet.survey_turn(0);
+    let later = fleet.reconcilers[0]
+        .zone_loop
+        .as_ref()
+        .expect("a later loop");
+    assert!(later.gate().is_none() && later.deadline().is_some());
 }
 
 #[test]
@@ -1266,7 +1302,7 @@ fn a_handoff_that_never_verifies_halts_one_progress_bound_behind_its_first_copy_
     let cases = [
         (Vec::new(), 0, 624),
         (vec![100], 1, 632),
-        (every(300), 2, 640),
+        (every(300), 2, 646),
         (every(500), 1, 632),
         (every(700), 0, 624),
     ];
@@ -1282,8 +1318,9 @@ fn a_handoff_that_never_verifies_halts_one_progress_bound_behind_its_first_copy_
                 losses
             ),
             "the loop lost at rounds {lost:?}: the first copy leaves at round 22, the first tick more than 600 \
-             rounds behind it is round 624, and each loss ahead of the halt adds the 8 rounds from the lost \
-             loop's last tick to its successor's start: {states:?}"
+             rounds behind it is round 624, each loss ahead of the halt adds the 8 rounds from the lost \
+             loop's last tick to its successor's start, and a successor that starts at round 606 halts no \
+             earlier than its window of 40 rounds lets it grade the row: {states:?}"
         );
     }
 }
