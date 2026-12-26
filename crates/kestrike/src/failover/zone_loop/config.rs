@@ -13,6 +13,7 @@
 //! - A population cap below the zone's shard count passes validation; [`ZoneBounds::cap_below_shards`] reports it.
 //! - [`ZoneConfig::validate`] accepts both [`Controller`] variants for [`ZoneConfig::controller`].
 
+use std::fmt;
 use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError};
@@ -253,6 +254,40 @@ pub enum Field {
     CallsPerTick,
 }
 
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ReportPeriodUs => "report_period_us",
+            Self::TickUs => "tick_us",
+            Self::FreshPeriods => "fresh_periods",
+            Self::SilentPeriods => "silent_periods",
+            Self::StoppedDwellUs => "stopped_dwell_us",
+            Self::ImpairedDwellUs => "impaired_dwell_us",
+            Self::AbsentTicks => "absent_ticks",
+            Self::LossTicks => "loss_ticks",
+            Self::AttachSettleUs => "attach_settle_us",
+            Self::AttachStuckUs => "attach_stuck_us",
+            Self::DetachSettleUs => "detach_settle_us",
+            Self::DebtMaxUs => "debt_max_us",
+            Self::EnrollStuckUs => "enroll_stuck_us",
+            Self::CreateSettleUs => "create_settle_us",
+            Self::StandbyTargetUs => "standby_target_us",
+            Self::ReplacementsInflightMax => "replacements_inflight_max",
+            Self::CreateAttemptsMax => "create_attempts_max",
+            Self::CreateBackoffUs => "create_backoff_us",
+            Self::CreateBackoffMaxUs => "create_backoff_max_us",
+            Self::EnrollInflightMax => "enroll_inflight_max",
+            Self::AttachStartsPerWindow => "attach_starts_per_window",
+            Self::AttachWindowUs => "attach_window_us",
+            Self::HostHold => "host_hold",
+            Self::StandbysPerHostMax => "standbys_per_host_max",
+            Self::PopulationCap => "population_cap",
+            Self::WritesPerTick => "writes_per_tick",
+            Self::CallsPerTick => "calls_per_tick",
+        })
+    }
+}
+
 /// The first check [`ZoneConfig::validate`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigRefusal {
@@ -313,6 +348,57 @@ pub enum ConfigRefusal {
     /// stays unchanged from the start of its tracking, the standby target arrives at or before the end of the silent
     /// window.
     Silence,
+}
+
+impl fmt::Display for ConfigRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name => f.write_str(
+                "`name` must be 1 to 63 bytes of ASCII lowercase letters, digits and `-`",
+            ),
+            Self::Directory => f.write_str("`directory` must be an absolute path"),
+            Self::Zero(Field::HostHold) => f.write_str("both terms of `host_hold` must be above 0"),
+            Self::Zero(field) => write!(f, "`{field}` must be above 0"),
+            Self::Bounds(error) => write!(f, "`owner` refused: {error:?}"),
+            Self::PairCap => f.write_str("`owner.registrant_max` must be 3 or more"),
+            Self::Layout(refusal) => write!(f, "`replacement` refused: {refusal:?}"),
+            Self::FreshPeriods => f.write_str("`fresh_periods` must be 2 or more"),
+            Self::SilentPeriods => f.write_str("`silent_periods` must be above `fresh_periods`"),
+            Self::LossTicks => f.write_str("`loss_ticks` must be 2 or more"),
+            Self::TickFloor => write!(f, "`tick_us` must be at least {TICK_FLOOR_US}"),
+            Self::Tick => f.write_str("`tick_us` must be at most `report_period_us`"),
+            Self::Dwell(field @ (Field::AbsentTicks | Field::LossTicks)) => write!(
+                f,
+                "`{field}` less one, times `tick_us`, must be below `standby_target_us`"
+            ),
+            Self::Dwell(field) => write!(f, "`{field}` must be below `standby_target_us`"),
+            Self::AttachStuck => f.write_str("`attach_stuck_us` must be above `attach_settle_us`"),
+            Self::DetachSettle => write!(
+                f,
+                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
+            ),
+            Self::FenceBound => write!(
+                f,
+                "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
+            ),
+            Self::DebtMax => f.write_str("`debt_max_us` must be above `detach_settle_us`"),
+            Self::Backoff => {
+                f.write_str("`create_backoff_max_us` must be at least `create_backoff_us`")
+            }
+            Self::CreateAttempts => {
+                write!(f, "`create_attempts_max` must be below {}", u32::MAX)
+            }
+            Self::HostHold => f.write_str("`host_hold` must be below 1"),
+            Self::PopulationCap => write!(f, "`population_cap` must be at most {MAX_SLOTS}"),
+            Self::Calls => f.write_str("`calls_per_tick` must be above `enroll_inflight_max`"),
+            Self::Overflow => f.write_str(
+                "`fresh_periods` and `silent_periods`, each times `report_period_us`, must fit 64 bits",
+            ),
+            Self::Silence => f.write_str(
+                "`silent_periods` times `report_period_us` must be below `standby_target_us`",
+            ),
+        }
+    }
 }
 
 /// The warning [`ZoneBounds::cap_below_shards`] returns: the census cap and the larger shard count of the zone.
