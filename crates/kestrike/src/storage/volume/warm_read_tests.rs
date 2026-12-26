@@ -5558,10 +5558,13 @@ fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_ano
             |storage, volume, control| {
                 load(volume, control);
                 (
-                    volume.metadata_outcome(),
-                    resident(storage),
-                    writes(control),
-                    root_reads(control),
+                    (
+                        volume.metadata_outcome(),
+                        resident(storage),
+                        writes(control),
+                        root_reads(control),
+                    ),
+                    volume.format_id(),
                 )
             },
         )
@@ -5588,20 +5591,24 @@ fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_ano
                 Ordering::Less => loaded.clone(),
                 _ => refused(MetadataOutcome::OtherDevice),
             };
-            assert_eq!(
-                attach(&medium, Labeled::Committed(own)),
-                committed,
-                "{slot:?} {order:?}: the committed label"
-            );
+            let (ended, reported) = attach(&medium, Labeled::Committed(own));
+            assert_eq!(ended, committed, "{slot:?} {order:?}: the committed label");
+            if order == Ordering::Less {
+                assert_eq!(
+                    reported,
+                    Some(own),
+                    "{slot:?}: the open reports the label's format ID"
+                );
+            }
             for label in [Labeled::Pending(own), Labeled::Unlabeled] {
                 assert_eq!(
-                    attach(&medium, label),
+                    attach(&medium, label).0,
                     refused(MetadataOutcome::FormatMismatch),
                     "{slot:?} {order:?}: {label:?}"
                 );
             }
             assert_eq!(
-                attach(&medium, Labeled::Shared),
+                attach(&medium, Labeled::Shared).0,
                 loaded,
                 "{slot:?} {order:?}: the shared label"
             );
@@ -5610,30 +5617,6 @@ fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_ano
                 "{slot:?} {order:?}: the medium is unchanged"
             );
         }
-        let medium = media(super::super::super::volume_fixture::MEDIA);
-        medium.borrow_mut().copy_from_slice(&store.borrow());
-        place_sectored_over(
-            &medium,
-            layout.units,
-            other,
-            &reset(matching.generation - 1),
-            slot,
-        );
-        let reported = relaunched_under(
-            sourced(),
-            (&medium, 1, false),
-            Labeled::Committed(own),
-            naming(named, layout, Vec::new()),
-            |_, volume, control| {
-                load(volume, control);
-                volume.format_id()
-            },
-        );
-        assert_eq!(
-            reported,
-            Some(own),
-            "{slot:?}: the open reports the label's format ID"
-        );
     }
 }
 

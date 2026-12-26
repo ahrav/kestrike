@@ -153,6 +153,18 @@ fn every_row_of_the_cold_label_table_holds() {
             refused(OtherDevice),
         ),
         (Committed(OWN), invalid(), invalid(), refused(BlankDevice)),
+        (
+            Committed(OWN),
+            invalid(),
+            below(OTHER),
+            refused(OtherDevice),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            invalid(),
+            refused(OtherDevice),
+        ),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (
@@ -202,6 +214,18 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), below(OWN), below(OTHER), Some(OtherDevice)),
         (Committed(OWN), below(OTHER), below(OWN), Some(OtherDevice)),
         (Committed(OWN), UNREADABLE, below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), UNREADABLE, Some(OtherDevice)),
+        (Committed(OWN), invalid(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), invalid(), Some(OtherDevice)),
+        (Committed(OWN), layout(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), layout(), Some(OtherDevice)),
+        (
+            Committed(OWN),
+            below(OTHER),
+            unsupported(),
+            Some(OtherDevice),
+        ),
+        (Committed(OWN), below(OTHER), foreign(), Some(OtherDevice)),
         (Committed(OWN), layout(), invalid(), Some(FormatMismatch)),
         (Committed(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Committed(OWN), layout(), layout(), Some(FormatMismatch)),
@@ -471,40 +495,6 @@ fn negative_control_a_gate_that_ignores_the_label_formats_a_blank_device() {
     blank_device_refuses_the_format();
 }
 
-/// Under a committed label, when the root of the label's ID outranks a valid root of another ID by generation or by sequence and its generation is below the session, `decide_under` resets under the label's ID and writes the other root's slot first, and `warm_gate_under` passes. With the label's root at the session, `decide_under` returns `StaleSession`.
-#[test]
-fn a_committed_label_takes_its_root_above_a_strictly_lower_root_of_another_id_on_both_gates() {
-    let at = session().get();
-    let label = Labeled::Committed(OWN);
-    for (lower, upper) in [
-        ((at - 2, 0), (at - 1, 0)),
-        ((at - 2, 9), (at - 1, 0)),
-        ((at - 1, 0), (at - 1, 1)),
-    ] {
-        let (late, kept) = (ranked(OTHER, lower), ranked(OWN, upper));
-        assert_eq!(
-            decide_under(&late, &kept, &session(), label),
-            reset(OWN, Slot::A),
-            "{lower:?} in A below {upper:?}"
-        );
-        assert_eq!(
-            decide_under(&kept, &late, &session(), label),
-            reset(OWN, Slot::B),
-            "{lower:?} in B below {upper:?}"
-        );
-        assert_eq!(warm_gate_under(&late, &kept, label), None, "{lower:?}");
-        assert_eq!(warm_gate_under(&kept, &late, label), None, "{lower:?}");
-    }
-    let (late, kept) = (ranked(OTHER, (at - 1, 0)), ranked(OWN, (at, 0)));
-    for (a, b) in [(&late, &kept), (&kept, &late)] {
-        assert_eq!(
-            decide_under(a, b, &session(), label),
-            refused(MetadataOutcome::StaleSession),
-            "the label's root at the session"
-        );
-    }
-}
-
 const RANKS: [(u64, u64); 4] = [(3, 0), (3, 1), (4, 0), (4, 1)];
 
 type Ranked = (FormatId, (u64, u64));
@@ -577,53 +567,6 @@ fn of_two_format_ids_only_a_committed_label_s_strictly_higher_root_opens() {
         (24, 16, 24, 32, 288),
         "opened, ties, higher roots of another ID, pairs without the label's ID, other labels"
     );
-}
-
-#[test]
-fn an_unreadable_or_undecodable_slot_beside_a_root_of_another_id_keeps_its_refusal() {
-    use MetadataOutcome::{FormatMismatch, OtherDevice, SlotUnreadable, Unsupported};
-    let label = Labeled::Committed(OWN);
-    let other = || ranked(OTHER, (session().get() - 2, 0));
-    let rows: [(Probed, [Decision; 2]); 5] = [
-        (
-            UNREADABLE,
-            [Slot::A, Slot::B].map(|slot| refused(SlotUnreadable { slot })),
-        ),
-        (invalid(), [refused(OtherDevice); 2]),
-        (layout(), [refused(FormatMismatch); 2]),
-        (
-            unsupported(),
-            [Slot::A, Slot::B].map(|slot| refused(Unsupported { slot, version: 9 })),
-        ),
-        (
-            foreign(),
-            [Slot::A, Slot::B].map(|slot| {
-                refused(Unsupported {
-                    slot,
-                    version: 0x8003,
-                })
-            }),
-        ),
-    ];
-    for (beside, [in_a, in_b]) in rows {
-        assert_eq!(
-            decide_under(&beside, &other(), &session(), label),
-            in_a,
-            "{beside:?} in A"
-        );
-        assert_eq!(
-            decide_under(&other(), &beside, &session(), label),
-            in_b,
-            "{beside:?} in B"
-        );
-        for (a, b) in [(&beside, &other()), (&other(), &beside)] {
-            assert_eq!(
-                warm_gate_under(a, b, label),
-                Some(OtherDevice),
-                "{a:?} {b:?}"
-            );
-        }
-    }
 }
 
 fn a_root_at_or_above_the_label_s_root_is_refused() {
