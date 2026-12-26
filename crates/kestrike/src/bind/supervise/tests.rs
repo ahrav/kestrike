@@ -2210,7 +2210,8 @@ fn access(process: &str, number: RawFd) -> libc::c_int {
 /// A child takes the write end of its status pipe and no other descriptor of its supervisor
 /// (STATUS-END-TO-THE-CHILD). The case reads the descriptor table of a stub child that serves: it holds the
 /// three standard streams, the number the child's command line names, and beside them only what this
-/// process held open across an exec ahead of the supervision. That number is a pipe's write end in the
+/// process held open across an exec ahead of the supervision. The case waits for the table to read so,
+/// since the stub holds one descriptor more while it stands inside a redirection of its own. That number is a pipe's write end in the
 /// child, and this process holds one descriptor on the same pipe, its read end. A launch that made the pipe
 /// without close-on-exec would show the read end in the child's table, and one that kept its own copy of
 /// the write end would hold two descriptors on the pipe.
@@ -2238,7 +2239,10 @@ fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its
                 let child = began.pid.to_string();
                 let mut expected = inherited.clone();
                 expected.extend([0, 1, 2, status]);
-                assert_eq!(table(&child), expected, "the child's descriptor table");
+                // A child inside a redirection of its own holds one descriptor more for that moment.
+                until("the child's descriptor table", || {
+                    (table(&child) == expected).then_some(())
+                });
                 let pipe = linked(&child, status).expect("the status descriptor's file");
                 assert!(pipe.starts_with("pipe:["), "{pipe}");
                 assert_eq!(access(&child, status), libc::O_WRONLY);
