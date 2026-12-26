@@ -536,10 +536,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      the handler goes to act 8.
   8. Read the record, and behind a read that returns a record that can be read ask `{escalation_owner}` for this
      step's escalation under the record's key. That read, the read at the question, ends ahead of the question, and
-     the handler notes what the record holds and the record's version from it. Where that read comes at or behind
-     the Timeout's bound for a joining handler's wait and shows no current reference and a naming of another handler
-     standing, act 6's rule for a read at that bound holds and no question is asked: the handler writes no more to
-     the C1 record and sends an escalation of its own as act 6 states. The
+     the handler notes what the record holds and the record's version from it. Where that read shows no current
+     reference and a naming of another handler standing, no question is asked: ahead of the Timeout's bound for a
+     joining handler's wait the handler takes act 6 from that read as it takes it at the join, which is no return to
+     acts 6 to 8 as this act counts one, and at or behind that bound act 6's rule for a read at that bound holds, so
+     the handler writes no more to the C1 record and sends an escalation of its own as act 6 states. The
      question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
      escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. This act makes one
