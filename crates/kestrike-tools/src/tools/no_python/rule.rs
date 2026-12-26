@@ -742,7 +742,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
 ///   source spells the name it brings, and a macro's parameter ahead of `as` brings none
 ///   behind the start of the first repetition of its `use`. Ahead of that start it brings
-///   its word, as in a `use` with no repetition.
+///   its word, as in a `use` with no repetition. The `as` that renames is the keyword: a
+///   name `r#as` between two words of the path is a word as any other, which the keyword
+///   behind it renames, as in `use r#as as TOOL;`.
 ///   Behind a repetition's mark, and as the first piece of a repetition, `as` renames each
 ///   word that may end the path there as the source spells it. The first piece of a
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
@@ -996,8 +998,12 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         // parameter.
                         (Piece::Word(b"use"), ..) if keyword(read) => break,
                         // Behind the start of the first repetition of its `use`, a parameter
-                        // ahead of `as` names no name that the source brings.
-                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
+                        // ahead of `as` names no name that the source brings. A name spelled
+                        // `r#as` between two words is no keyword and falls to the arm of a
+                        // word.
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to)))
+                            if plainly(read, b"as") =>
+                        {
                             if !(repeated && mark(read - 2, b'$')) {
                                 kept(&mut renamed, (from, to), &mut room)?;
                             }

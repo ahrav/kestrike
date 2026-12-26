@@ -1815,6 +1815,27 @@ fn a_static_that_a_raw_name_names_mut_is_a_declaration() {
     }
 }
 
+/// A name spelled `r#as` between two words of a `use` is a name as any other, and the
+/// keyword behind it renames it: `use r#as as TOOL;` brings the constant `r#as` under the
+/// name `TOOL`. The source holds that import beside a constant `r#use`. Where the constant
+/// `r#as` names the interpreter the start by `TOOL` draws its line, written by hand: that
+/// is the control, a real rename. With the values of the two constants changed about the
+/// import renames the constant of `git`, and the start draws no line. A reader that takes
+/// the raw name for the keyword records a rename from the word `use` to the word `as` as
+/// well, takes `TOOL` for a name of the constant `r#use` and refuses that source.
+#[test]
+fn a_name_spelled_as_between_two_words_of_a_use_is_renamed_and_renames_nothing() {
+    let start = "    Command::new(TOOL);";
+    let source = |named: &str, other: &str| {
+        format!(
+            "const r#use: &str = \"{other}\";\nconst r#as: &str = \"{named}\";\nuse r#as as \
+             TOOL;\n\nfn run() {{\n{start}\n}}\n"
+        )
+    };
+    assert_eq!(launched(&source("python3", "git")), [start]);
+    assert_eq!(launched(&source("git", "python3")), [] as [&str; 0]);
+}
+
 /// A repetition that may stand more than once with no separator puts its first piece
 /// directly behind its last, so an `as` that opens it renames the last words of the turn
 /// before. In the first import the `as` opens a repetition that may stand no time, which
