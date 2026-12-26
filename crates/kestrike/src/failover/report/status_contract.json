@@ -1,18 +1,18 @@
 {
- "schema": 5,
+ "schema": 7,
  "magic": "RSTS",
  "key": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
  "status_key": "5f08cba0205390e8c4418bc66b77414d31c90591b42ba84484475c623d6df118",
  "status_key_derivation": "HMAC-SHA256 under the reconciler key over the ASCII bytes \"ebs-recon-status-key\"; readers hold the status key, and the tag is HMAC-SHA256 under it over \"ebs-recon-status\" and the body",
  "layout": {
   "header": 48,
-  "part": 599,
+  "part": 627,
   "row": 14,
   "tag": 32,
   "max_zones": 16,
   "max_rows": 32,
-  "max_len": 16832,
-  "bound": "a status is 80 + sum over its parts of (599 + 14 * rows) bytes; at 16 parts of 32 rows it is 16,832 bytes, within 17 KiB"
+  "max_len": 17280,
+  "bound": "a status is 80 + sum over its parts of (627 + 14 * rows) bytes; at 16 parts of 32 rows it is 17,280 bytes, within 17 KiB"
  },
  "wire": {
   "order": "a status is the header, one part per zone in ascending zone order and the tag; a part lists its fields in wire order with their widths in bytes and is followed by its rows; every integer is big-endian",
@@ -213,6 +213,10 @@
    ],
    [
     "blockers.standby-silent",
+    4
+   ],
+   [
+    "blockers.foreign-volume",
     4
    ],
    [
@@ -580,6 +584,30 @@
     4
    ],
    [
+    "events.alarms.unserved",
+    4
+   ],
+   [
+    "events.begun.foreign",
+    4
+   ],
+   [
+    "events.begun.fence",
+    4
+   ],
+   [
+    "events.begun.unserved",
+    4
+   ],
+   [
+    "owners_lost_unfenced",
+    4
+   ],
+   [
+    "owners_lost_unfenced_replaced",
+    4
+   ],
+   [
     "rows",
     1
    ]
@@ -625,7 +653,8 @@
    "per-host-cap",
    "quorum-unreachable",
    "restart-held",
-   "standby-silent"
+   "standby-silent",
+   "foreign-volume"
   ],
   "class": [
    "served",
@@ -645,13 +674,19 @@
   ],
   "events.alarms": [
    "foreign",
-   "fence"
+   "fence",
+   "unserved"
   ],
   "events.attaches": [
    "recorded",
    "requested",
    "failed",
    "unknown"
+  ],
+  "events.begun": [
+   "foreign",
+   "fence",
+   "unserved"
   ],
   "events.creates": [
    "created",
@@ -853,6 +888,7 @@
   "zones.blockers.control-plane-unavailable",
   "zones.blockers.correlated-hold",
   "zones.blockers.device-failure-hold",
+  "zones.blockers.foreign-volume",
   "zones.blockers.headroom",
   "zones.blockers.loss-unconfirmed",
   "zones.blockers.no-eligible-host",
@@ -894,11 +930,16 @@
   "zones.events.alarms",
   "zones.events.alarms.fence",
   "zones.events.alarms.foreign",
+  "zones.events.alarms.unserved",
   "zones.events.attaches",
   "zones.events.attaches.failed",
   "zones.events.attaches.recorded",
   "zones.events.attaches.requested",
   "zones.events.attaches.unknown",
+  "zones.events.begun",
+  "zones.events.begun.fence",
+  "zones.events.begun.foreign",
+  "zones.events.begun.unserved",
   "zones.events.creates",
   "zones.events.creates.created",
   "zones.events.creates.failed",
@@ -979,6 +1020,8 @@
   "zones.needs.standby",
   "zones.omitted",
   "zones.owners_ended",
+  "zones.owners_lost_unfenced",
+  "zones.owners_lost_unfenced_replaced",
   "zones.receipts",
   "zones.receipts.created",
   "zones.receipts.held",
@@ -1014,7 +1057,7 @@
   "zones.zone"
  ],
  "units": {
-  "schema": "status schema version; schema 5 fixes the layout, the label tables and every unit and reset point below; the first status a deployed reconciler seals freezes them, and after that a change to any of them, an appended label included, takes a new version; schema 5 is schema 4 with the blocker label standby-silent appended to labels.blockers and its count after blockers.restart-held in each part, a part of 599 bytes where it was 595, and it counts a shard whose named standby reads silent as one with no standby in zones.standby, zones.rows and zones.enrolling_past; schema 4 is schema 3 with the count table events.alarms, labels foreign and fence, after enrolling_past in each part, a part of 595 bytes where it was 587; schema 3 is schema 2 with the 17-byte pair budgets.lsn after budgets.generation in each part, a part of 587 bytes where it was 570; schema 2 is schema 1 with the step error label foreign-volume appended to labels.events.errors and its count after events.errors.create in each part; and a reader of one schema refuses a status of any other",
+  "schema": "status schema version; schema 7 fixes the layout, the label tables and every unit and reset point below; the first status a deployed reconciler seals freezes them, and after that a change to any of them, an appended label included, takes a new version; schema 7 is schema 6 with the counts owners_lost_unfenced and owners_lost_unfenced_replaced after events.begun.unserved in each part, a part of 627 bytes where it was 619; schema 6 is schema 5 with the blocker label foreign-volume appended to labels.blockers and its count after blockers.standby-silent, the reason unserved appended to labels.events.alarms and its count after events.alarms.fence, and the count table events.begun, labels foreign, fence and unserved, after events.alarms in each part, a part of 619 bytes where it was 599; schema 5 is schema 4 with the blocker label standby-silent appended to labels.blockers and its count after blockers.restart-held in each part, a part of 599 bytes where it was 595, and it counts a shard whose named standby reads silent as one with no standby in zones.standby, zones.rows and zones.enrolling_past; schema 4 is schema 3 with the count table events.alarms, labels foreign and fence, after enrolling_past in each part, a part of 595 bytes where it was 587; schema 3 is schema 2 with the 17-byte pair budgets.lsn after budgets.generation in each part, a part of 587 bytes where it was 570; schema 2 is schema 1 with the step error label foreign-volume appended to labels.events.errors and its count after events.errors.create in each part; and a reader of one schema refuses a status of any other",
   "sealed_at_us": "the writer's wall-clock stamp in microseconds since the Unix epoch, nondecreasing within a boot",
   "sequence": "the writer boot's status sequence, from 1, one per sealed status",
   "writer": "the status writer: the reconciler identity and the boot nonce its writer drew at start",
@@ -1041,6 +1084,7 @@
   "zones.blockers.control-plane-unavailable": "shards by the survey blocker of the tick, one per shard at most: control-plane-unavailable",
   "zones.blockers.correlated-hold": "shards by the survey blocker of the tick, one per shard at most: correlated-hold",
   "zones.blockers.device-failure-hold": "shards by the survey blocker of the tick, one per shard at most: device-failure-hold",
+  "zones.blockers.foreign-volume": "shards by the survey blocker of the tick, one per shard at most: foreign-volume, an active volume whose record names another shard, where the plan gave the shard no blocker or one of census-full, no-eligible-host, attach-closed, headroom, owner-not-ready, placement, per-host-cap and standby-silent; every other blocker stands in its place",
   "zones.blockers.headroom": "shards by the survey blocker of the tick, one per shard at most: headroom",
   "zones.blockers.loss-unconfirmed": "shards by the survey blocker of the tick, one per shard at most: loss-unconfirmed",
   "zones.blockers.no-eligible-host": "shards by the survey blocker of the tick, one per shard at most: no-eligible-host",
@@ -1053,7 +1097,7 @@
   "zones.blockers.restart-held": "shards by the survey blocker of the tick, one per shard at most: restart-held",
   "zones.blockers.retirement-requested": "shards by the survey blocker of the tick, one per shard at most: retirement-requested",
   "zones.blockers.self-suspect": "shards by the survey blocker of the tick, one per shard at most: self-suspect",
-  "zones.blockers.standby-silent": "shards by the survey blocker of the tick, one per shard at most: standby-silent, a named standby on a live host beside a live owner whose report does not read unhealthy, with no wait entry in a report the loop accepted inside its bound; the count is each tick's own reading: the row carries the blocker on each tick that reads the standby silent, through the enrollment of another host, and the count falls on the tick that accepts a report with the wait entry, on a tick that cannot judge the owner's or the standby's host, and once the record names another standby, and a row that a replacement or a state of the shard's volume holds carries that state's blocker in its place",
+  "zones.blockers.standby-silent": "shards by the survey blocker of the tick, one per shard at most: standby-silent, a named standby on a live host beside a live owner whose report does not read unhealthy, with no wait entry in a report the loop accepted inside its bound; the count is each tick's own reading: the row carries the blocker on each tick that reads the standby silent, through the enrollment of another host, and the count falls on the tick that accepts a report with the wait entry, on a tick that cannot judge the owner's or the standby's host, and once the record names another standby, and a row that a replacement or a state of the shard's volume holds carries that state's blocker in its place, as a row whose active volume's record names another shard carries foreign-volume",
   "zones.blockers.store-unavailable": "shards by the survey blocker of the tick, one per shard at most: store-unavailable",
   "zones.blockers.volume-impaired": "shards by the survey blocker of the tick, one per shard at most: volume-impaired",
   "zones.budgets": "the highest attempt counter, generation and next LSN among the zone's shard records, the generation capped at GENERATION_MAX; the object and its three members are always present, each member null where it is unavailable: the builder sets the three members together and leaves all three null when the tick read no record, and the codec reads each member's presence flag on its own",
@@ -1079,14 +1123,19 @@
   "zones.classes.withdrawn": "shards of the zone by serving class on the tick; the classes sum to the zone's shard count: withdrawn",
   "zones.enrolling_past": "shards that read enrolling on the tick with their exposure clock open, which is with no live named standby whose pair is enrolled for its live attach of the active volume or with one that reads silent (zones.blockers.standby-silent), each counted in zones.standby.enrolling too, and that the loop has read so on every tick that read them for strictly longer than the zone loop's `attach_stuck_us`, on the loop's clock; the time counts from the first tick of that unbroken run and not from the start of the shard's exposure, so an enrollment that starts late in a long exposure counts from its own start; a tick that reads the shard named, within, past or unknown, or as needing no standby, ends the run, and a tick that could not read the shard keeps the run and counts nothing for it; a loop starts with no run; at most zones.standby.enrolling",
   "zones.events": "the loop's event counts since it started, saturating at 2^32 - 1",
-  "zones.events.alarms": "zone loop step alarms by reason: one count per step outcome whose verdict is an alarm of that reason, the plan's alarm-only outcomes included, so a stop that stands counts once on each tick that plans its step",
+  "zones.events.alarms": "alarms of the zone by reason. foreign and fence are zone loop step alarms: one count per step outcome whose verdict is an alarm of that reason, the plan's alarm-only outcomes included, so a stop that stands counts once on each tick that plans its step. unserved is one count per shard on each tick that reads the shard past its bound",
   "zones.events.alarms.fence": "zone loop step alarms: fence, a step that alarmed Fence: a displaced host of a takeover fence whose end or mark waits past the fence's bound, FENCE_PERIODS detach settle times, whatever holds it back; a displaced host whose entry can take no mark, with no bound; a marked host whose instance a listing shows again, with no bound; and a loss flip's fence or stage past its bound",
   "zones.events.alarms.foreign": "zone loop step alarms: foreign, a step that alarmed Foreign: the End, the first detach or the release step of a displaced host of a takeover fence, over a listed instance that no attach or ended entry of the active volume's record binds; a loss flip's fence over a displaced volume that lists such an instance; and a replacement whose listing shows another instance or whose record reads retired",
+  "zones.events.alarms.unserved": "shards that nobody serves for longer than the unserved bound, one count per shard and tick: the shard's record stands, and no fresh report of its owner holds a serving entry that withholds nothing, for the active volume at the record's tenure. The bound is two silent windows, 63 s and FENCE_PERIODS detach settle times. A tick that reads the shard so adds the time since the last tick that read it, at most the fresh window, and 30 ticks that read it served, with none between them that read it down, end the count; a tick that leaves the shard's record or the owner's report unread changes neither",
   "zones.events.attaches": "attach step results",
   "zones.events.attaches.failed": "attach step results: failed",
   "zones.events.attaches.recorded": "attach step results: recorded",
   "zones.events.attaches.requested": "attach step results: requested",
   "zones.events.attaches.unknown": "attach step results: unknown",
+  "zones.events.begun": "alarms that began, by the reasons of zones.events.alarms: one count where a shard raises that reason and raised it on none of the 30 ticks before, and one more for each hour that the alarm stands, on a tick that reads the shard, so an alarm that stands counts again each hour and a second shard's alarm counts beside it",
+  "zones.events.begun.fence": "alarms that began: fence, one count per shard, whatever number of its steps alarm",
+  "zones.events.begun.foreign": "alarms that began: foreign, one count per shard, whatever number of its steps alarm",
+  "zones.events.begun.unserved": "alarms that began: unserved, one count per shard",
   "zones.events.creates": "provider create results",
   "zones.events.creates.created": "provider create results: created",
   "zones.events.creates.failed": "provider create results: failed",
@@ -1145,7 +1194,7 @@
   "zones.flags.instances": "the instance listing was whole on the tick and the loop admitted it, with no two differing rows for one tracked instance",
   "zones.flags.operator": "the operator zone hold held new attaches and the deploy gate's admissions and sends",
   "zones.flags.reports": "every zone host's report source answered on the tick",
-  "zones.flags.store": "the tick read the census, every shard's records, every volume record the loss count looked up and every receipt it reread, and, on a tick with a whole volume listing, every volume record the unnamed-volume count read, which reads unnamed_volumes null when the store leaves one unanswered, a looked-up record or reread receipt the store answered with bytes that do not decode counting as read, and a shard record the store reports absent counting as read; the flag can therefore read true beside a shard the tick could not read: on a tick that read the census, a shard with no record that the census names reads silent with its standby unknown and one store-unavailable blocker whatever the flag reads, and a shard with no record that the census does not name reads fresh and needs no standby; when false, the counts the records decide (classes, standby states, needs, blockers, receipts, volumes, attaches, budgets, stale_serving, owners_ended and enrolling_past) cover only the shards the tick read, and each unread shard reads silent with its standby unknown; a shard left unread by a store read failure adds one store-unavailable blocker, while a failed lookup or receipt reread alone leaves every shard read and adds no store-unavailable blocker, and a lost active volume can then read loss-unconfirmed, as it can with the flag true, either beside a shard with no record that the census names or on a tick whose looked-up record or reread receipt does not decode: the volume of such a record counts nothing beside a loss, and on a shard with no retirement request and no receipt of a later generation, a loss confirmed on an earlier tick keeps its correlated-hold blocker (replacement-exhausted when no later generation remains) only while the tick still counts another impaired volume, while a retirement request counts the retirement-requested blocker and a later receipt counts correlated-hold when held and no blocker when not, whatever the tick counts; on a tick whose directory read failed or was refused, which reads all four source flags false, the loop reads no record, and every shard of the directory it last admitted reads silent and unknown with no blocker; a monitor reads a positive count on a tick with the flag false as proven by the shards read, and a zero as inconclusive",
+  "zones.flags.store": "the tick read the census, every shard's records, every volume record the loss count looked up and every receipt it reread, and, on a tick with a whole volume listing, every volume record the unnamed-volume count read, which reads unnamed_volumes null when the store leaves one unanswered, a looked-up record or reread receipt the store answered with bytes that do not decode counting as read, and a shard record the store reports absent counting as read; the flag can therefore read true beside a shard the tick could not read: on a tick that read the census, a shard with no record that the census names reads silent with its standby unknown and one store-unavailable blocker whatever the flag reads, and a shard with no record that the census does not name reads fresh and needs no standby; when false, the counts the records decide (classes, standby states, needs, blockers, receipts, volumes, attaches, budgets, stale_serving, owners_ended, enrolling_past, owners_lost_unfenced and owners_lost_unfenced_replaced) cover only the shards the tick read, and each unread shard reads silent with its standby unknown; a shard left unread by a store read failure adds one store-unavailable blocker, while a failed lookup or receipt reread alone leaves every shard read and adds no store-unavailable blocker, and a lost active volume can then read loss-unconfirmed, as it can with the flag true, either beside a shard with no record that the census names or on a tick whose looked-up record or reread receipt does not decode: the volume of such a record counts nothing beside a loss, and on a shard with no retirement request and no receipt of a later generation, a loss confirmed on an earlier tick keeps its correlated-hold blocker (replacement-exhausted when no later generation remains) only while the tick still counts another impaired volume, while a retirement request counts the retirement-requested blocker and a later receipt counts correlated-hold when held and no blocker when not, whatever the tick counts; on a tick whose directory read failed or was refused, which reads all four source flags false, the loop reads no record, and every shard of the directory it last admitted reads silent and unknown with no blocker; a monitor reads a positive count on a tick with the flag false as proven by the shards read, and a zero as inconclusive",
   "zones.flags.volumes": "the volume listing was whole on the tick and the loop admitted it, with no two differing rows for one volume",
   "zones.flags.warm-up": "the survey held every step for warm-up",
   "zones.flags.zone-host": "the zone host hold held new attaches",
@@ -1167,6 +1216,8 @@
   "zones.needs.standby": "shards by the need `need_of` of `failover/zone_loop/plan.rs` gives them on the tick, which reads a named standby whose live attach of the active volume holds no enrolled pair as lost; the plan's standby need for the successor of a silent standby, and for an entry host that displaces a live named standby, is in no slot: standby",
   "zones.omitted": "shards outside the served class and served shards with no standby past their target that the rows leave out; nonzero only beside 32 rows",
   "zones.owners_ended": "shards the tick read whose record names an owner whose latest attach entry on the active volume reads ended or gone, at most 4096",
+  "zones.owners_lost_unfenced": "shards the tick read in the fresh or blocked class whose record names an owner that the loop's verdict reads lost, ahead of the generation's fence of coverage page 0, in two stretches: a record at E = 0, which no session has activated; and a record at E > 0 that stands at the (g, owner, E) under which the attach record step of the loop's last actuation read coverage page 0, decoded, and found a zero fence or the fence of a session of an earlier generation; the reading dates from that actuation and says nothing of any other page, so a fence written behind it shows from the next reading on; the second stretch counts on the first status built behind that actuation and on no later one, so a loop that runs the survey alone, as the zone reconciler service does, counts the first stretch only, and a tick behind an actuation whose step for the shard did not run, stopped ahead of its page read, failed that read or read any other stamp on the page, a later generation's fence among them, counts nothing for the shard, which stands in zones.needs.fresh meanwhile, so a zero shows no fence behind the bump; an owner that reads unknown or in conflict counts nothing, and neither does a shard with no record or a shard of the cold class, whose lost active volume a replacement answers; a counted shard reads fresh, or blocked where its volume reads impaired, its loss is unconfirmed or its owner's last entry asks for a retirement; a shard that served before and a new shard are both counted; at most 4096",
+  "zones.owners_lost_unfenced_replaced": "the shards of zones.owners_lost_unfenced behind a completed replacement: the active volume's record names the shard, and the shard's replacement receipt reads created for the record's generation and names the active volume; the two records show that the generation came from a completed replacement, and show nothing of whether an earlier generation served; every other counted shard is a new shard, or one whose generation came with no such receipt; at most zones.owners_lost_unfenced",
   "zones.receipts": "replacement receipts of a later generation than their shard record, by phase, and the held ones among them",
   "zones.receipts.created": "replacement receipts of a later generation than their shard record, by phase, and the held ones among them: created",
   "zones.receipts.held": "replacement receipts of a later generation than their shard record, by phase, and the held ones among them: held",
@@ -1208,7 +1259,7 @@
  },
  "refusals": {
   "forged-tag": {
-   "bytes": "5253545300050a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600001000001000000000000004dcb0001000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf03000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80023ab68fc5744b31650c11fdb2751acbe6c1a09195fa3d0d8dc60c920ac2ea45",
+   "bytes": "5253545300070a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600001000001000000000000004dcb0001000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c5000000050000000203000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80953bf685481b50d1ab084c44560f64052409d7430d09d4cda6022a65c10170cd",
    "error": "Tag"
   },
   "schema-1": {
@@ -1223,14 +1274,22 @@
    "bytes": "5253545300040a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600002000001000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f00000020000000210000002200000023000000240000002500000026010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf03000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f800002000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f00000020000000210000002200000023000000240000002500000026010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000305210000001d0000000b000000be000000bf20000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80000003eb04040000000253de1d40000003ec05020000000253cedb00000003ed01030000000253bf98c0000003ee02010000000253b05680000003ef03040000000253a11440000003f00402000000025391d200000003f105030000000253828fc0000003f201010000000253734d80000003f302040000000253640b40000003f40302000000025354c900000003f5040300000002534586c0000003f605010000000253364480000003f701040000000253270240000003f80202000000025317c000000003f903030000000253087dc0000003fa04010000000252f93b80000003fb05040000000252e9f940000003fc01020000000252dab700000003fd02030000000252cb74c0000003fe03010000000252bc3280000003ff04040000000252acf04000000400050200000002529dae0000000401010300000002528e6bc000000402020100000002527f298000000403030400000002526fe740000004040402000000025260a50000000405050300000002525162c00000040601010000000252422080000004070204000000025232de40f8b3b0a118bafbbb9d30fc66935abd1b67076e41d57a01ddcf418a629ca4fc43",
    "error": "Schema { found: 4 }"
   },
+  "schema-5": {
+   "bytes": "5253545300050a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600002000001000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf03000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f800002000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000305210000001d0000000b000000be000000bf20000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80000003eb04040000000253de1d40000003ec05020000000253cedb00000003ed01030000000253bf98c0000003ee02010000000253b05680000003ef03040000000253a11440000003f00402000000025391d200000003f105030000000253828fc0000003f201010000000253734d80000003f302040000000253640b40000003f40302000000025354c900000003f5040300000002534586c0000003f605010000000253364480000003f701040000000253270240000003f80202000000025317c000000003f903030000000253087dc0000003fa04010000000252f93b80000003fb05040000000252e9f940000003fc01020000000252dab700000003fd02030000000252cb74c0000003fe03010000000252bc3280000003ff04040000000252acf04000000400050200000002529dae0000000401010300000002528e6bc000000402020100000002527f298000000403030400000002526fe740000004040402000000025260a50000000405050300000002525162c00000040601010000000252422080000004070204000000025232de40f6b4db362b06aec4416eb78ae13dc1f2e1a159667f5849ec834dd7053d9f21fb",
+   "error": "Schema { found: 5 }"
+  },
   "schema-6": {
-   "bytes": "5253545300060a0b",
+   "bytes": "5253545300060a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600002000001000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c503000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f800002000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000305210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c520000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80000003eb04040000000253de1d40000003ec05020000000253cedb00000003ed01030000000253bf98c0000003ee02010000000253b05680000003ef03040000000253a11440000003f00402000000025391d200000003f105030000000253828fc0000003f201010000000253734d80000003f302040000000253640b40000003f40302000000025354c900000003f5040300000002534586c0000003f605010000000253364480000003f701040000000253270240000003f80202000000025317c000000003f903030000000253087dc0000003fa04010000000252f93b80000003fb05040000000252e9f940000003fc01020000000252dab700000003fd02030000000252cb74c0000003fe03010000000252bc3280000003ff04040000000252acf04000000400050200000002529dae0000000401010300000002528e6bc000000402020100000002527f298000000403030400000002526fe740000004040402000000025260a50000000405050300000002525162c00000040601010000000252422080000004070204000000025232de405492a2b304d180782c87cf5811d7c5197827fe88474046eb32a288794c543aa5",
    "error": "Schema { found: 6 }"
+  },
+  "schema-8": {
+   "bytes": "5253545300080a0b",
+   "error": "Schema { found: 8 }"
   }
  },
  "cases": {
   "empty": {
-   "bytes": "5253545300050a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b60000000dd2f4bea05d9fabd4498138727de384265a30acd5b63c02846fb004e2de76720",
+   "bytes": "5253545300070a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600000001e475180ebca409d15a2769bce89434d231dfd5d67761be99e1c031adce3e01c",
    "view": {
     "sealed_at_us": 1750000000000000,
     "sequence": 1,
@@ -1242,7 +1301,7 @@
    }
   },
   "one-zone": {
-   "bytes": "5253545300050a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600001000001000000000000004dcb00000001000000020000000300000004000000050000000600000007000000000000000000000000000000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027000000000000000000000000000000000000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001200000000000000000000000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0000000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf00ef8488187cb35b097707cdbb6ce25cfc782fe93a5df949e59bccb20e8dffb395",
+   "bytes": "5253545300070a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600001000001000000000000004dcb00000001000000020000000300000004000000050000000600000007000000000000000000000000000000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028000000000000000000000000000000000000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001200000000000000000000000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0000000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c5000000050000000200ddc6a916bbf0dec6c821e9006ce7ccf387837260e26735a244b8bb874ee2e71c",
    "view": {
     "sealed_at_us": 1750000000000000,
     "sequence": 1,
@@ -1275,6 +1334,7 @@
        "control-plane-unavailable": 24,
        "correlated-hold": 30,
        "device-failure-hold": 28,
+       "foreign-volume": 40,
        "headroom": 23,
        "loss-unconfirmed": 32,
        "no-eligible-host": 21,
@@ -1319,13 +1379,19 @@
       "events": {
        "alarms": {
         "fence": 191,
-        "foreign": 190
+        "foreign": 190,
+        "unserved": 192
        },
        "attaches": {
         "failed": 172,
         "recorded": 170,
         "requested": 171,
         "unknown": 173
+       },
+       "begun": {
+        "fence": 196,
+        "foreign": 195,
+        "unserved": 197
        },
        "creates": {
         "created": 160,
@@ -1421,6 +1487,8 @@
       },
       "omitted": 0,
       "owners_ended": 29,
+      "owners_lost_unfenced": 5,
+      "owners_lost_unfenced_replaced": 2,
       "receipts": {
        "created": 13,
        "held": 14,
@@ -1460,7 +1528,7 @@
    }
   },
   "two-zones": {
-   "bytes": "5253545300050a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600002000001000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf03000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f800002000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f0000002000000021000000220000002300000024000000250000002600000027010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000305210000001d0000000b000000be000000bf20000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80000003eb04040000000253de1d40000003ec05020000000253cedb00000003ed01030000000253bf98c0000003ee02010000000253b05680000003ef03040000000253a11440000003f00402000000025391d200000003f105030000000253828fc0000003f201010000000253734d80000003f302040000000253640b40000003f40302000000025354c900000003f5040300000002534586c0000003f605010000000253364480000003f701040000000253270240000003f80202000000025317c000000003f903030000000253087dc0000003fa04010000000252f93b80000003fb05040000000252e9f940000003fc01020000000252dab700000003fd02030000000252cb74c0000003fe03010000000252bc3280000003ff04040000000252acf04000000400050200000002529dae0000000401010300000002528e6bc000000402020100000002527f298000000403030400000002526fe740000004040402000000025260a50000000405050300000002525162c00000040601010000000252422080000004070204000000025232de40f6b4db362b06aec4416eb78ae13dc1f2e1a159667f5849ec834dd7053d9f21fb",
+   "bytes": "5253545300070a0b0c0d0e0f10113c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c00000000000000010006379da05b600002000001000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000005210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c5000000050000000203000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f800002000000000000004dcb0000000100000002000000030000000400000005000000060000000700000002010000000002aea5400000000a0000000b0000000c0000000d0000000e00000003000000040000001400000015000000160000001700000018000000190000001a0000001b0000001c0000001d0000001e0000001f000000200000002100000022000000230000002400000025000000260000002700000028010000000000000028000000000000004000000005000000060000000700000008010000000000000009000000000000004000000001000000020000000300000004000000050000000b0000000c0000000d0000000e0000000f00000010000000110000001201000000000000001c00000013000000140000001500000016010000000000000002000000000000003d00000017010000000000000009000000007ffffffe01000000000000000400000000fffffffe01000000000000001e00000000ffffffff0400000018000000190000001a0000001b0000006400000065000000660000006700000068000000690000006a0000006b0000006e0000006f0000007000000071000000720000007300000078000000790000007a0000007b0000007c0000007d0000008200000083000000840000008c0000008d0000008e0000008f0000009000000091000000920000009300000094000000950000009600000097000000a0000000a1000000a2000000aa000000ab000000ac000000ad000000b4000000b5000000b6000000b7000000b8000000b9000000ba000000bb0000000305210000001d0000000b000000be000000bf000000c0000000c3000000c4000000c5000000050000000220000003e8010200000002540be400000003e902030000000253fca1c0000003ea03010000000253ed5f80000003eb04040000000253de1d40000003ec05020000000253cedb00000003ed01030000000253bf98c0000003ee02010000000253b05680000003ef03040000000253a11440000003f00402000000025391d200000003f105030000000253828fc0000003f201010000000253734d80000003f302040000000253640b40000003f40302000000025354c900000003f5040300000002534586c0000003f605010000000253364480000003f701040000000253270240000003f80202000000025317c000000003f903030000000253087dc0000003fa04010000000252f93b80000003fb05040000000252e9f940000003fc01020000000252dab700000003fd02030000000252cb74c0000003fe03010000000252bc3280000003ff04040000000252acf04000000400050200000002529dae0000000401010300000002528e6bc000000402020100000002527f298000000403030400000002526fe740000004040402000000025260a50000000405050300000002525162c00000040601010000000252422080000004070204000000025232de40e80d51772323612b6e380807b6fb2e202d54e065f8f33f2d813a270ccfa61815",
    "view": {
     "sealed_at_us": 1750000000000000,
     "sequence": 1,
@@ -1493,6 +1561,7 @@
        "control-plane-unavailable": 24,
        "correlated-hold": 30,
        "device-failure-hold": 28,
+       "foreign-volume": 40,
        "headroom": 23,
        "loss-unconfirmed": 32,
        "no-eligible-host": 21,
@@ -1540,13 +1609,19 @@
       "events": {
        "alarms": {
         "fence": 191,
-        "foreign": 190
+        "foreign": 190,
+        "unserved": 192
        },
        "attaches": {
         "failed": 172,
         "recorded": 170,
         "requested": 171,
         "unknown": 173
+       },
+       "begun": {
+        "fence": 196,
+        "foreign": 195,
+        "unserved": 197
        },
        "creates": {
         "created": 160,
@@ -1642,6 +1717,8 @@
       },
       "omitted": 0,
       "owners_ended": 29,
+      "owners_lost_unfenced": 5,
+      "owners_lost_unfenced_replaced": 2,
       "receipts": {
        "created": 13,
        "held": 14,
@@ -1720,6 +1797,7 @@
        "control-plane-unavailable": 24,
        "correlated-hold": 30,
        "device-failure-hold": 28,
+       "foreign-volume": 40,
        "headroom": 23,
        "loss-unconfirmed": 32,
        "no-eligible-host": 21,
@@ -1767,13 +1845,19 @@
       "events": {
        "alarms": {
         "fence": 191,
-        "foreign": 190
+        "foreign": 190,
+        "unserved": 192
        },
        "attaches": {
         "failed": 172,
         "recorded": 170,
         "requested": 171,
         "unknown": 173
+       },
+       "begun": {
+        "fence": 196,
+        "foreign": 195,
+        "unserved": 197
        },
        "creates": {
         "created": 160,
@@ -1869,6 +1953,8 @@
       },
       "omitted": 3,
       "owners_ended": 29,
+      "owners_lost_unfenced": 5,
+      "owners_lost_unfenced_replaced": 2,
       "receipts": {
        "created": 13,
        "held": 14,
