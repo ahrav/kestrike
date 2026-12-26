@@ -4497,7 +4497,7 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         ),
         (
             "a removal in a block of the sealed form",
-            vec![(22, Some(delta_block(1, std::slice::from_ref(&gone), true)))],
+            vec![(22, Some(delta_block(0, std::slice::from_ref(&gone), true)))],
             Some((6, 1)),
         ),
         (

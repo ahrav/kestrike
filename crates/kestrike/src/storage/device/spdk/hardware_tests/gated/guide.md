@@ -490,6 +490,8 @@ and `sha256` (the SHA-256 of the first `len` bytes of the piece, as the read at 
 of 4096 bytes has seven entries, and a last piece of 512 bytes has none. For a kept hold `prefixes` is
 empty: the medium still holds what the range held. A park is called only behind this record, so a command
 that prints a line for the hold prints it behind the record.
+Under a point of an invalidation the line also holds `removed`, the removals of the held block, as "The
+point of a crash exercise's kill" states them; under every other instant it holds no such member.
 
 A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`, and ahead of its first
 driver's attach: the hold counts the writes a driver took from its arming on, so a record whose driver is

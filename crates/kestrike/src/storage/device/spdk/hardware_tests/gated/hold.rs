@@ -823,8 +823,7 @@ fn removals(unit: &[u8]) -> Vec<Removed> {
         }),
         _ => None,
     };
-    let whole = parts.iter().filter(|(head, _)| head.count == 1);
-    whole.filter_map(removed).collect()
+    parts.iter().filter_map(removed).collect()
 }
 
 impl Trip {
