@@ -1230,6 +1230,26 @@ fn tenure(
     parted && served && !latched
 }
 
+pub(super) fn tenure_on(
+    exercise: &Exercise,
+    start: (u64, OwnerLock),
+    loaded: (&str, &str),
+    sized: (&Shape, (Pattern, u32)),
+    binder: &dyn Owner,
+    records: &Records<'_>,
+    road: (hold::Armed, &mut impl Road),
+) -> bool {
+    tenure(
+        exercise,
+        start,
+        loaded,
+        sized,
+        binder,
+        (records, &Given::default()),
+        road,
+    )
+}
+
 /// `launched_start` returns the ordinal behind `before` where that start stands last in `state`.
 pub(super) fn launched_start(state: &Path, before: u64) -> Result<u64, String> {
     let ordinal = before.saturating_add(1);
@@ -1612,6 +1632,24 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over and returned_start bound, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide; returned_start runs it as a unit"]
+fn returned_owner() {
+    commands::run(super::returned::owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over, attached to this host again, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide"]
+fn returned_start() {
+    commands::run(super::returned::start_command);
+}
+
+#[test]
+#[ignore = "needs the variables KESTRIKE_CELL_RETURNED, KESTRIKE_CELL_PEER_OPEN and KESTRIKE_CELL_PEER_SUCCESSOR of the gated guide: a record of returned_owner and the peer's two records"]
+fn returned_read() {
+    commands::run(super::returned::read_command);
 }
 
 #[test]

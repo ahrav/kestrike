@@ -92,8 +92,9 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, Disk, DomainReport, EngineBudget, OpenReason, PoolKind,
-    ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
+    BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport, EngineBudget,
+    OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -200,6 +201,20 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
     /// ahead of the tenure's first driver. The device adapter takes nothing from it.
     fn laid(&mut self, _layout: &Layout) {}
+
+    /// The rig stops the driver that `returned` yields in `Ok`, and contains the table it yields in `Err`.
+    /// The tenure passes the `Opening::Refused` cause in `_refused`, or `None` otherwise.
+    #[expect(
+        clippy::result_large_err,
+        reason = "an outstanding table comes back by value for the rig to contain"
+    )]
+    fn returned(
+        &mut self,
+        disk: Relayed<Self::Inner>,
+        _refused: Option<&Cause>,
+    ) -> Result<Relayed<Self::Inner>, CommandTable<'a, Self::Inner>> {
+        Ok(disk)
+    }
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -1651,6 +1666,7 @@ where
         turns.now()
     };
     let accepted: Cell<Option<Accepted>> = Cell::new(None);
+    let refused_for: RefCell<Option<Cause>> = RefCell::new(None);
     let opened = |open: &Opening| {
         let session = |g: &ShardGeneration, a: &ActivatedEpoch| {
             (g.get(), session_of(g.get() as u32, a.get()))
@@ -1660,7 +1676,8 @@ where
             Opening::Warm(g, a) => Some((Opened::Warm, false, session(g, a))),
             Opening::Cold(g, a) => Some((Opened::Cold, false, session(g, a))),
             Opening::Fresh(g, a) => Some((Opened::Cold, true, session(g, a))),
-            Opening::Refused(_) => {
+            Opening::Refused(cause) => {
+                *refused_for.borrow_mut() = Some(cause.clone());
                 halt.store(true, Ordering::Release);
                 None
             }
@@ -1683,7 +1700,13 @@ where
             .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
             .flatten();
         let released = match held {
-            Held::Driver { disk, .. } => stop(disk),
+            Held::Driver { disk, .. } => {
+                let returned = (inside.borrow_mut()).returned(disk, refused_for.borrow().as_ref());
+                match returned {
+                    Ok(disk) => stop(disk),
+                    Err(table) => kept(&rig, table, "returned-write"),
+                }
+            }
             Held::Table { table, .. } => kept(&rig, table, "fencer-table"),
             Held::Volume { kept: volume, .. } => {
                 // A drain that unwound ahead of its first close has no progress to name.

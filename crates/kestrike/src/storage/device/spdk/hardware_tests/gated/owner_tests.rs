@@ -1043,9 +1043,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (starts, forwards),
-        (4, 2),
-        "the trait's method, the device adapter's, and the recording and the reading adapters', which \
-         hand on their inner adapter's"
+        (5, 3),
+        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
+         adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
