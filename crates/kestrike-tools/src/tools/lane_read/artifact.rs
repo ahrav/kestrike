@@ -56,8 +56,8 @@ pub const UNRESOLVED: u8 = 3;
 
 const LINKS: usize = 40;
 
-/// `provisioned_apart` returns an empty answer when no path in `entries` matches the directory
-/// entry named by `file` or by a symbolic link between `file` and its target.
+/// `provisioned_apart` returns an empty answer when neither `file` nor a symbolic link between
+/// `file` and its target names a directory entry at or below a path in `entries`.
 ///
 /// A hard link to the file under another name is a distinct directory entry.
 ///
@@ -84,10 +84,13 @@ pub fn provisioned_apart(what: &OsStr, file: &OsStr, entries: &[OsString]) -> Re
     let mut at = file.to_path_buf();
     for _ in 0..=LINKS {
         let named = directory_entry(&at).map_err(|error| unresolved(&at, &error))?;
-        if let Some((_, entry)) = removed.iter().find(|(removed, _)| *removed == named) {
+        if let Some((_, entry)) = removed
+            .iter()
+            .find(|(removed, _)| named.starts_with(removed))
+        {
             let sentence = format!(
-                "{} {} is at {}, a file the lane removes at its start; provision it under \
-                 another name",
+                "{} {} is at or below {}, which the lane removes at its start; provision it \
+                 elsewhere",
                 Path::new(what).display(),
                 file.display(),
                 entry.display()
