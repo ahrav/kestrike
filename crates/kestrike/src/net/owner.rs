@@ -338,7 +338,8 @@ impl DropReason {
     pub const COUNT: usize = Self::Declined as usize + 1;
 }
 
-/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool.
+/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool, and
+/// `maintenance_evicted` and `maintenance_expired`, which read the storage's totals of evictions and of expiries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerReport {
     /// Datagrams the transport reported received, each counted once in `handled` or `dropped` while no turn has
@@ -410,6 +411,17 @@ pub struct OwnerReport {
     pub poll_gaps: [u64; POLL_GAP_BUCKETS],
     /// What the owner held at the report.
     pub retained: RetainedCensus,
+    /// `maintenance_evicted` is the storage's saturating total of evictions at the report
+    /// ([`MaintainTotals::evicted`](crate::storage::MaintainTotals::evicted)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's headroom stage removed as its victim, an object and not its units, with no key named.
+    pub maintenance_evicted: u64,
+    /// `maintenance_expired` is the storage's saturating total of expiries at the report
+    /// ([`MaintainTotals::expired`](crate::storage::MaintainTotals::expired)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's sweep removed as expired, counted at the call that removed it and not where its lifetime ended or
+    /// where a GET found it expired.
+    pub maintenance_expired: u64,
 }
 
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
@@ -1734,9 +1746,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .saturating_add(size_of::<Preparation<'s, P>>())
     }
 
-    /// The owner's counters, with the retained census taken at the call.
+    /// The owner's counters, with the retained census and the storage's totals of evictions and of expiries taken
+    /// at the call.
     pub fn report(&self) -> OwnerReport {
         let table = self.volume.table_report();
+        let totals = self.volume.storage().maintain_totals();
         OwnerReport {
             wrong_operation: self.requests.wrong_operation(),
             parked: self.parked.report(),
@@ -1746,6 +1760,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
+            maintenance_evicted: totals.evicted,
+            maintenance_expired: totals.expired,
             capture_lost: self.storage().capture_lost() as u64,
             ..self.report
         }
