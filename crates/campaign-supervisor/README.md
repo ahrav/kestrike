@@ -92,7 +92,10 @@ every option, and so do the bundle forms of `replay` and `reduce`.
   alike, each exits 2 with `names no directory` and makes nothing. `status`,
   `show`, `findings`, `report`, `collect` and `dispose` make no state
   directory either and exit 2 with the same words for such a path, ahead of
-  any read under it. A
+  any read under it. `status`, `show`, `findings` and `report` read the
+  directory a link resolves to; for each of the six a link that resolves to
+  nothing names no directory, and `collect` and `dispose` refuse a link to
+  a directory by the ancestor rule above. A
   directory that stands and passes the checks above becomes a state where
   it is empty or holds only what an interrupted start left; the store
   refuses an unmarked directory whose `.staging` holds anything else. A

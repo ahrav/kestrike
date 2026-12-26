@@ -255,6 +255,40 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
     );
     assert!(unmarked.join(".state").is_file());
 
+    // `status`, `show`, `findings` and `report` open the directory their
+    // path resolves to, so a link to a state is read as the state is, and
+    // a link to nothing names no directory. A check that takes the link
+    // itself for the entry refuses the first with the second's line.
+    let linked = scratch.0.join("linked");
+    std::os::unix::fs::symlink(&unmarked, &linked).expect("the link is made");
+    let dangling = scratch.0.join("dangling");
+    std::os::unix::fs::symlink(scratch.0.join("gone"), &dangling).expect("the link is made");
+    for word in ["status", "show", "findings", "report"] {
+        let at = |path: &Path| campaign(&[word, "--state", path.to_str().expect("UTF-8")]);
+        let (direct, through) = (at(&unmarked), at(&linked));
+        assert_eq!(through.status.code(), direct.status.code(), "{word}");
+        if word == "findings" {
+            assert_eq!(through.status.code(), Some(0));
+            assert_eq!(text(&through.stdout), text(&direct.stdout));
+        }
+        assert!(
+            !text(&through.stderr).contains("names no directory"),
+            "{word}"
+        );
+        let refused = at(&dangling);
+        assert_eq!(refused.status.code(), Some(2), "{word}");
+        assert_eq!(
+            text(&refused.stderr),
+            format!(
+                "campaign {word}: --state {} names no directory; `campaign configure` makes a \
+                 state directory\n",
+                dangling.display()
+            )
+        );
+    }
+    fs::remove_file(&linked).expect("the link is removed");
+    fs::remove_file(&dangling).expect("the link is removed");
+
     let mut configure = vec!["configure", "--state", path];
     let settings = [
         "slots=1",
