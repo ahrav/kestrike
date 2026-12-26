@@ -884,8 +884,9 @@ pub(crate) fn unlocked<T>(
     }
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 3 record that `standing` admits. It returns `Err` for every other record.
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`. For a format 3 record it checks the
+/// stored boot ID with `boot_id` and the stored instance ID with `instance_id` before `standing`, and returns
+/// `Ok(Some(serial))` when both pass and `standing` admits the record. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
         if !boot_id(&mappings.boot) {
