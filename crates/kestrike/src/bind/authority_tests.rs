@@ -6062,7 +6062,9 @@ impl Drop for Typed {
 
 /// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
 /// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
-/// takes the lock where the descriptor reads its real type.
+/// takes the lock where the descriptor reads its real type. Where the descriptor reads `TMPFS_MAGIC` it takes the
+/// lock and makes the lock's entry: `HeldDirectory::is_local` admits `tmpfs`, which `check_authority_directory`
+/// refuses.
 #[test]
 fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -6082,9 +6084,12 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
             .collect();
         (acquired, listed)
     };
+    // The rows share the directory: the tmpfs row stands ahead of the own-type row, so the entry it lists is
+    // the one its own acquisition made.
     let outcomes = [
         acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
         acquired(Some(Err(libc::EIO))),
+        acquired(Some(Ok(libc::TMPFS_MAGIC))),
         acquired(None),
     ];
     fs::remove_dir_all(&state).unwrap();
@@ -6093,10 +6098,11 @@ fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_i
         [
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
             (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()]),
             (Ok(()), vec!["bind.lock".to_owned()])
         ],
         "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
-         and as its own type"
+         as tmpfs, and as its own type"
     );
 }
 

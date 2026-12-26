@@ -589,6 +589,11 @@ impl OwnerLock {
     /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
     /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
+    /// A held descriptor that reads `tmpfs` or `ramfs` is refused with `StateDirectory` where no earlier refusal
+    /// stands, since a reboot discards a memory file system wherever it is mounted. `local_fs::local` rejects
+    /// `ramfs`. It accepts `tmpfs`, and so does `OwnerLock::acquire` through `HeldDirectory::is_local`, so
+    /// [`durable_type`] refuses `tmpfs` here, behind the identity check.
+    ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
