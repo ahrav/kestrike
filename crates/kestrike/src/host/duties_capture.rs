@@ -876,10 +876,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
-                if matches!(refusal, WriteRefused::Store(_)) {
+                if let WriteRefused::Store(error) = refusal {
                     self.read = None;
-                    // The request may have committed, so the record may name this checkpoint.
-                    self.wrote.push(submitted);
+                    // The record may name this checkpoint only where the request may have committed.
+                    if error.may_commit() {
+                        self.wrote.push(submitted);
+                    }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
                             prior,
