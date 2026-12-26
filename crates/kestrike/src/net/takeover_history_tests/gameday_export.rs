@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -49,6 +50,7 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::standbys::MAX_SLOTS;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::ShardGeneration;
+use crate::storage::store_tests::fresh_directory;
 
 /// The round of the boot, before the first host round.
 const BOOT: i64 = -1;
@@ -482,18 +484,83 @@ impl Drop for Scratch {
 }
 
 fn scratch() -> Scratch {
-    static CASES: AtomicUsize = AtomicUsize::new(0);
-    let case = CASES.fetch_add(1, Ordering::Relaxed);
-    let base = crate::scratch::temp_base(euid());
-    let name = format!("gameday-export-{case}");
-    Scratch(crate::scratch::own_dir(&base, &name, 0o700))
+    Scratch(fresh_directory("gameday-export"))
 }
 
+/// `passes_in_a_child` runs the case `id` alone in a child of this test executable whose environment holds
+/// `name` as `value`.
+///
+/// # Panics
+///
+/// `passes_in_a_child` panics if spawning the child fails or `credited` rejects the outcome for `id`.
+fn passes_in_a_child(id: &str, name: &str, value: &Path) {
+    use crate::exact_child::{ExactChild, credited};
+    let child = ExactChild::spawn(id, &[(name, value.as_os_str())]).expect("the child starts");
+    let (outcome, stderr) = child.finish_observed(Instant::now() + Duration::from_secs(900));
+    assert!(credited(id, &outcome), "{id}: {outcome:?}: {stderr:?}");
+}
+
+/// The child's `TMPDIR` is a directory every account can write, which the scratch check refuses. The child's
+/// fixture stands under the home fallback; on a host with no home fallback, `scratch` panics.
 #[test]
 fn the_export_s_scratch_stands_under_a_base_the_scratch_check_admits() {
+    use std::os::unix::fs::MetadataExt;
+    const ID: &str = "net::takeover_history_tests::gameday_export::the_export_s_scratch_stands_under_a_base_the_scratch_check_admits";
+    let stands = || {
+        let earlier = scratch();
+        let marked = earlier.0.join("marked");
+        std::fs::write(&marked, b"").expect("a file in the earlier fixture");
+        let scratch = scratch();
+        assert_ne!(scratch.0, earlier.0);
+        let base = scratch.0.parent().expect("a scratch under a base");
+        assert_eq!(crate::scratch::checked(base, euid()).as_deref(), Ok(base));
+        let meta = std::fs::symlink_metadata(&scratch.0).expect("the fixture's own entry");
+        assert!(meta.is_dir(), "{meta:?}");
+        assert_eq!((meta.uid(), meta.mode() & 0o777), (euid(), 0o700));
+        let entries = std::fs::read_dir(&scratch.0).expect("the fixture is listed");
+        assert_eq!(entries.count(), 0);
+        drop(scratch);
+        assert!(marked.is_file());
+    };
+    if !crate::exact_child::is_child(ID) {
+        stands();
+        let open = scratch();
+        let refused = open.0.join("open");
+        std::fs::create_dir(&refused).expect("a directory is made");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+        std::fs::set_permissions(&refused, mode).expect("every account can write the directory");
+        passes_in_a_child(ID, "TMPDIR", &refused);
+        let left = std::fs::read_dir(&refused).expect("the refused directory is listed");
+        assert_eq!(left.count(), 0);
+        return;
+    }
+    crate::exact_child::report(&crate::exact_child::entered(ID));
+    let refused = std::env::temp_dir();
+    let checked = crate::scratch::checked(&refused, euid());
+    assert!(checked.is_err(), "{}", refused.display());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if crate::scratch::select(&refused, home.as_deref(), euid()).is_err() {
+        assert!(catch_unwind(scratch).is_err(), "no base is admitted");
+        return;
+    }
+    // SAFETY: `umask` has no caller-side safety preconditions.
+    unsafe { libc::umask(0) };
+    stands();
+}
+
+/// The child's `BASH_ENV` names a file that exits the shell with status 9 if Bash reads it.
+#[test]
+fn the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names() {
+    const ID: &str = "net::takeover_history_tests::gameday_export::the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names";
+    if crate::exact_child::is_child(ID) {
+        crate::exact_child::report(&crate::exact_child::entered(ID));
+        refused(Files::new());
+        return;
+    }
     let scratch = scratch();
-    let base = scratch.0.parent().expect("a scratch under a base");
-    assert_eq!(crate::scratch::checked(base, euid()).as_deref(), Ok(base));
+    let startup = scratch.0.join("startup");
+    std::fs::write(&startup, "exit 9\n").expect("a startup file is written");
+    one_build(|| passes_in_a_child(ID, "BASH_ENV", &startup));
 }
 
 /// `judgment` writes `files` to a fresh evidence directory and runs the judge over it. It returns the judge's exit
@@ -518,7 +585,8 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
                 .arg("--evidence")
                 .arg(&evidence)
                 .arg("--record")
-                .arg(&record_path),
+                .arg(&record_path)
+                .env_remove("BASH_ENV"),
         )
         .expect("bash starts the launcher")
     });
@@ -1316,8 +1384,8 @@ fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_th
         json!({"refused": null, "doubt": null, "image": image})
     );
     let admitted = admission(files, |_| {}, &pinned, true);
-    assert_eq!(admitted["refused"], Value::Null, "{admitted:#}");
-    assert_eq!(admitted["image"], Value::Null, "{admitted:#}");
+    assert_eq!(admitted.get("refused"), Some(&Value::Null), "{admitted:#}");
+    assert_eq!(admitted.get("image"), Some(&Value::Null), "{admitted:#}");
     let doubt = admitted["doubt"]
         .as_str()
         .expect("a reason no rerun confirms the record");
@@ -1374,6 +1442,10 @@ fn control_a_record_stating_a_verdict_the_rerun_does_not_reproduce_is_refused_by
         false,
     );
     assert_eq!(admitted["refused"]["grade"], "FAILED", "{admitted:#}");
+    assert_eq!(admitted.get("doubt"), Some(&Value::Null), "{admitted:#}");
+    let image = admitted["image"].as_str().expect("the rerun's image");
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    assert!(image.len() == 64 && image.bytes().all(digit), "{image}");
     let reason = admitted["refused"]["reason"].as_str().expect("a reason");
     assert!(
         reason.contains("the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads COMPLETED DISPROVEN"),
