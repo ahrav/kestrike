@@ -17,6 +17,7 @@ use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
 use crate::net::{DatagramError, Datagrams, Outgoing, Owner, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
@@ -142,7 +143,7 @@ fn acquired_on<'a>(
     let fencer = Fencer::new(gate, connected(disk, fresh_own()), limits, arena, clock);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     tenure(recover(
-        gate,
+        (gate, &Source::INITIAL),
         (Role::Fresh, reached_over(&store)),
         (&inputs(), &[]),
         Sources {
@@ -170,7 +171,7 @@ fn brought_up<'s, 'a, 'm>(
     let link = crate::host::link::Link::default();
     let brought = inline(|| {
         bring_up(
-            gate,
+            (gate, &Source::INITIAL),
             tenure,
             attachment,
             endpoint,
@@ -819,7 +820,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),

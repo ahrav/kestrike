@@ -82,6 +82,7 @@ use kestrike::host::link::{Link, Run};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
+use kestrike::host::time_namespace::Source;
 use kestrike::host::{Duties, Exit, HostGate, Incarnated, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
@@ -407,6 +408,7 @@ where
     let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let (mut opens, mut record, mut sink) = (out, err, err);
+    let time = Source::host();
     let composition = Composition {
         announce: Announce {
             link: &link,
@@ -451,6 +453,7 @@ where
         sink: &mut sink,
         opens: &mut opens,
         patience_us: PATIENCE_US,
+        time: &time,
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);

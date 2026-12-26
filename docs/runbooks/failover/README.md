@@ -789,7 +789,7 @@ link's text in quotes, `time-ns=absent` where its process's `ns` directory holds
 `time-ns=unreadable` where the link cannot be read for another cause. The operator compares the link the
 probe printed, and no link of a shell, with the link `ns/time` that `readlink` gives under the process
 directory of the clock daemon, and with the
-link `ns/time_for_children` under that of the process that starts the owner, whose child the owner is; a link
+link `ns/time_for_children` of the process that starts the owner, whose child the owner is, read as RB-activation step 1 reads a starter's link; a link
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the

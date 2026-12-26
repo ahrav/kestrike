@@ -16,6 +16,9 @@
 //!   configuration's own clients and PUT grant (`PrincipalKeys::of`). The dataplane's values come from the
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
+//! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
+//!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
+//!   `the time namespace is refused: {refused}`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -79,6 +82,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
@@ -359,6 +363,10 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
+        if let Err(refused) = time_namespace::check(&Source::host()) {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
