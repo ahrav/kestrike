@@ -168,6 +168,47 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
+/// The lab plan reserves one visible index entry for each of the storage volume's 2,048 object slots.
+#[test]
+fn the_lab_plan_s_one_shard_holds_the_slots_with_the_bytes_and_the_layout_of_that_limit() {
+    use crate::index::{ShardGeometry, shard_room};
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    assert_eq!(shard_room(2048, 1), 2048);
+    let shard = ShardGeometry {
+        visible: 2048,
+        base: 512,
+        overflow: 147,
+        physical: 9226,
+        extent: 90_112,
+    };
+    assert_eq!(plan.index.shards(), [shard]);
+    let inventory = plan.index.inventory();
+    let bytes = (
+        inventory.shard_bytes,
+        inventory.mapping_bytes,
+        inventory.geometry_bytes,
+        inventory.total,
+    );
+    assert_eq!(bytes, (90_112, 94_208, 64, 94_616));
+    let layout = crate::failover::records::Layout {
+        units: 1240,
+        slots: 4,
+        slot_units: 51,
+        entries: 2048,
+    };
+    assert_eq!(plan.layout(), layout);
+    let charges = crate::storage::StorageCharges::of(&plan.storage, Some(&plan.index));
+    let charges = charges.expect("the plan's charges");
+    let charged = (
+        charges.root,
+        charges.control,
+        charges.index,
+        charges.startup,
+    );
+    assert_eq!(charged, (4096, 325_432, 94_616, 1024));
+    assert_eq!(charges.total(), Some(425_168));
+}
+
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
 /// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
 #[test]

@@ -80,7 +80,7 @@ pub(super) fn storage_arena(
     block_roots: usize,
     slots: usize,
 ) -> Storage<TestPlatform> {
-    let limits = vec![slots / shards; shards];
+    let limits = vec![crate::index::shard_room(slots, shards); shards];
     let fills = vec![2usize; shards];
     let index = IndexConfig {
         fills: &fills,
@@ -1876,7 +1876,7 @@ fn a_shard_without_a_fill_table_is_charged_to_the_run() {
 
 fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
     use super::publish_tests::storage_from;
-    let limits = [64; 16];
+    let limits = [crate::index::shard_room(slots, 16); 16];
     let fills = [records; 16];
     let index = IndexConfig {
         fills: &fills,

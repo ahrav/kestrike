@@ -735,10 +735,9 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 /// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
-    /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
-    /// at most the two key counts beside it, one count for each shard, or the fixture's 64 slots of two 32-key
-    /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
-    /// caller's storage, whatever its pool, under a plan that names none.
+    /// The storage [`warm_tenure`] builds. `Some((slots, limits))` gives the pool `slots` slots and limits shard
+    /// `i` to `limits[i]` keys. `None` selects 64 slots and a limit of 61 keys per shard.
+    /// [`warm_tenure_on`] uses the storage its caller supplies.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
     /// `Fault::CorruptSuccess` applies to both reads of the first selected block and the single read of each later
@@ -1569,15 +1568,6 @@ fn keys(narrow: usize) -> Keys {
     }
 }
 
-/// The keys of `keys` that each of the storage's two index shards holds.
-fn routed(storage: &Storage<TestPlatform>, keys: &[u8]) -> [usize; 2] {
-    let mut shards = [0; 2];
-    for &n in keys {
-        shards[placed(storage, n).0] += 1;
-    }
-    shards
-}
-
 /// A first tenure over a pool of 64 slots: it fills the checkpoint keys of `keys`, publishes a checkpoint of them
 /// and opens its suffix, then acknowledges through the suffix the fill of the tail key while a fill of the held key
 /// is reserved and never published, so the tail takes a slot of its window and the unit above the lowest free one.
@@ -1691,7 +1681,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let mut held = judged.clone();
     held.push(keys.new);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &held))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         misread: 1,
         alone: fills.then_some(keys.new),
         ..Warm::default()
@@ -1708,7 +1698,7 @@ fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let plan = match fills {
         true => Warm::default(),
         false => Warm {
-            slots: Some((narrow, routed(&storage(1), &judged))),
+            slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
             damaged: 1,
             ..Warm::default()
         },
@@ -2335,7 +2325,7 @@ fn narrower_reader(tail: Tail) -> (usize, Tenure) {
     let mut loaded = keys.checkpoint.clone();
     loaded.push(keys.tail);
     let plan = Warm {
-        slots: Some((narrow, routed(&storage(1), &loaded))),
+        slots: Some((narrow, [crate::index::shard_room(narrow, 2); 2])),
         damaged: u32::from(tail == Tail::Suffix),
         ..Warm::default()
     };

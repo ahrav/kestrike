@@ -179,11 +179,11 @@ pub(super) fn storage_with(
     commands: u32,
     maintenance: Option<super::super::config::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    storage_shaped(commands, maintenance, None, (65, [32, 32]), |_| {})
+    storage_shaped(commands, maintenance, None, (65, [61, 61]), |_| {})
 }
 
 pub(crate) fn storage_bodied(payload_units: usize, body_cap: usize) -> Storage<TestPlatform> {
-    storage_shaped(1, None, None, (payload_units, [32, 32]), |config| {
+    storage_shaped(1, None, None, (payload_units, [61, 61]), |config| {
         config.body_cap = body_cap;
     })
 }
@@ -193,7 +193,7 @@ pub(crate) fn storage_shared(
     commands: u32,
     io: super::super::super::recovery::HostShare,
 ) -> Storage<TestPlatform> {
-    storage_shaped(commands, None, Some(io), (65, [32, 32]), |_| {})
+    storage_shaped(commands, None, Some(io), (65, [61, 61]), |_| {})
 }
 
 pub(crate) fn share_of(
@@ -204,7 +204,8 @@ pub(crate) fn share_of(
 
 /// [`storage`] of one metadata command over a pool of `slots` slots whose two index shards hold `shards` keys.
 pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatform> {
-    storage_shaped(1, None, None, (65, shards), |config| {
+    let fills = shards.map(|limit| 4 * usize::from(limit != 0));
+    storage_built(1, None, None, (65, shards, fills), |config| {
         config.volume.slot_count = slots;
         config.volume.alloc_search_words = super::super::super::extent::work_bound(65, slots, 1);
     })
@@ -214,7 +215,7 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
 pub(crate) fn storage_changed(
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
-    storage_shaped(1, None, None, (65, [32, 32]), change)
+    storage_shaped(1, None, None, (65, [61, 61]), change)
 }
 
 /// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
@@ -222,7 +223,7 @@ pub(crate) fn storage_with_fills(
     fills: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
-    storage_built(1, None, None, (65, [32, 32], [fills; 2]), change)
+    storage_built(1, None, None, (65, [61, 61], [fills; 2]), change)
 }
 
 /// The payload units of [`sequence_storage`].
@@ -236,7 +237,7 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
         1,
         None,
         None,
-        (SEQUENCE_UNITS as usize, [32, 32]),
+        (SEQUENCE_UNITS as usize, [61, 61]),
         |config| {
             config.volume.block_roots = 1;
             config.volume.alloc_search_words =
@@ -253,7 +254,7 @@ pub(crate) fn wide_storage() -> Storage<TestPlatform> {
         1,
         None,
         None,
-        (SEQUENCE_UNITS as usize, [32, 32]),
+        (SEQUENCE_UNITS as usize, [61, 61]),
         |config| {
             config.body_cap = super::super::super::EXTENT_PAYLOAD as usize + IO_UNIT;
         },
@@ -327,8 +328,8 @@ fn storage_built(
         placed[route.shard().0] += 1;
     }
     assert!(
-        placed.iter().all(|&count| count <= 32),
-        "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
+        shards.contains(&0) || placed.iter().all(|&count| count <= 32),
+        "keys 1..={KEYS} route {placed:?} under the fixed pair, past 32 keys in a shard"
     );
     storage.platform.ticks(&[Some(1)]);
     storage
@@ -1287,7 +1288,7 @@ pub(crate) fn takeover_with<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage_shaped(commands, None, None, (65, [32, 32]), |config| {
+    let storage = storage_shaped(commands, None, None, (65, [61, 61]), |config| {
         config.volume.read_commands -= commands - 1;
     });
     let buffers = crate::storage::volume_fixture::pools_maintained(

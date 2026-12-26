@@ -9718,8 +9718,7 @@ fn waiters_ending_in_one_turn_clear_their_marks_without_reading_marked_records()
     }
 }
 
-/// [`fragmentable_storage`] over two index shards of 16 slots and one fill
-/// record each.
+/// A fill occupies its shard's only fill record, leaving the other shard's record available for a concurrent fill.
 fn two_shard_storage() -> Storage<TestPlatform> {
     crate::storage::owner_fixture::two_shard_sequence_storage(
         THREE_EXTENT_LENGTHS.0 as usize,

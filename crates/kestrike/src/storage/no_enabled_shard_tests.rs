@@ -26,11 +26,11 @@ use super::{
 };
 use crate::index::{HASH_CHARGE, IndexConfig, Key, KeyHasher, Prefetch, RouteError, ShardIndex};
 
-const SLOTS: usize = 8;
+const SLOTS: usize = 4;
 const KEY: Key = [0x5A; 32];
 /// A key limit of zero disables a shard.
 const DISABLED: [usize; 2] = [0, 0];
-/// The sibling's shards: four keys each.
+/// Each `ENABLED` entry sets the key limit for one shard of the sibling.
 const ENABLED: [usize; 2] = [4, 4];
 /// The sibling's fill records, one per shard.
 const FILLS: [usize; 2] = [1, 1];

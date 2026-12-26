@@ -216,7 +216,7 @@ use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::failover::planned::Deadline;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, VolumeRecord, prefix_floor, slot_units};
-use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
 
@@ -607,7 +607,8 @@ fn watermarked(
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
-    let (limits, fills) = ([storage.volume().slot_count; SHARDS], [FILLS; SHARDS]);
+    let room = shard_room(storage.volume().slot_count, SHARDS);
+    let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {

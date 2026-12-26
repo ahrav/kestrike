@@ -553,17 +553,22 @@ fn every_refusal_leaves_the_shard_unchanged_and_refunds_only_its_own_claims() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
-/// A shard at its limit refuses `IndexFull` while another shard accepts; zero
-/// retries make no snapshot attempt and a foreign registration is refused.
+/// `publish` returns `IndexFull` for the full shard while the other shard
+/// still accepts keys. `reserve` returns `ObjectSlotsFull` when all slots
+/// are in use even though shard 1 has index capacity.
 #[test]
 fn a_full_shard_refuses_while_another_accepts() {
-    let slot_count = 12;
-    // Shard 0 holds one key, shard 1 three; no overflow at all. Keys below
-    // 128 route to shard 0, the rest to shard 1.
-    let limits = [1usize, 3];
-    let config = index_config(&limits, (0, 1), 0);
-    let mut storage = storage(slot_count, &config);
-    install_seam(&mut storage, by_first_byte);
+    let slot_count = 64;
+    // The seam routes a key whose first byte is below four modulo eight to
+    // shard 0.
+    let limits = [61usize, 61];
+    let config = index_config(&limits, (1, 1), 1);
+    let sized = StorageConfig {
+        volume: crate::storage::test_volume((slot_count + 2) * IO_UNIT, slot_count),
+        ..storage_config(slot_count)
+    };
+    let mut storage = storage_from(&sized, &config, TestPlatform::heap(PAGE));
+    install_seam(&mut storage, spread);
     let publish = |k: Key| {
         let owner = completed(&storage, k);
         match owner.publish(TRIES, &mut budget()) {
@@ -575,23 +580,29 @@ fn a_full_shard_refuses_while_another_accepts() {
             Err((_, error)) => panic!("{error:?}"),
         }
     };
-    assert!(publish(key(1)));
-    assert_eq!(report(&storage, 0).visible, 1);
-    // Shard 0 is at its limit; shard 1 keeps admitting.
-    assert!(!publish(key(2)));
-    assert!(publish(key(200)));
-    assert!(!publish(key(3)));
-    assert!(publish(key(201)));
-    assert!(publish(key(202)));
-    assert_eq!(report(&storage, 1).visible, 3);
-    assert!(!publish(key(203)));
-    assert!(!publish(key(4)));
-    assert_eq!(report(&storage, 0).visible, 1);
+    let mut first = (0..=u8::MAX).filter(|n| n % 8 < 4).map(key);
+    for _ in 0..61 {
+        assert!(publish(first.next().unwrap()));
+    }
+    assert_eq!(report(&storage, 0).visible, 61);
+    // Shard 0 is at its limit with three slots free; shard 1 keeps admitting.
+    assert!(!publish(first.next().unwrap()));
+    assert!(publish(key(4)));
+    assert!(!publish(first.next().unwrap()));
+    assert!(publish(key(5)));
+    assert!(publish(key(6)));
+    assert_eq!(report(&storage, 0).visible, 61);
     assert_eq!(report(&storage, 1).visible, 3);
     assert_eq!(
         report(&storage, 0).reserved + report(&storage, 1).reserved,
         0
     );
+    // Every slot is in use and shard 1 holds 3 of its 61 keys.
+    assert_eq!(
+        storage.reserve(Some(4), Some(20), &mut budget()).err(),
+        Some(super::ReserveError::ObjectSlotsFull)
+    );
+    assert_eq!(report(&storage, 1).visible, 3);
 
     // Zero retries: nothing read, only the hash pass paid.
     let mut reader = storage.register().unwrap();
@@ -610,7 +621,7 @@ fn a_full_shard_refuses_while_another_accepts() {
 pub(super) fn two_shards_at(start: u64) -> Storage<TestPlatform> {
     let limits = [4usize, 4];
     let config = index_config(&limits, (1, 1), 1);
-    let mut storage = storage(16, &config);
+    let mut storage = storage(4, &config);
     install_seam(&mut storage, by_first_byte);
     let index = storage.index.as_ref().unwrap();
     let shard = index.image.shard(ShardIndex(0)).unwrap();
@@ -832,7 +843,7 @@ fn one_bracket_further_from_terminal_both_commits_land_and_only_the_third_is_ref
 #[test]
 fn index_placement_is_charged_and_rolled_back_exactly() {
     let slot_count = 8;
-    let limits = [5usize, 0, 3];
+    let limits = [8usize, 0, 8];
     let config = index_config(&limits, (1, 2), 1);
     // Without an index, for the baseline charge.
     let plain = {
@@ -1467,7 +1478,7 @@ fn concurrent_readers_see_stable_states_only() {
     use std::sync::atomic::AtomicUsize;
 
     const KEYS: u8 = 48;
-    let slot_count = 128;
+    let slot_count = 48;
     // Either shard can take every key, whatever the hash routes.
     let limits = [48usize, 48];
     let config = index_config(&limits, (2, 2), 2);

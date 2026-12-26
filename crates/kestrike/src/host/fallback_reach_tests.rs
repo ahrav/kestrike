@@ -709,8 +709,8 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
     use crate::storage::warm_sim::{insertion_steps_left, storage_of};
     let gate = HostGate::qualified();
     let rows: [(LoadRefusal, Make); 3] = [
-        (LoadRefusal::Limits, || storage_of(64, [1, 32])),
-        (LoadRefusal::Limits, || storage_of(64, [32, 1])),
+        (LoadRefusal::Limits, || storage_of(64, [1, 0])),
+        (LoadRefusal::Limits, || storage_of(64, [0, 1])),
         (LoadRefusal::Slot, || {
             let storage = storage(1);
             insertion_steps_left(&storage, 1);
@@ -752,7 +752,7 @@ fn a_load_refused_by_this_storages_own_limits_records_no_cause_and_holds() {
         assert_eq!(shard_now(&store), bumped(before), "row {at}");
     }
     let controls: [Make; 2] = [
-        || storage_of(64, [2, 2]),
+        || storage_of(64, [4, 0]),
         || {
             let storage = storage(1);
             insertion_steps_left(&storage, 4);

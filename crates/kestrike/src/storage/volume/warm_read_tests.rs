@@ -3013,7 +3013,7 @@ fn a_compact_slot_whose_reads_split_stages_within_the_planned_envelope_and_insta
         };
         let index = crate::index::IndexConfig {
             fills: &[2; 4],
-            ..index_config(&[64; 4], (1, 1), 1)
+            ..index_config(&[124; 4], (1, 1), 1)
         };
         let mut config = storage_config(300);
         super::super::super::owner_fixture::grow_prefix(&mut config.volume, slot_layout(7).units);

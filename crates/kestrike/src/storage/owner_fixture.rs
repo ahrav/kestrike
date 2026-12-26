@@ -142,7 +142,7 @@ fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> 
     config
 }
 
-/// [`sequence_storage_shaped`] over two index shards that split the slots evenly and keep `fills` fill records each, so one shard's records can run out while the other's stay free.
+/// Each index shard can exhaust its `fills` fill records while the other shard still has free records.
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
@@ -152,7 +152,7 @@ pub(crate) fn two_shard_sequence_storage(
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
-        &[shape.slots / 2; 2],
+        &[crate::index::shard_room(shape.slots, 2); 2],
         &[fills; 2],
     )
 }

@@ -9,6 +9,14 @@
 //! chain that fills at its depth bound refuses even while other shards have
 //! room.
 //!
+//! [`shard_room`] computes the room, the greatest visible limit a shard may
+//! hold, from the volume's object slots `O` and the count of enabled shards.
+//! One enabled shard's room is `O`, and its limit is any value up to `O`.
+//! When two or more shards are enabled, each shard's visible limit equals the
+//! room, and the limits add up to more than `O`.
+//! Each pair names a slot the pool holds out of its free set, so the index
+//! holds at most `O` keys.
+//!
 //! For each shard with visible limit `N`, load `a/b`, overflow ratio `r/t`
 //! and depth `D`:
 //!
@@ -112,10 +120,19 @@ pub enum GeometryError {
     InvalidLoad(Ratio),
     /// `overflow` has a zero denominator.
     InvalidOverflow(Ratio),
-    /// `sum N[s]` does not fit `usize`.
-    VisibleOverflow,
-    /// `sum N[s]` exceeds the object slots `O` the volume holds.
-    VisibleExceedsSlots { visible: usize, slots: usize },
+    /// `shard`'s visible limit exceeds the room [`shard_room`] computes.
+    LimitAboveRoom {
+        shard: ShardIndex,
+        limit: usize,
+        room: usize,
+    },
+    /// Two or more shards are enabled and `shard`'s visible limit is below
+    /// the room [`shard_room`] computes.
+    LimitBelowRoom {
+        shard: ShardIndex,
+        limit: usize,
+        room: usize,
+    },
     /// The scratch identity count, `14 * (1 + D)`, does not fit `usize`.
     ScratchOverflow { depth: usize },
     /// The scratch does not fit `isize::MAX`.
@@ -132,6 +149,47 @@ pub enum GeometryError {
     FillOnDisabledShard { shard: ShardIndex },
     /// `shard`'s fill record arrays do not fit `isize::MAX`.
     FillLayoutOverflow { shard: ShardIndex },
+}
+
+/// Returns the room, the greatest visible limit of each of `shards` enabled
+/// shards over `slots` object slots: `slots` for fewer than two shards,
+/// otherwise `min(slots, share + t)` with `share = ceil(slots / shards)`.
+///
+/// Under independent shard assignments of at most `slots` distinct keys,
+/// each to one shard with probability `p = 1 / shards`, the probability that
+/// any shard exceeds the room is at most `10^-6`.
+///
+/// Let `X` count one shard's keys of `slots` keys, so `E[X] = slots * p` and
+/// the variance is `v = slots * p * (1 - p)`. For independent key
+/// assignments, Bernstein's inequality (Boucheron, Lugosi and Massart,
+/// *Concentration Inequalities*, 2013, section 2.8) gives
+/// `P(X >= E[X] + t) <= exp(-t^2 / (2 (v + t / 3)))`.
+/// For `p = 1 / shards`, `v <= share * (1 - 1 / shards) <= V`, where
+/// `V = share - floor(share / shards) + 1`. With
+/// `L = 14 + ceil(log2(shards))`, `exp(-L) <= exp(-14) / shards`, and
+/// `exp(-14) < 10^-6`. `t` is the least nonnegative integer with
+/// `3 t^2 >= 2 L t + 6 L V`, which is `t^2 >= 2 L (V + t / 3)`, so
+/// `P(X >= E[X] + t) <= exp(-L)`. A shard exceeds the room at
+/// `X >= share + t + 1`, and `E[X] <= share`, so that event lies inside
+/// `X >= E[X] + t`. Summed over the shards, the probability is below
+/// `10^-6`. Removing keys leaves each shard's count unchanged or reduces it.
+/// Every term is an integer, so every host computes the same room.
+pub fn shard_room(slots: usize, shards: usize) -> usize {
+    if shards < 2 {
+        return slots;
+    }
+    let share = slots.div_ceil(shards);
+    let l = 14 + u128::from(usize::BITS - (shards - 1).leading_zeros());
+    // With `shards >= 2`, `share <= usize::MAX.div_ceil(2)`, so `share + 1` fits `usize`.
+    let variance = (share - share / shards + 1) as u128;
+    let scaled = 6 * l * variance;
+    // The positive root of `3 t^2 - 2 L t - 6 L V` is at least `margin` and below `margin + 1`.
+    let mut margin = (l + (l * l + 3 * scaled).isqrt()) / 3;
+    if 3 * margin * margin < 2 * l * margin + scaled {
+        margin += 1;
+    }
+    let margin = usize::try_from(margin).unwrap_or(usize::MAX);
+    share.saturating_add(margin).min(slots)
 }
 
 /// One shard's checked geometry.
@@ -259,7 +317,7 @@ impl IndexConfig<'_> {
     ///
     /// # Errors
     ///
-    /// Returns `GeometryError` variants in this order: `NoShards`, `ShardTableOverflow`, `FillShape`, `InvalidLoad`, `InvalidOverflow`, `VisibleOverflow`, `VisibleExceedsSlots`, `ScratchOverflow`, `ScratchLayoutOverflow`; then, per shard in index order, `FillOnDisabledShard`, `FillLayoutOverflow`, and for enabled shards `Overflow` and `LayoutOverflow`; returns `InventoryOverflow` when enabled extents so far or their final total do not fit `usize`.
+    /// Returns `GeometryError` variants in this order: `NoShards`, `ShardTableOverflow`, `FillShape`, `InvalidLoad`, `InvalidOverflow`, `ScratchOverflow`, `ScratchLayoutOverflow`; then, per shard in index order, `LimitAboveRoom`, `LimitBelowRoom`, `FillOnDisabledShard`, `FillLayoutOverflow`, and for enabled shards `Overflow` and `LayoutOverflow`; returns `InventoryOverflow` when enabled extents so far or their final total do not fit `usize`.
     pub fn validate(&self, storage: &ValidatedConfig) -> Result<ValidatedIndex, GeometryError> {
         let count = match self.shards {
             ShardLimits::Explicit(limits) => limits.len(),
@@ -287,18 +345,13 @@ impl IndexConfig<'_> {
         if self.overflow.denominator == 0 {
             return Err(GeometryError::InvalidOverflow(self.overflow));
         }
-        let visible = match self.shards {
-            ShardLimits::Explicit(limits) => limits
-                .iter()
-                .try_fold(0usize, |sum, &limit| sum.checked_add(limit))
-                .ok_or(GeometryError::VisibleOverflow)?,
-            ShardLimits::Even { total, .. } => total,
+        let enabled_count = match self.shards {
+            ShardLimits::Explicit(limits) => limits.iter().filter(|&&limit| limit != 0).count(),
+            // An even split leaves a shard without a key only when `total` is below `shards`.
+            ShardLimits::Even { shards, total } => shards.min(total),
         };
         // The slot count is validated storage input.
-        let slots = storage.volume().slot_count;
-        if visible > slots {
-            return Err(GeometryError::VisibleExceedsSlots { visible, slots });
-        }
+        let room = shard_room(storage.volume().slot_count, enabled_count);
         let depth = self.depth;
         let scratch_identities = depth
             .checked_add(1)
@@ -314,6 +367,20 @@ impl IndexConfig<'_> {
         for index in 0..count {
             let shard = ShardIndex(index);
             let visible = self.limit(index);
+            if visible > room {
+                return Err(GeometryError::LimitAboveRoom {
+                    shard,
+                    limit: visible,
+                    room,
+                });
+            }
+            if enabled_count > 1 && visible != 0 && visible < room {
+                return Err(GeometryError::LimitBelowRoom {
+                    shard,
+                    limit: visible,
+                    room,
+                });
+            }
             let fills = self.fills[index];
             if visible == 0 && fills != 0 {
                 return Err(GeometryError::FillOnDisabledShard { shard });
@@ -692,38 +759,35 @@ mod tests {
         let shards = |validated: &ValidatedIndex| -> Vec<usize> {
             validated.enabled().iter().map(|e| e.shard.0).collect()
         };
-        // 7 over 3: 3, 2, 2.
-        let cfg = config(
-            ShardLimits::Even {
-                shards: 3,
-                total: 7,
-            },
-            (1, 2),
-            (1, 4),
-            1,
-        );
-        let validated = validate(&cfg, 7).unwrap();
+        let even = |shards, total| config(ShardLimits::Even { shards, total }, (1, 2), (1, 4), 1);
+        let validated = validate(&even(3, 21), 7).unwrap();
         let visible: Vec<usize> = validated.shards().iter().map(|s| s.visible).collect();
-        assert_eq!(visible, [3, 2, 2]);
+        assert_eq!(visible, [7, 7, 7]);
         assert_eq!(shards(&validated), [0, 1, 2]);
-        // 1 over 3: only the first shard is enabled.
-        let cfg = config(
-            ShardLimits::Even {
-                shards: 3,
-                total: 1,
-            },
-            (1, 2),
-            (1, 4),
-            1,
+        // The first `total % shards` shards each receive one extra key.
+        assert_eq!(
+            validate(&even(3, 22), 7).err(),
+            Some(GeometryError::LimitAboveRoom {
+                shard: ShardIndex(0),
+                limit: 8,
+                room: 7,
+            })
         );
-        let validated = validate(&cfg, 4).unwrap();
+        assert_eq!(
+            validate(&even(3, 20), 7).err(),
+            Some(GeometryError::LimitBelowRoom {
+                shard: ShardIndex(2),
+                limit: 6,
+                room: 7,
+            })
+        );
+        // 1 over 3: only the first shard is enabled.
+        let validated = validate(&even(3, 1), 4).unwrap();
         let visible: Vec<usize> = validated.shards().iter().map(|s| s.visible).collect();
         assert_eq!(visible, [1, 0, 0]);
         assert_eq!(shards(&validated), [0]);
         assert_eq!(validated.shards()[1], OFF);
-        // Explicit with a disabled middle shard and an uneven pair, over a
-        // volume whose slots equal the visible total.
-        let limits = [5, 0, 2];
+        let limits = [7, 0, 7];
         let cfg = config(ShardLimits::Explicit(&limits), (1, 2), (1, 4), 0);
         let validated = validate(&cfg, 7).unwrap();
         assert_eq!(shards(&validated), [0, 2]);
@@ -751,7 +815,7 @@ mod tests {
 
     #[test]
     fn every_refusal_is_distinct_and_leaves_the_input_untouched() {
-        let limits = [4usize, 4];
+        let limits = [8usize, 8];
         let good = config(ShardLimits::Explicit(&limits), (1, 2), (1, 4), 1);
         let copy = good;
         assert!(validate(&good, 8).is_ok());
@@ -763,7 +827,9 @@ mod tests {
         let huge = [usize::MAX, 1];
         let one = [1usize];
         let wide = [1usize; 4];
-        let cases: [(IndexConfig<'_>, usize, GeometryError); 14] = [
+        let (nine, uneven) = ([9usize], [8usize, 7]);
+        let (even_share, share_plus_768) = ([4096usize; 16], [4096usize + 768; 16]);
+        let cases: [(IndexConfig<'_>, usize, GeometryError); 18] = [
             (
                 config(ShardLimits::Explicit(&[]), (1, 2), (1, 4), 1),
                 8,
@@ -825,14 +891,55 @@ mod tests {
             (
                 config(ShardLimits::Explicit(&huge), (1, 2), (1, 4), 1),
                 MOST_SLOTS,
-                GeometryError::VisibleOverflow,
+                GeometryError::LimitAboveRoom {
+                    shard: ShardIndex(0),
+                    limit: usize::MAX,
+                    room: 1_073_868_738,
+                },
             ),
             (
                 good,
                 7,
-                GeometryError::VisibleExceedsSlots {
-                    visible: 8,
-                    slots: 7,
+                GeometryError::LimitAboveRoom {
+                    shard: ShardIndex(0),
+                    limit: 8,
+                    room: 7,
+                },
+            ),
+            (
+                config(ShardLimits::Explicit(&nine), (1, 2), (1, 4), 1),
+                8,
+                GeometryError::LimitAboveRoom {
+                    shard: ShardIndex(0),
+                    limit: 9,
+                    room: 8,
+                },
+            ),
+            (
+                config(ShardLimits::Explicit(&uneven), (1, 2), (1, 4), 1),
+                8,
+                GeometryError::LimitBelowRoom {
+                    shard: ShardIndex(1),
+                    limit: 7,
+                    room: 8,
+                },
+            ),
+            (
+                config(ShardLimits::Explicit(&even_share), (1, 2), (1, 4), 1),
+                65_536,
+                GeometryError::LimitBelowRoom {
+                    shard: ShardIndex(0),
+                    limit: 4096,
+                    room: 4474,
+                },
+            ),
+            (
+                config(ShardLimits::Explicit(&share_plus_768), (1, 2), (1, 4), 1),
+                65_536,
+                GeometryError::LimitAboveRoom {
+                    shard: ShardIndex(0),
+                    limit: 4864,
+                    room: 4474,
                 },
             ),
             (
@@ -875,7 +982,7 @@ mod tests {
             // their sum does not fit `usize`.
             (
                 config(ShardLimits::Explicit(&wide), (1, 7 << 56), (0, 1), 1),
-                4,
+                1,
                 GeometryError::InventoryOverflow,
             ),
         ];
@@ -900,7 +1007,7 @@ mod tests {
     /// largest table.
     #[test]
     fn fill_sizes_are_shape_checked_and_carried_through() {
-        let limits = [4usize, 0, 4];
+        let limits = [8usize, 0, 8];
         let good = IndexConfig {
             fills: &[2, 0, 7],
             ..config(ShardLimits::Explicit(&limits), (1, 2), (1, 4), 1)
@@ -953,7 +1060,7 @@ mod tests {
             ..config(
                 ShardLimits::Even {
                     shards: 2,
-                    total: 8,
+                    total: 16,
                 },
                 (1, 2),
                 (1, 4),
@@ -963,5 +1070,131 @@ mod tests {
         let even = validate(&even, 8).unwrap();
         assert_eq!(even.fills(), [0, 0]);
         assert_eq!(even.fill_max(), 0);
+    }
+
+    /// `ln_pmf` returns `ln P(X = k)` for `X ~ Binomial(m, 1 / n)`.
+    fn ln_pmf(m: u64, n: u64, k: u64) -> f64 {
+        let (p, q) = (1.0 / n as f64, 1.0 - 1.0 / n as f64);
+        let choose: f64 = (1..=k).map(|i| ((m - k + i) as f64 / i as f64).ln()).sum();
+        choose + k as f64 * p.ln() + (m - k) as f64 * q.ln()
+    }
+
+    /// `tail_above` returns `P(X > k)` for `X ~ Binomial(m, 1 / n)`.
+    fn tail_above(m: u64, n: u64, k: u64) -> f64 {
+        if k >= m {
+            return 0.0;
+        }
+        let odds = 1.0 / (n as f64 - 1.0);
+        let (mut term, mut sum) = (ln_pmf(m, n, k + 1).exp(), 0.0);
+        for j in k + 1..=m {
+            sum += term;
+            if term < sum * 1e-18 {
+                break;
+            }
+            term *= (m - j) as f64 / (j + 1) as f64 * odds;
+        }
+        sum
+    }
+
+    /// For 65,536 slots over 16 shards, `share = 4096`,
+    /// `V = 4096 - 256 + 1 = 3841`, `L = 18` and `6 L V = 414828`.
+    /// `3 t^2 >= 36 t + 414828` is false at `t = 377`, 426387 against 428400,
+    /// and true at `t = 378`, 428652 against 428436, so the room is 4474.
+    #[test]
+    fn the_room_equals_the_figures_worked_by_hand() {
+        let rooms = [
+            (618_752, 16, 39_821),
+            (65_536, 2, 33_475),
+            (65_536, 4, 17_017),
+            (65_536, 16, 4_474),
+            (2_048, 2, 1_154),
+            (2_048, 4, 629),
+            (2_048, 16, 201),
+            ((1 << 31) - 2, 2, 1_073_868_738),
+            (8, 2, 8),
+            (7, 3, 7),
+            (1, 4, 1),
+            (2_048, 1, 2_048),
+            (618_752, 1, 618_752),
+            (5, 0, 5),
+            (usize::MAX, usize::MAX, 59),
+            (usize::MAX, 1, usize::MAX),
+        ];
+        for (slots, shards, room) in rooms {
+            assert_eq!(shard_room(slots, shards), room, "{slots} over {shards}");
+        }
+    }
+
+    /// The union bound over the shards of the binomial tail above the room
+    /// is at most `10^-6` for a full pool, and the room's margin over a
+    /// shard's mean is at most twice the margin of the least limit that
+    /// meets that bound.
+    #[test]
+    fn the_fullest_shard_of_a_full_pool_passes_the_room_in_under_one_load_in_a_million() {
+        for slots in [64u64, 100, 1_000, 2_048, 4_096, 65_536, 618_752] {
+            for shards in [2u64, 3, 4, 7, 16, 64] {
+                if 2 * shards > slots {
+                    continue;
+                }
+                let room = shard_room(slots as usize, shards as usize) as u64;
+                let passes = |limit| shards as f64 * tail_above(slots, shards, limit);
+                assert!(passes(room) <= 1e-6, "{slots} over {shards}: {room}");
+                let (mut low, mut high) = (slots / shards, slots);
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    if passes(mid) <= 1e-6 {
+                        high = mid;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                let mean = slots as f64 / shards as f64;
+                assert!(
+                    room as f64 - mean <= 2.0 * (low as f64 - mean),
+                    "{slots} over {shards}: {room} against {low}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_placements_of_a_filling_pool_fit_the_room_and_pass_the_even_share() {
+        use crate::index::{KeyHasher, Prefetch};
+        let pools = [
+            (65_536usize, [33_475usize, 17_017, 4_474]),
+            (618_752, [311_536, 156_621, 39_821]),
+        ];
+        for (slots, rooms) in pools {
+            for (shards, room) in [2usize, 4, 16].into_iter().zip(rooms) {
+                let limits = vec![room; shards];
+                let cfg = config(ShardLimits::Explicit(&limits), (1, 2), (1, 4), 1);
+                let index = validate(&cfg, slots).unwrap();
+                for pair in 1..=2u64 {
+                    let hasher = KeyHasher::with_key_pair(pair, !pair);
+                    let mut counts = vec![0usize; shards];
+                    let mut placed = 0;
+                    for percent in [97, 98, 99, 100] {
+                        let keys = slots * percent / 100;
+                        for n in placed..keys {
+                            let mut key = [0u8; 32];
+                            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+                            let route = hasher.route_unpaid(&key, &index, Prefetch::NONE);
+                            counts[route.unwrap().position()] += 1;
+                        }
+                        placed = keys;
+                        let fullest = counts.iter().copied().max().unwrap();
+                        assert!(
+                            fullest <= room,
+                            "{slots} over {shards}, pair {pair}, {percent}%: {counts:?}"
+                        );
+                    }
+                    let fullest = counts.iter().copied().max().unwrap();
+                    assert!(
+                        fullest > slots / shards,
+                        "{slots} over {shards}, pair {pair}: {counts:?}"
+                    );
+                }
+            }
+        }
     }
 }

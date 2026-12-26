@@ -973,7 +973,7 @@ fn the_root_layout_places_every_field_where_the_hand_placement_does() {
 #[test]
 fn fill_tables_are_charged_once_in_the_root_extent_and_every_cut_rolls_back() {
     let slot_count = 8;
-    let limits = [3usize, 0, 5];
+    let limits = [8usize, 0, 8];
     let readers = super::publish_tests::READERS;
     let plain = storage_from(
         &storage_config(slot_count),
@@ -1078,7 +1078,7 @@ fn fill_tables_are_charged_once_in_the_root_extent_and_every_cut_rolls_back() {
 
 #[test]
 fn the_charge_query_names_what_a_multi_shard_initialization_charges() {
-    let (limits, fills) = ([3usize, 0, 5], [40usize, 0, 100]);
+    let (limits, fills) = ([8usize, 0, 8], [40usize, 0, 100]);
     let validated = storage_config(8).validate().unwrap();
     let index = config(&limits, &fills).validate(&validated).unwrap();
     let charges = super::StorageCharges::of(&validated, Some(&index)).unwrap();
@@ -1937,7 +1937,7 @@ fn invalidation_stays_within_its_charge_and_the_hit_path_ignores_the_table() {
 #[test]
 fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
     let slot_count = 8;
-    let limits = [3usize, 0, 5];
+    let limits = [8usize, 0, 8];
     let fills = [40usize, 0, 100];
     let expected_root = root_oracle(super::publish_tests::READERS, &fills);
     let code = OsCode(12);
@@ -2052,7 +2052,7 @@ fn every_initialization_cut_with_fill_tables_reports_its_step_and_rolls_back() {
 #[test]
 fn blockers_found_before_a_cut_survive_the_resumed_inspection() {
     let slot_count = 24;
-    let limits = [8usize, 8, 8];
+    let limits = [24usize, 24, 24];
     let fills = [2usize, 0, 3];
     let platform = TestPlatform::heap(PAGE);
     let log = platform.log();

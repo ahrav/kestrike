@@ -8,7 +8,9 @@
 //!
 //! - A [`ValidatedIndex`] exists only for a configuration that passed every
 //!   check in [`IndexConfig::validate`]: `0 < a < b`, a positive overflow
-//!   denominator, `sum N[s]` at most the volume's slot count `O`, and every
+//!   denominator, every `N[s]` at most the room [`shard_room`] computes for
+//!   the volume's slot count `O`, every enabled `N[s]` equal to that room
+//!   when two or more shards are enabled, and every
 //!   per-shard product, sum,
 //!   array and scratch layout representable. No numeric limit has a default.
 //!   Load factor and geometry bound the work per key; they do not promise
@@ -82,7 +84,7 @@ pub use bucket::{
 };
 pub use geometry::{
     EnabledShard, GeometryError, IndexConfig, IndexInventory, Ratio, SHARD_CONTROL_ALIGN,
-    SHARD_CONTROL_BYTES, ShardGeometry, ShardIndex, ShardLimits, ValidatedIndex,
+    SHARD_CONTROL_BYTES, ShardGeometry, ShardIndex, ShardLimits, ValidatedIndex, shard_room,
 };
 pub(crate) use hash::{BucketRun, Prefetch, reduce};
 pub use hash::{HASH_CHARGE, HASH_STATE_BYTES, Key, KeyHasher, KeyRoute, RouteError};
