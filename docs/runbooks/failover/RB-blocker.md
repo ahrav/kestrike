@@ -2524,12 +2524,12 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   microseconds (`SingleReachCheck::Window`, `WINDOW_MAX_US` in `failover/single_reach.rs`). The refusal comes ahead of
   every store write, the host-local record and the connect, so the shard record and the device are as they were, and
   each start with that setting parks again. Set `window_us` to 10,000,000 or below. The file loads only where that
-  window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new` in
-  `failover/bounds.rs`), and above `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of
-  `listing_deadline_us` and twice `store_deadline_us` (`Periods::within` in `host/duties.rs`): lower those times
-  with the window where one of the two refuses it. `owner.window` of the zone's configuration is one value for every
-  owner of the zone, those of shared volumes included, and the reconciler reads it at its start alone: change it to
-  the new window once every owner of the zone runs that window. Then stop the parked process under the approvals of
+  window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new`), and above
+  `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of `listing_deadline_us` and twice
+  `store_deadline_us` (`Periods::within`): lower those times with the window where one of the two refuses it.
+  `owner.window` of the zone's configuration is one value for every owner of the zone, those of shared volumes
+  included, and the reconciler reads it at its start alone: change it to the new window once every owner of the zone
+  runs that window. Then stop the parked process under the approvals of
   [step T2](#step-t2-stop-the-stalled-owner-process); its next start runs the sequence. Leave the record and the
   volume as they are: neither causes this park.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
