@@ -2694,6 +2694,8 @@ fn capturing_duties<'w, S: Store>(
     duties
 }
 
+type ExitSeen = ((u64, u64), bool, u64, Option<u64>);
+
 /// One tenure serving: the owner over the taken volume, a client on one link to it, the device, and the shared
 /// reservation with the tenure's pair.
 struct Serving<'w> {
@@ -2708,7 +2710,7 @@ struct Serving<'w> {
     /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
-    exit_seen: Option<((u64, u64), bool, u64, Option<u64>)>,
+    exit_seen: Option<ExitSeen>,
     /// The world's shard records, which `exit_seen` reads with no store request.
     records: Shared,
     client: Client<'w, LinkEnd<'w>>,
@@ -2784,7 +2786,7 @@ impl<'w> Serving<'w> {
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
-    fn records_seen(&self) -> ((u64, u64), bool, u64, Option<u64>) {
+    fn records_seen(&self) -> ExitSeen {
         let store = self.records.0.borrow();
         let item = store.current(&crate::storage::store::Key::Shard(self.shard));
         let item = item.expect("the shard's record");
