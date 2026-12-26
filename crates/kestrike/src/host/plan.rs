@@ -22,7 +22,7 @@
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
 //!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a value that
-//!   passes its type, under the largest object's key, the entry cap's two keys, the key count's or the
+//!   passes its type, under the entry cap's two keys, the key count's or the
 //!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
 //!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
 //!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
@@ -81,11 +81,7 @@
 //! checkpoint; that start ends as a fault, and so does each later start that finds the same charge.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
-//! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
-//! configuration still admits an `object_bytes` above one extent's payload, and the storage then refuses each
-//! fill of two extents or more at its reservation. A refusal of such a configuration ahead of any access would
-//! be the storage configuration's own constructor's, which holds an object to its ceiling and to no extent
-//! count.
+//! policy over a storage that carries one, and a tenure that captures is what a warm restart needs.
 //!
 //! The plan refuses a reservation command count whose share of the command table, beside the attach shape's read
 //! and metadata shares, leaves a write no slot, by the comparison the attach makes; a client count that the
@@ -161,8 +157,7 @@
 //!   maintenance evicts while the free slots and the slots of evictions in flight are fewer than the slots
 //!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
-//!   object where it holds one extent with its metadata and the largest object the storage places where it
-//!   spans more: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
+//!   object: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
 //!   a victim while the placeable units and the units of evictions in flight lie under the mark. That term is
 //!   a most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
 //!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
@@ -195,9 +190,7 @@
 //!   refused as storage pressure until the units of one return. An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
 //!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
-//!   charge are retired, and so not beside one retired object of that charge. The allowance and the structural
-//!   floor are sized from the storage's largest object, which for an `object_bytes` above one extent's payload
-//!   is an object no fill of this storage places, so both then stand above what a stored object charges.
+//!   charge are retired, and so not beside one retired object of that charge.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
 //! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
@@ -253,6 +246,8 @@ const CLIENTS: [&str; 1] = ["client"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
+/// An owner caches each object in one extent, so the body must leave room for `METADATA_CAP` bytes of metadata.
+const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
 /// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
 /// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
@@ -277,9 +272,8 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
-    `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
-    a workload that needs all three as they are needs more than one owner";
+    cap, two entries for each key of `keys_max`, and with the units of `volume_bytes`, so fewer keys or a \
+    smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
 /// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
 /// comparison of them passes for every plan.
@@ -464,9 +458,9 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
     let guard = guard.ok_or_else(|| {
         format!(
             "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
-             {GUARD_LIMIT} bytes: it holds a bit for each, so fewer entries, from `keys_max` and `object_bytes`, \
-             lower the slots and a smaller `volume_bytes` the payload units, and a sizing that needs both as \
-             they are needs more than one owner"
+             {GUARD_LIMIT} bytes: it holds a bit for each, so a smaller `keys_max` lowers the slots and a \
+             smaller `volume_bytes` the payload units, and a sizing that needs both as they are needs more than \
+             one owner"
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
@@ -655,7 +649,8 @@ impl Plan {
     ///
     /// In this order, each with the keys it names (KEYS-NAMED):
     ///
-    /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
+    /// - The plan names the largest object's key when the combined size of the object and its metadata exceeds
+    ///   one extent's payload.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
     ///   with no prefix floor, in the plan's words: a configuration reaches the entry cap's refusal alone, since
     ///   an entry cap inside its type leaves the others inside theirs. Then the key count's key and the
@@ -680,10 +675,17 @@ impl Plan {
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
-        let body = usize::try_from(config.object_bytes);
-        let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
-        let (body, largest) =
-            largest.ok_or_else(|| typed(&OBJECT, "the largest object passes its type"))?;
+        let body = (usize::try_from(config.object_bytes).ok())
+            .filter(|_| config.object_bytes <= OBJECT_LIMIT);
+        let largest = body.and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
+        let (body, largest) = largest.ok_or_else(|| {
+            refused(&OBJECT)(format!(
+                "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
+                 objects of one extent, whose payload of {EXTENT_PAYLOAD} bytes holds an object with the \
+                 {METADATA_CAP} bytes of its metadata",
+                config.object_bytes
+            ))
+        })?;
         let layout = layout(config.keys_max, largest as u64).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
@@ -946,21 +948,12 @@ impl Plan {
     /// index's limit of visible entries from that cap, two counts equal to those of every plan the layout
     /// fits, so a start under any of them refuses no load for either count. The slot count is the seeded
     /// volume's own where the volume's seeder took its slots from the entry cap as well. A matching layout
-    /// does not show that a warm load installs. It shows no equal key count, payload range or body cap, since no
-    /// record holds `keys_max`, `volume_bytes` or `object_bytes`, and the load judges each recorded extent
+    /// does not show that a warm load installs. It shows no equal payload range or body cap, since no
+    /// record holds `volume_bytes` or `object_bytes`, and the load judges each recorded extent
     /// against the starting storage: a start over a changed volume or a changed body cap can refuse the warm
     /// load for an extent or a tail past its own geometry, an extent past its payload among them. Where the
     /// load's refusal is one the cold fallback may drop a checkpoint for, the fallback can then drop an intact
     /// checkpoint, which loses the warm cache and serves no wrong byte.
-    ///
-    /// Two plans of an equal layout differ in their keys where their largest objects, each with its metadata,
-    /// span different extents, and with the body cap in every mark sized from it. The plan of fewer keys holds
-    /// a higher free-slot floor, and its maintenance evicts toward its own count; a case of this module starts
-    /// one warm over the volume the other filled and holds its four evictions. Each eviction of such a start is
-    /// a change of the starting tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus
-    /// that the delta region does not hold leaves the tenure at its journal's bound above its count. The
-    /// module's text on the delta region says what a tenure at its bound refuses and what ends it; each tenure
-    /// behind it evicts further, within its own region.
     ///
     /// # Errors
     ///
