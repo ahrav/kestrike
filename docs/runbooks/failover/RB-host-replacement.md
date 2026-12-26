@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -101,10 +101,12 @@
 - **Effect:** REVERSIBLE
 - **Precondition:** step 1, and ahead of each handoff the hold reading of [RB-handoff](RB-handoff.md) step 2:
   `zone_hold` false in the locked file and `holds.operator` false in a document at that file's version. Under
-  the operator's zone hold the gate refuses the handoff `operator-hold`. The drained host cannot stand by for a
+  the operator's zone hold the gate admits no new handoff, and refuses it `operator-hold` where its tick reaches
+  that check. The drained host cannot stand by for a
   shard it hands off, so the moved shard's new standby needs a new attach, which the hold withholds, where no
-  other eligible host holds a live attach of the active volume.
-  Wait for the clear by [RB-zone-hold](RB-zone-hold.md).
+  other eligible host holds a live attach of the active volume that a whole listing of the volume's attachments
+  shows.
+  Wait for the clear by [RB-zone-hold](RB-zone-hold.md), under the bound and escalation of RB-handoff step 2.
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
   single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
@@ -492,9 +494,12 @@ For the shard of each role, the named host:
    (`fn admit` in `failover/zone_loop/plan.rs`), and the operator hold also withholds an in-flight attach (`plan`,
    same file), so a role whose only candidates need a new attach under such a hold is not proven: wait for the
    hold to clear, by [RB-zone-hold](RB-zone-hold.md) for the operator hold, and read the list again before the
-   retirement edit. Where the read that shows the operator hold set is the last one, made under
+   retirement edit. Under the operator hold a host with a live attach counts as needing none only where a whole
+   listing of the volume's attachments shows its instance at that read: one that the listing omits, or whose
+   listing did not read whole, needs an attach request that the hold withholds. Where the read that shows the operator hold set is the last one, made under
    `{directory_lock}`, release the lock with no edit made ahead of that wait, since the clear takes it, and read
-   the list again under a fresh lock. The edit itself changes one input of the zone host hold (`zone_host_hold` in
+   the list again under a fresh lock; where the hold still stands at that runbook's review interval, escalate
+   to `{escalation_owner}`. The edit itself changes one input of the zone host hold (`zone_host_hold` in
    `failover/zone_loop/plan.rs`). The hold needs more hosts short of `retired` that read lost or unknown than
    the zone's largest partition holds, and `Directory::largest_partition` (`failover/zone_loop/directory.rs`)
    leaves a retired host out. So retiring a host of the zone's one largest partition lowers that count by one,
