@@ -16,6 +16,7 @@ use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::EniError;
 use super::fixture::{ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
+use super::identity::PLANTED_KEPT;
 use super::mappings::Mappings;
 
 const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
@@ -1806,14 +1807,22 @@ fn a_route_through_an_ipv6_gateway_binds_only_at_an_mtu_that_carries_ipv6() {
 /// `net.ipv6.conf.default.disable_ipv6`, and the kernel refuses every IPv6
 /// next hop on a device with IPv6 disabled. A setting the capture cannot
 /// read as `0` refuses, and a route through an IPv4 gateway binds whatever
-/// the setting.
+/// the setting. A setting of `0` refuses as well where the file the capture
+/// kept for it stands on another mount than the one the cover rule
+/// accepted, here one a fixture plants beside the setting: a capture that
+/// read the setting by its name behind the verdict would bind.
 #[test]
 fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv6() {
     let setting = "proc/sys/net/ipv6/conf/default/disable_ipv6";
+    let planted = format!("proc/sys/net/ipv6/conf/default/{PLANTED_KEPT}");
     for route in IPV6_GATEWAYS {
         assert!(!binds_with(setting, "1\n", route), "{route}: bound");
         assert!(!binds_with(setting, "\n", route), "{route}: bound");
         assert!(binds_with(setting, "0\n", route), "{route}: refused");
+        assert!(
+            !binds_with(&planted, "99\n", route),
+            "{route}: bound on a setting whose kept file stands on a mount the table does not hold"
+        );
     }
     assert!(
         binds_with(setting, "1\n", "10.9.0.0/16 via 10.0.1.1"),

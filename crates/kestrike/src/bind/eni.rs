@@ -1548,7 +1548,7 @@ impl Host {
         // enabled: one at the recorded MTU, which release restores before the routes, on a host whose new
         // devices start with IPv6 enabled, as the returned device does.
         let ipv6_by_default = || {
-            self.kernel_text(&self.proc.join("sys/net/ipv6/conf/default/disable_ipv6"))
+            self.evidence_text(&self.proc.join("sys/net/ipv6/conf/default/disable_ipv6"))
                 .as_deref()
                 == Some("0")
         };

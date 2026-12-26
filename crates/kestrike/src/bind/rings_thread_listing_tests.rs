@@ -448,12 +448,12 @@ fn a_pass_that_fails_while_threads_exit_beside_it_is_accepted() {
 fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label() {
     let fixture = Fixture::new(4096);
     assert_eq!(
-        fixture.host.registered_through(|_| true, false),
+        fixture.host.registered_by_name(|_| true, false),
         Ok(Vec::new()),
         "premise: the pass answers over the fixture's own table"
     );
     unpaired(&fixture);
-    let refused = fixture.host.registered_through(|_| true, false);
+    let refused = fixture.host.registered_by_name(|_| true, false);
     assert_eq!(refused, Err(Unanswered::Threads));
     assert_eq!(
         refused.map_err(|cause| printed(ring_label(cause))),

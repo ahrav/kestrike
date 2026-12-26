@@ -53,6 +53,10 @@ pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
 /// [`Host::base_mount`] as the ID of the mount whose root the base is.
 #[cfg(test)]
 pub(super) const PLANTED_BASE: &str = ".base-mount-id";
+/// The file a case plants in the directory of an evidence entry of a fixture
+/// to state the ID of the mount the entry's kept file stands on.
+#[cfg(test)]
+pub(super) const PLANTED_KEPT: &str = ".kept-mount-id";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -920,6 +924,10 @@ impl Host {
     pub(super) fn unused_try(&self, namespace: &str, closing: bool) -> Result<Try, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let unreadable = |_| IdentityError::Unverifiable("mounts");
+        // The release is evidence the ring pass rests on, so its file is
+        // kept ahead of the read of the table it is judged by.
+        let printed = self.proc.join("sys/kernel/osrelease");
+        let held = self.keep(&printed);
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let shown = |entry: &Path| self.judged(&mounts, "dev", entry).ok().and_then(Self::read);
@@ -1047,9 +1055,16 @@ impl Host {
             // kernel's release, the walk judges the tasks it may have missed
             // by the host's last task ID and its uptime, and both judge them
             // by the host's count of the tasks it has entered in the process
-            // table, so one of them that a mount covers is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
+            // table, so one of them that a mount covers is no evidence. A
+            // release that could not be kept is judged by its name, as the
+            // others are, and read as unreadable.
+            let walked = ["loadavg", "uptime", "stat"];
+            let release = match held {
+                Ok(held) => self.kept_shown(&mounts, COVERED, held).map(Some),
+                Err(_) => self.judged(&mounts, COVERED, &printed).map(|_| None),
+            };
             if self.process_covered(&mounts)
+                || release.is_err()
                 || (walked.iter()).any(|read| {
                     self.judged(&mounts, COVERED, &self.proc.join(read))
                         .is_err()
@@ -1057,6 +1072,7 @@ impl Host {
             {
                 return Err(IdentityError::Unverifiable(COVERED));
             }
+            let release = release.ok().flatten().and_then(Self::text);
             // The kernel refuses a caller without `CAP_SYS_PTRACE` the
             // descriptors of another user's process, and a ring reading
             // meets that refusal as a failed read of its own. The walk's
@@ -1085,6 +1101,7 @@ impl Host {
             };
             let rings = || {
                 let read = self.registered_through(
+                    release.as_deref(),
                     |name| {
                         kept(
                             devices.iter().any(|device| device == name)
@@ -2548,6 +2565,54 @@ impl Host {
     /// table read now; `None` when a mount covers it or it cannot be read.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
+    }
+
+    /// The first half of an evidence read of `entry`, a file below
+    /// [`proc`](Self::proc): what a caller takes ahead of the read of the
+    /// mount table the entry is judged by. It opens the entry and keeps the
+    /// name alone.
+    ///
+    /// # Errors
+    ///
+    /// The error of the open.
+    pub(super) fn keep<'a>(&self, entry: &'a Path) -> io::Result<Kept<'a>> {
+        Self::regular(entry).map(|_| Kept { entry })
+    }
+
+    /// The second half of an evidence read: the file of the entry of
+    /// `kept` where the entry is the kernel's own under `mounts`, opened by
+    /// the entry's name behind that verdict. `what` labels the entry as
+    /// [`judged`](Self::judged) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`judged`](Self::judged) and of the open.
+    pub(super) fn kept_shown(
+        &self,
+        mounts: &Mounts<'_>,
+        what: &'static str,
+        kept: Kept<'_>,
+    ) -> io::Result<File> {
+        Self::regular(self.judged(mounts, what, kept.entry)?)
+    }
+
+    /// The file of the evidence `entry` below [`proc`](Self::proc), the
+    /// kernel's own by the mount table read now: [`keep`](Self::keep) ahead
+    /// of the table's read, then [`kept_shown`](Self::kept_shown).
+    ///
+    /// # Errors
+    ///
+    /// Those of `keep` and of `kept_shown`. Reading the mount table can also
+    /// fail, and [`Mounts::of`] can reject its contents.
+    pub(super) fn evidence(&self, entry: &Path) -> io::Result<File> {
+        let kept = self.keep(entry)?;
+        self.kept_shown(&Mounts::of(&self.mount_table()?, self)?, "mounts", kept)
+    }
+
+    /// The trimmed text of the file [`evidence`](Self::evidence) gives for
+    /// `entry`; `None` where it gives none or the file cannot be read.
+    pub(super) fn evidence_text(&self, entry: &Path) -> Option<String> {
+        Self::text(self.evidence(entry).ok()?)
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -4181,6 +4246,12 @@ enum Top {
     Absent,
     Mount(usize),
     Ambiguous,
+}
+
+/// An evidence entry that [`Host::keep`] took ahead of the mount table's
+/// read: the name its file is read by.
+pub(super) struct Kept<'a> {
+    entry: &'a Path,
 }
 
 /// `position` maps a table index to its place in `of`.

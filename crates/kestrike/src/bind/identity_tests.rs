@@ -10166,6 +10166,159 @@ fn an_entry_whose_lookup_passes_a_link_held_outside_its_base_is_covered_in_both_
     }
 }
 
+/// The three evidence entries that rest on the admitted bind, each below `proc`, with the text a fixture holds
+/// there as the kernel's.
+const EVIDENCE: [(&str, &str); 3] = [
+    ("sys/kernel/random/boot_id", BOOT),
+    ("sys/kernel/osrelease", RELEASE),
+    ("sys/net/ipv6/conf/default/disable_ipv6", "0"),
+];
+
+/// Each of the three evidence reads, the boot ID, the kernel's release and the IPv6 switch, gives the text of the
+/// file it kept ahead of the table's read. A fixture places no mount, so the case drives the read in its two
+/// halves: it keeps the entry, puts another file under the entry's name, and then judges the entry and reads. What
+/// the name leads to behind the open changes nothing of the text, under the whole `proc` alone and under the
+/// admitted bind. A read that opens the entry by its name behind the verdict gives the other file's text, as it
+/// does once a mount is placed between the two. A read begun behind the change keeps the file the name leads to
+/// then.
+#[test]
+fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_name_behind_the_open()
+ {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let whole = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}");
+    let admitted = format!("{whole}{OWN_SYS_BIND}");
+    for (rows, layout) in [
+        (&whole, "the whole proc alone"),
+        (&admitted, "the admitted bind"),
+    ] {
+        fixture.table(rows);
+        for (entry, text) in EVIDENCE {
+            fixture.file(&format!("proc/{entry}"), &format!("{text}\n"));
+            let entry = host.proc.join(entry);
+            let kept = host.keep(&entry).expect("premise: the entry opens");
+            let other = entry.with_extension("other");
+            fs::write(&other, "another file\n").unwrap();
+            fs::rename(&other, &entry).unwrap();
+            let table = host.mount_table().unwrap();
+            let mounts = super::identity::Mounts::of(&table, host);
+            let mounts = mounts.expect("premise: the table's check passes");
+            let read = host.kept_shown(&mounts, "mounts", kept);
+            assert_eq!(
+                read.ok().and_then(Host::text).as_deref(),
+                Some(text),
+                "{entry:?}, kept ahead of another file under its name, under {layout}"
+            );
+            assert_eq!(
+                host.evidence_text(&entry).as_deref(),
+                Some("another file"),
+                "{entry:?}, read anew behind the change, under {layout}"
+            );
+        }
+    }
+}
+
+/// An evidence read holds the file it kept to the mount the rule accepted for the entry. A fixture's files stand
+/// on no mount of its table, so the case plants, in the entry's directory, the ID of the mount the kept file
+/// stands on. Under the whole `proc` alone the accepted mount is that `proc`: each entry reads where its file
+/// stands on it and is refused where the file stands on a mount the table does not hold, as a file does that was
+/// opened under a mount gone before the table's read. Under the admitted bind the accepted mount is the bind, the
+/// mount on top on the entry's lookup: each entry reads where its file stands on the bind and is refused where it
+/// stands on the whole `proc` the bind is attached to. The binder's read of the instance and boot IDs gives no pair
+/// where the boot ID's file stands on another mount. A read that holds the file to no mount reads each of them.
+#[test]
+fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_than_the_accepted_one()
+ {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let whole = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}");
+    let admitted = format!("{whole}{OWN_SYS_BIND}");
+    let pair = Some((INSTANCE.to_owned(), BOOT.to_owned()));
+    for (rows, layout, accepted, other) in [
+        (&whole, "the whole proc alone", 22, 24),
+        (&admitted, "the admitted bind", 23, 22),
+    ] {
+        fixture.table(rows);
+        for (entry, text) in EVIDENCE {
+            let entry = host.proc.join(entry);
+            let planted = entry.parent().unwrap().join(super::identity::PLANTED_KEPT);
+            fs::write(&planted, format!("{accepted}\n")).unwrap();
+            assert_eq!(
+                host.evidence_text(&entry).as_deref(),
+                Some(text),
+                "{entry:?}, its kept file on mount {accepted}, the accepted one, under {layout}"
+            );
+            assert_eq!(
+                host.shown_instance_and_boot(),
+                pair,
+                "the pair, {entry:?} on the accepted mount, under {layout}"
+            );
+            fs::write(&planted, format!("{other}\n")).unwrap();
+            assert_eq!(
+                host.evidence_text(&entry),
+                None,
+                "{entry:?}, its kept file on mount {other}, under {layout}"
+            );
+            if text == BOOT {
+                assert_eq!(
+                    host.shown_instance_and_boot(),
+                    None,
+                    "the pair, the boot ID's kept file on mount {other}, under {layout}"
+                );
+            }
+            fs::remove_file(&planted).unwrap();
+        }
+    }
+}
+
+/// An evidence read follows no link of `proc` that leads to a held place and not along a path. The running
+/// kernel's `root` link of the test's own process is such a link, and the case puts it on the way twice: in a
+/// link the fixture holds under the boot ID's name, whose text leads through it to a copy of the file, and in the
+/// spelling of a host's `proc` base. The rule shows both entries under the whole `proc` alone, and the read is
+/// refused at its open; the boot ID by a path with no such link reads. A read that opens the entry by its name
+/// follows the link and reads the copy.
+#[test]
+fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+    let through = |path: &Path| Path::new("/proc/self/root").join(path.strip_prefix("/").unwrap());
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    assert_eq!(
+        host.evidence_text(&boot).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID by a path with no such link"
+    );
+    let spelled = Host {
+        proc: through(&fs::canonicalize(&host.proc).unwrap()),
+        ..host.clone()
+    };
+    let entry = spelled.proc.join("sys/kernel/random/boot_id");
+    assert!(
+        spelled.kernel(&entry).is_ok(),
+        "premise: the rule shows the boot ID below a base spelled through a process's root link"
+    );
+    assert_eq!(
+        spelled.evidence_text(&entry),
+        None,
+        "the boot ID below a base spelled through a process's root link"
+    );
+    let copy = fs::canonicalize(&host.proc).unwrap().join("copy");
+    fs::write(&copy, format!("{BOOT}\n")).unwrap();
+    fs::remove_file(&boot).unwrap();
+    symlink(through(&copy), &boot).unwrap();
+    assert_eq!(
+        (fs::read_to_string(&boot).ok(), host.kernel(&boot).is_ok()),
+        (Some(format!("{BOOT}\n")), true),
+        "premise: the link leads to the copy and the rule shows the entry"
+    );
+    assert_eq!(
+        host.evidence_text(&boot),
+        None,
+        "the boot ID through a link whose text passes a process's root link"
+    );
+}
+
 /// The ID of the mount `directory` stands on, as procfs reports it for a descriptor opened on the directory.
 fn mount_of(directory: &Path) -> u64 {
     let held = File::open(directory).unwrap();

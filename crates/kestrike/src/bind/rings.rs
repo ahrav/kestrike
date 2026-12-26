@@ -314,10 +314,11 @@ impl Host {
     /// has finished, or of a thread that read start ticks for a listing.
     pub(crate) fn registered_through(
         &self,
+        release: Option<&str>,
         matches: impl Fn(&str) -> bool + Sync,
         closing: bool,
     ) -> Result<Vec<String>, Unanswered> {
-        let kernel = Kernel::read(&self.proc);
+        let kernel = Kernel::of(&self.proc, release);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
         if closing {
@@ -328,11 +329,23 @@ impl Host {
         Ok(names.into_iter().collect())
     }
 
-    /// [`registered_through`](Self::registered_through) with its closing
+    /// [`registered_through`](Self::registered_through) with the release
+    /// read by its name, for a case that plants one.
+    #[cfg(test)]
+    pub(crate) fn registered_by_name(
+        &self,
+        matches: impl Fn(&str) -> bool + Sync,
+        closing: bool,
+    ) -> Result<Vec<String>, Unanswered> {
+        let release = Self::read(&self.proc.join("sys/kernel/osrelease"));
+        self.registered_through(release.as_deref(), matches, closing)
+    }
+
+    /// [`registered_by_name`](Self::registered_by_name) with its closing
     /// passes, and `None` where it has no answer.
     #[cfg(test)]
     pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
-        self.registered_through(matches, true).ok()
+        self.registered_by_name(matches, true).ok()
     }
 
     /// The runs of a ring pass, without its closing passes: [`LISTINGS`]
@@ -825,12 +838,21 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
-    pub(super) fn read(proc: &Path) -> Self {
+    /// The facts of the host at `proc`, with the release read by its name.
+    /// `_release` is the text of the kernel's release as the caller read
+    /// it.
+    pub(super) fn of(proc: &Path, _release: Option<&str>) -> Self {
         Self {
             kcmp: numbers_tasks_as_kcmp(proc),
             counts_under_lock: Host::read(&proc.join("sys/kernel/osrelease"))
                 .is_some_and(|release| counts_under_lock(&release)),
         }
+    }
+
+    /// [`of`](Self::of) for a case that plants a release.
+    #[cfg(test)]
+    pub(super) fn read(proc: &Path) -> Self {
+        Self::of(proc, None)
     }
 }
 

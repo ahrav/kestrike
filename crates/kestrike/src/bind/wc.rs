@@ -621,7 +621,7 @@ impl Host {
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.
     fn check_wc_kernel(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let printed = self.proc.join("sys/kernel/osrelease");
-        let release = (self.kernel_text(&printed)).ok_or_else(|| {
+        let release = (self.evidence_text(&printed)).ok_or_else(|| {
             WcError::Kernel(KernelFault::ReleaseUnread {
                 approved: manifest.kernel.clone(),
             })

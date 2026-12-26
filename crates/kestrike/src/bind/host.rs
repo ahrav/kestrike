@@ -762,8 +762,14 @@ impl Host {
     /// `read` returns the file's trimmed text, or `None` for an unreadable
     /// file or bytes outside UTF-8.
     pub(crate) fn read(path: &Path) -> Option<String> {
+        Self::text(File::open(path).ok()?)
+    }
+
+    /// The trimmed text of `file`, read to its end, or `None` where a read
+    /// fails or the bytes are outside UTF-8.
+    pub(crate) fn text(file: File) -> Option<String> {
         let mut bytes = Vec::new();
-        Self::stream(path, |chunk| bytes.extend_from_slice(chunk))?;
+        Self::drain(file, |chunk| bytes.extend_from_slice(chunk))?;
         Some(String::from_utf8(bytes).ok()?.trim().to_owned())
     }
 
@@ -877,9 +883,20 @@ impl Host {
     /// kernel's text only where no mount covers it, by the calling thread's
     /// mount table. `None` where either file cannot be read, exceeds
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read.
+    /// cannot be read. The boot ID, below `proc`, is read through a file
+    /// [kept](Self::evidence) ahead of the table's read, so a mount placed
+    /// behind its verdict changes nothing of what is read. The instance ID,
+    /// below `sys`, is read by its name behind its verdict, which is on the
+    /// table as read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
+        self.instance_and_boot_by(|entry| {
+            let file = if entry.starts_with(&self.proc) {
+                self.evidence(entry)
+            } else {
+                self.kernel(entry).and_then(Self::regular)
+            };
+            Some(Self::bounded(file.ok()?, ID_BYTES)?.trim().to_owned())
+        })
     }
 
     fn instance_and_boot_by(

@@ -14,6 +14,7 @@ use std::fs;
 
 use super::fixture::{CONFIG, Fixture, RELEASE};
 use super::host::Host;
+use super::identity::PLANTED_KEPT;
 use super::wc::{KernelFault, WcError, WcManifest, sha256};
 
 /// The mount table the fixture writes: one line, the root file system, which
@@ -190,12 +191,16 @@ fn a_host_that_runs_another_release_is_refused_kernel_for_the_approved_manifest(
 }
 
 /// Beside the release comparison, the other release clauses of `Kernel`: the
-/// release is unreadable, a mount the mount table lists covers it, or the
-/// mount table is unreadable. Each host refuses the approved manifest.
+/// release is unreadable, a mount the mount table lists covers it, the
+/// mount table is unreadable, or the file the check kept for the release
+/// stands on another mount than the one the cover rule accepted, here one a
+/// fixture plants beside the release. Each host refuses the approved
+/// manifest. A check that read the release by its name behind the verdict
+/// would pass the last host.
 #[test]
 fn an_unreadable_or_covered_release_is_refused_kernel() {
     type Stage = fn(&Fixture);
-    let staged: [(&str, Stage); 3] = [
+    let staged: [(&str, Stage); 4] = [
         ("the release is unreadable", |fixture| {
             fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
         }),
@@ -206,6 +211,13 @@ fn an_unreadable_or_covered_release_is_refused_kernel() {
         ("the mount table is unreadable", |fixture| {
             fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
         }),
+        (
+            "the kept release stands on a mount the table does not hold",
+            |fixture| {
+                let planted = format!("proc/sys/kernel/{PLANTED_KEPT}");
+                fixture.file(&planted, "99\n");
+            },
+        ),
     ];
     for (case, stage) in staged {
         let fixture = Fixture::new(512);

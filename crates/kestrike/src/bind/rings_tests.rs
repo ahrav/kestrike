@@ -210,7 +210,7 @@ fn assert_count_alone(short: &[&str], whole: &[&str]) {
     hold_ring(&fixture, "4242", 5, COUNT_ALONE);
     let registered = |osrelease: &str| {
         fixture.file("proc/sys/kernel/osrelease", &format!("{osrelease}\n"));
-        fixture.host.registered_through(|_| true, false)
+        fixture.host.registered_by_name(|_| true, false)
     };
     for release in short {
         let refused = registered(release);
@@ -223,6 +223,34 @@ fn assert_count_alone(short: &[&str], whole: &[&str]) {
     }
     for release in whole {
         assert_eq!(registered(release), Ok(Vec::new()), "{release}");
+    }
+}
+
+/// The pass judges a count alone by the release it is handed and opens the
+/// release by no name of its own. Handed a release that counts under the
+/// lock over a file of an older release's text, it reads the table whole;
+/// handed the older release over a file that counts under the lock, or no
+/// release over that file, it reads the table short. A pass that read the
+/// file under the release's name would answer each the other way.
+#[test]
+fn the_ring_pass_judges_a_count_alone_by_the_release_it_is_handed() {
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, "4242", 5, COUNT_ALONE);
+    let registered = |handed: Option<&str>, named: &str| {
+        fixture.file("proc/sys/kernel/osrelease", &format!("{named}\n"));
+        fixture.host.registered_through(handed, |_| true, false)
+    };
+    assert_eq!(
+        registered(Some("6.16.1"), RELEASE),
+        Ok(Vec::new()),
+        "a release that counts under the lock, handed over a file of an older release"
+    );
+    for handed in [Some(RELEASE), None] {
+        assert_eq!(
+            registered(handed, "6.16.1"),
+            Err(Unanswered::Reads),
+            "{handed:?} handed over a file of a release that counts under the lock"
+        );
     }
 }
 
@@ -350,7 +378,7 @@ fn a_record_that_shows_its_listing_whole_is_read_whole_where_a_count_alone_is_no
     hold_ring(&fixture, "4242", 5, COUNT_ALONE);
     let registered = |record: &str| {
         fixture.file("proc/4242/fdinfo/5", record);
-        fixture.host.registered_through(|_| true, false)
+        fixture.host.registered_by_name(|_| true, false)
     };
     assert_eq!(registered(COUNT_ALONE), Err(Unanswered::Reads));
     let counts = "UserFiles:\t1\nUserBufs:\t1\nPollList:\n";
@@ -372,7 +400,7 @@ fn a_record_without_a_count_is_listed_short_on_a_kernel_that_counts_under_the_lo
     let fixture = Fixture::new(4096);
     fixture.file("proc/sys/kernel/osrelease", "6.15.1\n");
     hold_ring(&fixture, "4242", 5, COUNT_ALONE);
-    let registered = || fixture.host.registered_through(|_| true, false);
+    let registered = || fixture.host.registered_by_name(|_| true, false);
     assert_eq!(
         registered(),
         Ok(Vec::new()),
@@ -887,7 +915,7 @@ fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
     );
     hold_ring(&fixture, "4242", 5, &unlisted);
     for closing in [false, true] {
-        let refused = fixture.host.registered_through(|_| true, closing);
+        let refused = fixture.host.registered_by_name(|_| true, closing);
         assert_eq!(refused, Err(Unanswered::Reads), "closing passes: {closing}");
         assert_eq!(
             refused.map_err(|cause| printed(ring_label(cause))),
@@ -913,13 +941,13 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
     let fixture = Fixture::new(4096);
     hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
     assert_eq!(
-        fixture.host.registered_through(|_| true, false),
+        fixture.host.registered_by_name(|_| true, false),
         Ok(vec!["nvme1n1".to_owned()]),
         "premise: the ring's table is read while its record stands"
     );
     fs::remove_file(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
     for closing in [false, true] {
-        let refused = fixture.host.registered_through(|_| true, closing);
+        let refused = fixture.host.registered_by_name(|_| true, closing);
         assert_eq!(
             refused,
             Err(Unanswered::Passes),
@@ -933,7 +961,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
     fs::remove_file(fixture.host.proc.join("4242/fd/5")).unwrap();
     for closing in [false, true] {
         assert_eq!(
-            fixture.host.registered_through(|_| true, closing),
+            fixture.host.registered_by_name(|_| true, closing),
             Ok(Vec::new()),
             "control: a ring that left the table with its record, closing passes: {closing}"
         );
@@ -963,7 +991,7 @@ fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes
         true
     };
     assert_eq!(
-        fixture.host.registered_through(appearing, false),
+        fixture.host.registered_by_name(appearing, false),
         Ok(vec!["listed-behind".to_owned(), "listed-first".to_owned()]),
         "control: a record that is missing in one pass and stands in the next"
     );
@@ -1062,7 +1090,7 @@ fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
             let fixture = Fixture::new(4096);
             hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
             let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
-            let reading = || fixture.host.registered_through(|_| true, false);
+            let reading = || fixture.host.registered_by_name(|_| true, false);
             let read = Ok(vec!["nvme1n1".to_owned()]);
             assert_eq!(
                 missing_behind_its_open(&record, Missing::Nothing, reading),
@@ -1112,7 +1140,7 @@ fn a_run_whose_every_round_lists_a_new_process_refuses_under_the_listing_label()
         }
         false
     };
-    let refused = fixture.host.registered_through(entering, false);
+    let refused = fixture.host.registered_by_name(entering, false);
     assert_eq!(refused, Err(Unanswered::Listing));
     assert_eq!(
         newest.load(Ordering::SeqCst),
