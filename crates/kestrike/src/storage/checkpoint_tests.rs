@@ -5946,10 +5946,19 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -
         }
     }
     let mut reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+    let expected: Vec<DeviceRange> = match fault {
+        Lagging::Whole => Vec::new(),
+        Lagging::Misread => vec![lagging],
+        Lagging::Unreadable => (0..READ_DEPTH as u64)
+            .map(|unit| lagging.start() + unit * IO_UNIT as u64)
+            .map(|start| DeviceRange::new(start, IO_UNIT as u32).expect("one unit"))
+            .collect(),
+    };
     assert_eq!(
-        (&reads[..], reader.issued - reader.decode.released()),
-        (&[lagging][..], WINDOWS),
-        "at its window cap the reader issues the slot reread alone, and it takes no window"
+        (reads.clone(), reader.issued - reader.decode.released()),
+        (expected, WINDOWS),
+        "at its window cap the reader issues the slot reread alone, or the split window's units each alone, and \
+         takes no window"
     );
     loop {
         let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();

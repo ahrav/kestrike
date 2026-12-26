@@ -781,6 +781,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn stand_by",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bin/kestrike-client.rs",
      "symbol": "fn main",
      "sha256": null
