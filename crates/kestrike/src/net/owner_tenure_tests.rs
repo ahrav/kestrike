@@ -1119,7 +1119,7 @@ fn holder_age_tracks_serving_clock_at_encoding() {
         inject_query(&mut scene, Kind::WhoHolds, None, true);
         scene.nets[0].borrow_mut().advance(scene.turn);
         scene.owner.receive_batch(scene.turn * 100);
-        assert_eq!(scene.owner.send_ownership(0), 1);
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         scene.nets[0].borrow_mut().advance(scene.turn + 4);
         let replies = controls(&mut scene);
         let frame = parse(scene.owner.crc, &replies[0], false).unwrap();
@@ -1843,16 +1843,16 @@ fn ownership_replies_wait_per_peer_in_rotation() {
             "a second peer's query waits beside the first"
         );
         assert_eq!(pending(&scene.owner), 2);
-        assert_eq!(scene.owner.send_ownership(0), 1);
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         assert!(
             scene.owner.ownership[0].is_none() && scene.owner.ownership[1].is_some(),
             "the reply at the cursor goes first"
         );
         assert_eq!(pending(&scene.owner), 1);
-        assert_eq!(scene.owner.send_ownership(0), 1);
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(1));
         assert!(scene.owner.ownership.iter().all(Option::is_none));
         assert_eq!(pending(&scene.owner), 0);
-        assert_eq!(scene.owner.send_ownership(0), 0);
+        assert_eq!(scene.owner.send_ownership(0), OwnershipSend::Spent(0));
     });
 }
 
@@ -1872,7 +1872,7 @@ fn a_blocked_ownership_reply_stays_queued() {
         let sent = scene.owner.report.sent;
         assert_eq!(
             scene.owner.send_ownership(scene.turn * 100),
-            1,
+            OwnershipSend::Spent(1),
             "a reply the transport blocks costs its visit as a sent one does"
         );
         assert_eq!(scene.owner.report.sent, sent);
@@ -1882,7 +1882,10 @@ fn a_blocked_ownership_reply_stays_queued() {
             "a reply the transport blocks stays queued for the next turn"
         );
         scene.nets[0].borrow_mut().set_limits(UNBOUNDED);
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), 1);
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(1)
+        );
         assert_eq!(scene.owner.report.sent, sent + 1);
         assert_eq!(pending(&scene.owner), 0);
     });
@@ -1901,7 +1904,10 @@ fn wrong_owner_sequence_exhaustion_retires_the_peer() {
         scene.owner.replies[0] = Some(ready_for(&scene, own));
         scene.owner.waiting += 1;
         scene.owner.exhaust_sends(PeerId(0));
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), 0);
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(0)
+        );
         assert!(scene.owner.sessions.active(PeerId(0)).is_none());
         assert!(
             scene.owner.replies[0].is_none() && scene.owner.waiting == 0,
@@ -2024,7 +2030,10 @@ fn pending_ownership_replies_end_with_their_peer_or_tenure() {
         assert!(scene.owner.ownership[0].is_some());
         let sent = scene.owner.report.sent;
         scene.owner.volume.serve_later_tenure();
-        assert_eq!(scene.owner.send_ownership(scene.turn * 100), 0);
+        assert_eq!(
+            scene.owner.send_ownership(scene.turn * 100),
+            OwnershipSend::Spent(0)
+        );
         assert_eq!(
             scene.owner.report.sent, sent,
             "a WrongOwner bound to a replaced tenure is not sent"

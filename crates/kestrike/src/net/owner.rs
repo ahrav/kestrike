@@ -4325,44 +4325,48 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.ownership_waiting -= 1;
         Some(reply)
     }
-    /// Returns the sends this turn's ownership reply spent, 0 or 1. A send of which the transport takes no frame spends 1, and its reply returns to the queue.
-    fn send_ownership(&mut self, now_us: u64) -> usize {
+    /// Returns what this turn's ownership reply did with the turn's sends.
+    fn send_ownership(&mut self, now_us: u64) -> OwnershipSend {
         if self.ownership_waiting == 0 {
-            return 0;
+            return OwnershipSend::Spent(0);
         }
         self.send_next_ownership(now_us)
     }
     /// The search and send behind [`send_ownership`](Self::send_ownership), cold and out of line to keep its `ownership_waiting` check small.
     #[cold]
     #[inline(never)]
-    fn send_next_ownership(&mut self, now_us: u64) -> usize {
+    fn send_next_ownership(&mut self, now_us: u64) -> OwnershipSend {
+        use OwnershipSend::{Denied, Spent};
         let peers = self.ownership.len();
         let cursor = u32::from(self.ownership_cursor);
         let Some((at, pending)) = super::serve::next_set_wrapping(&self.ownership_queued, cursor)
             .and_then(|at| Some((at as usize, self.take_ownership(at as usize)?)))
         else {
-            return 0;
+            return Spent(0);
         };
         self.ownership_cursor = ((at + 1) % peers) as u16;
         let (mut header, binding) = pending;
         let peer = PeerId(at as u16);
         let Some(token) = self.volume.serving_token() else {
-            return 0;
+            return Spent(0);
         };
-        if let Some(tenure) = binding
-            && (super::owner_view::tenure_of(token) != tenure
+        if let Some(tenure) = binding {
+            if super::owner_view::tenure_of(token) != tenure
                 || self.sessions.tenure(peer) != Some(tenure)
-                || !self.admits_reply(token))
-        {
-            return 0;
+            {
+                return Spent(0);
+            }
+            if !self.admits_reply(token) {
+                return Denied;
+            }
         }
         let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
-            return 0;
+            return Denied;
         }
         if grant_lost(&self.volume, &mut self.admission) {
-            return 0;
+            return Spent(0);
         }
         // Dropping a bound reply on grant loss preserves the peer's next send sequence.
         if binding.is_some() {
@@ -4370,9 +4374,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Ok(sequence) => sequence,
                 Err(SessionReject::Exhausted) => {
                     self.retire_peer(peer, now_us, None);
-                    return 0;
+                    return Spent(0);
                 }
-                Err(_) => return 0,
+                Err(_) => return Spent(0),
             };
         }
         let mut bytes = [0; super::ownership::OwnershipBody::FIXED_LEN
@@ -4380,7 +4384,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let len = body.encoded_len();
         if body.encode(header.kind, &mut bytes[..len]).is_err() {
             self.report.failed += 1;
-            return 0;
+            return Spent(0);
         }
         header.key_epoch = self.ring.epoch();
         header.datagram_len = len as u32;
@@ -4397,14 +4401,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if sent == Sent::Blocked {
             self.queue_ownership(at, pending);
         }
-        1
+        Spent(1)
     }
     fn send_batch(&mut self, now_us: u64) {
         // Ownership and bootstrap replies share the control half of the batch; alternating precedence gives each class first access every other turn.
         self.ownership_leads = !self.ownership_leads;
         let mut control = 0;
         if self.ownership_leads {
-            control = self.send_ownership(now_us);
+            control = match self.send_ownership(now_us) {
+                OwnershipSend::Spent(spent) => spent,
+                OwnershipSend::Denied => return,
+            };
         }
         let Some((mut budget, left)) = self.send_replies(control) else {
             let admitted = self
@@ -4417,7 +4424,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return;
         };
         if !self.ownership_leads && left > 0 {
-            budget -= self.send_ownership(now_us);
+            match self.send_ownership(now_us) {
+                OwnershipSend::Spent(spent) => budget -= spent,
+                OwnershipSend::Denied => return,
+            }
         }
         let mut sender = Sender {
             volume: &self.volume,
@@ -5545,6 +5555,15 @@ fn is_get(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::Get as u8))
 }
 type OwnershipReply = (Header, Option<super::ownership::Tenure>);
+
+/// What a turn's ownership reply did with the turn's sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnershipSend {
+    /// The sends the reply spent, 0 or 1. A send of which the transport takes no frame spends 1, and its reply returns to the queue.
+    Spent(usize),
+    /// The serving authority denied a reply bound to the tenure its own admission, which ends the batch as a bootstrap reply's denial does. A reply bound to no tenure takes no such admission.
+    Denied,
+}
 
 /// The receive window's capacity `C = min(batch, BatchMax)`, `BatchMax` zero without an index, when `C >= 2` and `lookup_work >= AHEAD`; otherwise zero.
 fn window_width<P: Platform>(config: &OwnerConfig, storage: &crate::storage::Storage<P>) -> usize {
