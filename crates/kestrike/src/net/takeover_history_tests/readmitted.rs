@@ -185,7 +185,7 @@ pub(super) struct Tenured {
 
 pub(super) fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     Tenured {
-        ends: serving.owner.certified().unwrap_or_default(),
+        ends: serving.raised(),
         ..reported(serving, outcome)
     }
 }
@@ -583,7 +583,7 @@ fn successor(
         tenured
     } else {
         let tenured = loaded(d, outcome);
-        let opened = d.open_certifying(&world.records, &tenured.ends);
+        let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         tenured
     };
@@ -644,7 +644,7 @@ fn run(row: Row) -> Shown {
                 step: RESERVED,
                 ..suffix_bounds()
             };
-            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &seen.ends);
+            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds);
             assert!(opened, "premise: C's suffix opens");
             seen
         };

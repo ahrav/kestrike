@@ -890,6 +890,7 @@ mod survey {
             held,
             released: false,
             fence: None,
+            judged: None,
         }
     }
 }
