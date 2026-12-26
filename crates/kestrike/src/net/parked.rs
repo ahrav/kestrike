@@ -281,9 +281,9 @@ pub struct ParkedReport {
     pub fill_saturated: u64,
     /// GETs answered `Missing` whose join ran out of the lookup work behind
     /// the proved miss, before any follower cap refused it. Start refuses a
-    /// lookup work below the least join's (`OwnerError::LookupWork`), and
-    /// `OwnerConfig::lookup_work` lists what can still end a join on its
-    /// budget at or above it.
+    /// lookup work below the least that funds a miss and a join
+    /// (`OwnerError::LookupWork`), and `OwnerConfig::lookup_work` lists what
+    /// can still end a join on its budget at or above it.
     pub work_exhausted: u64,
     /// The most GETs parked at once.
     pub high_water: u32,

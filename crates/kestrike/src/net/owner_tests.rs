@@ -4006,7 +4006,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off. That refusal stands behind the follower caps' and ahead of the reply ring's.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off. That refusal stands behind the follower caps' and the reply ring's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4242,7 +4242,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             "a ring of {replies} under {follow:?}"
         );
     }
-    // The lookup work against the fill table, each row a start over a stack of its own whose one shard keeps 256 fill records under an index of depth one: the least work start admits with joins on is 256 + 14 + 15 * 2 = 300, the least miss and the least join over that table. A work of 260 is refused with that least work, and so is 299; 300 starts. With joins off start compares neither value. The refusal stands behind the follower caps' and ahead of the reply ring's.
+    // The lookup work against the fill table, each row a start over a stack of its own whose one shard keeps 256 fill records under an index of depth one: the least work start admits with joins on is 256 + 14 + 15 * 2 = 300, the least miss and the least join over that table. A work of 260 is refused with that least work, and so is 299; 300 starts. With joins off start compares neither value. The refusal stands behind the follower caps' and the reply ring's.
     let (table, least) = (256, 300);
     let refused = Some(OwnerError::LookupWork { minimum: least });
     let rows = [
@@ -4259,7 +4259,15 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             OWNER.serve,
             Some(OwnerError::Followers),
         ),
-        (260, OWNER.follow, ONE_REPLY_RING.serve, refused),
+        (
+            260,
+            OWNER.follow,
+            ONE_REPLY_RING.serve,
+            Some(OwnerError::ParkedAnswers {
+                replies: 1,
+                peer_followers: 2,
+            }),
+        ),
     ];
     for (lookup_work, follow, serve, refusal) in rows {
         let config = OwnerConfig {

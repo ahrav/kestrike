@@ -779,7 +779,7 @@ struct Left {
 fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Left {
     use crate::storage::prefetch::READ_HINTS;
     let mut left = None;
-    // Start admits an allowance below the standard owner's only with joins off, and no frame under such an allowance reaches a join.
+    // The callers' two allowances below the standard owner's, `AHEAD - 1` and `AHEAD`, lie below the least work start admits with joins on, so those owners run with joins off; no frame under either reaches a join.
     let follow = if lookup_work < OWNER.lookup_work {
         super::parked::FollowConfig::OFF
     } else {

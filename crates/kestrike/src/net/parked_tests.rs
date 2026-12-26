@@ -664,8 +664,8 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
 /// is 256 + 14 + 15 * 2 = 300: with the key's upload in flight, a GET under
 /// one step less ends `Missing` and is counted, and a GET under 300 parks
 /// and reads the published version. The storage's hash keys are fixed, so
-/// the looked-up key never shares a tag with the object the scene's owner
-/// starts over, and each lookup pays the least miss.
+/// the object the scene's owner starts over is never a candidate of the
+/// looked-up key's search, and each lookup pays the least miss.
 #[test]
 fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     const LEAST: usize = TABLE + 14 + 15 * 2;
@@ -702,7 +702,9 @@ fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
         let id = get(&mut scene, 1, 30_000_000);
         let (outcome, _) = collect(&mut scene, 1, id);
         assert_eq!(outcome, Some(Outcome::Missing));
-        assert_eq!(scene.owner.report().parked.joined, 0);
+        let report = scene.owner.report().parked;
+        assert_eq!(report.joined, 0);
+        assert_eq!(report.work_exhausted, 0, "a miss with no join to fund");
         assert_eq!(scene.owner.report().defects, 0);
     });
 }
