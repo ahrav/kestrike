@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -331,6 +331,7 @@
   [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
   unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
   restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  At either stop before the restart that raises the cap, restore the previous `{config}`.
   At either stop before the restart that raises the cap, release `{directory_lock}`. Put the record of the stop with
   both configuration values in `{evidence_store}`.
   For the restart that raises the cap, read `systemctl status kestrike-reconciler` just before the evidence read.
