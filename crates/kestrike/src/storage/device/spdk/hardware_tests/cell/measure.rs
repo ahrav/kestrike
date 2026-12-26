@@ -596,7 +596,7 @@ pub(crate) trait Steps: Reads {
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured>;
 
-    /// `release` checks the record for `serial` against `whole` when supplied, restores the device, and removes the record. `left` bounds the wait for device identity after a release binds the kernel driver. For `nvme` and `hdd`, `release` checks any absolute deadline in `left` before the first write and each subsequent control write. It rejects the write if the clock is unreadable or reads at or past the deadline.
+    /// `release` checks the record for `serial` against `whole` when supplied, restores the device, and removes the record. `left` bounds the wait for device identity after `release` binds the kernel driver.
     fn release(
         &self,
         serial: &str,
@@ -605,7 +605,7 @@ pub(crate) trait Steps: Reads {
     ) -> Result<Recorded, String>;
 }
 
-/// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
+/// A release reads the caller's remaining time when it begins waiting for device identity after binding the kernel driver. For `nvme` and `hdd`, `release` checks any absolute deadline in `left` before the first write and each subsequent control write. It rejects the write if the clock is unreadable or reads at or past the deadline.
 pub(crate) type Left<'l> = &'l dyn ReleaseBudget;
 
 pub(crate) trait ReleaseBudget {
