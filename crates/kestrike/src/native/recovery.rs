@@ -7,7 +7,10 @@
 //! and again from the reset on, so every episode runs under the watch's
 //! [`Rearmable`] watchdog, armed before the first step and disarmed after the
 //! last. The watch starts that watchdog's worker once and each episode
-//! rearms it. An
+//! rearms it. A watch whose worker did not start refuses every arm. It says
+//! so ([`RecoveryWatch::started`]), and the burst's checked constructor
+//! refuses it, so a burst holds such a watch only where it was built past
+//! that check. An
 //! expiry leaves the stalled call in place and requests containment once
 //! through the supervisor; the episode then begins no further step and keeps
 //! every buffer the device may hold.
@@ -73,8 +76,9 @@ pub struct RecoveryWatch {
 
 impl RecoveryWatch {
     /// Starts the watchdog worker of `deadline` over `supervisor`, idle until
-    /// an episode arms it. A worker that cannot start leaves every episode
-    /// refused.
+    /// an episode arms it. A worker that cannot start leaves a watch with no
+    /// worker, which [`Burst::over`](super::burst::Burst::over) refuses;
+    /// built past that check, such a watch leaves every episode refused.
     pub fn new(deadline: Duration, supervisor: Arc<dyn Supervisor>) -> Self {
         let watchdog = Rearmable::idle(deadline, Arc::clone(&supervisor)).ok();
         Self {
@@ -104,6 +108,12 @@ impl RecoveryWatch {
     #[cfg(test)]
     pub(crate) fn deadline(&self) -> Duration {
         self.deadline
+    }
+
+    /// Whether the watchdog worker started. Where it did not,
+    /// [`arm`](Self::arm) returns `false` for the life of the watch.
+    pub(crate) fn started(&self) -> bool {
+        self.watchdog.is_some()
     }
 
     /// Starts one episode's deadline and returns `true`. `arm` returns

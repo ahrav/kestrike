@@ -1686,7 +1686,7 @@ fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_ar
 }
 
 /// A start whose recovery worker cannot start is refused at its burst stage
-/// by the stage's own check, which the script fails at no stage: the start
+/// by the stage's own check, with no stage failed by the script: the start
 /// returns [`BurstError::Watch`] ahead of its body, and its release is a
 /// failed start's, over every stage it acquired, in order, with no
 /// containment asked.

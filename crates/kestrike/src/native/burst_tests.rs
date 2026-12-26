@@ -251,8 +251,21 @@ fn refuse<'a>(
     batch: usize,
     budget: &mut EngineBudget,
 ) -> BurstRefusal<'a, MockPort> {
-    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let watch = mock::watch();
+    refuse_watched(arena, port, pools, registration, watch, batch, budget)
+}
+
+/// [`refuse`] with `watch` as the recovery watch the construction is handed.
+fn refuse_watched<'a>(
+    arena: &BufferArena<TestPlatform>,
+    port: MockPort,
+    pools: [&'a PacketMempool<'static>; 3],
+    registration: &'a ArenaRegistration<'_>,
+    watch: RecoveryWatch,
+    batch: usize,
+    budget: &mut EngineBudget,
+) -> BurstRefusal<'a, MockPort> {
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (before, unchanged) = (custody(arena), *budget);
     let allocations = crate::instrument::allocations();
     let outcome = Burst::over(port, wire, pools, registration, watch, batch, budget);
@@ -333,7 +346,7 @@ fn burst_logic_refuses_a_port_leased_for_another_device() {
     registration.device_stopped(b.stopped()).unwrap();
 }
 
-/// Pools of two devices, pools and a port of another registration's lease, pools of the wrong roles and a zero batch are refused through `over`, each returning the port with its lease, having allocated nothing and driven no device.
+/// Pools of two devices, pools and a port of another registration's lease, pools of the wrong roles, a zero batch, an empty budget and a recovery watch whose worker did not start are refused through `over`, each returning the port with its lease, having allocated nothing and driven no device.
 #[test]
 fn burst_logic_refuses_mixed_pools_another_registration_and_bad_shapes() {
     let env = Environment::detached();
@@ -431,6 +444,21 @@ fn burst_logic_refuses_mixed_pools_another_registration_and_bad_shapes() {
     assert!(
         matches!(refused.error, BurstError::Budget(_)),
         "an empty budget refuses through `over` too"
+    );
+    // The port, pools, registration, batch and budget of this arm pass every other check, so the watch alone refuses it.
+    let refused = refuse_watched(
+        other_arena,
+        refused.port,
+        pools.each_ref(),
+        &other,
+        mock::unarmed_watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    );
+    assert_eq!(
+        refused.error,
+        BurstError::Watch,
+        "a watch whose worker did not start is refused through `over`"
     );
     reclaim(refused.port, &mut other);
 }
