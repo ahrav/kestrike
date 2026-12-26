@@ -4568,6 +4568,9 @@ fn standby_ready(
     }) {
         return Ok(());
     }
+    if fact.capped && fact.state == ShardState::Protected {
+        return Err(Reason::NoStandby);
+    }
     let (standby, report) = standby_of(fact, record, observation)?;
     if !writes(release, report.host.build.digest, record) {
         return Err(Reason::Incompatible);
