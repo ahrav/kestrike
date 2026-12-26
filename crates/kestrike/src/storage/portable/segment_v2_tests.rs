@@ -2295,10 +2295,7 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     std::fs::set_permissions(&segment, private.clone()).unwrap();
 
     crate::bind::fixture::assert_exited_children_wait();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let mut child = sleeper();
     let stat = format!("/proc/{}/stat", child.id());
     let start = living_start(&std::fs::read(&stat).unwrap()).expect("the child lives");
     let boot = std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
@@ -2439,11 +2436,16 @@ impl Drop for Live {
     }
 }
 
-fn sleeper() -> std::process::Child {
-    std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts")
+/// Starts a `sleep` child behind [`spawn_quiet`](crate::bind::fixture::spawn_quiet), the bind fixture's guard of a
+/// test's child. Until a child executes it holds a copy of each descriptor its parent has open, a lock's file
+/// another case holds among them, and that lock stands until the copy closes. The guard waits until no fixture
+/// and no lock-holding test membership lives and ends once the child has executed, so the caller holds neither
+/// a fixture nor that guard.
+pub(super) fn sleeper() -> std::process::Child {
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let child = std::process::Command::new("sleep").arg("120").spawn();
+    drop(quiet);
+    child.expect("the child starts")
 }
 
 impl Live {

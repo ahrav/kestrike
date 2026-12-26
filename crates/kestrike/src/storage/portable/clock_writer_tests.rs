@@ -611,10 +611,7 @@ fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_r
     use super::clock_writer::LinuxFacts;
 
     crate::bind::fixture::assert_exited_children_wait();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let mut child = super::segment_v2_tests::sleeper();
     let mut process = None;
     let mut facts = LinuxFacts {
         segment: &mut None,
@@ -657,6 +654,34 @@ fn a_held_stat_descriptor_reads_its_own_process_and_fails_once_that_process_is_r
     assert!(
         !facts.open(child.id()),
         "no process answers under the number"
+    );
+}
+
+/// A start that takes no guard returns its child within a few milliseconds, so one shows inside this wait.
+const EARLY_START: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The `sleep` child of these cases starts only once no lock-holding membership lives: a child forked while
+/// another case holds a lock's file keeps a copy of that descriptor until it executes, and the holder's next try
+/// of its own lock, behind its drop, then meets a holder.
+#[test]
+fn a_sleeper_starts_only_once_no_lock_holding_membership_lives() {
+    let member = crate::bind::fixture::Live::enter();
+    let (started, starts) = std::sync::mpsc::channel();
+    let starter = std::thread::spawn(move || {
+        let _ = started.send(super::segment_v2_tests::sleeper());
+    });
+    let early = starts.recv_timeout(EARLY_START);
+    drop(member);
+    let waited = early.is_err();
+    let mut child = early
+        .or_else(|_| starts.recv())
+        .expect("the child starts once no membership lives");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    starter.join().unwrap();
+    assert!(
+        waited,
+        "the child started while a lock-holding membership lived"
     );
 }
 
