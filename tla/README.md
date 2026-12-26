@@ -355,7 +355,7 @@ grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
-under current authority. An ended fill drains until its own writes end. Device
+under current authority on a volume that is not lost. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
@@ -369,7 +369,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 
@@ -403,7 +403,7 @@ whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
 |---|---|
-| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict and current authority. |
+| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict, current authority and a volume that is not lost. |
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
@@ -429,7 +429,7 @@ after an accepted submit, a header-only publication, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, issue a
+authority or on a lost volume, hand off an unverified chunk or a chunk after `Done`, issue a
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
