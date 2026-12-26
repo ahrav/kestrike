@@ -4238,6 +4238,10 @@ struct Fleet<'c> {
     kept_owner: bool,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
+    /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
+    /// [`Fleet::rising_at`] lists zero bring-ups for [`waves::APART`]. A GET of the cell's recovery sweep can be in
+    /// flight on that tick.
+    restart_in_sweep: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
     /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
@@ -4484,6 +4488,7 @@ impl<'c> Fleet<'c> {
             witness_hold: None,
             kept_owner: false,
             park_unpublished: false,
+            restart_in_sweep: false,
             held_witness: None,
             actor_turns: 0,
             record_actors: true,
