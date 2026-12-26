@@ -6495,10 +6495,255 @@ fn a_lint_level_on_a_mod_line_above_a_keeper_of_net_keeps_its_tests() {
 fn a_file_that_cannot_keep_is_passed_over_before_a_link_of_its_chain_is_read() {
     let scratch = Top::new();
     let net = with_net(&scratch);
-    append_to(&net.join("fetch.rs"), "/*\n");
-    fs::create_dir(net.join("fetch")).expect("the directory is made");
-    fs::write(net.join("fetch/plain.rs"), "fn plain() {}\n").expect("the file is written");
+    append_to(&net.join("mod.rs"), "mod probe;\n");
+    fs::write(net.join("probe.rs"), "mod plain;\n/*\n").expect("the file is written");
+    fs::create_dir(net.join("probe")).expect("the directory is made");
+    fs::write(net.join("probe/plain.rs"), "fn plain() {}\n").expect("the file is written");
     assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn the_walk_starts_at_each_file_whose_text_can_move_a_mount() {
+    use super::Seeds::{Leaving, Moving, MovingOrRaw};
+    let rows = [
+        ("#[path = \"a.rs\"]\nmod a;", [false, true, true]),
+        (
+            "#[cfg_attr(test, path = \"a.rs\")]\nmod a;",
+            [false, true, true],
+        ),
+        ("#![path = \"a\"]", [false, true, true]),
+        ("#[r#path\u{b}=\u{b}\"a.rs\"]\nmod a;", [false, true, true]),
+        ("#[path = \"../a.rs\"]\nmod a;", [true, true, true]),
+        ("#[path = \"/a.rs\"]\nmod a;", [true, true, true]),
+        ("#[path = \"a\\u{2e}.rs\"]\nmod a;", [true, true, true]),
+        ("#[path = r\"a.rs\"]\nmod a;", [true, true, true]),
+        ("#[path = r#\"a.rs\"#]\nmod a;", [true, true, true]),
+        ("#[path /* a */ = \"a.rs\"]\nmod a;", [true, true, true]),
+        ("#[path = // a\n\"a.rs\"]\nmod a;", [true, true, true]),
+        ("mod inner {\n    mod r#mod;\n}", [false, false, true]),
+        ("let path = root.join(\"a.rs\");", [false, false, false]),
+        ("let path = \"a.rs\";", [false, true, true]),
+        ("if path == \"a.rs\" {}", [false, false, false]),
+        ("let x = path / 2;", [false, false, false]),
+        ("fn pathology() {}\nmod a;", [false, false, false]),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, moves) in rows {
+        let read = [Leaving, Moving, MovingOrRaw].map(|seeds| super::may_move(text, seeds));
+        found.push((text, read));
+        expected.push((text, moves));
+    }
+    assert_eq!(found, expected);
+    let words = [
+        ("mod a;", true),
+        ("pub(crate) mod a {}", true),
+        ("mod r#mod;", true),
+        ("\u{85}mod\u{b}a;", true),
+        ("let model = a_mod + modx;", false),
+        ("", false),
+    ];
+    let named: Vec<(&str, bool)> = words
+        .iter()
+        .map(|(text, _)| (*text, super::names_mod(text)))
+        .collect();
+    assert_eq!(named, words);
+}
+
+fn twice(file: &str, first: &str, second: &str) -> String {
+    format!(
+        "the keeper crates/kestrike/src/{file} is mounted a second time, by mod items of crates/kestrike/src/{first} and crates/kestrike/src/{second}, and this check reads one mount of a keeper's file: keep one mod item for the file"
+    )
+}
+
+#[test]
+fn a_second_mount_of_a_keeper_s_file_of_net_is_a_problem_and_keeps_no_test() {
+    let rows = [
+        "#[cfg(test)]\n#[path = \"client.rs\"]\nmod twin;\n",
+        "#[cfg_attr(test, path = \"client.rs\")]\nmod twin;\n",
+        "#[cfg(test)]\nmod inner {\n    #[path = \"../../client.rs\"]\n    mod twin;\n}\n",
+        "#[cfg(test)]\n#[path = \".\"]\nmod moved {\n    mod client;\n}\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for line in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("fetch.rs"), line);
+        let loaded = scratch.loaded();
+        found.push((line, net_rules(&loaded)));
+        let second = twice("net/client.rs", "net/mod.rs", "net/fetch.rs");
+        let cited = [vec![second], client_moved(&loaded)].concat();
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let other = "#[cfg(test)]\n#[path = \"auth.rs\"]\nmod twin;\n";
+    append_to(&net.join("fetch.rs"), other);
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_keeper_below_a_file_of_net_that_a_second_item_mounts_is_a_problem() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod held;\n");
+    fs::create_dir(net.join("held")).expect("the directory is made");
+    fs::write(net.join("held/mod.rs"), "mod kept;\n").expect("the file is written");
+    let (missing, plant) = stale_keeper(&scratch, &net, "held/kept.rs", "c-held");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    let again = "#[cfg(test)]\n#[path = \"held/mod.rs\"]\nmod again;\n";
+    append_to(&net.join("fetch.rs"), again);
+    let second = twice("net/held/kept.rs", "net/held/mod.rs", "net/held/mod.rs");
+    let cited = [vec![second], missing].concat();
+    assert_eq!(net_rules(&scratch.loaded()), (cited, plant));
+}
+
+#[test]
+fn a_second_mount_of_a_keeper_s_file_of_storage_or_failover_is_a_problem() {
+    const CELL: &str = "device/spdk/hardware_tests/cell";
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    let lines = format!(
+        "#[cfg(test)]\n#[path = \"lookup_tests.rs\"]\nmod twin;\n#[cfg(test)]\n#[path = \"{CELL}/commands.rs\"]\nmod commands_twin;\n"
+    );
+    append_to(&storage.join("probe.rs"), &lines);
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            twice(
+                "storage/lookup_tests.rs",
+                "storage/mod.rs",
+                "storage/probe.rs"
+            ),
+            twice(
+                &format!("storage/{CELL}/commands.rs"),
+                &format!("storage/{CELL}/mod.rs"),
+                "storage/probe.rs"
+            ),
+        ]
+    );
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let second = "#[cfg(test)]\n#[path = \"planned/request_tests.rs\"]\nmod twin;\n";
+    append_to(&failover.join("reconcile_tests.rs"), second);
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [twice(
+            "failover/planned/request_tests.rs",
+            "failover/planned/request.rs",
+            "failover/reconcile_tests.rs"
+        )]
+    );
+}
+
+#[test]
+fn a_path_mounted_keeper_of_failover_that_a_second_item_mounts_by_name_is_a_problem() {
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let named = "#[cfg(test)]\nmod request_tests;\n";
+    append_to(&failover.join("planned/mod.rs"), named);
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [twice(
+            "failover/planned/request_tests.rs",
+            "failover/planned/mod.rs",
+            "failover/planned/request.rs"
+        )]
+    );
+}
+
+fn outside(holder: &str, file: &str, tree: &str) -> String {
+    format!(
+        "crates/kestrike/src/{holder} mounts crates/kestrike/src/{file}, a file outside crates/kestrike/src/{tree} that defines a unit_test!, and this check reads the keepers of a tree below its directory: move the file below that directory, or remove its unit_test!"
+    )
+}
+
+#[test]
+fn the_mount_of_failover_that_leaves_its_tree_is_read_and_a_keeper_behind_it_is_a_problem() {
+    let rows = [
+        ("restart/mod.rs", "failover/detect_route_replay_tests.rs"),
+        ("restart/own.rs", "restart/mod.rs"),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let source = failover.parent().expect("the source directory");
+    copy_tree(
+        &top().join("crates/kestrike/src/restart"),
+        &source.join("restart"),
+    );
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let walk = super::loads(
+        source,
+        "failover",
+        super::Seeds::Moving,
+        &mut super::Parents::new(),
+    )
+    .expect("the walk reads");
+    let read: Vec<Option<&str>> = rows
+        .iter()
+        .map(|(file, _)| walk.first(file).map(|(holder, _)| holder))
+        .collect();
+    let holders: Vec<Option<&str>> = rows.iter().map(|(_, holder)| Some(*holder)).collect();
+    assert_eq!((read, &walk.outside), (holders, &Default::default()));
+    for (file, holder) in rows {
+        let source = fs::read_to_string(source.join(file)).expect("the source reads");
+        let found = edited(
+            &failover.parent().expect("the source directory").join(file),
+            |path| fs::write(path, format!("#[cfg(test)]\n{KEEPER}{source}")).expect("written"),
+            || rule(&scratch, super::failover_unit_cited),
+        );
+        assert_eq!(found, [outside(holder, file, "failover")], "{file}");
+    }
+}
+
+#[test]
+fn a_keeper_outside_the_tree_of_host_or_net_that_a_path_mounts_is_a_problem() {
+    let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    let line = "#[cfg(test)]\n#[path = \"../shared/kept.rs\"]\nmod kept;\n";
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let source = failover.parent().expect("the source directory");
+    fs::create_dir(source.join("shared")).expect("the directory is made");
+    fs::write(source.join("shared/kept.rs"), &keeper).expect("the file is written");
+    append_to(&source.join("host/mod.rs"), line);
+    assert_eq!(
+        rule(&scratch, super::host_cited),
+        [outside("host/mod.rs", "shared/kept.rs", "host")]
+    );
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let source = net.parent().expect("the source directory");
+    fs::create_dir(source.join("shared")).expect("the directory is made");
+    fs::write(source.join("shared/kept.rs"), &keeper).expect("the file is written");
+    append_to(&net.join("fetch.rs"), line);
+    let problem = outside("net/fetch.rs", "shared/kept.rs", "net");
+    assert_eq!(net_rules(&scratch.loaded()), (vec![problem], Vec::new()));
+}
+
+#[test]
+fn a_path_the_walk_of_a_tree_cannot_resolve_is_a_problem_of_the_tree() {
+    let unresolved = |file: &str| {
+        format!(
+            "crates/kestrike/src/{file} holds a #[path] attribute this check cannot resolve, so it reads no mount through it: write the path as a plain string that names a file below crates/kestrike/src, with no .. behind a name"
+        )
+    };
+    let line = "#[cfg(test)]\n#[path = \"sub/../auth.rs\"]\nmod twin;\n";
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(&net.join("fetch.rs"), line);
+    let problem = unresolved("net/fetch.rs");
+    assert_eq!(net_rules(&scratch.loaded()), (vec![problem], Vec::new()));
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let host = failover
+        .parent()
+        .expect("the source directory")
+        .join("host");
+    append_to(&host.join("mod.rs"), line);
+    assert_eq!(
+        rule(&scratch, super::host_cited),
+        [unresolved("host/mod.rs")]
+    );
 }
 
 #[test]

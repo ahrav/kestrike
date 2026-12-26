@@ -64,6 +64,13 @@ pub(super) struct Loaded<'a> {
     pub registry: Registry,
     pub committed: Value,
     pub catalog: Value,
+    net: std::cell::OnceCell<Result<Result<NetLibrary, Text>, Error>>,
+}
+
+impl Loaded<'_> {
+    fn net(&self) -> Result<Result<NetLibrary, Text>, Error> {
+        self.net.get_or_init(|| net_library(self.top)).clone()
+    }
 }
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
@@ -178,6 +185,7 @@ fn load(top: &Path) -> Result<Loaded<'_>, Error> {
         registry: loaded.registry,
         committed: loaded.committed,
         catalog: loaded.catalog,
+        net: std::cell::OnceCell::new(),
     })
 }
 
@@ -2634,19 +2642,24 @@ fn parent_file(directory: &Path, above: &str) -> Result<PathBuf, Error> {
     }
 }
 
+fn items(path: &Path, text: &str) -> Result<Items, Error> {
+    let tokens = tokens_of(path, text)?;
+    let lines = lines(&tokens, text, None);
+    plain_names(path, text, &lines)?;
+    let top = siblings(&tokens, None);
+    Ok(Items {
+        inner_gate: inner_gate(&tokens, text, &top),
+        lines,
+    })
+}
+
 fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result<&'a Items, Error> {
     Ok(match parents.entry(directory.join(file)) {
         std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
         std::collections::btree_map::Entry::Vacant(place) => {
             let text = rust_source(place.key())?;
-            let tokens = tokens_of(place.key(), &text)?;
-            let lines = lines(&tokens, &text, None);
-            plain_names(place.key(), &text, &lines)?;
-            let top = siblings(&tokens, None);
-            place.insert(Items {
-                inner_gate: inner_gate(&tokens, &text, &top),
-                lines,
-            })
+            let read = items(place.key(), &text)?;
+            place.insert(read)
         }
     })
 }
@@ -2669,10 +2682,13 @@ enum Declaration {
     Several,
 }
 
+const UNRESOLVED: &str = " holds a #[path] attribute this check cannot resolve";
+
 fn unread_path(shown: &str, name: &str) -> Text {
     text!(
         shown,
-        " holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper ",
+        UNRESOLVED,
+        ", so it reads no mount of the keeper ",
         name
     )
 }
@@ -2878,21 +2894,56 @@ fn may_keep(path: &Path) -> bool {
     read(path).map_or(true, |text| names_unit_test(&text))
 }
 
+const SOURCE: &str = "crates/kestrike/src";
+
 #[derive(Default)]
 struct Loads {
-    files: BTreeMap<String, (String, &'static str)>,
+    files: BTreeMap<String, BTreeMap<(String, usize), &'static str>>,
     unread: Option<String>,
+    outside: BTreeSet<String>,
 }
 
 impl Loads {
-    fn load(&mut self, target: String, file: &str, words: &'static str) {
-        let first = self
-            .files
-            .get(&target)
-            .is_none_or(|(held, _)| file < held.as_str());
-        if first {
-            self.files.insert(target, (file.to_owned(), words));
-        }
+    fn first(&self, file: &str) -> Option<(&str, &'static str)> {
+        let ((holder, _), words) = self.files.get(file)?.iter().next()?;
+        Some((holder, words))
+    }
+
+    fn holders(&self, file: &str) -> Vec<&str> {
+        let held = self.files.get(file).into_iter().flat_map(BTreeMap::keys);
+        held.map(|(holder, _)| holder.as_str()).collect()
+    }
+
+    fn unread_problem(&self, reported: &[Text]) -> Option<Text> {
+        let named = text!(SOURCE, "/", self.unread.as_deref()?, UNRESOLVED);
+        let fresh = !reported.iter().any(|problem| problem.contains(&named));
+        fresh.then(|| {
+            text!(
+                named,
+                ", so it reads no mount through it: write the path as a plain string that names a file below crates/kestrike/src, with no .. behind a name"
+            )
+        })
+    }
+
+    fn outside_problems(&self, tree: &str) -> Vec<Text> {
+        let problem = |file: &String| {
+            let holder = self.first(file).map_or("", |(holder, _)| holder);
+            text!(
+                SOURCE,
+                "/",
+                holder,
+                " mounts ",
+                SOURCE,
+                "/",
+                file.as_str(),
+                ", a file outside ",
+                SOURCE,
+                "/",
+                tree,
+                " that defines a unit_test!, and this check reads the keepers of a tree below its directory: move the file below that directory, or remove its unit_test!"
+            )
+        };
+        self.outside.iter().map(problem).collect()
     }
 }
 
@@ -2900,25 +2951,92 @@ fn beside(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(above, _)| above)
 }
 
-fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
+fn names_mod(text: &str) -> bool {
+    let word = |near: Option<char>| near.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.match_indices("mod").any(|(at, found)| {
+        !word(text[..at].chars().next_back()) && !word(text[at + found.len()..].chars().next())
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seeds {
+    Leaving,
+    Moving,
+    MovingOrRaw,
+}
+
+fn may_move(text: &str, seeds: Seeds) -> bool {
+    let next = |from: usize| {
+        let rest = &text[from..];
+        let at = rest.find(|c| !rust_tokens::is_white(c))?;
+        rest[at..].chars().next().map(|c| (from + at, c))
+    };
+    let comment = |at: usize| text[at..].starts_with("//") || text[at..].starts_with("/*");
+    let leaves = |value: &str| {
+        let plain = value.split('"').next().unwrap_or_default();
+        plain.starts_with('/') || plain.contains("..") || plain.contains('\\')
+    };
+    (seeds == Seeds::MovingOrRaw && text.contains("r#mod"))
+        || text.match_indices("path").any(|(at, found)| {
+            let Some((sign, '=')) = next(at + found.len()) else {
+                return next(at + found.len()).is_some_and(|(at, _)| comment(at));
+            };
+            match next(sign + 1) {
+                Some((at, '"')) => seeds != Seeds::Leaving || leaves(&text[at + 1..]),
+                Some((at, 'r')) => text[at + 1..].starts_with(['"', '#']),
+                Some((at, _)) => comment(at),
+                None => false,
+            }
+        })
+}
+
+fn loads(source: &Path, tree: &str, seeds: Seeds, parents: &mut Parents) -> Result<Loads, Error> {
     let mut found = Loads::default();
-    let mut pending = vec![("mod.rs".to_owned(), String::new())];
+    let mut pending = Vec::new();
+    let mut directories = vec![source.join(tree)];
+    while let Some(directory) = directories.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                directories.push(path);
+            } else if kind.is_file() && rust_file(&path) && may_move(&read(&path)?, seeds) {
+                let file = path.strip_prefix(source).unwrap_or(&path);
+                let file = file.to_string_lossy().into_owned();
+                let named = stem(&file).to_owned();
+                pending.push((file, named, false));
+            }
+        }
+    }
     let mut walked = BTreeSet::new();
-    while let Some((file, named)) = pending.pop() {
-        if walked.contains(&(file.clone(), named.clone())) || !stands(&directory.join(&file))? {
+    let inside = format!("{tree}/");
+    while let Some((file, named, moved)) = pending.pop() {
+        let path = source.join(&file);
+        if !stands(&path)? || !walked.insert((file.clone(), named.clone(), moved)) {
             continue;
         }
-        walked.insert((file.clone(), named.clone()));
-        let items = cached(directory, Path::new(&file), parents)?;
-        let mut scopes = vec![(&items.lines[..], beside(&file).to_owned(), named)];
-        while let Some((lines, joins, named)) = scopes.pop() {
+        if !parents.contains_key(&path) {
+            let text = rust_source(&path)?;
+            if !file.starts_with(&inside) && !unit_tests(&path, &text)?.is_empty() {
+                found.outside.insert(file.clone());
+            }
+            if !names_mod(&text) {
+                continue;
+            }
+            let read = items(&path, &text)?;
+            parents.insert(path.clone(), read);
+        }
+        let items = &parents[&path];
+        let top = (
+            &items.lines[..],
+            beside(&file).to_owned(),
+            named,
+            moved,
+            false,
+        );
+        let mut scopes = vec![top];
+        while let Some((lines, joins, named, moved, inline)) = scopes.pop() {
             for line in lines {
                 let name = unraw(&line.name);
-                let below = if named.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{named}/{name}")
-                };
+                let below = format!("{named}/{name}");
                 let mut targets = Vec::new();
                 for path in &line.paths {
                     match path.as_deref().and_then(|path| resolved(&joins, path)) {
@@ -2929,32 +3047,117 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
                         None => {}
                     }
                 }
+                let mut load = |target: &str, words| {
+                    let held = found.files.entry(target.to_owned()).or_default();
+                    held.insert((file.clone(), line.start), words);
+                };
                 if line.file {
                     for target in targets {
-                        found.load(target.clone(), &file, RENAMED);
+                        load(&target, RENAMED);
                         let own = beside(&target).to_owned();
-                        pending.push((target, own));
+                        pending.push((target, own, true));
                     }
-                    if !line.moved {
-                        let [flat, nested] = default_files(&below);
-                        let words = if name == "mod" { RAW_MOD } else { BELOW_PATH };
-                        found.load(flat.clone(), &file, words);
-                        found.load(nested.clone(), &file, BELOW_PATH);
-                        pending.push((flat, below.clone()));
-                        pending.push((nested, below));
+                    let [flat, nested] = default_files(&below);
+                    if !line.moved && (moved || !line.paths.is_empty()) {
+                        load(&flat, if name == "mod" { RAW_MOD } else { BELOW_PATH });
+                        load(&nested, BELOW_PATH);
+                        pending.push((flat, below.clone(), true));
+                        pending.push((nested, below, true));
+                    } else if !line.moved && inline && name == "mod" {
+                        load(&flat, RAW_MOD);
                     }
                 } else {
                     for target in targets {
-                        scopes.push((&line.inner[..], target.clone(), target));
+                        scopes.push((&line.inner[..], target.clone(), target, true, true));
                     }
                     if !line.moved {
-                        scopes.push((&line.inner[..], below.clone(), below));
+                        scopes.push((&line.inner[..], below.clone(), below, moved, true));
                     }
                 }
             }
         }
     }
     Ok(found)
+}
+
+fn declaring(directory: &Path, file: &str) -> Result<String, Error> {
+    let mut above = beside(stem(file));
+    loop {
+        let parent = parent_file(directory, above)?;
+        if above.is_empty() || stands(&directory.join(&parent))? {
+            return Ok(parent.to_string_lossy().into_owned());
+        }
+        above = beside(above);
+    }
+}
+
+fn declared_by_name(
+    directory: &Path,
+    file: &str,
+    parents: &mut Parents,
+) -> Result<Option<String>, Error> {
+    let parent = declaring(directory, file)?;
+    if !stands(&directory.join(&parent))? {
+        return Ok(None);
+    }
+    let above = if parent == "mod.rs" {
+        ""
+    } else {
+        stem(&parent)
+    };
+    let below = stem(file).strip_prefix(above).unwrap_or_default();
+    let names: Vec<&str> = below.split('/').filter(|name| !name.is_empty()).collect();
+    let mut lines = &cached(directory, Path::new(&parent), parents)?.lines[..];
+    for (depth, name) in names.iter().enumerate() {
+        let last = depth + 1 == names.len();
+        let item =
+            |line: &&Line| unraw(&line.name) == *name && line.paths.is_empty() && line.file == last;
+        match lines.iter().find(item) {
+            Some(_) if last => return Ok(Some(parent)),
+            Some(line) => lines = &line.inner,
+            None => break,
+        }
+    }
+    Ok(None)
+}
+
+fn second_mount(
+    loads: &Loads,
+    directory: &Path,
+    tree: &str,
+    file: &str,
+    by_path: bool,
+    parents: &mut Parents,
+) -> Result<Option<Text>, Error> {
+    let keeper = format!("{tree}/{file}");
+    let moved = loads.holders(&keeper);
+    let own = if by_path {
+        declared_by_name(directory, file, parents)?
+    } else if moved.is_empty() {
+        None
+    } else {
+        Some(declaring(directory, file)?)
+    };
+    let own = own.map(|parent| format!("{tree}/{parent}"));
+    let mut places = own.iter().map(String::as_str).chain(moved);
+    let (Some(first), Some(second)) = (places.next(), places.next()) else {
+        return Ok(None);
+    };
+    Ok(Some(text!(
+        "the keeper ",
+        SOURCE,
+        "/",
+        keeper,
+        " is mounted a second time, by mod items of ",
+        SOURCE,
+        "/",
+        first,
+        " and ",
+        SOURCE,
+        "/",
+        second,
+        ", and this check reads one mount of a keeper's file: keep one mod item for the file"
+    )))
 }
 
 /// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
@@ -2966,19 +3169,15 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
 fn path_mounted(
     directory: &Path,
     unreached: Vec<(String, Text)>,
-    parents: &mut Parents,
+    loads: &Loads,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
-    if unreached.is_empty() {
-        return Ok(Vec::new());
-    }
-    let loads = loads(directory, parents)?;
     let mut found = Vec::new();
     for (file, link) in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
-        let problem = if let Some((parent, words)) = loads.files.get(&file) {
-            declares_keeper(&format!("{NET}{parent}"), name, words)
+        let problem = if let Some((parent, words)) = loads.first(&format!("net/{file}")) {
+            declares_keeper(&format!("{SOURCE}/{parent}"), name, words)
         } else if let Some(parent) = &loads.unread {
-            unread_path(&format!("{NET}{parent}"), name)
+            unread_path(&format!("{SOURCE}/{parent}"), name)
         } else {
             text!(unmounted(NET, &file, link), PLAIN_MOUNT)
         };
@@ -3213,12 +3412,43 @@ impl Split {
             Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
         })?;
         let mut parents = Parents::new();
+        let mut mounted = Vec::new();
         for (file, prefix) in self.library {
-            if own.iter().any(|(held, _)| held == file)
-                && let Some(problem) = self.chained(&directory, file, prefix, &mut parents)?
-            {
-                problems.push(problem);
+            if own.iter().any(|(held, _)| held == file) {
+                match self.chained(&directory, file, prefix, &mut parents)? {
+                    Some(problem) => problems.push(problem),
+                    None => {
+                        let whole = format!("{}::{}::", self.module, listed_path(file));
+                        mounted.push(((*file).to_owned(), !prefix.starts_with(&whole)));
+                    }
+                }
             }
+        }
+        for tree in self.inner {
+            let below = tree.below(self).unwrap_or_default();
+            let files = tree.library.iter();
+            mounted.extend(files.map(|(file, _)| (format!("{below}/{file}"), false)));
+        }
+        let own_tree = self.directory();
+        if !STORAGE.inner.iter().any(|tree| tree.module == self.module) {
+            let seeds = if mounted.is_empty() {
+                Seeds::Leaving
+            } else {
+                Seeds::Moving
+            };
+            let loads = loads(&loaded.top.join(SOURCE), &own_tree, seeds, &mut parents)?;
+            for (file, by_path) in mounted {
+                problems.extend(second_mount(
+                    &loads,
+                    &directory,
+                    &own_tree,
+                    &file,
+                    by_path,
+                    &mut parents,
+                )?);
+            }
+            problems.extend(loads.outside_problems(&own_tree));
+            problems.extend(loads.unread_problem(&problems));
         }
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
         let expected: Vec<&str> = self.library.iter().map(|(file, _)| *file).collect();
@@ -3396,6 +3626,7 @@ fn read_line(directory: &Path, line: &Line) -> Result<bool, Error> {
 /// `net_library` produces a `NetLibrary` only when `root_marker` accepts the `unit_test!` of
 /// `net/mod.rs`. `kept` holds the name prefixes of the `net` tests that build in the library's target,
 /// and retains accepted prefixes even when `problems` contains refusals.
+#[derive(Clone)]
 struct NetLibrary {
     kept: BTreeSet<String>,
     problems: Vec<Text>,
@@ -3459,7 +3690,13 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    for (file, items, problem) in path_mounted(&directory, unreached, &mut parents)? {
+    let seeds = if unreached.is_empty() {
+        Seeds::Moving
+    } else {
+        Seeds::MovingOrRaw
+    };
+    let loads = loads(&top.join(SOURCE), "net", seeds, &mut parents)?;
+    for (file, items, problem) in path_mounted(&directory, unreached, &loads)? {
         chains.insert(file.clone(), problem);
         own.push((file, items));
     }
@@ -3478,6 +3715,10 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             .collect();
         refused.extend(chains.remove(&file));
         if refused.is_empty() {
+            let again = second_mount(&loads, &directory, "net", &file, false, &mut parents)?;
+            refused.extend(again);
+        }
+        if refused.is_empty() {
             kept.insert(match &item.module {
                 Some(name) => format!("net::{own}::{name}::"),
                 None => format!("net::{own}::"),
@@ -3485,6 +3726,8 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         }
         problems.extend(refused);
     }
+    problems.extend(loads.outside_problems("net"));
+    problems.extend(loads.unread_problem(&problems));
     Ok(Ok(NetLibrary { kept, problems }))
 }
 
@@ -3508,7 +3751,7 @@ fn cited(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let NetLibrary { kept, mut problems } = match net_library(loaded.top)? {
+    let NetLibrary { kept, mut problems } = match loaded.net()? {
         Ok(found) => found,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -5086,7 +5329,7 @@ fn twin_problems(loaded: &Loaded) -> Vec<Text> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let kept = match net_library(loaded.top)? {
+    let kept = match loaded.net()? {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };
