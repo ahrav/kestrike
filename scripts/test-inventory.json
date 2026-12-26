@@ -3024,6 +3024,7 @@
             "failover::zone_loop::tests::survey::a_slot_s_failure_leaves_with_the_shard_s_active_volume",
             "failover::zone_loop::tests::survey::a_slot_s_failure_leaves_with_the_host_s_instance",
             "failover::zone_loop::tests::survey::an_enrolled_slot_host_of_a_shard_that_names_no_standby_fails_at_the_attach_bound",
+            "failover::zone_loop::tests::survey::a_marked_host_is_named_under_the_silent_share_and_judges_a_start_past_the_in_flight_limit",
             "failover::zone_loop::tests::survey::a_marked_host_with_a_live_attach_is_named_where_the_tick_bars_the_new_attach_of_the_others",
             "failover::zone_loop::tests::survey::a_slot_held_at_the_move_bound_leaves_the_one_unit_to_the_start_of_a_lost_owner_s_shard",
             "failover::zone_loop::tests::survey::at_the_move_bound_a_standby_need_plans_no_enrollment_step_and_a_fresh_need_passes",

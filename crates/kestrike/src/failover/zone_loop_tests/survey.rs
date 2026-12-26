@@ -4465,7 +4465,8 @@ fn plan_silent_of(
 ) -> Plan {
     let slots = Slots::failing(scene.shards[0].record.active, failed);
     let units = counted(observed);
-    plan_seen(observed, bounds, (silent, &slots), &units, moving)
+    let starts = BTreeMap::new();
+    plan_seen(observed, bounds, &starts, (silent, &slots), &units, moving)
 }
 
 fn plan_over(
@@ -4474,12 +4475,21 @@ fn plan_over(
     marks: (&BTreeSet<Shard>, &Slots),
     units: &[(Shard, Host, Target)],
 ) -> Plan {
-    plan_seen(&scene.observation(), bounds, marks, units, &Moves::NONE)
+    let starts = BTreeMap::new();
+    plan_seen(
+        &scene.observation(),
+        bounds,
+        &starts,
+        marks,
+        units,
+        &Moves::NONE,
+    )
 }
 
 fn plan_seen(
     observed: &Observation,
     bounds: &ZoneBounds,
+    starts: &BTreeMap<(Shard, Host, VolumeId), u64>,
     (silent, slots): (&BTreeSet<Shard>, &Slots),
     units: &[(Shard, Host, Target)],
     moving: &Moves,
@@ -4490,7 +4500,7 @@ fn plan_seen(
         now_us: START,
         tick: 1,
         warming: false,
-        starts: &BTreeMap::new(),
+        starts,
         exposure: &exposure,
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
@@ -11441,6 +11451,47 @@ fn a_marked_host_with_a_live_attach_is_named_where_the_tick_bars_the_new_attach_
     let full = plan(1);
     assert_eq!(reserves(&full), [(1, 12), (2, 16)]);
     assert_eq!(full.starts, [first]);
+}
+
+#[test]
+fn a_marked_host_is_named_under_the_silent_share_and_judges_a_start_past_the_in_flight_limit() {
+    let named = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    let silent = BTreeSet::from([shard(1)]);
+    let slots = Slots::moved_to((shard(1), volume(1)), 1, &[host(12)]);
+    let two = bounds_with(|config| config.attach_starts_per_window = 2);
+    let observed = named.observation();
+    let plan = |starts: &[(Shard, Host, VolumeId)]| {
+        let starts = starts.iter().map(|&start| (start, START)).collect();
+        let marks = (&silent, &slots);
+        plan_seen(&observed, &two, &starts, marks, &[], &Moves::NONE)
+    };
+    assert_eq!(reserves(&plan(&[])), [(1, 16)]);
+    let paid = (shard(1), host(12), volume(1));
+    let shared = plan(&[paid]);
+    assert_eq!(reserves(&shared), [(1, 12)]);
+    assert_eq!(shared.starts, [paid]);
+
+    let fresh = BTreeMap::from([((shard(2), host(12), volume(2)), START)]);
+    let one = bounds_with(|config| {
+        config.population_cap = 1;
+        config.attach_starts_per_window = 1;
+        config.enroll_inflight_max = 1;
+    });
+    let slots = Slots::moved_to((shard(1), volume(1)), 1, &[host(16)]);
+    let past = |scene: &Scene| {
+        let observed = scene.observation();
+        let units = counted(&observed);
+        let marks = (&BTreeSet::new(), &slots);
+        plan_seen(&observed, &one, &fresh, marks, &units, &Moves::NONE)
+    };
+    let mut scene = fresh_scene();
+    let window = past(&scene);
+    assert!(leaves_out(&window, 1), "{:?}", window.steps);
+    assert_eq!(state_of(&window, 1).1, None);
+    live_attach(&mut scene.shards[0].active, 16, true);
+    scene.volumes[0] = listed(volume(1), &[OWNER, 16]);
+    let unit = past(&scene);
+    assert!(withholds(&unit, 1), "{:?}", state_of(&unit, 1));
 }
 
 #[test]
