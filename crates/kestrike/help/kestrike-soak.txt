@@ -154,10 +154,15 @@ of those signature places does not complete. The line names the slot, the
 block and the count, and holds no byte of the volume. A failed read of a
 root slot ends `SlotUnreadable`. The counts read every block of both root
 slots, two blocks under a unit of 4,096 bytes and eight under a unit of
-16,384, and the look ends at byte 262,144. A format that passes shows no
+16,384, and the look ends at byte 262,144. A 512-byte sector that is all
+zeros is left out of both counts: it adds nothing to the block's 64 and is
+not itself held to the 24. A format that passes shows no
 empty volume: compressed or encrypted data, a short text over random
-bytes, and data that leaves the root slots zero or lies behind byte
-262,144 pass, and `blkid -p` may name none of these, so the read of the
+bytes, data that fills whole 512-byte sectors densely and is followed by
+zeros, as a few sectors of encoded text or a boot sector of dense code
+with no partition table does, and data that leaves the root slots zero or
+untouched or lies behind byte 262,144 pass, and `blkid -p` may name none
+of these, so the read of the
 namespace ahead of the bind stays the first guard. A new volume whose
 unwritten bytes are independent and uniform is held back with a chance of
 about 8 in 10^16 under a unit of 4,096 bytes and 3 in 10^15 under a unit

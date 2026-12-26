@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 120 |
+| Revision | 121 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -2057,23 +2057,40 @@ first format back with no byte written (`first_format_held` in `storage/volume/m
 `host/serve.rs` asks ahead of the format), and its final status carries the entry (`held_back_status` in
 `host/recover.rs`). One of three checks held the format: a 4,096-byte block of a root slot that is neither zero
 nor this build's reset root holds one byte value more than 64 times, or more than 24 times in one of its eight
-512-byte sectors; a Btrfs or ZFS signature stands at its published place in the volume's first 262,144 bytes; or
-a read of one of those places did not complete. The report carries the label and neither the slot, the block nor
-the check. The volume holds bytes that this cache did not write: it can be another owner's volume, as a mistyped
-volume ID names it, or a volume that was used before. At a replacement by the zone loop the volume is the one
+512-byte sectors, where a 512-byte sector that is all zeros is left out of both counts; a Btrfs or ZFS signature
+stands at its published place in the volume's first 262,144 bytes; or a read of one of those places did not
+complete. The report carries the label and neither the slot, the block nor the check. The volume can hold bytes
+that this cache did not write, as another owner's volume that a mistyped volume ID names does, or a volume that
+was used before. In three states its bytes are not another owner's, and the entry reads the same in each: a read
+of a signature place failed, which says nothing of the bytes, and the next start reads the place again; root
+slot A tore inside this cache's own first format over bytes other than zeros, as the paragraph on the atomic
+unit below states; or both roots of this cache's own volume are damaged on a shard of shared reach, whose record
+holds no label of the volume's format. At a replacement by the zone loop the volume is the one
 the loop's create step made, and the entry shows that it does not read as a new volume reads.
 
-Keep the volume and its binding as they stand: start no zeroing, format, detach or delete, and escalate to
-`{escalation_owner}` with the entry, the shard record item and the volume's ID. The escalation can order a
+Start no zeroing, format, detach or delete of your own, and escalate to `{escalation_owner}` with the entry, the
+shard record item and the volume's ID. A detach is the zone loop's alone to order, and the loop orders one at
+each host in turn: it reads a held-back owner as an owner that cannot serve, names a standby, fences the owner
+and takes the volume to the next host, whose bring-up is held back as well, each move a detach with its two
+listings 300 seconds apart (`DETACH_SETTLE_US` in `failover/zone_loop/config.rs`), a new attach and a rise of
+the shard record's `E` with no data written, until every host that can take the shard has held the format back,
+the last owner's host alone still has an attach and the shard carries `AttachClosed`. The escalation can order a
 zeroing of the volume's first 262,144 bytes, which hold every place the three checks read, for the volume meant
 alone and behind a read of what it holds; [RB-bind-volume](RB-bind-volume.md) states that read, the checks and
-what passes them. The next bring-up over a zeroed root area formats.
+what passes them. A zeroing waits for the owner's process to stop and its reservation to clear: while the process
+runs it holds the volume under `vfio-pci` and under an Exclusive Access reservation, and the controller refuses a
+write from every other host. The next bring-up over a zeroed root area formats. A replacement that the zone loop
+made holds nothing of the shard, so giving that volume up for the loop to make another is the act a person can
+take for it: `TBD - BLOCKS EXECUTION`, since an entry that reads `unformatted` raises no retirement request and
+no command of this tree retires its volume.
 
 An owner's bring-up on a shard of shared reach holds no record of a pending first format. Its guard rests on the
 volume's atomic unit: a root slot lands whole or keeps its earlier bytes, so a bring-up that stopped inside its
 own first format leaves each slot as the checks passed it or as a whole root, and the next bring-up formats or
-opens with no operator act. Where a device breaks that unit, a slot A that tore over bytes other than zeros reads
-as a pattern, the next bring-up holds it back and this row fires: escalate as above and name the tear. A shard of
+opens with no operator act. Where a device breaks that unit, a slot A whose first sector landed beside a later
+sector of its first 4,096-byte block that kept bytes other than zeros reads as a pattern, the next bring-up holds
+it back and this row fires: escalate as above and name the tear. A tear that landed the reset root's sectors of
+zeros alone formats again. A shard of
 single reach holds its pending label in the shard record, and a bring-up behind that label counts in slot A the
 sectors alone that are neither zero nor a sector of its own reset root.
 
