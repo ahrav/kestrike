@@ -211,6 +211,17 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    judge_under(world, (job, module), receipt, unheld, asked, true)
+}
+
+fn judge_under(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -218,7 +229,7 @@ fn judge(
         asked.set(asked.get() + 1);
         Ok(unheld.map(Text::from))
     };
-    let lane = Lane {
+    let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
         revision: &revision,
@@ -245,6 +256,9 @@ fn judge(
             unheld_gap: &unheld_gap,
         }),
     };
+    if !bounded {
+        lane.workspace = None;
+    }
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
@@ -886,6 +900,18 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
                 "{gap}: the receipt binds no run.txt that names the executables the run started"
             )
         )
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
+    let world = World::new("credit-no-bounds");
+    let receipt = honest("workspace", "null", r#""ordinary""#);
+    let lane = ("workspace", None);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    assert_eq!(
+        judged.expect_err("credit has no bounds").to_string(),
+        "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
     );
 }
 
