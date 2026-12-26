@@ -21,7 +21,7 @@
           "A volume that grew behind its bind reads so: the provider enlarged it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that record refuses with this line.",
           "A release and a new bind put the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and the new bind reads the size the namespace then has and records it.",
           "Where the record's own `nvme.sector_size` and `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace then shows a geometry an attach accepts.",
-          "Make that release as the item below makes the release behind a refused attach, under each of its conditions, with this line in the place of `ExtendedReportUnsupported`:",
+          "In every other case, make the release as the item below makes the release behind a refused attach, under each of its conditions, with this line in the place of `ExtendedReportUnsupported`:",
           "Behind a release that printed `released` and exited 0, start again at step 1, whatever its read had printed.",
           "Where the attach behind the new bind prints this line again, run no second release and escalate to `{escalation_owner}` with both outputs.",
           "Where the release prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its output, since another bind's record may stand in the directory by then."

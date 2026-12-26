@@ -2097,7 +2097,7 @@ What the read does not see:
     the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
     `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
     `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace
-    then shows a geometry an attach accepts. Make that release as the item below makes the
+    then shows a geometry an attach accepts. In every other case, make the release as the item below makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, the owner's operator confirms the
     attach's detach and the process's own exit within `{bind_wait}`, and a release that ends another way than
