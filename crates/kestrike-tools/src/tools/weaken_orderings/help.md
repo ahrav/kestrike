@@ -593,7 +593,18 @@ reached file holds none of the constructs above that are read from a
 file's tokens, no `include!` at all and the word `include` in no other
 place, where a `use` can give the macro another name and another macro
 can be handed the word; `include_str!` and `include_bytes!` are other
-words. Each of its module declarations with no body stands at its top
+words. A reached file calls no macro but one of the standard library's
+that load no Rust source (`assert`, `assert_eq`, `assert_ne`, `cfg`,
+`debug_assert`, `debug_assert_eq`, `debug_assert_ne`, `eprintln`,
+`format`, `format_args`, `include_bytes`, `include_str`, `matches`,
+`panic`, `println`, `todo`, `unimplemented`, `unreachable`, `vec`,
+`write`, `writeln`), by its bare name, in a file that defines no macro
+of such a name and whose `use` items hold neither such a name nor `*`.
+The check resolves no name as the compiler does: a macro of another
+crate and a macro the tree defines each keep the root's construct
+there, since the call could load a source. An attribute or a derive
+that another crate implements is not read. Each of a reached file's
+module declarations with no body stands at its top
 and is followed, under a `cfg` as without one: a path attribute to its
 target from the file's own directory, and a bare `mod name;` to the one
 of `name.rs` and `name/mod.rs` that exists in the directory that file's

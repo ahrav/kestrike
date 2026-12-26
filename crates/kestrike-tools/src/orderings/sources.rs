@@ -2389,7 +2389,9 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// load from, extended by the modules' names.
 ///
 /// Each file read holds no construct of [`Held::stop`], no `include!` and no other use of that
-/// macro's name ([`Held::aliased`]), and each of its module declarations with no body stands at
+/// macro's name ([`Held::aliased`]), no macro call but one of the standard library's that
+/// loads no source, by its bare name ([`Held::unbound`]), and each of its module declarations
+/// with no body stands at
 /// its top and is followed, whatever `cfg` it stands under. A path attribute's target has a name
 /// that ends in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that
 /// exists, from the file's own directory in a file a path attribute loads and from `HOME/name`
@@ -2427,8 +2429,11 @@ fn walked(
             };
             Arc::clone(&judged(&[(Sha256::digest(text.as_bytes()).into(), text)], 1)[0])
         };
-        let mut kept =
-            held.stop.is_some() || !held.includes.is_empty() || held.aliased || !held.flat;
+        let mut kept = held.stop.is_some()
+            || !held.includes.is_empty()
+            || held.aliased
+            || held.unbound
+            || !held.flat;
         let mut loads = Vec::new();
         for (line, nested, target) in &held.paths {
             let base = if nested.is_empty() {
@@ -2571,7 +2576,38 @@ struct Held {
     /// stands directly before `as`, directly behind `::` and not before `!`, or among the
     /// tokens of a `macro_rules!` definition.
     lent: bool,
+    /// True where the file's tokens alone do not establish that each macro call loads no
+    /// source: a call of a name outside [`STANDARD`], or behind `::` or `$`; a `macro_rules!`
+    /// definition of a name of `STANDARD`; or a `use` item that holds `*` or a name of
+    /// `STANDARD`, by which an import can give that name to another macro.
+    unbound: bool,
 }
+
+/// The standard library's macros that load no Rust source. In a file [`walked`] reads, a call
+/// of one by its bare name is the library's macro where [`Held::unbound`] is false.
+const STANDARD: [&str; 21] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprintln",
+    "format",
+    "format_args",
+    "include_bytes",
+    "include_str",
+    "matches",
+    "panic",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
 
 /// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
 /// and `fn main` whose body is the one call `name::main()` with no argument, and nothing else.
@@ -2628,6 +2664,7 @@ fn held(text: &str) -> Held {
                 shim: false,
                 aliased: false,
                 lent: false,
+                unbound: false,
             };
         }
     };
@@ -2675,8 +2712,10 @@ fn held(text: &str) -> Held {
         flat: bodiless().all(|item| item.scoped && item.prefix.is_empty()),
         aliased: false,
         lent: false,
+        unbound: false,
     };
     let mut defined = 0;
+    let mut used = None;
     let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).collect();
     for (at, entry) in entries.iter().enumerate() {
         let start = entry.range().start;
@@ -2685,6 +2724,23 @@ fn held(text: &str) -> Held {
             next.filter(|next| next.group() == entry.group())
         };
         let banged = || beside(1).is_some_and(|next| sign(text, next, "!"));
+        let led = |lead: &str| {
+            let before = at.checked_sub(1).map(|before| &entries[before]);
+            before.is_some_and(|before| before.group() == entry.group() && sign(text, before, lead))
+        };
+        let called = banged() && beside(2).is_some_and(|next| bracket(next).is_some());
+        let standard =
+            |entry: &Entry| ident(text, entry).is_some_and(|name| STANDARD.contains(&name));
+        if keyword(text, entry, "use") {
+            used = Some(entry.group());
+        } else if used == Some(entry.group()) && sign(text, entry, ";") {
+            used = None;
+        }
+        let imported = used.is_some() && (standard(entry) || sign(text, entry, "*"));
+        let named =
+            ident(text, entry).is_some() && !KEYWORDS.iter().any(|word| keyword(text, entry, word));
+        let opaque = named && called && (!standard(entry) || led("::") || led("$"));
+        found.unbound |= imported || opaque;
         if keyword(text, entry, "mod") {
             found.declares = true;
             match names.get(&start) {
@@ -2714,13 +2770,11 @@ fn held(text: &str) -> Held {
         } else if ident(text, entry) == Some("macro_rules") && banged() {
             let body = beside(3).filter(|body| bracket(body).is_some());
             defined = body.map_or(defined, |body| defined.max(body.range().end));
+            found.unbound |= beside(2).is_some_and(standard);
         } else if ident(text, entry) == Some("include") {
-            let before = at.checked_sub(1).map(|before| &entries[before]);
-            let pathed = before
-                .is_some_and(|before| before.group() == entry.group() && sign(text, before, "::"));
             let renamed = beside(1).is_some_and(|next| keyword(text, next, "as"));
-            found.lent |= start < defined || renamed || pathed && !banged();
-            if !(banged() && beside(2).is_some_and(|next| bracket(next).is_some())) {
+            found.lent |= start < defined || renamed || led("::") && !banged();
+            if !called {
                 found.aliased = true;
                 continue;
             }
