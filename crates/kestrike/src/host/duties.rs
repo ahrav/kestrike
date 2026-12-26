@@ -8,9 +8,10 @@
 //! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
 //! bound, or one over another metadata prefix. It also stops there when the tenure's attach loaded no checkpoint and
 //! the view's shard record names one (LOAD-BEFORE-CHAIN). A later view whose layout differs from the one the set was
-//! built under also stops it, as does a later view of such a tenure that the duties would take for their read,
-//! to return the open to its Confirm or while the open stands `Opened`, when its shard record names a checkpoint
-//! that no Publish of the tenure wrote.
+//! built under also stops it. So does a later view of such a tenure that the duties would take for their read, to
+//! return the open to its Confirm or while the open stands `Opened`, when its shard record names a checkpoint that
+//! no Publish of the tenure wrote, and a view that would return that open to its Confirm when its shard record
+//! holds a suffix of another session.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
@@ -170,9 +171,12 @@
 //!   A later View of such a tenure becomes the duties' read, to return the open to its Confirm after a failed write
 //!   or as the base of the next shard-record write while the open stands `Opened`, only over a record that names
 //!   no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at the completion of a
-//!   Publish that was acknowledged or may have committed. An Open that follows an acknowledged Publish with no View
-//!   between runs over the record that Publish returned. So a checkpoint its later shard-record writes run over is
-//!   its own. The guard reads the record's checkpoint and not its ancestry.
+//!   Publish that was acknowledged or may have committed. A View that returns the open of such a tenure to its
+//!   Confirm passes, in addition, only over a record whose suffixes are all of the tenure's own session, as its own
+//!   reservation of unknown outcome leaves it, so the Open behind that Confirm reserves the tenure's suffix behind
+//!   no other tenure's. An Open that follows an acknowledged Publish with no View between runs over the record that
+//!   Publish returned. So a checkpoint its later shard-record writes run over is its own. A View adopted while the
+//!   open stands `Opened` is held to the checkpoint's name and not to the ancestry.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -230,7 +234,8 @@ pub enum Open {
     /// is the warm read's layout after a warm attach and the layout of the authority's volume record after a cold
     /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
     /// layout shows a record that names a checkpoint, a later View's layout
-    /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
+    /// differs from the set's layout or its checkpoint from the tenure's, a View that returns the open of a tenure
+    /// with no warm layout to its Confirm holds a suffix of another session, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
     /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
@@ -1201,8 +1206,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// checkpoint. That tenure's attach loaded none and offers no certified end, so an Open over a record that names
     /// one could reserve the tenure's suffix behind another tenure's suffix whose certified end no load of this
     /// tenure wrote. A later View of that tenure, after a failed write returned the open to its View, must show a
-    /// record that names no checkpoint or one a Publish of the tenure wrote, which the duties keep in `wrote`: the
-    /// set is built by then, and the ends its build took are empty.
+    /// record that names no checkpoint or one a Publish of the tenure wrote, which the duties keep in `wrote`, and
+    /// that holds no suffix of another session: the set is built by then, and the ends its build took are empty.
     fn begin<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1219,7 +1224,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
-            Set::Here(possible) => *possible.layout() == layout && self.names_own(owner, record),
+            Set::Here(possible) => {
+                // LOAD-BEFORE-CHAIN: the set of a tenure whose attach loaded no checkpoint took no certified end, so
+                // its open returns to its Confirm only over a record whose suffixes are all of its own session.
+                let session = owner.tenure().get();
+                let chain = record.ancestry.as_slice();
+                let reserved = owner.warm_layout().is_some()
+                    || chain.iter().all(|suffix| suffix.session == session);
+                *possible.layout() == layout && self.names_own(owner, record) && reserved
+            }
             Set::Unbuilt => match owner.warm_layout() {
                 Some(loaded) => loaded == layout,
                 // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
