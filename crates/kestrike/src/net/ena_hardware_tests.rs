@@ -1705,10 +1705,15 @@ fn stop_with_put_data_outstanding<'e>(
     let releases = Releases::new(4, &mut budget).unwrap();
     let (mut requests, mut core, id) = staged_upload(arena, &releases, &mut budget, 0x5500);
     let (staged, taken) = send_data(&mut core, &mut requests, &mut burst);
+    // The count holds a frame the device may hold as well as each frame it accepted; the burst's own word tells the two apart.
+    assert!(
+        !burst.poisoned(),
+        "no post of a DATA frame was uncertain: the burst set no frame aside"
+    );
     assert_eq!(
         (staged.len(), taken),
         (2, 2),
-        "the device accepted both DATA frames"
+        "the transport took both DATA frames and set neither aside, so the device accepted both"
     );
     // The outstanding witness, before the first stop call: no reclaim ran, so the device's references stand.
     let before = outstanding(&burst, arena, &mut core, &staged);

@@ -4009,7 +4009,7 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
 /// The case rejects a loan that adds the frame set aside to a count that already holds it: its count is then two, and the engine reads the frame the burst released as sent.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "the mock fixtures leak their arena, pools and translation, which the interpreter's leak check refuses"
 )]
 #[test]
 fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
