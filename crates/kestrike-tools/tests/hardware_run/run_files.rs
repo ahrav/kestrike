@@ -7,9 +7,11 @@
 //!
 //! A release case ends with no mappings file, and the judge takes the null end digest of its receipt
 //! only where the observer's log holds the case's two observations of the record the lane read,
-//! between the start event and the exit event the case records. The release cases run the lane's
-//! release role, then change the receipt alone or the log alone, or run the role twice under one
-//! episode and give the second run's receipt the first run's two events.
+//! between the start event and the exit event the case records, and the case's own transcripts
+//! print the line of each of the two observations once with the recorded digest. The release cases
+//! run the lane's release role, then change the receipt alone, the log alone or the standard error
+//! transcript alone, or run the role twice under one episode and give the second run's receipt the
+//! first run's two events, then its start event and then its exit event too.
 
 use std::fs;
 use std::path::{Path, PathBuf};
