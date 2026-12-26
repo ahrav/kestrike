@@ -1127,7 +1127,7 @@ impl Mappings {
         Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
-    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    /// When `accept` admits the metadata, the read starts at `file`'s current offset.
     ///
     /// # Errors
     ///
@@ -1828,7 +1828,6 @@ impl Mappings {
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
-    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,

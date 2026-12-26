@@ -624,10 +624,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
         let (attachment, endpoint) = (attachment(&storage), endpoint(&wire, &receive));
         let started = match scripted {
             Some(nonce) => {
-                let fill = |drawn: &mut [u8; 16]| {
-                    *drawn = nonce;
-                    Ok(())
-                };
+                let fill = crate::entropy::fixed_draws(nonce);
                 start_up_with_nonce(
                     &gate,
                     tenure,
