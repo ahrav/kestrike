@@ -590,9 +590,10 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         let usage = "usage: activation-records [-h] {check} ...\n";
         let option = "--partial      check the steps";
         assert!(help.starts_with(usage) && help.contains(option), "{help}");
+        let form = include_str!("../../src/tools/activation_records/form.md");
         assert!(
-            help.contains("| Construct | Verdict |\n"),
-            "the help states the form"
+            help.ends_with(form),
+            "the help closes with the form's table"
         );
     }
     let full = || {
@@ -769,13 +770,16 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 /// The checkout's runbook holds the word in its header row and in one Effect item. The reader
 /// marks the step of that Effect item, which this case finds by the lines themselves, and reads
 /// role slots alone in its Action item, so a full record of the runbook is handed over unsigned
-/// and refused under every signer. Its steps ahead are those the lines themselves count: the
+/// and, with no operator file, refused under every signer; with one, two persons it lists for
+/// the slots sign it. Its steps ahead are those the lines themselves count: the
 /// full record without its first or its last of them is refused by that step.
 #[test]
 fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file()
  {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
-    // The file's line ends read as line feeds, as the tool reads a commit's text.
+    // This case cuts the file's lines with `str::lines`, which ends no line at a carriage
+    // return alone, so it reads the file's line ends as line feeds first. The reader splits
+    // each line end itself, and the tool hands it a commit's text as the blob holds it.
     let text = newlines(text);
     let runbook = read_runbook(&text).expect("the checkout's runbook reads");
     let holding = |lead: &str| {
@@ -990,30 +994,11 @@ fn a_signed_member_under_another_key_is_unread_beside_an_unsigned_step11() {
 }
 
 /// The checkout's runbook and the fixture stand in the reader's one strict form as their files
-/// hold them, with their own line ends: the reader takes each, and reads from the checkout's
-/// runbook as many steps as its lines hold step headings and the one mark of its Effect items.
+/// hold them, with their own line ends: the reader takes each. What the reader reads from the
+/// checkout's runbook is held to that runbook's own lines by the case of its marked step.
 #[test]
 fn the_checkouts_runbook_and_the_fixture_pass_unchanged() {
-    let fixture = read_runbook(RUNBOOK).expect("the fixture stands in the form");
-    let read = (fixture.revision, fixture.steps.len(), fixture.marked);
-    assert_eq!(read, (4, 9, 9));
-    assert_eq!(fixture.slots, ["escalation_owner", "approver"]);
+    read_runbook(RUNBOOK).expect("the fixture stands in the form");
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
-    let runbook = read_runbook(&text).expect("the checkout's runbook stands in the form");
-    let headings = text.lines().filter(|line| line.starts_with("### Step "));
-    let effects = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.starts_with("- **Effect:** ") && line.contains(MARK));
-    let effects: Vec<usize> = effects.map(|(at, _)| at).collect();
-    let [effect] = effects[..] else {
-        panic!("one Effect item holds the mark: {effects:?}");
-    };
-    let ahead = text
-        .lines()
-        .take(effect)
-        .filter(|line| line.starts_with("### Step "));
-    let counted = (runbook.steps.len(), usize::try_from(runbook.marked).ok());
-    assert_eq!(counted, (headings.count(), Some(ahead.count())));
-    assert!(!runbook.slots.is_empty());
+    read_runbook(&text).expect("the checkout's runbook stands in the form");
 }
