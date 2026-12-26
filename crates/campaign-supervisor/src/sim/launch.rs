@@ -30,6 +30,10 @@ const DRAIN: Duration = Duration::from_secs(10);
 /// How often the launcher checks exit, output and watchdog while waiting.
 const TICK: Duration = Duration::from_millis(10);
 
+/// Drain and pipe-collection loops cap each polling pause at the smaller
+/// of `POLL` and the remaining time.
+const POLL: Duration = Duration::from_millis(1);
+
 /// SIGINT and SIGTERM stay blocked; `wait` latches the first observed signal.
 #[derive(Debug)]
 pub(crate) struct Interruptions {
@@ -111,12 +115,11 @@ pub(crate) struct Launched {
 /// Runs `command` under the launch contract until it ends, `watchdog`
 /// passes or an interruption arrives.
 pub(crate) fn launch(
-    command: impl Into<sys::Passed>,
+    mut command: sys::Passed,
     directory: &std::path::Path,
     watchdog: Duration,
     interruptions: &mut Interruptions,
 ) -> Launched {
-    let mut command = command.into();
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -162,10 +165,14 @@ pub(crate) fn launch(
     let group = child.id();
     let (status, drained) = drain(&mut child, group, &mut streams);
     let deadline = Instant::now() + DRAIN;
-    while !streams.closed() && Instant::now() < deadline {
+    while !streams.closed() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
         streams.read();
-        if !streams.closed() {
-            std::thread::sleep(Duration::from_millis(1));
+        if !streams.closed() && sys::pause(POLL.min(left)).is_err() {
+            break;
         }
     }
     let closed = streams.closed();
@@ -217,7 +224,6 @@ fn watch(
         match sys::exited(child.id()) {
             Ok(true) => return None,
             Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Some(End::Failed(error)),
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -235,54 +241,65 @@ fn watch(
     }
 }
 
-/// Signals the reserved group once, waits for the leader's waitable exit,
-/// then reaps adopted group members within the same deadline.
+/// Signals the reserved group once and waits for the leader's waitable
+/// exit. The unreaped leader reserves the group's ID while `drain` reaps
+/// each adopted member by the member's own ID. `drain` reaps the leader
+/// last, within the same deadline.
 fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<ExitStatus>, bool) {
     let deadline = Instant::now() + DRAIN;
+    let late = || io::Error::new(io::ErrorKind::TimedOut, "worker reap deadline");
     let killed = sys::kill_group(group);
     // The unreaped worker reserves its PID even if it left the group.
     let _ = child.kill();
-    let status = loop {
+    loop {
         streams.read();
         match sys::exited(child.id()) {
-            Ok(true) => break child.wait(),
+            Ok(true) => break,
             Ok(false) => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return (Err(error), false),
         }
-        if Instant::now() >= deadline {
-            return (
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "worker reap deadline",
-                )),
-                false,
-            );
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (Err(late()), false);
         }
-        std::thread::sleep(Duration::from_millis(1));
-    };
-    if status.is_err() || killed.is_err() {
-        return (status, false);
+        if let Err(refused) = sys::pause(POLL.min(left)) {
+            return (Err(io::Error::new(refused.kind(), refused)), false);
+        }
     }
+    let emptied = killed.is_ok() && emptied(child.id(), group, deadline, streams);
+    let left = deadline.saturating_duration_since(Instant::now());
+    match sys::reap_within(child, left, POLL) {
+        Ok(Some(status)) => {
+            let empty = emptied && matches!(sys::group_alive(group), Ok(false));
+            (Ok(status), empty)
+        }
+        Ok(None) => (Err(late()), false),
+        Err(error) => (Err(error), false),
+    }
+}
+
+/// `emptied` returns `true` when a listing of `group` holds no member
+/// other than `leader`.
+fn emptied(leader: u32, group: u32, deadline: Instant, streams: &mut Streams) -> bool {
     loop {
-        loop {
-            match sys::reap_group(group) {
-                Ok(true) => {}
-                Ok(false) => break,
+        let Ok(members) = sys::group_members(group, leader) else {
+            return false;
+        };
+        if members.is_empty() {
+            return true;
+        }
+        let mut reaped = false;
+        for member in members {
+            match sys::reap_member(group, member) {
+                Ok(ended) => reaped |= ended,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return (status, false),
-            }
-            if Instant::now() >= deadline {
-                return (status, false);
+                Err(_) => return false,
             }
         }
-        match sys::group_alive(group) {
-            Ok(false) => return (status, true),
-            Ok(true) if Instant::now() < deadline => {
-                streams.read();
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            _ => return (status, false),
+        streams.read();
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || (!reaped && sys::pause(POLL.min(left)).is_err()) {
+            return false;
         }
     }
 }
@@ -374,8 +391,6 @@ impl<R: Read> Stream<R> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     #[test]
@@ -409,7 +424,7 @@ mod tests {
         let _processes = crate::store::fixture::processes();
         let mut interruptions = Interruptions { taken: None };
         let launched = launch(
-            Command::new("/absent-campaign-worker"),
+            sys::Passed::new("/absent-campaign-worker"),
             std::path::Path::new("/"),
             Duration::from_secs(1),
             &mut interruptions,

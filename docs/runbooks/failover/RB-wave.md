@@ -789,7 +789,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   lies outside the target's declared shard record write range, and the read of the shard records counts for a
   send only where each such write admitted before the hold had ended before that read. A reader of the zone is
   a build that runs or can be started on a host of the zone, the build of this zone's reconciler service or a
-  reconciler executable its deployment can start. A write has ended once the store shows its commit or its
+  reconciler executable its deployment can start. The hold's two parts on formats 5 to 7 read the target's
+  declared shard record write range alone: the part on runs stands only where that range ends below 7, and the
+  part on writes stops no write of a format inside that range. The reconciler leaves a shard alone by the write
+  range its own build declares (`ShardRecord::storable` in `failover/records.rs`, which the zone loop's plan
+  reads ahead of `Zone::unwritten`). So where the target's declared range holds a format of 5, 6 or 7 that lies
+  outside the shard record write range of this zone's reconciler build, or of a reconciler executable its
+  deployment can start, a record can turn to that format behind the read of the shard records, under the hold,
+  and that reconciler then plans no step for a shard that the accepted park list does not name (What the code
+  does). For such a target the park list stands as that read made it and no longer. Record the two ranges with
+  the list ahead of the send. The read of the stored shard records ahead of each later send, renewal, `Resume`
+  and move makes the list again, with RB-activation step 11's comparison of each stored format with the
+  reconciler's write range, and withholds that act until `{approver}` has accepted a list that holds the shard
+  (step 1). No build of this revision declares a write of shard record format 5, 6 or 7, so no target of this
+  revision meets that condition. A write has ended once the store shows its commit or its
   refusal, or a fence shows that it can no longer commit; a timeout, an unknown outcome, an exited process and
   a read that does not show the write are no such showing. The proof that each such write had ended:
   `TBD - BLOCKS EXECUTION`; without it, do not send. The hold names the target's digest, the build of each

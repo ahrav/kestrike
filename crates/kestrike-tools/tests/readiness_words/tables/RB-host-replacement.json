@@ -468,7 +468,7 @@
              "\"directory_version\": context.directory,": 1}},
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "crates/kestrike-reconciler/src/run.rs",
-   "region": [{"after": "pub fn serve<X, I, V>("}, {"before": "match signal::wait_until("}],
+   "region": [{"after": "pub fn serve<X, F, I, V>("}, {"before": "match signal::wait_until("}],
    "count": {"let origin = match loop_us(&mut clock, 0) {": 1,
              "let now_us = match loop_us(&mut clock, origin) {": 1}},
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
