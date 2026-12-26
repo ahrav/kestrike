@@ -1034,6 +1034,12 @@ impl<'c> Fleet<'c> {
     /// bound to its record's tenure, with a sequence below every sequence the zone's deploy phase sends.
     fn inject(&self, at: usize) {
         use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
+        let sweeping = (self.flights.iter())
+            .any(|flight| flight.at == at && matches!(flight.purpose, super::Purpose::Sweep));
+        assert!(
+            !sweeping || self.restart_in_sweep,
+            "cell {at} takes a restart no gate admitted while a GET of its recovery sweep is in flight"
+        );
         let record = self.record_now(at);
         let request = PlannedRequest {
             kind: Kind::Restart,

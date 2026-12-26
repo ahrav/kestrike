@@ -9,8 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc, shell_word,
+    CROSSING, Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory,
+    shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -369,6 +369,28 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+/// `Complaint` tracks a threaded write to standard error and the deadline for waiting on its result.
+pub(super) struct Complaint {
+    sink: super::output::Threaded,
+    until: Instant,
+}
+
+impl Complaint {
+    /// `begun` queues `line` with a trailing newline and returns without waiting for the write's result. It
+    /// returns `None` when the sink or the queueing fails.
+    pub(super) fn begun(line: impl std::fmt::Display) -> Option<Self> {
+        use std::os::fd::AsFd;
+        let mut sink = super::output::sink(std::io::stderr().as_fd(), SMOKE.patience).ok()?;
+        let until = sink.begin(format!("{line}\n")).ok()?;
+        Some(Self { sink, until })
+    }
+
+    /// `ended` waits for the write's result until the deadline.
+    pub(super) fn ended(mut self) {
+        let _ = self.sink.heard(self.until);
+    }
+}
+
 const STARTUP_PATIENCE: Duration = Duration::from_secs(1);
 
 pub fn startup_notice(line: impl std::fmt::Display) {
@@ -381,12 +403,22 @@ pub fn startup_notice(line: impl std::fmt::Display) {
 pub(super) fn started(
     initialize: impl FnOnce(&mut String) -> Result<Environment, EnvError>,
 ) -> Result<Environment, EnvError> {
+    use std::os::fd::AsFd;
+    started_within(std::io::stderr().as_fd(), STARTUP_PATIENCE, initialize)
+}
+
+pub(super) fn started_within<T, E>(
+    stream: std::os::fd::BorrowedFd<'_>,
+    patience: Duration,
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, E> {
     let mut log = String::new();
-    let env = initialize(&mut log);
+    let initialized = initialize(&mut log);
     if !log.is_empty() {
-        startup_notice(log.trim_end_matches('\n'));
+        let lines = log.strip_suffix('\n').unwrap_or(&log);
+        let _ = said(stream, &lines, patience);
     }
-    env
+    initialized
 }
 
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
@@ -548,10 +580,14 @@ pub(super) fn storage_config(
             .map_err(|error| format!("storage config: {error:?}"))
     };
     let unwatched = validate(&storage_config)?;
+    let largest = unwatched.largest_geometry().total_units();
     let marks = VolumeWatermarks {
         low_units: unwatched.placeable_ceiling(),
         min_free_slots: 1,
-        retired_units: 2 * unwatched.largest_geometry().total_units() + 1,
+        retired_units: 2 * largest + 1,
+        apart_units: 2 * largest + 1,
+        read_units: largest,
+        spare_rights: 0,
     };
     storage_config.volume.maintenance = Some(marks);
     let marks = VolumeWatermarks {
@@ -715,7 +751,10 @@ fn bound_run<W: Write>(
     let mut client = None;
     let line = {
         let nvme = &nvme;
-        move |session| run_line(&config, bound.run, host, nvme, reach, session, wall_clock)
+        move |session, shape: &AttachShape| {
+            let host = (host, wall_clock);
+            run_line(&config, bound, host, nvme, reach, session, shape)
+        }
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
@@ -944,12 +983,13 @@ pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
         Bounds,
         Prepared,
         &'c mut Option<SoakClient>,
-        impl FnOnce(u64) -> String,
+        impl FnOnce(u64, &AttachShape) -> String,
     ),
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
-    let begin = move || activated(prepared, client, line);
+    let begin =
+        move |shape: &AttachShape| activated(prepared, client, |session| line(session, shape));
     attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
 }
 
@@ -958,7 +998,10 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     (first_shape, mut storage, arena): (AttachShape, Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
     config: SoakConfig,
-    under: (Bounds, impl FnOnce() -> Result<Activated<'c>, String>),
+    under: (
+        Bounds,
+        impl FnOnce(&AttachShape) -> Result<Activated<'c>, String>,
+    ),
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
@@ -1228,7 +1271,8 @@ pub(super) fn claimed(
     }
 }
 
-/// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
+/// `receipted` takes the recorded instance, boot and NVMe binding from one read of the mappings under the lock.
+/// When [`admitted`](super::policy::admitted) refuses the
 /// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
 /// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
 pub(super) fn receipted<W>(
@@ -1239,7 +1283,7 @@ pub(super) fn receipted<W>(
     let locked = Locked::under(lock);
     let read = locked
         .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+        .map_err(|error| unread_record(&locked, &error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1357,27 +1401,34 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let proc_mounts = host
         .proc_mounts()
         .map_err(|error| format!("state directory: the mount table: {error}"))?;
-    let state = private_canonical_outside_proc(state, owner, &proc_mounts).map_err(|component| {
+    let trusted = crate::bind::Trusted::read(owner)
+        .map_err(|error| format!("state directory: {}: {error}", named.display()))?;
+    let walked = trusted.canonical_outside_proc(state, &proc_mounts);
+    let state = walked.map_err(|unmet| {
+        let component = unmet.path;
         if component.starts_with("/proc") {
             return format!(
                 "state directory: a path that reads no entry under /proc: {component:?}"
             );
         }
-        if proc_mounts
-            .iter()
-            .any(|mount| component.starts_with(mount))
-        {
+        if proc_mounts.iter().any(|mount| component.starts_with(mount)) {
             return format!(
                 "state directory: a path that reads no entry of a proc file system: {component:?}"
             );
         }
-        match std::fs::canonicalize(state) {
-            Err(error) => format!("owner lock: {error}"),
-            Ok(_) => refused(&component),
+        match unmet.cause {
+            Some(error) if error.kind() == std::io::ErrorKind::NotFound => format!(
+                "owner lock: {error}\nkestrike-soak: cause: no directory stands at {}, the state \
+                 directory that KESTRIKE_MAPPINGS names\nkestrike-soak: remedy: {BIND_FIRST}",
+                named.display()
+            ),
+            Some(error) => format!("state directory: {component:?}: {error}"),
+            None => refused(&component),
         }
     })?;
-    authority_directory(&state).map_err(|error| refused(&error))?;
-    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let (_, checked) = held_authority_directory(&state).map_err(|error| refused(&error))?;
+    let mut lock = OwnerLock::acquire_held(&checked, &state)
+        .map_err(|error| format!("owner lock: {error}"))?;
     for kept in lock.take_kept() {
         let kept = kept.located(&state, crate::bind::KEPT_ACT);
         complain(format_args!("kestrike-soak: owner lock: {kept}"));
@@ -1417,11 +1468,40 @@ pub(super) struct Recorded {
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = (lock.mappings()).map_err(|error| unread_record(lock, &error))?;
     current(host, lock.state_dir(), recorded)
 }
+
+fn unread_record(lock: &OwnerLock, error: &MappingsError) -> String {
+    let first = format!("mappings: {error:?}");
+    let state = lock.state_dir().display();
+    match error {
+        MappingsError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => format!(
+            "{first}\nkestrike-soak: cause: the state directory {state} holds no record named \
+             mappings\nkestrike-soak: remedy: {BIND_FIRST}"
+        ),
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            format!(
+                "{first}\nkestrike-soak: remedy: the record {formats}; this line clears \
+                 no release and no bind: run no reset and take no other state directory to get past \
+                 it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
+                 names a network interface among them; this build did not write the record, and that \
+                 step withholds a host whose installed build is not the writer: release nothing, \
+                 install nothing and escalate with this output and a listing of the state directory \
+                 to the owner of the host's bindings; within that step the release is the act of the \
+                 build that wrote the record, and the escalation rules whether that build is \
+                 installed again; the record is {state}/mappings, and a kestrike-bind that writes format \
+                 {record} and answers --version prints family=Mappings with writes={record}-{record}, \
+                 and a build from before that answer refuses --version with a usage line and exit \
+                 status 2"
+            )
+        }
+        _ => first,
+    }
+}
+
+const BIND_FIRST: &str = "give KESTRIKE_MAPPINGS the mappings path of the state directory that the bind of this volume was made with, the bind's --state-dir; where no bind was made with it, make the bind first: see RB-bind-volume step 1";
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
 /// host's identifiers.
@@ -1434,7 +1514,8 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// mappings lack an NVMe binding.
 /// For a record from another boot, the error's second line names the release of `state_dir`.
 fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
-    let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
+    let (instance, boot) =
+        (host.read_instance_and_boot()).map_err(|unread| format!("instance and boot: {unread}"))?;
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| match error {
@@ -1452,8 +1533,10 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
                      RB-bind-volume ask; a release clears such a record where each device it names is \
                      on its kernel driver, and restores the devices of a record of this boot \
                      instead, so keep every other bind, release and client start off the \
-                     directory until the release has returned; where a bind or a release has \
-                     run there since this soak run started, or that hold cannot be kept, release \
+                     directory until the release has returned; where a hosted client ran on \
+                     this boot, as the entry conditions of RB-bind-volume state, where a bind \
+                     or a release has run there since this soak run started, or where that \
+                     hold cannot be kept, release \
                      nothing and escalate with this output to the owner of the host's bindings; \
                      where the release prints cleared the record of the earlier boot, run the \
                      bind again and then the soak, and where it prints anything else, run no \
@@ -1525,7 +1608,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog), String> {
-    let begin = move || {
+    let begin = move |_: &AttachShape| {
         Ok(Activated {
             session,
             records: None,
@@ -1568,13 +1651,16 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
     mut disk: SpdkDisk<'_, N>,
     (shape, admitted): (AttachShape, Result<(), String>),
     config: SoakConfig,
-    (serving, begin): (Bounds, impl FnOnce() -> Result<Activated<'c>, String>),
+    (serving, begin): (
+        Bounds,
+        impl FnOnce(&AttachShape) -> Result<Activated<'c>, String>,
+    ),
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog), String> {
     let began = admitted
         .and_then(|()| ready(&mut registration, &mut disk))
-        .and_then(|()| begin());
+        .and_then(|()| begin(&shape));
     let (outcome, disk) = match began {
         Ok(Activated {
             session,
@@ -1694,6 +1780,35 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     )
 }
 
+fn owner_clock(wait: Duration) -> Result<SegmentV2, String> {
+    SegmentV2::open_waiting(
+        Path::new(DEFAULT_SEGMENT),
+        Path::new(DEFAULT_MARKER),
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        wait,
+        Serving::requested,
+        CLOCK.max_uncertainty_ns,
+    )
+    .map_err(|error| format!("clock: {error:?}"))
+}
+
+pub fn owner_clock_reading() -> Result<(u8, String), String> {
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
+    let mut clock = owner_clock(SMOKE_BOUND.clock_wait)?;
+    let sample = LinuxPlatform.now_ticks();
+    let reading = clock.read();
+    let digest = clock.writer_digest();
+    Ok(crate::storage::portable::owner_clock::line(
+        &CLOCK,
+        sample,
+        &reading,
+        digest.as_ref(),
+    ))
+}
+
 /// On a reader-registration or volume-attach failure the driver comes back,
 /// so the caller can stop the controller.
 ///
@@ -1720,18 +1835,9 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(reader) => reader,
         Err(error) => return (Err(format!("reader: {error:?}")), disk),
     };
-    let clock = match SegmentV2::open_waiting(
-        Path::new(DEFAULT_SEGMENT),
-        Path::new(DEFAULT_MARKER),
-        CLOCK.scale,
-        CLOCK_READ_ATTEMPTS,
-        CLOCK_BRACKET_NS,
-        clock_wait,
-        Serving::requested,
-        CLOCK.max_uncertainty_ns,
-    ) {
+    let clock = match owner_clock(clock_wait) {
         Ok(clock) => clock,
-        Err(error) => return (Err(format!("clock: {error:?}")), disk),
+        Err(error) => return (Err(error), disk),
     };
     let volume = match attach(
         storage,
@@ -1762,7 +1868,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
 
-const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
 pub(super) fn park_lines(failure: Option<SoakFailure>) -> String {
     match failure {

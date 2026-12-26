@@ -61,6 +61,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::{Refused, Source};
 use crate::storage::{BootClock, ServingClock};
 
 /// The bound the shell's policy states for `Terms::run_behind_us`, the time an incarnation runs behind the
@@ -136,6 +137,8 @@ pub struct Supervision<'s> {
     pub volume: VolumeId,
     pub program: Program<'s>,
     pub policy: Policy,
+    /// `Core::new` checks this time namespace source before `Record::open`.
+    pub time: &'s Source<'s>,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
     /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
@@ -159,6 +162,8 @@ pub enum Stopped {
 /// Why a supervision ended short (FAILURE-ENDS-THE-SHELL).
 #[derive(Debug)]
 pub enum Failed {
+    /// `time_namespace::check` refused the supervisor's process before `Record::open`.
+    TimeNamespace(Refused),
     /// Another process holds the lock of the state directory: a supervisor of the same state directory.
     Supervised,
     /// The supervisor's record did not open.
@@ -174,6 +179,7 @@ pub enum Failed {
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TimeNamespace(refused) => write!(f, "refused: {refused}"),
             Self::Supervised => {
                 f.write_str("refused: another supervisor holds this state directory")
             }
@@ -224,9 +230,9 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// [`Failed`], with what the shell could not do. Behind [`Failed::Supervised`] and [`Failed::Record`] no
-/// child was started. Behind every other error a child may still run: the shell signals nothing on that
-/// way out, and the return closes the child's descriptor, where the shell holds one, and releases the lock
+/// The shell returns [`Failed::TimeNamespace`], [`Failed::Supervised`] and [`Failed::Record`] before starting a
+/// child. On any other error, the shell leaves any running child to continue.
+/// The return closes the child's descriptor, where the shell holds one, and releases the lock
 /// of the state directory. The caller then ends its process, at which the kernel sends that child its
 /// `SIGTERM`, and calls `supervise` no more: a further call of the same process would start a child beside
 /// the one that stands.
@@ -236,16 +242,18 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         volume,
         program,
         policy,
+        time,
         stop,
         err,
     } = supervision;
+    let core = Core::new(policy, None, time).map_err(Failed::TimeNamespace)?;
     let record = match Record::open(state, volume) {
         Ok(Some(record)) => record,
         Ok(None) => return Err(Failed::Supervised),
         Err(error) => return Err(Failed::Record(error)),
     };
     let shell = Shell {
-        core: Core::new(policy, None),
+        core,
         keeper: Unpublished::new(),
         record,
         program,

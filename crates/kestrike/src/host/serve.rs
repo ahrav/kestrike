@@ -79,6 +79,7 @@ use super::recover::{
     Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
 };
 use super::renewal::Renewal;
+use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
@@ -341,7 +342,7 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// Through `turn_up`, `bring_up` returns [`Exit::Fault`] with the error's `StoreClass` as its text when a turn's due `Renewal::read` returns a `StoreError` other than `StoreError::Unavailable`.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
-    gate: &HostGate,
+    (gate, time): (&HostGate, &time_namespace::Source<'_>),
     tenure: Tenure<'a, P, D>,
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
@@ -355,6 +356,9 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        return Err(outside(tenure, endpoint.transport, refused));
+    }
     let started = start_up(
         gate,
         tenure,
@@ -410,6 +414,31 @@ where
     Err(ended_short(owner, exit, held, at))
 }
 
+fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
+    tenure: Tenure<'a, P, D>,
+    transport: T,
+    refused: time_namespace::Refused,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
+    let Tenure {
+        authority,
+        fencing,
+        disk,
+        arena: _,
+        lineage: _,
+        enrolled,
+        named: unread,
+    } = tenure;
+    let ended = Box::new(Unbrought {
+        exit: Exit::Rerun(Rerun::TimeNamespace),
+        custody: Custody::Driver { disk, transport },
+        unpublished: None,
+        cause: Some(cause::Cause::TimeNamespace(refused)),
+        withheld: None,
+        verdict: None,
+    });
+    unattached((authority, fencing, enrolled, unread), ended)
+}
+
 /// `ended_short` prepares a rise that stopped short of `Live` for its one cold fallback
 /// ([`fall_back`](super::fallback::fall_back)). It takes the fallback's verdict from the owner first
 /// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
@@ -457,7 +486,7 @@ where
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
     if let (Exit::Held { recovery: target }, Custody::Owner(owner)) =
         (&unbrought.exit, &unbrought.custody)
-        && let OpenReason::Clocked(refusal, reason) = owner.open_reason()
+        && let OpenReason::Clocked(refusal, reason, _) = owner.open_reason()
     {
         let line = clock_line(&held, *target, refusal, reason);
         // A single `write` call limits the sink to one attempt even if it reports `Interrupted`. Dropping the

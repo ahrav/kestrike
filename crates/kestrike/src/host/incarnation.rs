@@ -139,6 +139,7 @@ use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
     ended, serve, teardown, wait_seen,
 };
+use super::time_namespace;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
@@ -417,7 +418,7 @@ pub struct Unbegun<'a, D: Disk> {
               the serving clock, the dated recovery status and the signals of a standby's wait"
 )]
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
-    (gate, enrolling): (&HostGate, &StandbyGate),
+    (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     announce: &Announce<'_>,
     (inputs, instance, execution, vet): (
         &Inputs,
@@ -478,6 +479,11 @@ where
     // reading of the wait for the take or of the lookup ends the incarnation through its one exit, with no
     // device touched, as an unwind of the role read does.
     let unwound = |lent| ended(lent, Exit::Rerun(Rerun::Unwound), None, None);
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return ended(unused(clock, connect, single), exit, Some(cause), None);
+    }
     let Ok(started) = contain(&mut now_us) else {
         return unwound(unused(clock, connect, single));
     };
@@ -544,7 +550,7 @@ where
         let records = (&mut *sources.client, &*sources.local);
         let published = (announce.link, announce.run);
         let selected = (inputs, instance);
-        let gates = (gate, enrolling);
+        let gates = (gate, enrolling, time);
         return match standby(
             gates, published, selected, records, device, clock, recovery, waiting,
         ) {
@@ -621,7 +627,7 @@ where
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
     match recover(
-        gate,
+        (gate, time),
         selected,
         (inputs, &peers),
         sources,
@@ -724,7 +730,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
               the device, the serving clock, the recovery status and the signals of the wait"
 )]
 pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
-    (gate, enrolling): (&HostGate, &StandbyGate),
+    (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     (link, run): (&Link, Run),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     (client, local): (&mut Client<S, L>, &R),
@@ -776,7 +782,7 @@ where
         recovery,
     };
     stand_by(
-        (gate, enrolling),
+        (gate, enrolling, time),
         (inputs, instance),
         client,
         local,
@@ -1084,7 +1090,7 @@ fn unserved(
     serving: &Serving,
     bounds: &Bounds,
     mut engine: EngineBudget,
-    arena: bool,
+    (arena, indexed): (bool, bool),
 ) -> Result<usize, Exit> {
     if serving.periods.within(bounds).is_err() {
         return Err(Exit::Fault(UNWINDOWED.to_owned()));
@@ -1100,7 +1106,7 @@ fn unserved(
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine).map_err(uncaptured)?;
-    let refused = CaptureRefusal::of(&policy, headroom, arena);
+    let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
         Err(uncaptured(refused))
     })
@@ -1298,6 +1304,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
     pub patience_us: u64,
+    pub time: &'r time_namespace::Source<'r>,
 }
 
 /// How an incarnation's open ended: warm, cold or fresh at the `(g, a)` its tenure serves at, or refused.
@@ -1604,6 +1611,7 @@ where
         sink,
         opens,
         patience_us,
+        time,
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
@@ -1637,7 +1645,8 @@ where
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
         let arena = attachment.storage.has_sequence_arena();
-        let side = unserved(&serving, &inputs.bounds(), *budget, arena);
+        let indexed = attachment.storage.index_geometry().is_some();
+        let side = unserved(&serving, &inputs.bounds(), *budget, (arena, indexed));
         if let Err(fault) = side.clone() {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
@@ -1696,7 +1705,7 @@ where
             persist,
             attached,
         };
-        let gates = (gate, &standby);
+        let gates = (gate, &standby, time);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
         // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds
         // is a second panic and aborts the process. So the unwind is caught with its payload kept, the step is
@@ -1811,7 +1820,7 @@ where
         let brought = {
             let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
             bring_up(
-                gate,
+                (gate, time),
                 *tenure,
                 attachment,
                 endpoint,
