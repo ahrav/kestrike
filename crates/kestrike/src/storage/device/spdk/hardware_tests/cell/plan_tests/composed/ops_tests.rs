@@ -14,7 +14,7 @@ use super::rig_tests::member;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::maintain::INTERPOSE_BEFORE_STAGE;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{DeviceStatus, MaintainStage};
+use crate::storage::{DeviceStatus, MaintainStage, Storage};
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -26,6 +26,7 @@ struct Scripted {
     answers: HashMap<u64, VecDeque<Answer>>,
     flights: Vec<(u64, u32, Outcome)>,
     log: Rc<RefCell<Vec<String>>>,
+    closes: Option<&'static Storage<TestPlatform>>,
 }
 
 impl Scripted {
@@ -36,6 +37,7 @@ impl Scripted {
                 .collect(),
             flights: Vec::new(),
             log: Rc::clone(log),
+            closes: None,
         }
     }
 }
@@ -49,6 +51,9 @@ impl Ops for Scripted {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         let started = format!("start {}", named(&request));
         self.log.borrow_mut().push(started);
+        if let Some(storage) = self.closes.take() {
+            storage.close();
+        }
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
@@ -160,7 +165,14 @@ fn cut(
     filling: bool,
     late: Option<(usize, Option<u64>)>,
 ) -> Looped {
-    over(rows, answers, filling, late, false)
+    over(rows, answers, filling, late, Closed::Never)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Closed {
+    Never,
+    AheadOfTheRows,
+    AtTheFirstStart,
 }
 
 fn over(
@@ -168,7 +180,7 @@ fn over(
     answers: &[(u64, &[Answer])],
     filling: bool,
     late: Option<(usize, Option<u64>)>,
-    closed: bool,
+    closed: Closed,
 ) -> Looped {
     let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
@@ -196,11 +208,12 @@ fn over(
     };
     let mut turn_clock = tick;
     let ended = Ended::default();
-    let scripted = Scripted::over(answers, &log);
+    let mut scripted = Scripted::over(answers, &log);
+    scripted.closes = (closed == Closed::AtTheFirstStart).then_some(storage);
     let cut_us = late.map_or(u64::MAX, |_| CUT_US);
     let of = (storage, CLASSES.as_slice(), cut_us);
     let mut ops = Counted::over(scripted, of, &mut call_clock, &ended, filling).unwrap();
-    if closed {
+    if closed == Closed::AheadOfTheRows {
         storage.close();
     }
     INTERPOSE_BEFORE_STAGE.set(Some(staged));
@@ -675,7 +688,7 @@ fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup(
         [("invalidate", 1), ("lookup Missing", 1)],
         "the control: the storage holds neither key, and its lookups end missing"
     );
-    let closed = over(&rows, &answers, false, None, true);
+    let closed = over(&rows, &answers, false, None, Closed::AheadOfTheRows);
     assert_eq!(closed.ran.as_ref().err(), None);
     assert_eq!(
         causes(&closed.tally),
@@ -683,6 +696,13 @@ fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup(
         "a lookup that ends closed shows neither a held key nor an absent one"
     );
     assert_eq!((closed.tally.history, closed.tally.absent), (0, 0));
+    let between = over(&rows, &answers, false, None, Closed::AtTheFirstStart);
+    assert_eq!(between.ran.as_ref().err(), None);
+    assert_eq!(
+        causes(&between.tally),
+        [("lookup Closed", 2)],
+        "the storage closes at the invalidation's start: the lookup at its preparation ended missing, and the cause is the answer of the second one, behind the refusal"
+    );
 }
 
 #[test]
@@ -696,7 +716,7 @@ fn an_acknowledged_invalidation_whose_lookup_fails_counts_as_neither_held_nor_ab
         (1, 0, 1),
         "the control: the storage holds no key 1, and its lookup ends missing"
     );
-    let closed = over(&rows, &answers, false, None, true);
+    let closed = over(&rows, &answers, false, None, Closed::AheadOfTheRows);
     assert_eq!(closed.ran.as_ref().err(), None);
     assert_eq!(
         (acked(&closed), closed.tally.held, closed.tally.absent),

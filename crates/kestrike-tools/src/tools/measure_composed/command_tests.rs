@@ -368,6 +368,11 @@ fn a_targets_file_keeps_the_lines_it_names_and_notes_the_others() {
     assert!(judged.lines.contains("made-composed.fill-throughput"));
     let left = |note: &&String| note.contains("left out; the targets file holds no such target");
     assert_eq!(judged.notes.iter().filter(left).count(), 9);
+    assert_eq!(
+        judged.notes.first(),
+        Some(&format!("{NOT_FULL}{UNEVICTED}")),
+        "the full-volume note stands ahead of the notes on the lines the targets file leaves out"
+    );
     let other = targets.replace("\"kind\": \"made-composed\"", "\"kind\": \"ebs\"");
     let refused = files.judged(Some(&other)).unwrap_err();
     assert!(refused.starts_with("the targets file: "), "{refused}");

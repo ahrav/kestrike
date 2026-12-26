@@ -706,8 +706,12 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
         writes_failed: 8,
         ..Tally::default()
     };
-    tally.ended[1][2] = 9;
-    tally.ended[3][3] = 10;
+    tally.ended = [
+        [20, 21, 22, 23, 24, 25],
+        [30, 31, 32, 33, 34, 35],
+        [40, 41, 42, 43, 44, 45],
+        [50, 51, 52, 53, 54, 55],
+    ];
     tally.refused.insert("revoked".to_owned(), 11);
     tally.maintained.insert("open", (12, 13));
     let phased = Phased {
@@ -721,15 +725,22 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
     assert_eq!(lines.phase(&phased), Ok(()));
     let text = lines.into_text();
     let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-    let none = || serde_json::json!({"hit": 0, "miss": 0, "acked": 0, "refused": 0, "error": 0, "mismatched": 0});
-    let (mut fill, mut replace) = (none(), none());
-    (fill["acked"], replace["refused"]) = (9.into(), 10.into());
+    let ended = |hit: u64| {
+        serde_json::json!({
+            "hit": hit,
+            "miss": hit + 1,
+            "acked": hit + 2,
+            "refused": hit + 3,
+            "error": hit + 4,
+            "mismatched": hit + 5,
+        })
+    };
     let stated = serde_json::json!({
         "phase": "steady",
         "open": 14,
         "rows": 0,
         "issued": {"get": 1, "fill": 2, "invalidate": 3, "replace": 4},
-        "ended": {"get": none(), "fill": fill, "invalidate": none(), "replace": replace},
+        "ended": {"get": ended(20), "fill": ended(30), "invalidate": ended(40), "replace": ended(50)},
         "refused": {"revoked": 11},
         "history": 5,
         "held": 17,
