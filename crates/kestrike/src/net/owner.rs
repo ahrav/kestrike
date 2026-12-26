@@ -19,6 +19,7 @@
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
+//! - COMMITTED-REPEAT: the owner queues a wire INVALIDATE's INVALIDATED during frame handling, after removal succeeds, when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value already blocks the entry.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -4571,6 +4572,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Ok(None);
         }
+        // COMMITTED-REPEAT: an acknowledged coverage write of the tenure already blocks the entry, so the owner queues the asker's INVALIDATED as soon as the removal succeeds.
+        if let Some(asker) = asker
+            && matches!(
+                self.volume.authority_state(),
+                crate::failover::serving::State::Serving
+            )
+            && (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry))
+        {
+            let removal = self.invalidate(&entry.0, tries, budget)?;
+            self.serve.queue_invalidated(asker, entry);
+            return Ok(Some(removal));
+        }
         if self.invalidations.len() == INVALIDATIONS {
             return Err(InvalidateError::Contended);
         }
@@ -4586,7 +4599,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(removal)
     }
 
-    /// Takes an admitted INVALIDATE frame: its interval, the allocation field through the offset field, is held as [`Owner::invalidate_interval`] holds one, and its INVALIDATED is queued once [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges it. An inverted interval changes nothing.
+    /// The owner ignores admitted INVALIDATE frames with inverted intervals. For COMMITTED-REPEAT, the frame must be independent of every held pair in its session, the authority must be `Serving`, and [`Fencing::acknowledged_blocks`] must confirm that the page blocks the entry. The owner removes the object for the frame's key and, after removal succeeds, queues INVALIDATED in the same call. For other admitted frames, the owner holds the interval from the allocation field through the offset field as in [`Owner::invalidate_interval`]. The owner queues INVALIDATED when [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`].
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {

@@ -253,6 +253,8 @@ mod orphan_lease_tests;
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 #[cfg(test)]
+mod owner_repeat_tests;
+#[cfg(test)]
 mod owner_turn_write_commands_tests;
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

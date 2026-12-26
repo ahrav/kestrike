@@ -1,6 +1,6 @@
 //! The owner's admission stages for a planned exit. [`DrainStage::Fills`] refuses PUT BEGIN `OwnerUnavailable`,
 //! ends every upload that has not published and keeps a published fill's acknowledgment, while GET hits and
-//! INVALIDATE continue and an INVALIDATE is acknowledged only after its coverage page write commits.
+//! INVALIDATE continue and an INVALIDATE is acknowledged only after a page write that blocks its entry commits.
 //! [`DrainStage::Mutations`] also refuses INVALIDATE and every other membership change, maintenance removals
 //! included, and drops the held INVALIDATEs unacknowledged, while GET hits continue. [`Owner::resume`] reopens
 //! admission only before the withdrawal, and the report entry's exit status follows the planned request.
@@ -77,32 +77,49 @@ fn hit(scene: &mut Scene<'_, '_>) -> bool {
 type Lane = Client<Shared, MemLog>;
 
 /// Installs a fencing over a fresh store seeded under the owner's tenure.
-fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
+pub(super) fn fenced(scene: &mut Scene<'_, '_>) -> (Shared, Lane) {
     let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
     let (fencing, client) = fenced_coverage(&store, scene.owner.tenure());
     scene.owner.install_coverage(fencing).unwrap();
     (store, client)
 }
 
-fn commits(store: &Shared, name: u8) -> usize {
+pub(super) fn commits(store: &Shared, name: u8) -> usize {
     let page = Key::Page(shard(), page_of(&key(name), record().pages));
     store.0.borrow().commit_count(&page)
 }
 
 /// Sends an authenticated INVALIDATE of key `name` over `[3, 5]` from client 1 at slot `slot`.
 fn wire_invalidate(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Header {
-    let frame = scene.frame(1, Kind::Invalidate, request(slot, 1), name, |header| {
-        header.allocation = 3;
-        header.offset = 5;
+    wire_invalidate_over(scene, 1, slot, name, (3, 5))
+}
+
+/// Client `peer`'s INVALIDATE frame of key `name` at slot `slot` encodes the version interval `[low, high]` in
+/// `allocation` and `offset`, respectively.
+pub(super) fn wire_invalidate_over(
+    scene: &mut Scene<'_, '_>,
+    peer: usize,
+    slot: u16,
+    name: u8,
+    (low, high): (u64, u64),
+) -> Header {
+    let frame = scene.frame(peer, Kind::Invalidate, request(slot, 1), name, |header| {
+        header.allocation = low;
+        header.offset = high;
     });
-    scene.inject(1, &frame);
+    scene.inject(peer, &frame);
     scene.turns(4);
     frame
 }
 
 /// The INVALIDATED frames the owner sent toward client 1 since the last read of its link, as their requests.
 fn invalidated(scene: &mut Scene<'_, '_>) -> Vec<u64> {
-    let sent = scene.sent(1);
+    invalidated_toward(scene, 1)
+}
+
+/// Each result is the request ID from an INVALIDATED frame the owner sent to client `peer`.
+pub(super) fn invalidated_toward(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<u64> {
+    let sent = scene.sent(peer);
     let acknowledged = sent.iter().filter(|frame| frame.kind == Kind::Invalidated);
     acknowledged.map(|frame| frame.request).collect()
 }
