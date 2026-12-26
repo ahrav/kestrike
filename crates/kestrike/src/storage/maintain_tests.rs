@@ -3599,3 +3599,44 @@ fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
         super::lookup_tests::publish(&storage, key(n), u64::MAX, &[n; 100]);
     }
 }
+
+#[test]
+fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
+    const SECOND: u64 = 1_000_000_000;
+    let short_by_two = || {
+        let storage = ready(3);
+        publish_big(&storage, 1);
+        for n in [2, 3] {
+            super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+        }
+        for n in 4..=15 {
+            publish_big(&storage, n);
+        }
+        storage.platform.ticks(&[Some(10 * SECOND)]);
+        storage.maintain.stage.store(
+            MaintainStage::Expiry as usize,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        storage
+    };
+    let minimum = short_by_two().maintain_minimum();
+    let stopped = (minimum..minimum + 64).find_map(|allowance| {
+        let storage = short_by_two();
+        let mut budget = WorkBudget::new(allowance);
+        let report = open(storage.maintain(&mut budget));
+        (report.expired == 1).then(|| (storage, report, budget.remaining()))
+    });
+    let (storage, first, left) =
+        stopped.expect("an allowance whose sweep reaches an expired resident");
+    let headroom = storage.stage_minima()[MaintainStage::Headroom as usize];
+    assert!(
+        left < headroom,
+        "{left} steps left of {headroom}: {first:?}"
+    );
+    assert_eq!(first.evicted, 0, "{first:?}");
+    assert_eq!(settle(&storage), (1, 0));
+    let mut reader = storage.register().unwrap();
+    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}

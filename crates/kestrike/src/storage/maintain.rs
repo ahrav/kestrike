@@ -663,9 +663,10 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
+            let deferred = matches!(stage, MaintainStage::Headroom) && report.expired != 0;
             // A stage's operation and byte minima are zero, so only CPU can
             // leave it short.
-            if budget.remaining() < minima[stage as usize] {
+            if !deferred && budget.remaining() < minima[stage as usize] {
                 report.budget_exhausted = true;
                 report.stopped_by = Some(BudgetDimension::Cpu);
                 report.more_work = true;
@@ -685,7 +686,7 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
-                MaintainStage::Headroom if report.expired != 0 => report.more_work = true,
+                MaintainStage::Headroom if deferred => report.more_work = true,
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
