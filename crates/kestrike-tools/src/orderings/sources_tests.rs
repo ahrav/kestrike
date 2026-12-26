@@ -10060,6 +10060,38 @@ fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_exclud
     assert_eq!(stopped(&root, LEAF), excluded, "a reached file's texts");
 }
 
+/// `crates/kestrike/mod.rs`, a file no module declares, has the name of the root's target and
+/// loads the leaf by a path attribute. The tree without the root never searches that file and
+/// excludes the leaf, and so does the tree with the exempt root: its declaration names no file
+/// for the search by name. A reader that keeps an exempt root among the path holders searches
+/// `crates/kestrike/mod.rs` for the name `mod.rs` and refuses the leaf as declared elsewhere. A
+/// root that keeps its stop is a path holder as every binary root is: with the grandchild
+/// returning into the crate, the stop stands beside that refusal.
+#[test]
+fn an_exempt_binary_root_names_no_file_for_the_search_by_name() {
+    let unrelated = ("../mod.rs", "#[path = \"src/real/target.rs\"]\nmod live;\n");
+    let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE[1..], &[unrelated], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "the tree without the root");
+    let returned = (
+        GRANDCHILD,
+        "#[path = \"../../src/real/target.rs\"]\nmod live;\n",
+    );
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[unrelated, returned], &[]);
+    let elsewhere = format!(
+        "{LEAF} is declared only by a path attribute outside its module files and the crate root, in \
+         a file whose place in the crate the scope rule does not read"
+    );
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    assert_eq!(
+        stopped(&root, LEAF),
+        (vec![], vec![], vec![elsewhere], Some(stop)),
+        "a root that keeps its stop"
+    );
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[unrelated], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "the tree with the root");
+}
+
 /// One changed tree: its label, the files written over the program's tree and the links made.
 type Changed = (
     &'static str,
