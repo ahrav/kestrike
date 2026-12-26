@@ -7,7 +7,8 @@ use std::cell::{Cell, RefCell};
 use super::super::super::connect;
 use super::super::super::disk::attached;
 use super::super::super::disk_tests::{
-    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, identify_pages, script_accepted,
+    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, admin_callbacks, calls, facts, identify_pages,
+    script_accepted,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
@@ -4291,15 +4292,6 @@ fn asked() -> usize {
     log.iter().filter(|call| **call == Call::LogPage).count()
 }
 
-/// The callbacks of the admin queue the scripted driver has run: one for each page command and each list
-/// read of the driver's own that ended.
-fn answered() -> usize {
-    SCRIPT.with_borrow(|script| {
-        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
-        admin.count()
-    })
-}
-
 /// PAGE over the default run. Each of the five parts holds its two readings, as [`paired`] holds them: the
 /// three lines of the open
 /// reading stand ahead of its opening line and those of the close reading behind its closing line, each with
@@ -4555,7 +4547,7 @@ fn a_reading_published_at_its_bound_is_written_as_one_that_did_not_return() {
         Some(2)
     );
     assert_eq!(
-        (asked(), answered()),
+        (asked(), admin_callbacks()),
         (2, 3),
         "the late page command ended at the call across the bound: its callback ran, behind the first \
          page command's and its list read's"
@@ -4951,7 +4943,7 @@ fn a_look_behind_a_late_reading_reads_not_ended_on_a_publication_the_case_did_no
         ("not ended", Some(2))
     );
     assert_eq!(
-        (asked(), answered()),
+        (asked(), admin_callbacks()),
         (1, 0),
         "the page command stands outstanding"
     );
@@ -4991,10 +4983,7 @@ fn a_look_reads_ended_for_an_answered_command_behind_a_reading_the_case_did_not_
         rig.page(&mut pages, "close", &clock),
         "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
     );
-    let answered = SCRIPT.with_borrow(|script| {
-        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
-        admin.count()
-    });
+    let answered = admin_callbacks();
     assert_eq!(
         (asked(), answered),
         (1, 1),
@@ -5053,14 +5042,14 @@ fn a_look_reads_not_ended_for_a_held_command_behind_one_reading_under_the_next_n
     };
     assert_eq!(looked(&mut pages), "not ended");
     assert_eq!(
-        (asked(), answered()),
+        (asked(), admin_callbacks()),
         (1, 0),
         "the page command stands outstanding"
     );
     SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
     assert_eq!(looked(&mut pages), "ended");
     assert_eq!(
-        (asked(), answered(), latest(&pages)),
+        (asked(), admin_callbacks(), latest(&pages)),
         (1, 1, Some(2)),
         "the page command ended: its callback ran"
     );
@@ -5095,7 +5084,7 @@ fn a_look_behind_a_reading_out_of_sequence_reads_ended_for_the_case_s_command_th
         "{\"page\":\"close\",\"state\":\"out-of-sequence\",\"failed\":\"the reading came out of sequence, as number 2 behind number 0\"}\n"
     );
     assert_eq!(
-        (asked(), answered()),
+        (asked(), admin_callbacks()),
         (1, 1),
         "the page command ended: its callback ran"
     );
@@ -5131,7 +5120,7 @@ fn a_reading_under_the_next_number_that_left_the_request_open_is_not_the_case_s_
             2 => SCRIPT.with_borrow_mut(|script| script.log_page_held = false),
             _ => {}
         }
-        seen.borrow_mut().push(answered());
+        seen.borrow_mut().push(admin_callbacks());
         1000 * read
     };
     assert_eq!(
@@ -5202,7 +5191,7 @@ fn a_timeout_s_reason_leaves_out_a_failure_that_did_not_end_the_request() {
         Some((2, Err(StatisticsFailure::DeviceGone(None)))),
         "the latest reading is the one the case did not ask, under the next number"
     );
-    assert_eq!((asked(), answered()), (1, 2));
+    assert_eq!((asked(), admin_callbacks()), (1, 2));
     assert!(stamps.borrow().is_empty(), "each stamp was read once");
 }
 
@@ -5248,7 +5237,7 @@ fn a_look_reads_ended_behind_a_refused_submit_of_the_case_s_page_command() {
         refused,
         Some(Err(StatisticsFailure::Refused(-libc::ENOMEM)))
     );
-    assert_eq!((asked(), answered()), (2, 2));
+    assert_eq!((asked(), admin_callbacks()), (2, 2));
     assert_eq!(looked(&mut pages), "ended");
     assert_eq!(asked(), 2, "no page command behind the refused one");
     drop(looked);
@@ -5280,7 +5269,7 @@ fn a_look_reads_ended_behind_the_driver_s_abandoning_the_case_s_page_command() {
         Some((1, Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)))))
     );
     assert_eq!(
-        (asked(), answered()),
+        (asked(), admin_callbacks()),
         (1, 0),
         "the abandoned command's callback has not run"
     );
@@ -5606,10 +5595,7 @@ fn a_device_lost_beside_an_outstanding_page_command_ends_the_run_at_the_next_par
     let refused = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
     assert_eq!(refused, Some(-libc::ENXIO));
     assert!(idle());
-    let answered = SCRIPT.with_borrow(|script| {
-        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
-        admin.count()
-    });
+    let answered = admin_callbacks();
     assert_eq!(
         (asked(), disk.statistics().latest(), answered),
         (1, None, 0),
@@ -5646,11 +5632,7 @@ fn the_case_s_end_parks_where_the_stop_stays_unproven_behind_an_unanswered_page_
                 let (env, other) = (Environment::detached(), registration_tests::new_arena());
                 let registration = registration_tests::registered(&env, &other);
                 connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let answered = SCRIPT.with_borrow(|script| {
-                        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
-                        admin.count()
-                    });
-                    let _ = held.send((why.to_owned(), calls(), answered));
+                    let _ = held.send((why.to_owned(), calls(), admin_callbacks()));
                 })));
                 stopped(disk, registration, std::time::Duration::ZERO)
             });

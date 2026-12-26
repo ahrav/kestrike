@@ -1856,7 +1856,7 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
 }
 
 /// The admin callbacks the scripted driver has run: a page command's or a list read's, one for each.
-fn admin_callbacks() -> usize {
+pub(super) fn admin_callbacks() -> usize {
     SCRIPT.with_borrow(|script| {
         let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
         admin.count()
