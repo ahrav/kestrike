@@ -1440,7 +1440,9 @@ The cost of the hold is the shard's warmth and its service together, for the len
 was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and it tells a
 failed read from two reads that differ: `disputed_units` and `disputed_blocks` count the unread units and blocks
 whose two completed reads returned other bytes, and each other unread unit or block had a read that failed or came
-back short. A count of 65,534 reads that many or more, and a count that reads null is unknown. The open line of
+back short. A count of 65,534 reads that many or more, and a count that reads null is unknown. The rows
+`unit-disputed` and `block-disputed` fire on a count above zero and go to the device route
+([RB-route-device](RB-route-device.md)). The open line of
 the held incarnation prints the same two counts beside what the report does not carry: behind the
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
 `disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
@@ -1483,8 +1485,9 @@ counts without the account's limit of 65,534.
   passes the line check of
   [a record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal) gives the
   lowest unit and LSN, and with no such line they are unread. The read of the device's error for a
-  warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
-  volume's state and the served reads' defects alone. Where a suffix's
+  warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it. A disputed count above zero fires
+  `unit-disputed` or `block-disputed`, and [RB-route-device](RB-route-device.md) takes it with the volume's
+  status. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
   suffix past its region gives the refusal, and a unit or block can be unread beside it, so the length does not
   show that no device read failed. `M`, `K` and `S` stand on the `layout` line of the volume record, as its

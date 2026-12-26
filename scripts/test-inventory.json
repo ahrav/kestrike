@@ -1030,6 +1030,7 @@
             "failover::report::alarm_tests::emitters::the_recorded_ancestry_gives_the_chain_row",
             "failover::report::alarm_tests::emitters::the_records_next_lsn_gives_the_lsn_budget_row",
             "failover::report::alarm_tests::emitters::the_recovery_report_gives_the_retention_and_first_hit_rows",
+            "failover::report::alarm_tests::emitters::the_recovery_report_gives_the_two_disputed_rows",
             "failover::report::alarm_tests::emitters::the_registrant_judgment_gives_the_ended_row",
             "failover::report::alarm_tests::emitters::the_restart_refusals_give_the_hold_rows",
             "failover::report::alarm_tests::emitters::the_status_builder_gives_the_owner_ended_and_held_fresh_rows",

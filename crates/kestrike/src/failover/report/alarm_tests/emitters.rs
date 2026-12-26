@@ -1642,3 +1642,30 @@ fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
         controls::metadata_unsupported()
     );
 }
+
+#[test]
+fn the_recovery_report_gives_the_two_disputed_rows() {
+    use crate::storage::checkpoint::UnitDamage;
+    let mut report = RecoveryReport {
+        held_units: 48,
+        ..RecoveryReport::default()
+    };
+    report.warm.installed = 12;
+    let mut unit = report;
+    unit.warm.unread_units = 1;
+    unit.warm.first_damage = Some(UnitDamage::Unread { unit: 3 });
+    let failed = Retention::of(&unit);
+    unit.warm.disputed_units = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&unit)), Some(failed)),
+        controls::unit_disputed()
+    );
+    let mut block = report;
+    block.warm.suffix_unread = 1;
+    let failed = Retention::of(&block);
+    block.warm.disputed_blocks = 1;
+    assert_eq!(
+        twin(Some(Retention::of(&block)), Some(failed)),
+        controls::block_disputed()
+    );
+}

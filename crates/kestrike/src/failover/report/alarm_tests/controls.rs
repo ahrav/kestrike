@@ -270,6 +270,37 @@ pub(crate) fn retention_damage() -> Twin<Option<Retention>> {
     }
 }
 
+pub(crate) fn unit_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        first_damage: Some(Damage::Unread),
+        unread_units: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_units: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
+    }
+}
+
+pub(crate) fn block_disputed() -> Twin<Option<Retention>> {
+    let failed = Retention {
+        suffix_unread: 1,
+        ..retention_damage().clean.unwrap()
+    };
+    let disputed = Retention {
+        disputed_blocks: Some(1),
+        ..failed
+    };
+    Twin {
+        fault: Some(disputed),
+        clean: Some(failed),
+    }
+}
+
 /// The read-defect counts of two successive reports.
 pub(crate) fn read_defect() -> Twin<[u64; 2]> {
     Twin {
@@ -842,7 +873,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 83] = [
+    let rows: [(&'static str, Build); 85] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -905,6 +936,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("retention_damage", |_, f| {
             entries(6, |_, e| e.retention = retention_damage().pick(f))
+        }),
+        ("unit_disputed", |_, f| {
+            entries(6, |_, e| e.retention = unit_disputed().pick(f))
+        }),
+        ("block_disputed", |_, f| {
+            entries(6, |_, e| e.retention = block_disputed().pick(f))
         }),
         ("read_defect", |row, f| {
             let counts = read_defect().pick(f);
