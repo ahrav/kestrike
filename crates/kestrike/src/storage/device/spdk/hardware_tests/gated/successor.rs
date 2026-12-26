@@ -35,6 +35,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
 use crate::host::incarnation::{Device, Waiting};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Link};
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -521,7 +522,7 @@ impl Taking {
             target,
             &candidate,
             |_| None,
-            |_, _| false,
+            |_, _, _| false,
         );
         let slot = self.act("reserve", slot)?;
         let designated = steps.designate(gate, &slot, holder.volume);
@@ -584,7 +585,7 @@ impl Taking {
         (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
-        (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
+        (arena, clock, time): (&BufferArena<TestPlatform>, &dyn ServingClock, &Source<'_>),
     ) -> Result<(), Refusal> {
         let Some(words) = &self.words else {
             return Ok(());
@@ -641,7 +642,7 @@ impl Taking {
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
         let waited = crate::host::incarnation::standby(
-            (&gate, &standby),
+            (&gate, &standby, time),
             (&link, crate::host::link::tests::run(std::process::id())),
             (inputs, &|_| None),
             (client, local),
@@ -649,6 +650,7 @@ impl Taking {
                 connect,
                 arena,
                 clock,
+                single: None,
             },
             Box::new(BootClock::default()),
             &mut recovery,

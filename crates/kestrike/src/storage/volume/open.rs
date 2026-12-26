@@ -166,7 +166,7 @@ pub(crate) trait Listed {
 coded!(IdentityError:
     VolumeId, SerialGrammar, NotFound, Duplicate, KindModel { kind, read }, KindPci { kind, read },
     SerialStated { kind }, SerialMissing { kind }, Namespaces(count), Attribute(attribute), InUse(holder),
-    Unverifiable(source), Substituted(namespace), OpenFile(namespace)
+    Unverifiable(source), InotifyInstance(errno), Substituted(namespace), OpenFile(namespace)
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
@@ -289,7 +289,7 @@ impl OpenReason {
     }
 
     /// `refused` returns `Clocked` for a clock cause with a reason, `Unread` for any other load with an unread
-    /// account, and otherwise `Caused` for `Some(cause)` or `Metadata(MetadataOutcome::Unloadable(refusal))` for `None`.
+    /// account, `Unfit` for a `Memory` refusal of cause `Limit`, and otherwise `Caused` for `Some(cause)` or `Metadata(MetadataOutcome::Unloadable(refusal))` for `None`.
     pub(super) fn refused(
         refusal: LoadRefusal,
         cause: Option<LoadCause>,

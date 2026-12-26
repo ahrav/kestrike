@@ -15,6 +15,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
     execution_bytes, fenced_under, fresh_store, instance, reaches, restart_store, single,
 };
+use crate::host::time_namespace::Source;
 use crate::storage::BufferArena;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, limits, medium};
@@ -25,7 +26,7 @@ use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
 
 /// The mapped device of the mappings fixture, recorded as `kind` with the PCI identity of that kind's first
 /// single-reach row: `Instance` for `nvme` and `Attached` for `hdd`.
-fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
+pub(super) fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
     let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let pci = match kind {
         DeviceKind::Nvme => (0x1d0f, 0xcd01),
@@ -35,7 +36,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(super) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +44,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(super) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 
@@ -174,7 +175,7 @@ where
     )
 }
 
-fn recovered_clocked<'a, C, R>(
+pub(super) fn recovered_clocked<'a, C, R>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
@@ -197,7 +198,7 @@ where
     )
     .expect("nvme is recorded as single-reach");
     recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&record, execution_bytes())),
         (inputs, &[]),
         Sources {
@@ -437,7 +438,7 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
     let clock = ZeroClock;
     let fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (Role::Restart, Reached::of(&record, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -580,7 +581,7 @@ fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error(
         }
         assert_eq!(fencer.refused_attach(), Some(&kept));
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Restart, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -655,7 +656,7 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
         let started = fencer.start(record.reach);
         assert_eq!(started, Err(Start::Attach(kept.clone())));
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Fresh, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -1033,7 +1034,7 @@ fn shared_dispatch_over(
         .borrow()
         .commit_count(&crate::storage::store::Key::Shard(shard()));
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&selector, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -2114,7 +2115,7 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (
             Role::Restart,
             Reached::of(&shard_now(&store), execution_bytes()),
@@ -2173,7 +2174,7 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
         )
         .expect("a single-reach mapping");
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Fresh, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -2833,7 +2834,7 @@ fn lent_recovery(
     let reached = Reached::of(&shard_now(&store), execution_bytes());
     let run = AssertUnwindSafe(|| {
         recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (role, reached),
             (&inputs(), &[]),
             Sources {
@@ -3040,7 +3041,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
         let run = AssertUnwindSafe(|| {
             stand_by(
-                (&gate, &StandbyGate::qualified()),
+                (&gate, &StandbyGate::qualified(), &Source::INITIAL),
                 (&inputs(), &|_| None),
                 &mut client(&store),
                 &restart::tests::sample(),
@@ -3116,7 +3117,7 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             .expect("a single-reach mapping");
             let mut status = RecoveryStatus::NO_ATTEMPT;
             let recovery = recover(
-                &gate,
+                (&gate, &Source::INITIAL),
                 (Role::Fresh, Reached::of(&record, execution_bytes())),
                 (&inputs(), &[]),
                 Sources {

@@ -424,6 +424,46 @@ fn a_schema_2_report_counts_one_schema_refusal() {
     );
 }
 
+/// Host 2's sealed report with a clock label one code above the reader's table, delivered as its latest report for
+/// one tick, raises `refused.flag` by one through the loop's intake and raises no other refusal; the genuine report
+/// on the next tick raises nothing.
+#[test]
+fn a_report_with_a_label_above_the_reader_s_table_counts_one_flag_refusal() {
+    use crate::failover::report::status::{REFUSED, Refused};
+    let mut fixture = Fixture::new(3, 1);
+    warm(&mut fixture, 12);
+    let quiet = tick(&mut fixture, START + 200 * S).part;
+    let flag = REFUSED.iter().position(|kind| *kind == Refused::Flag);
+    let flag = flag.unwrap();
+    let genuine_bytes = fixture.sealed(2, &[]);
+    let key = super::directory::host_key(2);
+    let bytes = crate::failover::report::tests::mislabelled(genuine_bytes, &key);
+    fixture.publish(1, &[]);
+    fixture.publish(3, &[]);
+    fixture.world.reports.insert(host(2), bytes);
+    let refused = fixture
+        .zone
+        .tick(Ok(fixture.directory()), &mut fixture.world, START + 210 * S)
+        .part;
+    assert_eq!(refused.events.refused[flag], 1);
+    assert_eq!(
+        refused.events.refused.iter().sum::<u32>(),
+        1,
+        "only the flag refusal counts"
+    );
+    let after = tick(&mut fixture, START + 220 * S).part;
+    assert_eq!(after.events.refused, refused.events.refused);
+    let counts = [quiet.events.refused[flag], refused.events.refused[flag]];
+    assert_eq!(
+        Twin {
+            fault: counts,
+            clean: genuine(Refused::Flag)
+        },
+        controls::report_label(),
+        "report-label"
+    );
+}
+
 fn genuine(kind: crate::failover::report::status::Refused) -> [u32; 2] {
     let mut fixture = Fixture::new(3, 1);
     warm(&mut fixture, 12);
@@ -472,7 +512,7 @@ fn a_full_census_reads_full_and_one_free_slot_reserves() {
                 crate::storage::store_tests::target_now(&fixture.store, shard),
                 &candidate,
                 |_| None,
-                |_, _| false,
+                |_, _, _| false,
             )
             .unwrap();
         warm(&mut fixture, 12);
@@ -1208,7 +1248,7 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
                     crate::storage::store_tests::target_now(&fixture.store, shard),
                     &roomy(host(4)),
                     |_| None,
-                    |_, _| false,
+                    |_, _, _| false,
                 )
                 .unwrap();
         }
@@ -1290,7 +1330,7 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
                     crate::storage::store_tests::target_now(&source.store, Shard::new(2).unwrap()),
                     &roomy(host(4)),
                     |_| None,
-                    |_, _| false,
+                    |_, _, _| false,
                 )
                 .unwrap();
             let key = Key::Standbys(ZONE);

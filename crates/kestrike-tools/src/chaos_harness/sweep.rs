@@ -256,6 +256,13 @@ fn indented(value: &Value) -> String {
     format!("{}\n", json::indented_by_nonfinite(value, 1))
 }
 
+/// `relative` applies `places` in slice order, so later pairs can match text inserted by earlier
+/// pairs.
+pub fn relative(text: &Text, places: &[(Text, Text)]) -> Text {
+    let replaced = |text: Text, (from, to): &(Text, Text)| text.replace(from, to);
+    places.iter().fold(text.clone(), replaced)
+}
+
 /// Whether `elapsed` is a finite number of at least `for_s`.
 fn lasted(elapsed: &Value, for_s: &Integer) -> bool {
     let for_s = Value::Integer(for_s.clone());
@@ -271,6 +278,9 @@ pub struct Sweep<'a, 'i> {
     pub environ: &'a Environ,
     pub cgroup: &'a Root,
     pub counted: &'a mut BTreeSet<u64>,
+    /// `run` uses `places` to convert absolute paths in `sweep.err` to relative paths in
+    /// `sweep-refusal.txt`.
+    pub places: &'a [(Text, Text)],
 }
 
 impl Sweep<'_, '_> {
@@ -364,8 +374,9 @@ impl Sweep<'_, '_> {
             // The judges classify exits 3 and 4 as incomplete. For any other rejected exit, the end of
             // the sweep's standard error is the record file an invalid receipt names.
             if !matches!(code, 3 | 4) {
-                let refusal = text_of(&scratch.join("sweep.err")).to_string();
-                write_new(&out.join("sweep-refusal.txt"), &refusal)?;
+                let refusal = relative(&text_of(&scratch.join("sweep.err")), self.places);
+                let refusal = crate::hook::unhosted(&refusal.to_string());
+                write_new(&out.join("sweep-refusal.txt"), refusal)?;
             }
             return Ok(swept.status_exit.is_some());
         }

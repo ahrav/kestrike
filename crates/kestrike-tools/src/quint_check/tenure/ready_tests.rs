@@ -164,7 +164,11 @@ fn each_added_case_takes_the_recorded_argv_form_and_renders_the_input_texts_of_i
         form[form.len() - 5..],
         ["runSafety", "--init", "caseInit", "--step", "recipe"]
     );
+    let recorded: Vec<&str> = rows.iter().map(|row| text(&array(row)[0])).collect();
     let cases = family_cases().unwrap();
+    let names = cases.iter().map(|case| case.fields().name.as_str());
+    let unrecorded: Vec<&str> = names.filter(|name| !recorded.contains(name)).collect();
+    assert_eq!(unrecorded, listed);
     let at = |name: &str| cases.iter().position(|case| case.fields().name == name);
     let last = at("tenure-reach-witnessEndedPreemptMovesHolder").unwrap();
     assert_eq!(at(ADDED[0][0]), Some(last + 1));

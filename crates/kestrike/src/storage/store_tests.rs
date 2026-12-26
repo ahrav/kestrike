@@ -277,6 +277,16 @@ pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
     (item.version, ShardRecord::decode(&item.value).unwrap())
 }
 
+pub(crate) fn plant_page(store: &Shared, key: Key, value: &CoveragePage) {
+    let expect = (store.0.borrow().current(&key)).map(|item| item.version);
+    let write = Write::Exact {
+        expect: expect.expect("the store holds the page"),
+        value: value.encode(),
+    };
+    let planted = store.clone().write(&key, &write);
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
 pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     let item = store
         .0
@@ -2396,7 +2406,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 }
 
 #[test]
-fn file_log_reload_keeps_the_file_for_in_place_raises() {
+fn file_log_reload_replaces_the_file_and_keeps_the_new_one_for_in_place_raises() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     use super::store::{FileLog, Watermark, WatermarkLog};
@@ -2419,13 +2429,18 @@ fn file_log_reload_keeps_the_file_for_in_place_raises() {
         .unwrap()
         .read::<ShardRecord>(Key::Shard(shard()))
         .unwrap();
-    let (held, inode) = (
+    let (held, read_file) = (
         std::fs::read(&path).unwrap(),
-        std::fs::metadata(&path).unwrap().ino(),
+        std::fs::File::open(&path).unwrap(),
     );
     let mut owner = Client::open(store.clone(), FileLog::new(path.clone()).unwrap()).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), held);
-    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(
+        read_file.metadata().unwrap().nlink(),
+        0,
+        "the file the open read"
+    );
+    let inode = std::fs::metadata(&path).unwrap().ino();
     owner.bump(&read).unwrap();
     let next = std::fs::read(&path).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);

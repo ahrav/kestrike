@@ -116,6 +116,8 @@ mod reservation;
 mod reserved_completion_tests;
 mod shape;
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -232,7 +234,7 @@ pub(crate) use spdk::{
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
     LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
-    StatisticsFailure, StatisticsHandle,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};

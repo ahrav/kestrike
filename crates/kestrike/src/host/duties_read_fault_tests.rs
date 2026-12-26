@@ -723,6 +723,7 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
     tally
 }
 
+/// `ENTRY_ROWS` holds the IDs of entry-scoped catalog rows whose windows count reports.
 pub(super) static ENTRY_ROWS: LazyLock<Vec<String>> = LazyLock::new(|| entry_rows().0);
 
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {

@@ -59,8 +59,8 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 10;
-const _: () = assert!(crate::failover::report::SCHEMA == 9 && ENTRY_LEN == 526 && VERSION == 10);
+pub const VERSION: u16 = 11;
+const _: () = assert!(crate::failover::report::SCHEMA == 10 && ENTRY_LEN == 526 && VERSION == 11);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 

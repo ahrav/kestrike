@@ -502,3 +502,54 @@ fn an_attach_that_overruns_past_the_stuck_bound_charges_the_slot_s_host_nothing(
         "the first call in time attaches the slot's first host"
     );
 }
+
+#[test]
+fn a_survey_whose_actuation_is_discarded_late_past_the_stuck_bound_charges_the_slot_s_host_nothing()
+{
+    let gate = StandbyGate::qualified();
+    for late in [true, false] {
+        let mut cell = cell_of(6, 300 * S);
+        let mut first = None;
+        for _ in 0..40 {
+            let survey = cell.survey();
+            first = attaching(&survey.plan().steps);
+            if first.is_some() {
+                break;
+            }
+            cell.actuate(&survey);
+            cell.after_actuate();
+        }
+        let first = first.expect("an Attach step of the slot's host");
+        let before = cell.attach_calls().len();
+        let mut moved = None;
+        for tick in 0..20 {
+            let older = cell.survey();
+            let (survey, at_us, discard) = match late {
+                true => (older, cell.now_us + TICK_US, Discard::Overrun),
+                false => {
+                    let _newer = cell.survey();
+                    (older, cell.now_us, Discard::Superseded)
+                }
+            };
+            if attaching(&survey.plan().steps) != Some(first) {
+                moved = moved.or(Some(tick));
+            }
+            let world = &mut cell.fixture.world;
+            let refused = cell.zone.actuate(&gate, &survey, at_us, world);
+            assert_eq!(refused.err(), Some(discard), "late {late}: tick {tick}");
+            cell.after_actuate();
+        }
+        assert_eq!(
+            cell.attach_calls().len(),
+            before,
+            "late {late}: a discarded actuation sends no call"
+        );
+        assert_eq!(
+            moved.is_none(),
+            late,
+            "late {late}: twenty surveys, 200 s against a stuck bound of 120 s. Behind actuations discarded \
+             as late the slot's clock stands and the plan keeps the slot's host; behind surveys that a \
+             newer one replaced the clock runs and the plan names another host: {moved:?}"
+        );
+    }
+}
