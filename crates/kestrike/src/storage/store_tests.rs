@@ -2869,50 +2869,67 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
         ("its own acknowledged create", false),
         ("its read of the store", true),
     ];
-    let seen = origins.map(|(origin, reread)| {
-        let (first, second) = (Shared::new(), Shared::new());
-        second.0.borrow_mut().namespace = other_namespace();
-        let (mut own, mut other) = (client(&first), client(&second));
-        let created = own.create(key, volume.clone()).unwrap();
-        let read = if reread {
-            own.read::<VolumeRecord>(key).unwrap()
-        } else {
-            created
-        };
-        let held = other.create(key, volume.clone()).unwrap();
-        assert!(
-            read == held,
-            "premise, {origin}: both stores hold the key at one version and value"
+    type Crossing = fn(
+        &mut Client<Shared, MemLog>,
+        &super::store::Read<VolumeRecord>,
+        VolumeRecord,
+    ) -> Result<(), StoreError>;
+    let calls: [(&str, Crossing); 2] = [
+        ("replace", |client, read, next| {
+            client.replace(read, next).map(drop)
+        }),
+        ("replace_all", |client, read, next| {
+            let mut written = client.replace_all([(read, next)]);
+            assert_eq!(written.len(), 1, "one result for one pair");
+            written.remove(0).map(drop)
+        }),
+    ];
+    for (call, write) in calls {
+        let seen = origins.map(|(origin, reread)| {
+            let (first, second) = (Shared::new(), Shared::new());
+            second.0.borrow_mut().namespace = other_namespace();
+            let (mut own, mut other) = (client(&first), client(&second));
+            let created = own.create(key, volume.clone()).unwrap();
+            let read = if reread {
+                own.read::<VolumeRecord>(key).unwrap()
+            } else {
+                created
+            };
+            let held = other.create(key, volume.clone()).unwrap();
+            assert!(
+                read == held,
+                "premise, {origin}: both stores hold the key at one version and value"
+            );
+            let asked = second.0.borrow().asked();
+            let refused = write(&mut other, &read, next.clone());
+            let sent = second.0.borrow().asked() - asked;
+            let crossed = (
+                refused,
+                other.alarm(),
+                sent,
+                second.0.borrow().commit_count(&key),
+            );
+            let through_own = write(&mut own, &read, next.clone());
+            (
+                origin,
+                crossed,
+                (through_own, first.0.borrow().commit_count(&key)),
+            )
+        });
+        let refused = (
+            Err(StoreError::Namespace),
+            super::store::Alarm::Namespace,
+            0,
+            1,
         );
-        let asked = second.0.borrow().asked();
-        let refused = other.replace(&read, next.clone()).map(drop);
-        let sent = second.0.borrow().asked() - asked;
-        let crossed = (
-            refused,
-            other.alarm(),
-            sent,
-            second.0.borrow().commit_count(&key),
+        assert_eq!(
+            seen,
+            origins.map(|(origin, _)| (origin, refused, (Ok(()), 2))),
+            "{call}, for each origin of the first store's read: the second store's client on it, its alarm behind \
+             it, the requests it sent and the commits of the key in the second store; then the first store's own \
+             client on the same read and the commits of the key in the first store"
         );
-        let through_own = own.replace(&read, next.clone()).map(drop);
-        (
-            origin,
-            crossed,
-            (through_own, first.0.borrow().commit_count(&key)),
-        )
-    });
-    let refused = (
-        Err(StoreError::Namespace),
-        super::store::Alarm::Namespace,
-        0,
-        1,
-    );
-    assert_eq!(
-        seen,
-        origins.map(|(origin, _)| (origin, refused, (Ok(()), 2))),
-        "for each origin of the first store's read: the second store's client on it, its alarm behind it, the \
-         requests it sent and the commits of the key in the second store; then the first store's own client on \
-         the same read and the commits of the key in the first store"
-    );
+    }
 }
 
 /// A directory's instance holds its device and its inode apart, each in full: a directory of the same inode on

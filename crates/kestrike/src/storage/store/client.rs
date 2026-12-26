@@ -1218,7 +1218,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             {
                 let lent = self
                     .permits(read, &next)
-                    .and_then(|()| self.namespaced(&next))
+                    .and_then(|()| self.same_store(read, &next))
                     .and_then(|()| {
                         next.lend(&read.key, sealed::Loan(()))
                             .map_err(StoreError::Codec)
@@ -1284,11 +1284,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
-        self.namespaced(&next)?;
-        if read.instance != self.store.instance() {
-            self.withdraw(Alarm::Namespace);
-            return Err(StoreError::Namespace);
-        }
+        self.same_store(read, &next)?;
         let value = next
             .lend(&read.key, sealed::Loan(()))
             .map_err(StoreError::Codec)?;
@@ -1600,6 +1596,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             .namespace()
             .is_some_and(|namespace| namespace != self.store.namespace())
         {
+            self.withdraw(Alarm::Namespace);
+            return Err(StoreError::Namespace);
+        }
+        Ok(())
+    }
+
+    fn same_store<R: Tracked>(&mut self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
+        self.namespaced(next)?;
+        if read.instance != self.store.instance() {
             self.withdraw(Alarm::Namespace);
             return Err(StoreError::Namespace);
         }
