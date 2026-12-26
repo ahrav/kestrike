@@ -1707,6 +1707,16 @@ impl Gate {
                     .map(|(held, _)| held.action.id.bytes());
                 self.omitted.extend(ended);
                 self.actions = actions;
+                if own
+                    .as_ref()
+                    .is_some_and(|own| own.halt == Some(Reason::Halted))
+                {
+                    let sent = (self.actions.iter())
+                        .filter(|row| row.progress == Progress::Unverified)
+                        .filter(|row| target(&row.action).is_some())
+                        .map(|row| row.action.id.bytes());
+                    self.dispatched.extend(sent);
+                }
                 self.unsupplied = false;
                 self.rebuilt = true;
                 self.seeded.get_or_insert(now_us);

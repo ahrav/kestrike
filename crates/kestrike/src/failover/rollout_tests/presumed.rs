@@ -370,3 +370,51 @@ fn a_former_owner_that_never_ends_its_planned_exit_holds_no_host_under_a_presume
         }
     }
 }
+
+#[test]
+fn a_presumed_gate_counts_an_unverified_transfer_of_the_record_it_took_as_sent() {
+    let halted = (State::Halted, Some(Reason::Halted));
+    let takeover = (State::Halted, Some(Reason::Takeover));
+    let rows = [
+        ("the transfer ran as admitted", true, false, halted, None),
+        (
+            "host 3 serves at the attempt the transfer wrote",
+            true,
+            true,
+            halted,
+            Some(Reason::Takeover),
+        ),
+        ("an open that read the gate", false, false, takeover, None),
+    ];
+    for (name, presumed, served, under, behind) in rows {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let admitted = earlier.tick(&world.observation(), vec![command]);
+        let action = admitted.admitted[0];
+        let mut gate = Gate::new(bounds());
+        if presumed {
+            gate.presume();
+        }
+        let record = earlier.handover();
+        let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
+        assert_eq!(rebuilt, Ok(()), "{name}");
+        match served {
+            false => world.complete(&action),
+            true => {
+                take_over(&mut world, 1, 3);
+                world.records.get_mut(&shard(1)).unwrap().standby = None;
+                let entry = serving_entry(&world.records[&shard(1)]);
+                world.entries.insert(shard(1), entry);
+            }
+        }
+        world.later(1);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((first.state, first.reason), under, "{name}");
+        assert_eq!(gate.unreleased().count(), 1, "{name}");
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(gate.halt(), behind, "{name}");
+    }
+}
