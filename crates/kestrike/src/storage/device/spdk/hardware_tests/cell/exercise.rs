@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server, Stamp};
+use super::channel::{Call, Desk, Replied, Reply, Server, Stamp};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
