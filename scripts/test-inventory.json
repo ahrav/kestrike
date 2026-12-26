@@ -7866,6 +7866,7 @@
             "storage::volume::write_join_tests::marks::a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none",
             "storage::volume::write_join_tests::marks::a_failed_command_marks_its_live_member_and_leaves_a_stale_member_s_slot_unmarked",
             "storage::volume::write_join_tests::marks::a_failed_joined_command_records_the_own_span_of_each_member_of_several_extents_or_sets_the_dropped_range_bit",
+            "storage::volume::write_join_tests::marks::a_failed_terminal_over_a_lone_dropped_range_bit_keeps_the_word_and_the_right_and_service_poisons_the_gate",
             "storage::volume::write_join_tests::marks::a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_nothing",
             "storage::volume::write_join_tests::members_of_several_units_join_by_their_bytes_below_the_member_bound",
             "storage::volume::write_join_tests::negative_control_a_bound_past_the_join_lets_a_third_member_join_and_fails_the_bound_check",

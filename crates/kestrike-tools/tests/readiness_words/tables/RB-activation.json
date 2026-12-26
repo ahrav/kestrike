@@ -151,7 +151,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "87"},
+   "equals": "88"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "2", "field": "Action"}, {"flat": true}],
@@ -554,6 +554,7 @@
    "in": ["confirm that every host runs on a storage with no sequence arena",
           "a deployed host caches no object above `EXTENT_PAYLOAD` (253,952 bytes, `storage/geometry.rs`) until a warm installer for multi-extent entries exists",
           "`Duties::capturing` refuses a storage with a sequence arena (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`) and returns the duties with no capture policy, which step 9 admits to no deployed host",
+          "An incarnation over a storage with a sequence arena ends ahead of its `Starting` status with the fault `capture SequenceArena`, with or without a capture policy (`unserved`, `host/incarnation.rs`)",
           "without an arena a FILL of a larger object refuses `Layout(MultipleExtents)`"]},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "docs/runbooks/failover/RB-activation.md",
@@ -1765,5 +1766,9 @@
   {"case": "a_committed_activation_records_the_objects_its_probe_s_paths_resolve_to",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "12", "field": "Evidence"}, {"after": "- 12.2: "}, {"before": "- 12.3: "}],
-   "in": ["the device number and inode number of the object each of the two paths resolves to, the segment's file and the marker's device, in the probe's mount view and in each owner process's, or the words that the read is blocked;"]}
+   "in": ["the device number and inode number of the object each of the two paths resolves to, the segment's file and the marker's device, in the probe's mount view and in each owner process's, or the words that the read is blocked;"]},
+  {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
+   "document": "crates/kestrike/src/host/incarnation.rs",
+   "region": [],
+   "in": ["return CaptureRefusal::of_arena(arena).map(uncaptured);"]}
 ]}
