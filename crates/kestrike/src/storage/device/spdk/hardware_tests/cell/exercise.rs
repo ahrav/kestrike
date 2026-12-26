@@ -703,12 +703,7 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    let aside = match kind {
-        "open" => taken_aside(rest),
-        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
-        _ => false,
-    };
-    if aside {
+    if matches!(kind, "open" | "ready" | "took") && taken_aside(rest) {
         return Ok(None);
     }
     let ordinal = canonical(rest)
