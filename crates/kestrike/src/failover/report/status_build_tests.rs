@@ -85,10 +85,13 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         report: report.map(std::sync::Arc::new),
         advanced_us: None,
         preceded_us: None,
+        unhealthy: 0,
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
         over_us: 0,
+        stated: None,
+        last_stated: None,
     }
 }
 
@@ -588,6 +591,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
         (ShardState::StandbySilent, None),
+        (ShardState::StandbyUnhealthy, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),

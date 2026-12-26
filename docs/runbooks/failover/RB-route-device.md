@@ -129,7 +129,7 @@ shard, and every shard of the host moves once its heartbeats stop.
   that tick's complete listing shows the volume out of state `error`: a volume that returns while its shard
   stays unread leaves the count on that listing, and a volume that the shard's record no longer names active
   stays counted while the listing shows it in state `error`, until a tick reads the shard. The count alone is carried: on such a
-  tick the shard row reads `VolumeImpaired`, and the loop starts no replacement on a carried count. A loss
+  tick the shard row reads `VolumeImpaired`, or `Unobserved` where the tick could not read the shard, and the loop starts no replacement on a carried count. A loss
   that begins while every tick starts the error run anew, as under a standstill behind each tick, is counted
   by no tick: the row stays quiet, the shard reads `VolumeImpaired` and `shard-blocked` fires. A loss that
   begins while its shard is unread is counted from the first tick that reads the shard where the listings
