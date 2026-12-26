@@ -2695,9 +2695,10 @@ adds one keeps it above what a run takes:
   `Log` withdrawal.
 - Tasks. A run starts the loop's thread and, for each of its three
   clients, one credential refresh thread and one name lookup thread: seven
-  threads. A client starts a second refresh thread while its first is
-  inside a refresh and up to four lookup threads while lookups are in
-  flight, so at most nineteen. Under a bound of 1 each start exits 1 with
+  threads. A client runs one refresh at a time, and starts a second refresh
+  thread only where a refresh begins before the thread of the one ahead of
+  it has returned. It starts up to four lookup threads while lookups are in
+  flight, so at most nineteen threads run. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
   `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
