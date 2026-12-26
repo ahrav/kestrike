@@ -642,6 +642,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -892,6 +893,7 @@ fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_stream
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -7036,6 +7038,7 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -8102,6 +8105,13 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
         },
         "journal": {"certified": 0, "persisted": 4, "head": 5},
+        "tries": {
+            "pool_gate": 0, "shard_gates": 0, "capture_owner": 0,
+            "capture_lane": {
+                "sample": 0, "continuation": 0, "certification": 0, "extension": 0, "placement": 0,
+                "open": 0,
+            },
+        },
         "acked": 4, "owed": 4, "in_flight": null, "ranges": ranges, "unlisted_rise": 0,
         "reuse": null,
     });
@@ -10658,6 +10668,7 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     for row in ["whole", "a row less", "a row more", "another session"] {
         let cycle = Cycle::new();
@@ -10747,6 +10758,7 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
+                ..Given::default()
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
             let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
@@ -11199,6 +11211,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11257,6 +11270,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11368,6 +11382,7 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11427,6 +11442,7 @@ fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11534,6 +11550,7 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11639,6 +11656,7 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     // The watcher's error is raised ahead of the stream, in the pause behind the third refill, or never.
     for lost in [Some(0), Some(3), None] {
@@ -11757,6 +11775,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11805,6 +11824,7 @@ fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());

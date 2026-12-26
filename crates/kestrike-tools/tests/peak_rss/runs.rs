@@ -68,22 +68,25 @@ fn the_runner_defaults_a_fatal_signal_and_returns_its_number_plus_128_when_block
     }
 }
 
+fn no_default_acl(directory: &Path) {
+    use std::os::fd::AsRawFd;
+    let parent = fs::File::open(directory).unwrap();
+    // SAFETY: the open directory owns the descriptor and the attribute name is NUL-terminated.
+    if unsafe { libc::fremovexattr(parent.as_raw_fd(), c"system.posix_acl_default".as_ptr()) } != 0
+    {
+        let error = std::io::Error::last_os_error();
+        assert!(
+            matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn the_child_uses_all_three_streams_and_new_records_use_the_callers_umask() {
     for (mask, mode) in [("000", 0o666), ("027", 0o640)] {
         let dir = files();
-        use std::os::fd::AsRawFd;
-        let parent = fs::File::open(&dir.0).unwrap();
-        // SAFETY: the open directory owns the descriptor and the attribute name is NUL-terminated.
-        if unsafe { libc::fremovexattr(parent.as_raw_fd(), c"system.posix_acl_default".as_ptr()) }
-            != 0
-        {
-            let error = std::io::Error::last_os_error();
-            assert!(
-                matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)),
-                "{error}"
-            );
-        }
+        no_default_acl(&dir.0);
         fs::write(dir.0.join("input"), b"payload\n").unwrap();
         let mut cmd = launcher(&dir.0, "/bin/sh");
         cmd.args(["-c", "umask \"$1\"; exec ./runner run /bin/sh -c 'read line && printf \"out %s\\n\" \"$line\" && printf \"err %s\\n\" \"$line\" >&2; exit 7' <input", "sh", mask]);
@@ -343,15 +346,18 @@ fn an_own_peak_above_the_wait_s_is_no_figure_and_leaves_the_other_rows_judged() 
 fn the_binary_s_file_is_its_user_s_alone_in_a_directory_of_its_own_under_a_narrow_umask() {
     let dir = files();
     fs::write(dir.0.join("runner.args"), b"").unwrap();
+    fs::create_dir(dir.0.join("made")).unwrap();
+    no_default_acl(&dir.0.join("made"));
     executable(
         &dir.0.join("net_unit-0123abcd"),
         &format!(
-            "#!/bin/sh\n/usr/bin/stat -c '%a %n' \"$PEAK_RSS_OWN\" \"${{PEAK_RSS_OWN%/own}}\" | /usr/bin/sed 's|/tmp/peak-rss-own-........|D|'\n{}",
+            "#!/bin/sh\n/usr/bin/stat -c '%a %n' \"$PEAK_RSS_OWN\" \"${{PEAK_RSS_OWN%/own}}\" | /usr/bin/sed 's| .*/made/peak-rss-own-........| D|'\n{}",
             OWN_WRITER.strip_prefix("#!/bin/sh\n").unwrap()
         ),
     );
     let mut cmd = launcher(&dir.0, "/bin/sh");
-    cmd.args(["-c", "umask 0277; exec ./runner run ./net_unit-0123abcd"]);
+    cmd.env("TMPDIR", "made")
+        .args(["-c", "umask 0277; exec ./runner run ./net_unit-0123abcd"]);
     outcome(&run(cmd), 0, b"600 D/own\n700 D\n");
     let rows = own_record(&dir.0);
     assert!(rows[0].3.is_some(), "{rows:?}");

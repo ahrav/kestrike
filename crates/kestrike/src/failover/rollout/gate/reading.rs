@@ -9,7 +9,7 @@
 use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
 use crate::failover::report::ExitOperation;
-use crate::failover::rollout::grade::{active, admitted_entries, target};
+use crate::failover::rollout::grade::{admitted_entries, in_progress, records, target};
 use crate::failover::zone_loop::directory::Color;
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -84,10 +84,11 @@ impl Gate {
                 .is_none_or(|record| (record.generation, record.attempts) <= (generation, attempts))
         };
         let exiting = |action: &Action| {
-            let report = view?.report(action.host)?;
+            let view = view?;
+            let report = view.report(action.host)?;
             let shown = admitted_entries(report, action)
-                .filter_map(|entry| entry.exit)
-                .any(|exit| exit.operation == action.id && active(&exit));
+                .filter_map(|entry| in_progress(entry, action.host, records(view)))
+                .any(|exit| exit.operation == action.id);
             Some(shown)
         };
         let eligible = || {
@@ -171,7 +172,8 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::Resumed
         | R::Moved
         | R::Inventory
-        | R::Receipts => &[State::Held],
+        | R::Receipts
+        | R::OperatorHold => &[State::Held],
         R::Digest
         | R::RestartRefused
         | R::Takeover
@@ -180,8 +182,9 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::StoreRegression
         | R::ReplacementHeld
         | R::ProgressUnverified
-        | R::ResumedTwice => &[State::Halted],
-        R::Order | R::Unknown | R::Halted | R::HostMove | R::Owns => &[],
+        | R::ResumedTwice
+        | R::Halted => &[State::Halted],
+        R::Order | R::Unknown | R::HostMove | R::Owns => &[],
     };
     beside.contains(&state)
 }
