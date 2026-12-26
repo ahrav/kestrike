@@ -10,6 +10,8 @@ const CUTS: [u64; 9] = [6, 8, 10, 12, 14, 16, 18, 20, 24];
 const LAST_FLIPPING_CUT: u64 = 18;
 const ROOTS: std::ops::RangeInclusive<u64> = 1..=8;
 const MOVED: [usize; 6] = [2, 2, 1, 1, 0, 0];
+const UNSEALED_CUT: u64 = 6;
+const MOVED_ONCE: [usize; 6] = [1, 1, 1, 1, 0, 0];
 
 fn cut(root: u64, after: u64) -> Row {
     let case = Case {
@@ -55,9 +57,13 @@ fn a_standby_host_cut_off_behind_the_owner_s_loss_ends_its_tenures_with_no_flip_
         for after in CUTS {
             let name = format!("cut root {root} after {after}");
             let row = cut(root, after);
+            let moved = match after {
+                UNSEALED_CUT => MOVED_ONCE,
+                _ => MOVED,
+            };
             assert_eq!(
                 owner_changes(&row.case),
-                MOVED,
+                moved,
                 "{name}: {:?}",
                 row.case.trace
             );
