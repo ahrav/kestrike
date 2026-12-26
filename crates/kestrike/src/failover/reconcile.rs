@@ -1326,7 +1326,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         layout: Layout,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.provision_naming(None, volume, layout)
+        self.provision_naming(None, volume, layout, Reach::Shared)
     }
 
     /// [`Reconciler::provision`] naming `shard` on the record, as a create under `shard`'s replacement receipt leaves
@@ -1339,18 +1339,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         layout: Layout,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.provision_naming(Some(shard), volume, layout)
+        self.provision_naming(Some(shard), volume, layout, Reach::Shared)
     }
 
     /// Creates the record as [`Reconciler::provision`] does, naming `shard`: the shard that the replacement receipt
     /// whose create returned `volume` names, which `create_at` passes. A retry also takes as its own a stored record
     /// that names no shard and equals the record it creates in every other field, the record that a create of the
     /// same receipt left when it named none, and names `shard` on it by an exact-version write.
+    ///
+    /// Only `Reach::Shared` accepts an existing record equal to `unnamed` when that record differs from the requested
+    /// record.
     fn provision_naming(
         &mut self,
         shard: Option<Shard>,
         volume: VolumeId,
         layout: Layout,
+        reach: Reach,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
         let record = VolumeRecord {
@@ -1377,7 +1381,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     shard: None,
                     ..record.clone()
                 };
-                if *held.value() != unnamed {
+                if reach != Reach::Shared || *held.value() != unnamed {
                     return Err(ReconcileError::Conflict);
                 }
                 Ok(self.client.replace(&held, record)?)
@@ -1403,20 +1407,61 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         era: u32,
     ) -> Result<AttachRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        let attach = first_attach(host, era);
+        self.attach_first(&read, first_attach(host, era, None))
+    }
+
+    pub fn record_attach_bound(
+        &mut self,
+        shard: Shard,
+        volume: VolumeId,
+        (host, era): (Host, u32),
+        instance: InstanceId,
+    ) -> Result<AttachRecorded, ReconcileError> {
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        single(record.value())?;
+        let receipt = self.client.read::<Receipt>(Key::Replacement(shard))?;
+        if receipt.value().phase != Phase::Created(volume) {
+            return Err(ReconcileError::Stale);
+        }
+        let read = self.created_volume(record.value().reach, receipt.value(), volume)?;
+        self.attach_first(&read, first_attach(host, era, Some(instance)))
+    }
+
+    fn created_volume(
+        &mut self,
+        reach: Reach,
+        receipt: &Receipt,
+        volume: VolumeId,
+    ) -> Result<Read<VolumeRecord>, ReconcileError> {
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
+        let own = held.shard == Some(receipt.request.shard) && held.layout == receipt.layout;
+        (own || reach == Reach::Shared)
+            .then_some(read)
+            .ok_or(ReconcileError::Conflict)
+    }
+
+    fn attach_first(
+        &mut self,
+        read: &Read<VolumeRecord>,
+        attach: AttachmentEvent,
+    ) -> Result<AttachRecorded, ReconcileError> {
+        let held = read.value();
+        let recorded = AttachRecorded {
+            volume: held.volume,
+            host: attach.host,
+        };
         match (held.state, held.events.as_slice()) {
-            (VolumeState::Fresh, [event]) if *event == attach && provisioned(held) => {
-                Ok(AttachRecorded { volume, host })
-            }
+            (VolumeState::Fresh, [event]) if *event == attach && provisioned(held) => Ok(recorded),
             (VolumeState::Provisioning, []) if provisioned(held) => {
-                let mut next = VolumeRecord {
+                let next = VolumeRecord {
                     state: VolumeState::Fresh,
+                    next: attach.seq + 1,
+                    events: vec![attach],
                     ..held.clone()
                 };
-                next.push(EventKind::Attach, host, era);
-                self.client.replace(&read, next)?;
-                Ok(AttachRecorded { volume, host })
+                self.client.replace(read, next)?;
+                Ok(recorded)
             }
             _ => Err(ReconcileError::Conflict),
         }
@@ -2954,6 +2999,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         shared(record.value())?;
+        let reach = record.value().reach;
         let due = next_generation(record.value(), current.request);
         if admitted.is_some() && !due {
             return Err(ReconcileError::Stale);
@@ -2962,7 +3008,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if !due {
                 return Err(ReconcileError::Stale);
             }
-            return Ok(self.client.read(Key::Volume(volume))?);
+            return self.created_volume(reach, current, volume);
         }
         current
             .layout
@@ -3011,7 +3057,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         };
         *wrote = true;
         let named = Some(current.request.shard);
-        let record = match self.provision_naming(named, volume, current.layout) {
+        let record = match self.provision_naming(named, volume, current.layout, reach) {
             Err(ReconcileError::Conflict) => {
                 let now = self.client.read::<Receipt>(Key::Replacement(shard))?;
                 let recorded = now.value().phase == Phase::Created(volume) && !now.value().held;
@@ -3023,7 +3069,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         ReconcileError::Conflict
                     });
                 }
-                self.client.read(Key::Volume(volume))?
+                self.created_volume(reach, current, volume)?
             }
             provisioned => {
                 let record = provisioned?;
@@ -3854,13 +3900,13 @@ fn unfenced(held: &VolumeRecord) -> bool {
     held.uncompacted() && held.fence == 0 && origin_intact(held)
 }
 
-fn first_attach(host: Host, era: u32) -> AttachmentEvent {
+fn first_attach(host: Host, era: u32, instance: Option<InstanceId>) -> AttachmentEvent {
     AttachmentEvent {
         seq: 0,
         kind: EventKind::Attach,
         host,
         era,
-        instance: None,
+        instance,
     }
 }
 
@@ -3933,6 +3979,13 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
         Reach::Shared => Err(ReconcileError::Conflict),
         Reach::Instance | Reach::Attached => Err(ReconcileError::SingleReach),
     }
+}
+
+/// Admits a shard record of single reach in a format this build writes.
+fn single(record: &ShardRecord) -> Result<(), ReconcileError> {
+    (record.reach != Reach::Shared && record.storable())
+        .then_some(())
+        .ok_or(ReconcileError::Conflict)
 }
 
 /// `standby_successor` builds a candidate successor to `held` for a standby attach of `host` at `era`.

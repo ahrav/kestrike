@@ -2066,13 +2066,26 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
     assert_eq!(reads(3, &unenrolled, written.version()), (2, 1));
     written = writer.replace(&written, enrolled.clone()).unwrap();
     assert_eq!(reads(2, &enrolled, written.version()), (3, 2));
-    written = writer.replace(&written, enrolled.clone()).unwrap();
+    let earlier = written;
+    written = writer.replace(&earlier, enrolled.clone()).unwrap();
     assert_eq!(
         reads(1, &enrolled, written.version()),
         (4, 2),
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+    assert_eq!(
+        writer.replace(&earlier, enrolled.clone()),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a write that names the version ahead of the rewrite"
+    );
+    written = writer.replace(&written, enrolled.clone()).unwrap();
+    assert_eq!(written.version().get(), 4);
+    let last = writer.read_volume(record().active).unwrap();
+    assert_eq!(
+        (last.value(), last.version()),
+        (&enrolled, written.version())
+    );
 }
 
 #[test]
