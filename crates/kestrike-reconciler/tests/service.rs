@@ -318,6 +318,10 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
 /// Starts the child of `scenario` with `stderr` as its standard error.
 fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
     let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
+    start_on(scratch, scenario, Stdio::from(stdout), stderr)
+}
+
+fn start_on(scratch: &Scratch, scenario: &str, stdout: Stdio, stderr: Stdio) -> ServiceChild {
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
             "runs::child",
@@ -328,7 +332,7 @@ fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild 
         ])
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
-        .stdout(Stdio::from(stdout))
+        .stdout(stdout)
         .stderr(stderr)
         .spawn()
         .unwrap();
@@ -1692,6 +1696,52 @@ mod runs {
             calls.iter().all(|call| !call.starts_with("PutItem")),
             "{calls:?}"
         );
+    }
+
+    /// The shared output file models the journal's order across standard output and standard error.
+    #[test]
+    fn a_failed_check_prints_ahead_of_its_tick_s_status_line_and_a_refusal_by_succession_behind_it()
+    {
+        let scratch = Scratch::new("one-sink");
+        let config = configure(&scratch);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let sink = fs::File::create(scratch.path().join("stdout")).unwrap();
+        let stdout = Stdio::from(sink.try_clone().unwrap());
+        let mut child = start_on(&scratch, "directory", stdout, Stdio::from(sink));
+        let first = await_line(&scratch, 0, |_| true);
+        scratch.write("directory.json", "{}");
+        let broken = await_line(&scratch, first + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        scratch.directory(|directory| directory["version"] = json!(2));
+        let admitted = await_line(&scratch, broken + 1, |line| {
+            line.contains("states=Initial:1,Unobserved:1")
+        });
+        scratch.directory(|directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let refused = await_line(&scratch, admitted + 1, |line| {
+            line.contains("states=Unobserved:2")
+        });
+        await_line(&scratch, refused + 1, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let printed = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        let statuses: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].contains("tick="))
+            .collect();
+        let ahead_of = |status: usize, words: &str| {
+            lines[statuses[status - 1]..statuses[status]]
+                .iter()
+                .any(|line| line.contains(words))
+        };
+        assert!(ahead_of(broken, ": missing field `format`"), "{printed}");
+        let refusal = ": refused by succession (Version)";
+        assert!(!ahead_of(refused, refusal), "{printed}");
+        assert!(ahead_of(refused + 1, refusal), "{printed}");
     }
 
     /// WATERMARK: shard 1's record reads at version 1 on the first tick and absent on the second; the client
