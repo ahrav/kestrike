@@ -1411,7 +1411,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let record = VolumeRecord {
             state: VolumeState::Fresh,
             next: 1,
-            events: vec![first_attach(host, era)],
+            events: Vec::from([first_attach(host, era)]),
             ..provisioning(shard, volume, layout)
         };
         match self.client.create(Key::Volume(volume), record) {
