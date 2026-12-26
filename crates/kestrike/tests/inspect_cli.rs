@@ -448,7 +448,8 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The bytes of an image from one progress line of a scan to the next.
+/// The bytes of an image from one mark of a scan's progress lines to the next: a scan writes a line each
+/// time a read first starts at or past a further whole multiple of this length.
 const STRIDE: u64 = 1 << 30;
 
 /// The progress line of a read at `offset` in a scan of the window `[start, end)`.

@@ -941,7 +941,7 @@ fn usage(message: &str) -> ExitCode {
     refused(format_args!("{message}; {SCAN_USAGE}"))
 }
 
-/// The bytes of the image from one progress line of a scan to the next.
+/// The bytes of the image from one mark of a scan's progress lines to the next.
 const STRIDE: u64 = 1 << 30;
 
 /// The image as the scan reads it: `file`, with what a person who waits on a long scan reads beside the
