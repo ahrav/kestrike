@@ -14,7 +14,7 @@ use super::after_stop::flip;
 use super::plane::{Action, CALLER, RECORD, STATUS, State};
 use super::sealing::window_end;
 use super::steps::Step;
-use super::stop_run::{instance_row, time};
+use super::stop_run::{instance_row, operator_seconds, time};
 use super::{Case, member, set, text_of};
 use crate::host_stop_support::{TARGET, met, tree, value};
 
@@ -537,4 +537,54 @@ fn the_watch_ends_at_the_exact_sum_of_the_run_windows_end_and_the_clock_error() 
         .expect("a status read dated 400.1");
     assert_eq!(reads.len(), at + 2, "{reads:?}");
     assert_eq!(time_of(&case.marks()["watch"], "to"), reads[at + 1]);
+}
+
+#[test]
+fn a_watch_started_behind_the_cutoff_ends_within_deadline_seconds_of_its_start() {
+    let (end, error) = window_end();
+    let mut case = Case::new("watch-late");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.advance_to(end + error + 50.0);
+    let start = case.plane.borrow().t;
+    {
+        let mut plane = case.plane.borrow_mut();
+        plane.script(CALLER, vec![Action::Delay(20.0)]);
+        plane.script(STATUS, (0..200).map(|_| Action::Refuse).collect());
+    }
+    case.assert_unwritten(&unread(end + error), "a read failed: ");
+    let bound = operator_seconds(&case, "deadline_seconds");
+    let ended = case.plane.borrow().t;
+    assert!(
+        start + bound <= ended && ended < start + bound + 1.0,
+        "the watch started at {start} and ended at {ended} under a bound of {bound} s"
+    );
+
+    let mut case = Case::new("watch-late-read");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.advance_to(end + error + 50.0);
+    assert_eq!(case.watch(), 0, "{}", case.output());
+    let marks = case.marks();
+    let watch = &marks["watch"];
+    assert_eq!(member(watch, "reads"), &Value::Integer(1_usize.into()));
+    assert_eq!(time_of(watch, "from"), time_of(watch, "to"));
+}
+
+#[test]
+fn a_wall_clock_stepped_ahead_ends_no_watch_before_the_monotonic_clock_nears_the_cutoff() {
+    let mut case = Case::new("watch-stepped");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let stepped = Action::Hook(Box::new(|plane: &mut State| {
+        plane.step = 300.0;
+        Action::Answer
+    }));
+    case.plane
+        .borrow_mut()
+        .script(STATUS, vec![Action::Answer, stepped]);
+    assert_eq!(case.watch(), 0, "{}", case.output());
+    let (end, error) = window_end();
+    let ended = case.plane.borrow().t;
+    assert!(
+        ended >= end + error - SKEW_SECONDS as f64,
+        "the watch ended at {ended} on the plane's clock"
+    );
 }

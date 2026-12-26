@@ -400,18 +400,23 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if evidence.is_empty() {
             return Err(refused("no evidence directory is named"));
         }
-        let start = self.wall();
+        let origin = (self.wall(), self.monotonic());
         let (_, injection) = self.evidence_dirs(evidence, "no stop to watch")?;
         let held = self.locked(&injection)?;
         self.at_its_name(&held, &injection)?;
         let within = held.within();
         self.held = Some(held);
-        let ended = self.watch_within(&within, injection, start);
+        let ended = self.watch_within(&within, injection, origin);
         self.held = None;
         ended
     }
 
-    fn watch_within(&mut self, within: &Path, injection: PathBuf, start: f64) -> Result<u8, Halt> {
+    fn watch_within(
+        &mut self,
+        within: &Path,
+        injection: PathBuf,
+        origin: (f64, f64),
+    ) -> Result<u8, Halt> {
         let limit = self.cx.file_limit;
         let stop = self.stop_request(within)?;
         let instance = self.stopped_instance(&stop)?;
@@ -461,10 +466,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         .expect("the package check admitted the clock error");
         let until = &end + &error;
         let path = beside(within, "stopped.json");
-        let stopped_at = check_stopped(&path, &stop, Number::from(start), limit)?;
+        let stopped_at = check_stopped(&path, &stop, Number::from(origin.0), limit)?;
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
-        let watched = self.armed(|c| c.watching(&instance, stopped_at, &until, &mut seen));
+        let watched = self.armed(|c| c.watching(&instance, stopped_at, &until, origin, &mut seen));
         self.deadline = None;
         let opening = match watched {
             Ok(Some(watched)) => return self.write_watch(&instance, &watched, &until),
@@ -525,18 +530,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         instance: &Text,
         stopped_at: Number,
         until: &Decimal,
+        origin: (f64, f64),
         seen: &mut Text,
     ) -> Result<Option<Watched>, Halt> {
         self.cx.record.release()?;
-        self.deadline = None;
-        self.require_caller()?;
-        let left = (until.nearest() - self.wall()).max(0.0);
-        let deadline = self.monotonic() + left + seconds(self.operator.deadline_seconds());
+        let left = until.nearest() - origin.0;
+        let ripe = origin.1 + left;
+        let deadline = origin.1 + left.max(0.0) + seconds(self.operator.deadline_seconds());
         self.deadline = Some(deadline);
+        self.require_caller()?;
         let mut watched: Option<Watched> = None;
         while self.monotonic() < deadline {
             match self.stopped_read(instance, stopped_at, seen) {
-                Ok(Some(at)) => {
+                Ok(Some((at, read_at))) => {
                     let counted = watched.get_or_insert(Watched {
                         from: at,
                         to: at,
@@ -544,7 +550,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     });
                     counted.to = at;
                     counted.reads += 1;
-                    if exact(&Value::Float(at)).is_some_and(|read| read >= *until) {
+                    let reached = exact(&Value::Float(at)).is_some_and(|read| read >= *until);
+                    if reached && read_at >= ripe - SKEW_SECONDS as f64 {
                         return Ok(watched);
                     }
                 }
@@ -555,7 +562,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 }
                 Err(other) => return Err(other),
             }
-            self.pause(deadline)?;
+            let next = if self.monotonic() < ripe {
+                ripe
+            } else {
+                deadline
+            };
+            self.pause(next)?;
         }
         Ok(None)
     }
@@ -565,10 +577,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         instance: &Text,
         stopped_at: Number,
         seen: &mut Text,
-    ) -> Result<Option<f64>, Halt> {
+    ) -> Result<Option<(f64, f64)>, Halt> {
         let states = self.statuses(std::slice::from_ref(instance), None)?;
         let status = states.get(instance).expect("the statuses name the target");
-        let at = self.wall();
+        let (at, read_at) = (self.wall(), self.monotonic());
         *seen = Text::from(format!("the target reads {}", repr(&status.to_value())));
         if *status.state() != "stopped" {
             return Ok(None);
@@ -603,6 +615,6 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             ));
             return Ok(None);
         }
-        Ok(Some(at))
+        Ok(Some((at, read_at)))
     }
 }
