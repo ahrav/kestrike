@@ -15,16 +15,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, try_held_json};
+use super::contract::{LISTED_TWICE, bound_blob, confined, git_ended, git_read, try_held_json};
 use super::fault::Fault;
 use super::pointer::{SHOWN, shown};
 use super::shared::{Crash, READ_LIMIT, bounded_read};
 use crate::chaos_replay::opened_at;
-use crate::environ::{Environ, remove, set};
-use crate::git::{REPOSITORY_VARIABLES, without_pathspec_modes};
+use crate::environ::{Environ, set};
 use crate::hit_gate::Refusal;
 use crate::json::{Text, Value};
-use crate::kani::top::{CEILING, LEVEL, ceiling};
 use crate::readiness::{Reached, open_beneath};
 use crate::red_green::tree::blob_id;
 use crate::research_artifacts::tree_entries;
@@ -108,72 +106,6 @@ fn spelled(name: &[u8]) -> String {
         0 => format!("\"{}\"", cut.escape_ascii()),
         more => format!("\"{}\" and {more} more bytes", cut.escape_ascii()),
     }
-}
-
-/// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
-/// holds no repository of its own is read through none that stands above it, and without the
-/// variables that set Git's pathspec mode, which Git refuses beside the literal mode the rule's
-/// children ask for. Where the directory above `top` holds a colon, which the variable that ends
-/// the search cannot state, Git is asked which repository it finds from `top`, and the search
-/// stays open where that repository is the checkout's own: its top level is `top` itself, and
-/// its Git directory is the one that the `.git` entry at `top` names, a directory or the file of
-/// a linked work tree. The top level alone shows no such thing: a repository above the checkout
-/// whose `core.worktree` names the checkout prints the checkout's path as its own.
-///
-/// # Errors
-///
-/// `confined` returns a crash where `top` does not resolve, and where the directory above it
-/// holds a colon and Git finds no repository whose top level is `top` and whose Git directory
-/// the `.git` entry at `top` names.
-fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
-    let mut given = without_pathspec_modes(environ.clone());
-    match ceiling(top, environ) {
-        Ok(Some(value)) => set(&mut given, CEILING, value),
-        Ok(None) => (),
-        Err(reason) => {
-            let mut found = given.clone();
-            for name in REPOSITORY_VARIABLES {
-                remove(&mut found, name);
-            }
-            let level = git_ended(top, &found, &LEVEL.map(OsStr::new))?;
-            let level = level.status.success() && crate::kani::top::below(top, &level).is_none();
-            if !(level && own_repository(top, &found)?) {
-                return Err(Crash::new(Text::from(reason)).into());
-            }
-        }
-    }
-    Ok(given)
-}
-
-/// The words that ask Git for the absolute path of the Git directory of the repository it reads.
-const GIT_DIRECTORY: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
-/// The word that names the `.git` entry of the directory a Git child runs in as its repository,
-/// with no search: a directory, or the file by which a linked work tree names its own.
-const OWN: &str = "--git-dir=.git";
-
-/// `own_repository` tells whether the repository Git finds from `top` under an open search, in
-/// `found`, is the one that the `.git` entry at `top` names: Git answers the question of its Git
-/// directory both ways, and the two answers resolve to one path. A checkout with no `.git`
-/// entry has no second answer, whatever repository above it claims its directory as a work
-/// tree.
-///
-/// # Errors
-///
-/// `own_repository` returns the crash of a Git child that cannot run.
-fn own_repository(top: &Path, found: &Environ) -> Result<bool, Fault> {
-    let asked = |words: &[&str]| -> Result<Option<std::path::PathBuf>, Fault> {
-        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-        let printed = git_read(top, found, &words)?;
-        Ok(printed.and_then(|printed| {
-            let printed = printed.strip_suffix(b"\n").unwrap_or(&printed);
-            let named = Path::new(OsStr::from_bytes(printed));
-            let whole = named.is_absolute();
-            whole.then(|| crate::paths::resolve(named).ok()).flatten()
-        }))
-    };
-    let open = asked(&GIT_DIRECTORY)?;
-    let own = asked(&[&[OWN][..], &GIT_DIRECTORY[..]].concat())?;
-    Ok(open.is_some() && open == own)
 }
 
 /// The words of Git that list one path of a commit's tree with its size, the path read as it is
