@@ -1211,8 +1211,34 @@ const HASH_PAIRS: [(u64, u64); 2] = [
 fn tenure(
     plan: &Plan,
     bytes: u64,
-    (role, volume): (Role, &Volume),
+    held: (Role, &Volume),
     (peers, serving): (usize, bool),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> (Exit, bool) {
+    tenure_under(plan, bytes, held, (peers, serving.then_some(LAB)), script)
+}
+
+/// The view period `view_us` also sets the step period for the tenure's duties.
+#[derive(Clone, Copy)]
+struct Stepping {
+    view_us: u64,
+    period_only: bool,
+    store_us: u64,
+    load_after: u64,
+}
+
+const LAB: Stepping = Stepping {
+    view_us: 50_000,
+    period_only: false,
+    store_us: 0,
+    load_after: 0,
+};
+
+fn tenure_under(
+    plan: &Plan,
+    bytes: u64,
+    (role, volume): (Role, &Volume),
+    (peers, serving): (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> (Exit, bool) {
     let (storage, arena) = initialized(plan, role);
@@ -1315,7 +1341,7 @@ fn served<D: Disk>(
     plan: &Plan,
     (storage, volume): (&Storage<TestPlatform>, &Volume),
     acquired: Acquired<'_, '_, '_, D>,
-    (peers, serving): (usize, bool),
+    (peers, serving): (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let Acquired {
@@ -1413,7 +1439,7 @@ fn served<D: Disk>(
         client.session(live * ROUND_US);
     }
     let unbound = |_: Host| None::<InstanceId>;
-    let mut duties = serving.then(|| {
+    let mut duties = serving.map(|stepping| {
         let lane = Lane::inline(
             StoreClient::open(volume.store.clone(), MemLog::default()).unwrap(),
             storage,
@@ -1422,6 +1448,12 @@ fn served<D: Disk>(
             holder: fresh_tests::holder(),
             instance: &unbound,
         };
+        let periods = Periods::new(
+            &configured().bounds,
+            stepping.view_us,
+            1_000_000,
+            (5_000, 6_000),
+        );
         let Serving {
             plane,
             bounds,
@@ -1429,9 +1461,16 @@ fn served<D: Disk>(
             capture,
             roll,
             ..
-        } = plan.serving(Plane(Box::new(fresh_tests::plane())), configured().periods);
+        } = plan.serving(
+            Plane(Box::new(fresh_tests::plane())),
+            periods.expect("periods the lab's bounds admit"),
+        );
         let gates = (&gate, StandbyGate::qualified());
         let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
+        duties.period_only = stepping.period_only;
+        if stepping.store_us > 0 {
+            duties.inline_lane().defer();
+        }
         if let Some((config, headroom)) = capture {
             let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
             let policy = policy.expect("the start's budget holds the policy's side list");
@@ -1443,6 +1482,9 @@ fn served<D: Disk>(
         duties
     });
     let stop = AtomicBool::new(false);
+    let store_us = serving.map_or(0, |stepping| stepping.store_us);
+    let mut submits = std::collections::VecDeque::<u64>::new();
+    let mut free_at = 0_u64;
     let served = inline(|| {
         serve(
             &gate,
@@ -1470,7 +1512,25 @@ fn served<D: Disk>(
                 control.tick(64);
                 now
             },
-            |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
+            |owner, now| {
+                let duties = duties.as_mut()?;
+                if store_us == 0 {
+                    return duties.turn(owner, now);
+                }
+                if let Some(&submit) = submits.front()
+                    && now >= submit.max(free_at) + 2 * store_us
+                {
+                    duties.inline_lane().release_deferred();
+                    submits.pop_front();
+                    free_at = now;
+                }
+                let exit = duties.turn(owner, now);
+                let waiting = duties.inline_lane().deferred_len();
+                while submits.len() < waiting {
+                    submits.push_back(now);
+                }
+                exit
+            },
             &mut std::io::sink(),
             u64::MAX,
         )
@@ -1594,7 +1654,7 @@ fn single_reach_tenure(
         time,
         renewal: Some(&mut renewal),
     };
-    served(plan, (&storage, volume), acquired, (2, false), script)
+    served(plan, (&storage, volume), acquired, (2, None), script)
 }
 
 #[test]
@@ -2109,6 +2169,282 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         .map(|suffix| suffix.start)
         .collect();
     assert_eq!((record.cut, starts), (1027, vec![1027]));
+}
+
+fn lab() -> (Config, Plan) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    (config, plan)
+}
+
+fn opened(volume: &Volume) -> bool {
+    let record = volume.shard();
+    record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty()
+}
+
+fn put_each(
+    round: &mut Round<'_, '_>,
+    uploads: &mut [Upload],
+    sent: &mut [u64],
+    (object, keys, behind): (&[u8], u64, u64),
+) -> (u64, u64) {
+    let (mut published, mut refused) = (0, 0);
+    for (peer, client) in round.clients.iter_mut().enumerate() {
+        if behind < 3 * peer as u64 {
+            continue;
+        }
+        let n = sent[peer];
+        let named = (
+            object_key((peer as u64 * keys + n % keys) as u8 + 1),
+            n / keys,
+        );
+        match put(client, &mut uploads[peer], named, object, round.now).0 {
+            None => continue,
+            Some(UploadOutcome::Published) => published += 1,
+            Some(UploadOutcome::Failed(Status::ObjectPressure)) => refused += 1,
+            Some(other) => panic!("client {peer}'s PUT {n} ended {other:?}"),
+        }
+        sent[peer] += 1;
+    }
+    (published, refused)
+}
+
+fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64, Option<u64>) {
+    let plan = planned(config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 8192];
+    let keys = config.keys_max / 2;
+    let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
+    let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
+    let (mut began, mut ahead) = (None::<u64>, None::<u64>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !opened(&volume) {
+            if rounds == CEILING_ROUNDS + 5_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let short = round
+            .storage
+            .with_suffix(|log| log.head() + 2 * SUFFIX.step >= log.bound());
+        if short != Ok(false) || rounds > CEILING_ROUNDS + 100_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let began = *began.get_or_insert(rounds + stepping.load_after);
+        if rounds < began {
+            return;
+        }
+        let each = (&object[..], keys.min(8), rounds - began);
+        let (more, fewer) = put_each(round, &mut uploads, &mut sent, each);
+        if fewer > 0 && ahead.is_none() {
+            ahead = Some(published + more);
+        }
+        (published, refused) = (published + more, refused + fewer);
+    };
+    let fresh = (Role::Fresh, &volume);
+    let serving = (peers, Some(stepping));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    assert_eq!(exit, Exit::Stopped);
+    (published, refused, ahead)
+}
+
+#[test]
+fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_view_period() {
+    let (published, refused, _) = loaded(&six_keys(), 2, LAB);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 100, "{published} published");
+}
+
+#[test]
+fn duties_that_step_at_the_period_alone_refuse_two_clients_puts_below_the_journals_bound() {
+    let stepping = Stepping {
+        period_only: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&six_keys(), 2, stepping);
+    assert!(
+        refused >= 10,
+        "{refused} refused beside {published} published"
+    );
+}
+
+#[test]
+fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_period_of_half_a_second()
+{
+    let stepping = Stepping {
+        view_us: 500_000,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_sixty_four_blocks_a_view_period()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        period_only: true,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert!(
+        refused >= 300,
+        "{refused} refused beside {published} published"
+    );
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_a_client_s_puts_are_each_published_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        load_after: 2_000,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_a_view_due_as_the_head_nears_its_end_refuses_fewer_than_one_put_in_20()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
+    assert_eq!(
+        ahead,
+        Some(512),
+        "{refused} refused: the load starts at the open, and the first view period ends as the head stands within \
+         the margin of the reserved end, so the view holds the lane ahead of the step"
+    );
+    assert!(
+        refused >= 1 && refused * 20 <= published,
+        "{refused} refused beside {published} published"
+    );
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_at_the_lab_s_view_period_the_first_refusal_stands_behind_64_puts()
+ {
+    let stepping = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
+    assert_eq!(ahead, Some(SUFFIX.step), "{refused} refused");
+    assert!(
+        refused >= 1 && refused * 20 <= published,
+        "{refused} refused beside {published} published"
+    );
+}
+
+const BURST: u64 = 70;
+
+fn burst_behind_an_idle_ceiling(period_only: bool) -> (u64, u64) {
+    let (config, plan) = lab();
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut upload, mut residents, mut cut) = (None, 0_u64, None::<Volume>);
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !opened(&volume) {
+            if rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if residents == 8 {
+            if cut.is_none() && journal_at_rest(round) {
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let named = (object_key(residents as u8 + 101), 0);
+        match put(
+            &mut round.clients[0],
+            &mut upload,
+            named,
+            &object,
+            round.now,
+        )
+        .0
+        {
+            None => {}
+            Some(UploadOutcome::Published) => residents += 1,
+            Some(other) => panic!("the first tenure's PUT ended {other:?}"),
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    let cut = cut.expect("the first tenure stopped with its journal at rest");
+    let first = cut.shard().checkpoint.map(|named| named.session);
+
+    let (mut uploads, mut sent) = (vec![None; 1], vec![0_u64; 1]);
+    let (mut published, mut refused) = (0_u64, 0_u64);
+    let (mut own, mut rounds) = (None::<u64>, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if own.is_none() {
+            let named = cut.shard().checkpoint.map(|named| named.session);
+            if named != first && opened(&cut) && journal_at_rest(round) {
+                own = Some(rounds);
+            }
+            if rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if own.is_some_and(|own| rounds < own + CEILING_ROUNDS + 1_000) {
+            return;
+        }
+        if published + refused >= BURST {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let (more, fewer) = put_each(round, &mut uploads, &mut sent, (&object, 8, 0));
+        (published, refused) = (published + more, refused + fewer);
+    };
+    let stepping = Stepping {
+        view_us: 1_000_000,
+        period_only,
+        ..LAB
+    };
+    let restart = (Role::Restart, &cut);
+    let serving = (1, Some(stepping));
+    let (exit, warm) = tenure_under(&plan, config.volume_bytes, restart, serving, script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    assert!(
+        own.is_some(),
+        "the successor named no checkpoint of its own"
+    );
+    (published, refused)
+}
+
+#[test]
+fn a_warm_successor_idle_past_the_capture_ceiling_takes_a_burst_of_seventy_puts_whole() {
+    assert_eq!(burst_behind_an_idle_ceiling(false), (BURST, 0));
+}
+
+#[test]
+fn a_successor_that_steps_at_the_period_alone_refuses_the_burst_past_its_sixty_four_blocks() {
+    let (published, refused) = burst_behind_an_idle_ceiling(true);
+    assert_eq!(published + refused, BURST);
+    assert!(published <= SUFFIX.limits.uncertified, "{published}");
 }
 
 #[test]
