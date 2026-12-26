@@ -4665,8 +4665,8 @@ directory with `native-install: the scratch directory PATH names no directory: <
 starts the word ahead of the tree of its clone, so a refused `TMPDIR` stops it ahead of the clone;
 `record` starts it ahead of its own scratch directory, and `regenerate.sh` ahead
 of its work directory, which holds the two programs it compiles and runs. `measure` writes its
-two files into the directory its caller names and makes no scratch directory, so it starts no
-`scratch`.
+three files, `native-configure.txt`, `native-archives.txt` and `native-archive-rows.txt`, into the
+directory its caller names and makes no scratch directory, so it starts no `scratch`.
 `native/header-digest.sh` keeps no file and so starts no word: one pipe carries each header's
 name and bytes to `sha256sum`.
 
@@ -5037,8 +5037,7 @@ pre-push cases that store a signal in the record the scratch rule reads. The two
 default ACL, one of `select_tests.rs` and one of `rust_lane_native.rs`, set one with `setfacl` and
 are skipped with a line where that gives a new directory no group write access, as on a file
 system without ACLs. The case of `record`'s scratch steps in `rust_lane_native.rs` puts a
-stand-in `mktemp` ahead of the one on `PATH` and is skipped with a line for root, who can write
-the root directory. The cases that expect an admitted `TMPDIR` stand
+stand-in `mktemp` ahead of the one on `PATH`. The cases that expect an admitted `TMPDIR` stand
 under the build directory and the test process's own `TMPDIR`: they fail where a directory on
 the way to `TMPDIR` gives its group or others write access without the sticky bit. Every case of
 `spdk-sys` that takes its directory from `scratch` of `crates/spdk-sys/src/generators_tests.rs`,
@@ -5077,7 +5076,8 @@ One trust model holds for `build`, `record`, `measure` and the words of the tool
   PREFIX that names another directory by the time of the copy.
 - An install that an account that runs jobs must not write is made read-only for that account
   by the operator, by the operator's own means, once `build` has exited 0. That act is the
-  operator's and stands outside `install.sh`, which reads no account and checks no owner. The
+  operator's and stands outside `install.sh`, which reads no account and checks no owner of the
+  finished install. The
   lanes link whatever stands at the path their workflow reads, and the committed records hold
   no archive digest, so the operator's act is what keeps a job's account from rewriting an
   archive. The act covers the path as well as the tree: an account that can rename or replace a
