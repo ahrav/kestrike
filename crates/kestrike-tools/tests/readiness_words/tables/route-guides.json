@@ -2178,7 +2178,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "61"},
+   "equals": "62"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
