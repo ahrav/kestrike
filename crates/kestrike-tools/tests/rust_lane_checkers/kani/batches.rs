@@ -295,6 +295,26 @@ fn a_comparison_removes_an_earlier_build_from_its_target_directory_ahead_of_its_
 }
 
 #[test]
+fn each_arm_of_a_comparison_builds_in_the_directory_the_lane_removed() {
+    let fixture = BatchLane::new();
+    let removed = fs::canonicalize(fixture.lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target/kani");
+    let builds = fixture.lane.path("builds.txt");
+    let logged = [
+        ("STUB_BUILDS", builds.to_str().expect("the path is UTF-8")),
+        ("CARGO_BUILD_BUILD_DIR", "/elsewhere"),
+    ];
+    let step = fixture.compared(&fixture.pr[0][0], &logged);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        read_file(&builds),
+        format!("{0}\n{0}\n", removed.display()),
+        "CARGO_BUILD_BUILD_DIR of each arm's Cargo"
+    );
+}
+
+#[test]
 fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another_holds() {
     let fixture = BatchLane::new();
     let harness = fixture.pr[0][0].clone();

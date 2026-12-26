@@ -1580,7 +1580,11 @@ fails where the entry it opened is no regular file. Under
 the lock the lane removes the `kani` directory of its target directory,
 since Cargo's fingerprint compares file times and takes a build that an
 earlier run left there, from another checkout or behind a copy that keeps file times, as the build
-of this checkout's sources. The lane `kani` removes the record ahead of
+of this checkout's sources. Cargo keeps fingerprints and intermediate files in its build
+directory, which a `build.build-dir` of a configuration file sets apart from the target
+directory: `kani-compare` exports `CARGO_BUILD_BUILD_DIR`, which outranks that key, as the
+`kani` directory it removed, and `kani` refuses a configuration that sets the key through
+`judge-genmc config`. The lane `kani` removes the record ahead of
 each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
 no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
 `/tmp` where that is unset. The lane resolves that name from the top and builds in the resolved

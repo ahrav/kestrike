@@ -2441,6 +2441,7 @@ kani_compare() {
   done
   (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
   kani_setup 2
+  export CARGO_BUILD_BUILD_DIR="$KANI_TARGET/kani"
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
