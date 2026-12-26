@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierRecord, EniRequest, VFIO, mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, VFIO, mappings_path,
 };
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, rebooted, request, untouched,
@@ -27,6 +27,8 @@ const OTHER_ENI: &str = "eni-0fedcba9876543210";
 const OTHER_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
 const UNBIND: &str = "nvme/unbind=0000:00:1f.0";
 const EMPTY_BDF: &str = "0000:00:1d.0";
+const OTHER_INSTANCE: &str = "i-0fedcba9876543210";
+const IDENTITY: &str = "devices/virtual/dmi/id/board_asset_tag";
 const WRITE: [RecordStep; 7] = [
     RecordStep::Create,
     RecordStep::Write,
@@ -71,16 +73,19 @@ fn standing(boot: &str, bdf: &str) -> Option<(String, String)> {
     Some((boot.to_owned(), bdf.to_owned()))
 }
 
-fn recorded_at(binder: &Binder<FakeKernel>, bdf: &str) -> Vec<u8> {
+fn changed(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
     let path = mappings_path(&binder.state_dir);
-    let mut moved = Mappings::read(&path).expect("premise: the record of the earlier boot reads");
-    let recorded = moved
-        .nvme
-        .as_mut()
-        .expect("premise: the record names the volume");
-    recorded.bdf = bdf.to_owned();
+    let mut record = Mappings::read(&path).expect("premise: the record of the earlier boot reads");
+    change(&mut record);
     fs::remove_file(&path).unwrap();
-    moved.write(&path).unwrap();
+    record.write(&path).unwrap();
+}
+
+fn recorded_at(binder: &Binder<FakeKernel>, bdf: &str) -> Vec<u8> {
+    changed(binder, |moved| {
+        let recorded = moved.nvme.as_mut();
+        recorded.expect("premise: the record names the volume").bdf = bdf.to_owned();
+    });
     record(binder).expect("premise: the record of the earlier boot stands")
 }
 
@@ -183,6 +188,13 @@ fn a_bind_over_an_earlier_record_replaces_it_and_binds_each_kind_again() {
             ),
             "{case}"
         );
+        let published = Mappings::read(&mappings_path(&binder.state_dir)).expect(case);
+        let named = published.nvme.as_ref();
+        assert_eq!(
+            named.map(|nvme| (nvme.kind, nvme.serial.as_str(), nvme.bdf.as_str())),
+            Some((kind, serial, BDF)),
+            "{case}: the published record names the controller the call bound"
+        );
     }
 }
 
@@ -209,6 +221,22 @@ fn a_bind_over_an_earlier_record_binds_the_eni_the_record_names() {
             (mappings.nvme.is_some(), mappings.eni.is_some()),
             devices,
             "{devices:?}"
+        );
+        let published =
+            Mappings::read(&mappings_path(&binder.state_dir)).expect("the published record");
+        let (volume, eni) = (published.nvme.as_ref(), published.eni.as_ref());
+        assert_eq!(
+            (
+                published.boot.as_str(),
+                volume.map(|nvme| (nvme.volume.as_str(), nvme.bdf.as_str())),
+                eni.map(|bound| (bound.eni.id.as_str(), bound.eni.bdf.as_str())),
+            ),
+            (
+                LATER_BOOT,
+                devices.0.then_some((VOLUME, BDF)),
+                Some((super::fixture::ENI, ENI_BDF)),
+            ),
+            "{devices:?}: the published record names the devices the call bound"
         );
     }
 }
@@ -263,7 +291,7 @@ fn a_record_of_other_devices_stays_and_nothing_binds() {
         ..ebs(VOLUME)
     };
     type Devices<'r> = (Option<DeviceRequest<'r>>, Option<EniRequest<'r>>);
-    let cases: [(&str, (bool, bool), Devices<'_>); 7] = [
+    let cases: [(&str, (bool, bool), Devices<'_>); 8] = [
         (
             "another volume",
             (true, false),
@@ -286,6 +314,11 @@ fn a_record_of_other_devices_stays_and_nothing_binds() {
             "no ENI beside a record of one",
             (true, true),
             (Some(ebs(VOLUME)), None),
+        ),
+        (
+            "no volume beside a record of one",
+            (true, true),
+            (None, Some(eni(super::fixture::ENI))),
         ),
     ];
     for (case, recorded, (device, eni)) in cases {
@@ -772,5 +805,64 @@ fn a_record_that_group_or_others_can_write_binds_nothing_and_stays() {
         let (cleared, _) =
             earlier(&binder, &request).expect("a record that its owner alone writes");
         assert_eq!(cleared, BOOT, "{mode:o}");
+    }
+}
+
+#[test]
+fn a_record_of_another_instance_a_boot_id_of_another_form_and_an_unread_host_bind_nothing() {
+    type Arrange = fn(&Fixture, &Binder<FakeKernel>);
+    type Refused = fn(&BindError) -> bool;
+    let form: Refused = |error| matches!(error, BindError::EarlierBoot(EarlierBoot::BootId));
+    let host: Refused = |error| matches!(error, BindError::Host);
+    let cases: [(&str, Arrange, Refused); 5] = [
+        (
+            "a record of another instance",
+            |_, binder| changed(binder, |record| record.instance = OTHER_INSTANCE.to_owned()),
+            |error| matches!(error, BindError::Mappings(MappingsError::Instance)),
+        ),
+        (
+            "a recorded boot ID in capitals",
+            |_, binder| changed(binder, |record| record.boot = BOOT.to_uppercase()),
+            form,
+        ),
+        (
+            "a boot ID of the host one digit short",
+            |fixture, _| boot_id(fixture, &LATER_BOOT[1..]),
+            form,
+        ),
+        (
+            "an unread boot ID of the host",
+            |fixture, _| {
+                fs::remove_file(fixture.host.proc.join("sys/kernel/random/boot_id")).unwrap()
+            },
+            host,
+        ),
+        (
+            "an unread instance ID of the host",
+            |fixture, _| fs::remove_file(fixture.host.sys.join(IDENTITY)).unwrap(),
+            host,
+        ),
+    ];
+    assert!(
+        Fixture::new(4096).host.sys.join(IDENTITY).exists(),
+        "premise: the fixture's host shows its instance ID there"
+    );
+    for (case, arrange, refused_as) in cases {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (true, false));
+        arrange(&fixture, &binder);
+        let (stale, logs) = (record(&binder), kernel_logs(&binder));
+        let manifest = Fixture::manifest_of(&binder.host);
+        let refused = earlier(&binder, &volume(DeviceRequest::ebs(VOLUME), &manifest));
+        assert!(
+            matches!(&refused, Err(error) if refused_as(error)),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder), drivers(&fixture)),
+            (stale, logs, kernel_drivers()),
+            "{case}: the record, the kernel's logs and the drivers"
+        );
     }
 }
