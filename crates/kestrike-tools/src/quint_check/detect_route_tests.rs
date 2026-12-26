@@ -623,7 +623,7 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
 #[test]
 fn the_cases_texts_and_argv_of_both_families_are_the_rows_recorded_from_the_script_and_a_changed_row_fails()
  {
-    let differ = "the cases differ from the recorded rows";
+    let differ = recorded_tests::DIFFERS;
     let argv = ": the argv differs from the recorded row";
     let detect = [
         [
