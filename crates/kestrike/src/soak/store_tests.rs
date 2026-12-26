@@ -5053,8 +5053,8 @@ fn a_join_over_a_log_below_a_live_client_s_marks_is_refused_with_every_file_as_i
         remove(&state);
         seen.push((lost, joined, kept));
     }
-    let below =
-        "soak watermark: the log holds a mark below one that a live client of this store recorded";
+    let below = "soak watermark: the log holds a mark that lies below one of a live client of this store or \
+                 conflicts with it";
     assert_eq!(
         seen,
         [
@@ -5148,6 +5148,45 @@ fn a_join_writes_no_older_log_that_takes_the_name_behind_its_read() {
         (true, (true, true)),
         "(whether the join is refused; whether the format 3 log at the name keeps its inode and its bytes)"
     );
+}
+
+#[test]
+fn a_join_over_a_log_that_conflicts_with_a_live_client_s_mark_is_refused_with_the_log_as_it_stood()
+{
+    let (state, other) = (
+        state("shared-join-conflict"),
+        state("shared-join-conflicting"),
+    );
+    let (mut lock, mut second) = (lock(&state), Held::acquire(&other).unwrap());
+    volume_session(&mut lock, "vol-0a").unwrap();
+    for _ in 0..2 {
+        volume_session(&mut second, "vol-0a").unwrap();
+    }
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let (mut live, _) = gated_client(&lock).unwrap();
+    let read = live.read::<ShardRecord>(key).unwrap();
+    live.replace(&read, *read.value()).unwrap();
+    let [log, conflicting] = [&state, &other].map(|state| state.join(STORE_DIR).join("watermark"));
+    let marks = [&log, &conflicting].map(|log| {
+        let mark = FileLog::new(log.clone()).unwrap().load().unwrap();
+        let (version, value) = mark.shard_mark(Shard::new(SHARD).unwrap()).unwrap();
+        (version.get(), value)
+    });
+    fs::rename(&conflicting, &log).unwrap();
+    let before = entries(&state.join(STORE_DIR));
+    let joined = gated_client(&lock).map(drop);
+    let kept = entries(&state.join(STORE_DIR)) == before;
+    drop((live, lock, second));
+    remove(&state);
+    remove(&other);
+    assert_eq!(
+        marks,
+        [(3, (1, 1)), (3, (1, 2))],
+        "premise: the live client's mark, and the log's mark of the same version with a later value"
+    );
+    let text = "soak watermark: the log holds a mark that lies below one of a live client of this store or \
+                conflicts with it";
+    assert_eq!((joined, kept), (Err(text.to_owned()), true));
 }
 
 #[test]

@@ -446,20 +446,73 @@ fn a_merge_of_two_clients_marks_keeps_the_later_version_value_and_adopted_checkp
             (7, (6, 0), at(6, named(0, 1))),
             (7, (6, 0), at(6, named(0, 1))),
         ),
-        // A later version whose value lies below the other mark's.
-        ((6, (5, 2), late), (7, (4, 9), None), (7, (5, 2), late)),
     ];
     for (one, other, merged) in rows {
         for (held, from) in [(one, other), (other, one)] {
             let mut floor = marked(held);
-            floor.adopt(&marked(from), &[Key::Shard(shard)]);
+            let agreed = floor.adopt(&marked(from), &[Key::Shard(shard)]);
             let loads = Watermark::decode(&floor.encode().unwrap()).as_ref() == Ok(&floor);
-            seen.push((floor == marked(merged), loads));
+            seen.push((agreed, floor == marked(merged), loads));
         }
     }
     assert_eq!(
         seen,
-        [(true, true); 8],
-        "(the merged mark is the row's, its encoding loads), each row in both orders"
+        [(true, true, true); 6],
+        "(the merge is accepted, the merged mark is the row's, its encoding loads), each row in both orders"
     );
+    let other = |slot, units| {
+        let named = NamedCheckpoint {
+            slot,
+            units,
+            ..named(2, 3)
+        };
+        at(5, named)
+    };
+    let conflicts = [
+        ("another value at one version", (6, (5, 3), late)),
+        ("a later version of a lower value", (7, (4, 9), late)),
+        ("another slot of one checkpoint", (7, (5, 3), other(2, 4))),
+        (
+            "another unit count of one checkpoint",
+            (7, (5, 3), other(1, 5)),
+        ),
+    ];
+    let covering = [
+        ("the same mark", (6, (5, 2), late), true),
+        ("a later version of the same value", (7, (5, 2), late), true),
+        ("a later version and value", (7, (5, 3), late), true),
+        ("a later checkpoint", (6, (5, 2), at(5, named(2, 4))), true),
+        ("an earlier version", (5, (5, 2), late), false),
+        ("a lower value", (6, (5, 1), late), false),
+        ("no checkpoint", (7, (5, 3), None), false),
+        ("an earlier checkpoint", (7, (5, 3), early), false),
+    ];
+    let live = marked((6, (5, 2), late));
+    for (what, mark) in conflicts {
+        let candidate = marked(mark);
+        for (held, from) in [(&live, &candidate), (&candidate, &live)] {
+            let mut floor = held.clone();
+            let adopted = floor.adopt(from, &[Key::Shard(shard)]);
+            assert_eq!((adopted, &floor), (false, held), "{what}: a merge");
+            assert!(!held.covers(from), "{what}: a comparison");
+        }
+    }
+    let mut more = live.clone();
+    more.marks
+        .extend(marked((6, (5, 2), late)).marks.into_values().map(|mark| {
+            let page = Mark {
+                value: (5, 0),
+                adopted: None,
+                ..mark
+            };
+            (Entry::Page(shard, 0), page)
+        }));
+    assert_eq!(
+        (more.covers(&live), live.covers(&more)),
+        (true, false),
+        "one mark more"
+    );
+    for (what, mark, covers) in covering {
+        assert_eq!(marked(mark).covers(&live), covers, "{what}");
+    }
 }

@@ -162,6 +162,21 @@ struct Mark {
     seen: Presence,
 }
 
+#[cfg(any(test, feature = "measure"))]
+impl Mark {
+    fn order(&self) -> Option<(u64, u64, u32)> {
+        let (generation, named) = self.adopted?;
+        Some((generation.get(), named.session, named.capture))
+    }
+
+    fn agrees(&self, other: &Self) -> bool {
+        let versions = self.version.cmp(&other.version);
+        let values = self.value.cmp(&other.value);
+        (versions == values || (versions.is_ne() && values.is_eq()))
+            && (self.order() != other.order() || self.adopted == other.adopted)
+    }
+}
+
 /// The highest store values one host observed or adopted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
@@ -429,32 +444,34 @@ impl Watermark {
 
     /// `adopt` preserves or raises each mark field independently for the selected `keys`.
     #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) {
-        for entry in keys.iter().copied().filter_map(Entry::of) {
-            if let Some(mark) = from.marks.get(&entry) {
-                self.merge(entry, mark);
-            }
+    pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) -> bool {
+        let entries = keys.iter().copied().filter_map(Entry::of);
+        let raised = entries.filter_map(|entry| Some((entry, from.marks.get(&entry)?)));
+        let agrees = |(entry, mark): (Entry, &Mark)| {
+            (self.marks.get(&entry)).is_none_or(|held| held.agrees(mark))
+        };
+        if !raised.clone().all(agrees) {
+            return false;
         }
+        raised.for_each(|(entry, mark)| self.merge(entry, mark));
+        true
     }
 
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn covers(&self, other: &Self) -> bool {
-        let mut merged = self.clone();
-        for (entry, mark) in &other.marks {
-            merged.merge(*entry, mark);
-        }
-        merged == *self
+        (other.marks.iter()).all(|(entry, mark)| {
+            (self.marks.get(entry)).is_some_and(|held| {
+                held.agrees(mark) && held.version >= mark.version && held.order() >= mark.order()
+            })
+        })
     }
 
     #[cfg(any(test, feature = "measure"))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
-        let order = |adopted: &Option<(ShardGeneration, NamedCheckpoint)>| {
-            adopted.map(|(generation, named)| (generation.get(), named.session, named.capture))
-        };
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
         held.version = held.version.max(mark.version);
         held.value = held.value.max(mark.value);
-        if order(&held.adopted) < order(&mark.adopted) {
+        if held.order() < mark.order() {
             held.adopted = mark.adopted;
         }
     }

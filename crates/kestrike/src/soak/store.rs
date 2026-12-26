@@ -1695,7 +1695,7 @@ impl SharedLog {
         match mark.covers(&self.marks) {
             true => Ok(()),
             false => Err(io::Error::other(
-                "the log holds a mark below one that a live client of this store recorded",
+                "the log holds a mark that lies below one of a live client of this store or conflicts with it",
             )),
         }
     }
@@ -1717,10 +1717,13 @@ impl WatermarkLog for SharedLog {
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
-        self.written(|shared| {
-            shared.marks.adopt(mark, keys);
-            shared.log.raise(&shared.marks, keys)
-        })
+        self.standing()?;
+        if !self.marks.adopt(mark, keys) {
+            return Err(io::Error::other(
+                "the raise conflicts with a mark that a live client of this store recorded",
+            ));
+        }
+        self.written(|shared| shared.log.raise(&shared.marks, keys))
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
