@@ -492,7 +492,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      handler's naming stood at that read, with that handler, the naming's time and the times of the read and of the
      bound, in place of the words
      that the record was unread and what left it unread. The last read of a wait starts no later than the bound and
-     waits for its answer as each read does, and what it shows decides the branch. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
+     waits for its answer as each read does, and what it shows decides the branch; where the bound passes between two
+     reads, no further read starts, and the last completed read decides as a read at the bound does, with its own
+     time. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
      question and the read of a return to acts 6 to 8 included, takes the Deviation's rule for a read of the record: a
      read that leaves the record unread ends the acts, and the execution sends as behind an unread record.
   7. Where the C1 record holds a current reference, verify it before it holds back an escalation: it is verified where
