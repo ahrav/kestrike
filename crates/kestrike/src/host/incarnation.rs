@@ -521,10 +521,11 @@ where
     let lone = record.reach != Reach::Shared;
     let served = record.reach == reach && single.is_some() == lone && C::TAKES_ADMITTED == lone;
     let fenced = matches!(role, Role::Restart | Role::Fresh | Role::Standby { .. });
-    if fenced && !served {
+    let alone = lone && role == Role::Unnamed;
+    if (fenced && !served) || alone {
         let check = SingleReachCheck::Reach(record.reach);
         let lent = unused(clock, connect, single);
-        if let Role::Standby { .. } = role {
+        if let Role::Standby { .. } | Role::Unnamed = role {
             let fault = Exit::Fault(format!("{UNSERVED}: {check:?}"));
             return ended(lent, fault, None, Some(role));
         }

@@ -796,6 +796,8 @@ fn an_early_end_keeps_its_cause_where_the_admission_s_drop_unwinds() {
     let reach = SingleReachCheck::Reach(shared);
     let unserved = format!("{}: {reach:?}", super::super::UNSERVED);
     let unvetted = format!("{}: {UNVETTED}", super::super::UNVETTED);
+    let alone = SingleReachCheck::Reach(one);
+    let alone = format!("{}: {alone:?}", super::super::UNSERVED);
     let unwound = Exit::Rerun(Rerun::Unwound);
     let rows = [
         (
@@ -825,7 +827,7 @@ fn an_early_end_keeps_its_cause_where_the_admission_s_drop_unwinds() {
         (
             named(one, false),
             Drive::Stops,
-            Cause::Exit(unwound.clone()),
+            Cause::Exit(Exit::Fault(alone)),
             "an unnamed role",
         ),
     ];
