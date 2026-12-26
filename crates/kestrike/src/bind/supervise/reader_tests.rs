@@ -275,6 +275,22 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
     assert_eq!(bounded.lines, newest);
 }
 
+/// Over a record that holds an end and no start, as the tail of a long record can, the reader returns that
+/// end with no start, no phase and no kept line, and prints `no start` ahead of it. A reader that returned
+/// an end only behind a start it had read would return none.
+#[test]
+fn the_reader_returns_an_end_that_no_start_stands_ahead_of() {
+    let record = "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n";
+    let alone = read(record.as_bytes());
+    let killed = end(7, 120, Waited::Signal(9), None);
+    assert_eq!(alone, reading(None, Some(killed)));
+    let printed = concat!(
+        "no start\n",
+        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none withdrawal=none\n",
+    );
+    assert_eq!(alone.to_string(), printed);
+}
+
 /// A death by signal reads as its signal with no label, and a line that does not read as the record's
 /// writer writes it is passed over: an end under a word that is no label, one with a word behind its label,
 /// one whose fields stand in another order, one of no volume, one of incarnation zero, one whose wait status
