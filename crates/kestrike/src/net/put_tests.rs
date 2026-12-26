@@ -28,7 +28,7 @@ use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
     Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
-    entries, key, open, payload, pool,
+    entries, key, open, payload, pool, wide_key,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -10825,6 +10825,7 @@ fn held_invalidates_cap_and_clear_on_withdrawal() {
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Fencing, Progress, Withdraw};
     use crate::storage::store_tests::client;
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let mut budget = WorkBudget::new(1 << 12);
         assert_eq!(
@@ -10837,10 +10838,11 @@ fn held_invalidates_cap_and_clear_on_withdrawal() {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
-        for n in 0..super::owner::INVALIDATIONS as u8 {
+        for n in 0..super::owner::INVALIDATIONS as u16 {
+            let mut budget = WorkBudget::new(1 << 12);
             scene
                 .owner
-                .invalidate_interval(&key(n), versions(1, 1), 4, &mut budget)
+                .invalidate_interval(&wide_key(n), versions(1, 1), 4, &mut budget)
                 .unwrap();
         }
         let over = scene
@@ -11091,14 +11093,16 @@ fn a_withdrawn_or_closed_authority_refuses_invalidates() {
 
 #[test]
 fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene(&PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let mut budget = WorkBudget::new(1 << 12);
-        for n in 1..super::owner::INVALIDATIONS as u8 {
+        for n in 1..super::owner::INVALIDATIONS as u16 {
+            let mut budget = WorkBudget::new(1 << 12);
             (scene.owner)
-                .invalidate_interval(&key(n), versions(1, 1), 4, &mut budget)
+                .invalidate_interval(&wide_key(n), versions(1, 1), 4, &mut budget)
                 .unwrap();
         }
         let wire = scene.frame(1, Kind::Invalidate, request(1, 1), 100, |header| {
@@ -11112,11 +11116,18 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
             Ok(None),
             "the local INVALIDATE joins the held wire entry"
         );
+        assert_eq!(scene.owner.held_invalidations(), 4096);
         let mut acknowledged = Vec::new();
-        scene
-            .owner
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        for _ in 0..32 {
+            scene
+                .owner
+                .cover_pending(&mut client, &mut acknowledged, 0)
+                .unwrap();
+        }
+        assert!(
+            !scene.owner.cover_waits(),
+            "32 calls write the 2,048 pairs of each of the two pages, 64 a call"
+        );
         assert_eq!(
             acknowledged
                 .iter()
@@ -11126,6 +11137,58 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
         );
         scene.turns(4);
         assert_eq!(scene.sent_of(1, Kind::Invalidated).len(), 1);
+    });
+}
+
+/// ACK-ON-COMMIT: The owner acknowledges the first 64 same-page entries in held order when the first write commits. It holds the remaining six until the next write commits them.
+#[test]
+fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_page_held() {
+    use crate::storage::page_coverage::{decode_entries, page_of};
+    use crate::storage::store_tests::{page, record};
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let on_page_0 = (0..=u16::MAX).filter(|n| page_of(&wide_key(*n), record().pages) == 0);
+        let entries: Vec<_> = on_page_0
+            .take(70)
+            .map(|n| (wide_key(n), versions(1, 1)))
+            .collect();
+        for (key, interval) in &entries {
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(key, *interval, 4, &mut budget)
+                .unwrap();
+        }
+        let stored = || {
+            let page = page(&store, 0);
+            assert!(!page.saturated);
+            let mut stored = decode_entries(&page.entries).expect("the stored entries decode");
+            stored.sort_unstable();
+            stored
+        };
+        let sorted = |entries: &[_]| {
+            let mut sorted = entries.to_vec();
+            sorted.sort_unstable();
+            sorted
+        };
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged, entries[..64], "the 64 held first, in order");
+        assert_eq!(scene.owner.held_invalidations(), 6);
+        assert_eq!(
+            stored(),
+            sorted(&entries[..64]),
+            "the stored page holds the acknowledged entries and none of the six still held"
+        );
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged, entries);
+        assert_eq!(scene.owner.held_invalidations(), 0);
+        assert_eq!(stored(), sorted(&entries));
     });
 }
 
@@ -11390,7 +11453,7 @@ fn an_invalidated_a_full_reply_ring_refuses_is_sent_behind_it_and_a_resend_is_ac
     });
 }
 
-/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 62 held local pairs: the gauge reads 64 of 64, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 63 of 64 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted. The sum is one for every asker: with sends toward peer 1 blocked, a wire INVALIDATE of peer 0, which has no answer kept, changes neither list, the gauge nor the coverage and draws no answer, and peer 0's next INVALIDATE is held once a place is free.
+/// The admission's bound counts held and kept pairs together, and the report's gauge reads their sum. At a reply ring of one the owner keeps two INVALIDATED of peer 1 beside 4,094 held local pairs: the gauge reads 4,096 of 4,096, and a new pair is declined `Contended` and changes neither list nor the coverage. One poll sends the ring's INVALIDATED and the ring takes a kept one: the gauge reads 4,095 of 4,096 and the pair is admitted. The declined pair names the fixture's resident key, so the refusal shows what it removed: the key stays visible behind the refusal and is gone once the pair is admitted. The sum is one for every asker: with sends toward peer 1 blocked, a wire INVALIDATE of peer 0, which has no answer kept, changes neither list, the gauge nor the coverage and draws no answer, and peer 0's next INVALIDATE is held once a place is free.
 #[test]
 fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
     use super::link::Faults;
@@ -11398,6 +11461,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
     use crate::failover::report::{Gauge, Observed};
     use crate::storage::{CacheVersion, InvalidateError};
     let bound = super::owner::INVALIDATIONS;
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         viewed(&mut scene, active());
         scene.reopen(0);
@@ -11405,12 +11469,18 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
         let (_, asked) = keep_answers(&mut scene, 3);
         // Key 1 is the object the fixture published; no pair of the fill names it, so it is resident at the refusal.
         let next = 1;
-        let mut local = (0..=u8::MAX)
-            .filter(|name| *name != next && asked.iter().all(|(asked, _)| asked != name));
-        let hold = |scene: &mut Scene<'_, '_>, name: u8| {
+        let wire = (2..=u8::MAX)
+            .find(|name| asked.iter().all(|(asked, _)| asked != name))
+            .unwrap();
+        let mut local = (0..=u16::MAX).filter(|name| {
+            ![next, wire].map(u16::from).contains(name)
+                && asked.iter().all(|(asked, _)| u16::from(*asked) != *name)
+        });
+        let hold = |scene: &mut Scene<'_, '_>, name: u16| {
             let mut budget = WorkBudget::new(1 << 12);
-            (scene.owner).invalidate_interval(&key(name), versions(1, 1), 4, &mut budget)
+            (scene.owner).invalidate_interval(&wide_key(name), versions(1, 1), 4, &mut budget)
         };
+        let next_hold = u16::from(next);
         for name in local.by_ref().take(bound - 2) {
             hold(&mut scene, name).unwrap();
         }
@@ -11426,7 +11496,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
         let gauge = |used: usize| Gauge::known(used as u64, bound as u64);
         assert_eq!(read(&scene), (bound - 2, 2, gauge(bound)));
         assert!(scene.visible(next), "the declined pair's key is resident");
-        let declined = hold(&mut scene, next);
+        let declined = hold(&mut scene, next_hold);
         assert_eq!(declined.err(), Some(InvalidateError::Contended));
         assert_eq!(
             read(&scene),
@@ -11445,7 +11515,6 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
             ..Faults::default()
         };
         scene.nets[1].borrow_mut().set_faults(0, blocked);
-        let wire = local.next().unwrap();
         let one = |header: &mut Header| {
             header.allocation = 1;
             header.offset = 1;
@@ -11489,7 +11558,7 @@ fn held_and_kept_pairs_share_the_bound_and_fill_the_gauge() {
             "a ring took one"
         );
         assert!(
-            matches!(hold(&mut scene, next), Ok(Some(_))),
+            matches!(hold(&mut scene, next_hold), Ok(Some(_))),
             "a pair is admitted"
         );
         assert!(!scene.visible(next), "the admitted pair's removal ran");

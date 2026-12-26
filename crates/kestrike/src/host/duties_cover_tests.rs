@@ -1448,7 +1448,7 @@ fn a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view
     }
 }
 
-fn answered_to_one_peer() -> (usize, u64) {
+fn answered_to_one_peer(pairs: u64) -> (usize, u64) {
     use crate::host::serve::loop_tests::ROUND_CAP;
     use crate::net::SessionState;
     use crate::storage::store_tests::PAGES;
@@ -1470,7 +1470,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                     answered += 1;
                 }
                 for _ in 0..4 {
-                    if sent < 64 && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
+                    if sent < pairs && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
                         sent += 1;
                     }
                 }
@@ -1479,7 +1479,7 @@ fn answered_to_one_peer() -> (usize, u64) {
                 }
             },
             |owner, now| {
-                if owner.held_invalidations() == 64 && duties.page_at == u64::MAX {
+                if owner.held_invalidations() as u64 == pairs && duties.page_at == u64::MAX {
                     duties.page_at = 0;
                 }
                 let before = duties.paging;
@@ -1502,7 +1502,14 @@ fn answered_to_one_peer() -> (usize, u64) {
 fn sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair() {
     use crate::net::owner_drain_tests::{Plant, with_plant};
     assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
-    assert_eq!(answered_to_one_peer(), (64, 0));
-    let unkept = with_plant(Plant::RefusedAnswerDropped, answered_to_one_peer);
+    assert_eq!(answered_to_one_peer(64), (64, 0));
+    let unkept = with_plant(Plant::RefusedAnswerDropped, || answered_to_one_peer(64));
     assert_eq!(unkept.0, 8, "the answers a ring of 8 takes in the turn");
+}
+
+/// The 8-slot reply ring limits how many answers it holds at once; the owner still answers all 256 pairs acknowledged in one turn.
+#[test]
+fn sixteen_pages_that_acknowledge_256_pairs_of_one_peer_in_one_turn_answer_every_pair() {
+    assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
+    assert_eq!(answered_to_one_peer(256), (256, 0));
 }

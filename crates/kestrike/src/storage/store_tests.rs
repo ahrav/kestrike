@@ -45,6 +45,7 @@ pub(crate) fn shard() -> Shard {
 
 thread_local! {
     pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
+    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(4096) };
 }
 
 pub(crate) fn record() -> ShardRecord {
@@ -58,7 +59,7 @@ pub(crate) fn record() -> ShardRecord {
         checkpoint: None,
         cut: 0,
         pages: NonZeroU16::new(PAGES.with(std::cell::Cell::get)).unwrap(),
-        page_cap: NonZeroU32::new(4096).unwrap(),
+        page_cap: NonZeroU32::new(PAGE_CAP.with(std::cell::Cell::get)).unwrap(),
 
         namespace: crate::storage::store::sim::NAMESPACE,
 
