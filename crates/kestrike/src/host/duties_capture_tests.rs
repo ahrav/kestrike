@@ -2401,7 +2401,8 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
         let parked = Unanswered::over(&stage.store, Arm::Hold);
         let armed = Rc::clone(&parked.armed);
         let client = Client::open(parked, MemLog::default()).unwrap();
-        // Passes start four hundred turns apart, so the third one starts behind the turns this history takes.
+        // Passes start 410 turns apart, the first at the open, so the third one starts four turns ahead of a step. That
+        // step certifies first and the record moves under it, ahead of the third pass's Publish.
         let mut duties = Duties::new(
             (
                 &HostGate::qualified(),
@@ -2413,7 +2414,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
             bounds(),
             periods(),
         )
-        .capturing(policy_every(40_000_000), EngineBudget::unlimited())
+        .capturing(policy_every(41_000_000), EngineBudget::unlimited())
         .unwrap();
         // Each job runs at the end of the turn that submitted it, so the turn sees a job before its store calls.
         duties.lane.inline_mut().defer();
