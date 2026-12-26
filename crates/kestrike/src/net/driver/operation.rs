@@ -34,7 +34,7 @@ pub enum Outcome {
     Missing = 2,
     /// A put the owner published.
     Published = 3,
-    /// An invalidate whose request, key and interval the owner's INVALIDATED named, admitted under the epoch of the session that sent it.
+    /// An invalidate that an INVALIDATED of the owner named by its request, key and interval, where the engine admitted that INVALIDATED under the epoch of the session that sent the INVALIDATE.
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
@@ -745,7 +745,7 @@ impl Operation {
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let count = FragmentGeometry::fragments(total);
-                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, where that interval is not zero, since the device's return of a slot brings no datagram.
+                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and a later turn offers it again. THE REFUSAL'S KIND IS KEPT: where it is `Slots` or `Prefix`, the turn that made this step names the next one within the interval of this endpoint's client, since the device's return of a slot brings no datagram.
                 while u64::from(*supplied) < count {
                     let range = FragmentGeometry::fragment(*supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];

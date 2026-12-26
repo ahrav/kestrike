@@ -103,30 +103,6 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
     }
 }
 
-/// AN INTERVAL OF ZERO ARMS NOTHING for an unsent INVALIDATE either: the turn names its own time. The client's upload retry interval is zero, which makes its interval zero, and every send call toward the owner would block. A driver that names no time for an unsent INVALIDATE under an interval of zero returns the invalidate's deadline.
-#[test]
-fn under_an_interval_of_zero_an_unsent_invalidate_asks_for_the_next_turn_at_once() {
-    let sizes = Sizes {
-        retries: Some((3_000, 0)),
-        ..SIZES
-    };
-    scene_sized(0x1DB, slot_zero, &[], sizes, |mut scene| {
-        scene.open(1);
-        scene.silent = true;
-        scene.round();
-        scene.net.borrow_mut().set_faults(1, no_send(false));
-        let id = scene.submit(key(1), ASKED, &[], 40_000);
-        let now = scene.now();
-        let next = scene.round();
-        let unsent = scene.driver.admitted_us(id).is_none();
-        assert!(unsent, "premise: the INVALIDATE waits unsent");
-        assert_eq!(next, Some(now));
-        assert!(scene.cancel(id), "a pending invalidate takes its cancel");
-        assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
-        scene.drain();
-    });
-}
-
 /// The source slots that hold a fragment, and those of them a device reference holds.
 fn held(scene: &Scene<'_, '_>) -> (usize, usize) {
     let sources = scene.driver.client().sources();
@@ -135,7 +111,7 @@ fn held(scene: &Scene<'_, '_>) -> (usize, usize) {
     (pieces.count(), lent.count())
 }
 
-/// A put of five fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. On the way the owner answers the BEGIN and then takes no turn for one round: the engine holds the put's lengths and refuses its first fragment as not ready, ahead of the owner's grant, and that turn returns the engine's own time, which lies more than the client's interval out: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
+/// A put of five fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. On the way the owner answers the BEGIN and then takes no turn for one round: the engine holds the put's lengths and refuses its first fragment as not ready, ahead of the owner's grant, and that turn returns the engine's own time, which lies more than the client's interval out where that interval lies inside the put's wait: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
 fn with_a_put_that_waits_for_a_source_slot(
     sizes: Sizes,
     wait_us: u64,
@@ -164,7 +140,7 @@ fn with_a_put_that_waits_for_a_source_slot(
             "premise: the engine took the put's lengths, and the owner has granted nothing"
         );
         assert!(
-            next == own && next.is_some_and(|at| at > now + interval),
+            next == own && (interval >= wait_us || next.is_some_and(|at| at > now + interval)),
             "a put ahead of its grant returned {next:?} at {now}, beside the engine's own {own:?}"
         );
         scene.silent = false;
@@ -197,7 +173,7 @@ fn with_a_put_that_waits_for_a_source_slot(
     });
 }
 
-/// A put whose next fragment waits for a source slot is supplied within the lesser retry interval of its client. The client's fetch retry interval is 1,000 microseconds and its upload retry interval 3,000, so the engine's own upload timer names times up to 3,000 microseconds out. With every source slot under a device reference, each of 40 turns returns the earlier of the engine's own time and its time plus 1,000 microseconds. The link then returns one reference, with no datagram, behind a turn, and the turn at the time that turn returned supplies the put's last fragment into the returned slot. The put then waits for no slot, and each turn that the engine's own time stands more than the interval behind returns that time. A driver that leaves such a put to the engine's timer and its deadline returns a later time in the first of the 40 turns, one that asks for each next turn at once an earlier time, and one that keeps the wait behind the supply an earlier time in the last turns.
+/// A put whose next fragment waits for a source slot is supplied within the lesser retry interval of its client. The client's fetch retry interval is 1,000 microseconds and its upload retry interval 3,000, so the engine's own upload timer names times up to 3,000 microseconds out. With every source slot under a device reference, each of 40 turns returns the earlier of the engine's own time and its time plus 1,000 microseconds. The link then returns one reference, with no datagram, behind a turn, and the turn at the time that turn returned supplies the put's last fragment into the returned slot. The put then waits for no slot, and each turn that the engine's own time stands more than the interval behind returns that time. A driver that leaves such a put to the engine's timer and its deadline returns a later time in each of the 40 turns that stands more than the interval ahead of the engine's own time, one that asks for each next turn at once an earlier time, and one that keeps the wait behind the supply an earlier time in the last turns.
 #[test]
 fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_its_client() {
     let sizes = Sizes {
@@ -246,22 +222,24 @@ fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_i
     });
 }
 
-/// AN INTERVAL OF ZERO ARMS NOTHING: a put that waits for a source slot then keeps its deadline. The client's fetch retry interval is zero, which makes its interval zero, and its upload retry interval is a second, far behind the put's deadline, so the engine's own timer names the put's deadline too. With every source slot under a device reference the turn returns that deadline. A driver that arms an interval of zero for the put returns its own time.
+/// THE DEADLINE WINS over an interval that reaches past it: a put that waits for a source slot then returns its deadline. The client's fetch retry interval is 100,000 microseconds and its upload retry interval a second, so its interval and the engine's own upload timer both lie behind the put's deadline, 40,000 microseconds out. With every source slot under a device reference the turn returns that deadline. A driver that returns its time plus the interval in the deadline's place returns a later time, and one that asks for each next turn at once returns its own.
 #[test]
-fn under_an_interval_of_zero_a_put_without_a_source_slot_keeps_its_deadline() {
+fn a_put_without_a_source_slot_returns_its_deadline_where_the_interval_reaches_past_it() {
     let policy = SessionPolicy {
         silence_floor_us: 1_000_000,
         ..POLICY
     };
     let sizes = Sizes {
-        retries: Some((0, 1_000_000)),
+        retries: Some((100_000, 1_000_000)),
         policy,
         ..SIZES
     };
     with_a_put_that_waits_for_a_source_slot(sizes, 40_000, |scene, deadline_us| {
-        let interval = scene.driver.client().capacity_interval_us();
-        assert_eq!(interval, 0, "premise: the client's interval is zero");
-        assert!(scene.now() < deadline_us, "premise: the put is not due");
+        let (now, interval) = (scene.now(), scene.driver.client().capacity_interval_us());
+        assert!(
+            now < deadline_us && now + interval > deadline_us,
+            "premise: the put is not due, and the interval reaches past its deadline"
+        );
         assert_eq!(scene.round(), Some(deadline_us));
     });
 }

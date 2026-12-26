@@ -65,7 +65,7 @@ fn session_epoch(scene: &Scene<'_, '_>) -> u64 {
 }
 
 /// The interval at which a request that waited for local buffer capacity is offered again is the lesser of the
-/// client's fetch and upload retry intervals, whichever of the two that is, and zero where one of them is zero.
+/// client's fetch and upload retry intervals, whichever of the two that is.
 #[test]
 fn the_capacity_interval_is_the_lesser_of_the_fetch_and_the_upload_retry_interval() {
     scene(&PRINCIPALS, |mut scene| {
@@ -74,7 +74,6 @@ fn the_capacity_interval_is_the_lesser_of_the_fetch_and_the_upload_retry_interva
             (1_000, 3_000, 1_000),
             (3_000, 1_000, 1_000),
             (2_000, 2_000, 2_000),
-            (0, 3_000, 0),
         ];
         for (fetch, upload, lesser) in rows {
             (client.config.fetch.retry_us, client.config.upload.retry_us) = (fetch, upload);
