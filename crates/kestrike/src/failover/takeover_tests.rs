@@ -6582,3 +6582,122 @@ fn a_second_successor_inside_each_pause_of_the_first_leaves_one_capability() {
     }
     assert_eq!(reached, 72, "the cells in which B ran inside C's pause");
 }
+
+/// A's restart over `table`, with a stop at device command `stop`; the table then reads what its card left.
+fn owner_restart(
+    store: &Shared,
+    table: &Rc<RefCell<Reservation>>,
+    stop: Option<usize>,
+) -> (
+    Result<Target, crate::failover::restart::Refused>,
+    Vec<&'static str>,
+) {
+    let mut card = restart_tests::Card::new();
+    card.entries = table.borrow().entries.clone();
+    card.stop_at = stop;
+    let restarted = restart_tests::restart()
+        .run(&mut client(store), &restart_tests::sample(), &mut card)
+        .map(|restarted| restarted.session().target());
+    table.borrow_mut().entries = card.entries.clone();
+    (restarted, card.log)
+}
+
+/// A's restart ends at each of its device commands that completes nothing, from a table that lists C and from one
+/// that lists A alone. Its bump of `E` stands from the preempt on: a stop at one of the four commands ahead of it
+/// leaves the record as it was. Behind each cell, on a device that answers:
+///
+/// 1. A's rerun reaches its capability one attempt above the record, with A the one holder.
+/// 2. Behind the fence's mark of A, C's takeover of the target it was nominated for ahead of A's restart commits
+///    where A wrote no bump and refuses `Stale` with no device command where A did.
+/// 3. Behind the mark, C's takeover of the record as it stands reaches its capability with C the one registrant.
+/// 4. A's restart behind C's write refuses `Deposed` with no device command.
+#[test]
+fn a_restart_stopped_at_each_command_leaves_each_host_its_one_step() {
+    use crate::failover::restart::Check as Restart;
+    for registered in [true, false] {
+        for stop in 0..7 {
+            let at = format!("registered {registered}, stop {stop}");
+            let store = restart_tests::store(shard_record(), with_c());
+            let table = a_holds_c_registered();
+            if !registered {
+                table.borrow_mut().entries.pop();
+            }
+            let older = Target::of(&shard_record());
+            let (first, _) = owner_restart(&store, &table, Some(stop));
+            let bumped = stop >= 4;
+            let stands = ShardRecord {
+                attempts: shard_record().attempts + u32::from(bumped),
+                ..shard_record()
+            };
+            assert_eq!(shard_now(&store), stands, "{at}");
+            assert_eq!(first.is_ok(), stop == 6, "{at}");
+            assert_eq!(holders(&table), [owner_pair()], "{at}");
+
+            let (records, registry) = copied(&store, &table);
+            let (rerun, _) = owner_restart(&records, &registry, None);
+            let rerun = rerun.unwrap_or_else(|refused| panic!("{at}: {:?}", refused.check));
+            assert_eq!(rerun.attempts, stands.attempts + 1, "{at}");
+            assert_eq!(holders(&registry), [owner_pair()], "{at}");
+
+            let (records, registry) = copied(&store, &table);
+            fence_owner(&records);
+            let mut card = Card::new(c_pair(), &registry);
+            let taking =
+                takeover(older, c_host()).run(&mut client(&records), &stored_c(), &mut card);
+            match taking {
+                Ok(taken) => {
+                    assert!(!bumped, "{at}");
+                    assert_eq!(
+                        taken.session().target(),
+                        Target::of(&taken_record(&stands)),
+                        "{at}"
+                    );
+                    assert_eq!(holders(&registry), [c_pair()], "{at}");
+                }
+                Err(refused) => {
+                    assert!(bumped, "{at}: {:?}", refused.check);
+                    assert_eq!(
+                        (refused.check, refused.recovery),
+                        (Check::Stale, None),
+                        "{at}"
+                    );
+                    assert!(card.log.is_empty(), "{at}");
+                    assert_eq!(shard_now(&records), stands, "{at}");
+                }
+            }
+
+            let (records, registry) = copied(&store, &table);
+            fence_owner(&records);
+            let mut card = Card::new(c_pair(), &registry);
+            let taking =
+                takeover_of(&records, c_host()).run(&mut client(&records), &stored_c(), &mut card);
+            let taken = taking.unwrap_or_else(|refused| panic!("{at}: {:?}", refused.check));
+            assert_eq!(
+                taken.session().target(),
+                Target::of(&taken_record(&stands)),
+                "{at}"
+            );
+            assert_eq!(shard_now(&records), taken_record(&stands), "{at}");
+            assert_eq!(holders(&registry), [c_pair()], "{at}");
+            assert_eq!(registry.borrow().entries.len(), 1, "{at}");
+
+            let (late, log) = owner_restart(&records, &registry, None);
+            let refused = match late {
+                Ok(_) => panic!("{at}: A restarted behind C's write"),
+                Err(refused) => refused,
+            };
+            let deposed = (Restart::Deposed, None, None);
+            assert_eq!(
+                (refused.check, refused.flip, refused.recovery),
+                deposed,
+                "{at}"
+            );
+            assert!(log.is_empty(), "{at}");
+        }
+    }
+}
+
+/// The record C's committed takeover of `prior` leaves.
+fn taken_record(prior: &ShardRecord) -> ShardRecord {
+    taken(prior, c_host())
+}
