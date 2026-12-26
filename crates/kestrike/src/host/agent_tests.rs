@@ -6947,3 +6947,5 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
 }
 #[path = "agent_pair_tests.rs"]
 mod pair;
+#[path = "agent_wire_tests.rs"]
+mod wire;

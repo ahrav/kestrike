@@ -86,13 +86,13 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
-use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
+use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
@@ -574,9 +574,12 @@ impl Agent {
             return out.probes_refused.push(ProbeError::Untracked);
         };
         let barred = self.suspecting || !self.watch.trusts(clock, now);
+        let hears = self.watch.hears(request.suspect, now);
+        let late = !self.watch.observed(request.suspect, now);
         let reading = match reading(liveness) {
             Reading::Dead(_) if barred => Reading::Unknown,
-            Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
+            Reading::Dead(Failure::Silent) if hears && late => Reading::Unknown,
+            Reading::Alive if !hears => Reading::Unknown,
             reading => reading,
         };
         let reply = Message::Reply { request, reading };

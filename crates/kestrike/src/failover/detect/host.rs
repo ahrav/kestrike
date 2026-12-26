@@ -1070,6 +1070,16 @@ impl Watch {
         })
     }
 
+    fn fresh(&self, p: &Watched, now: u64) -> bool {
+        now.checked_sub(p.observed_at)
+            .is_some_and(|age| age < self.horizon())
+    }
+
+    pub(crate) fn observed(&self, host: Host, now: u64) -> bool {
+        let tracked = self.peers.iter().find(|p| p.host == host);
+        tracked.is_some_and(|p| self.fresh(p, now))
+    }
+
     /// The arbiter's verdict on `p`'s evidence for `target`.
     fn nomination(
         &self,
@@ -1084,10 +1094,7 @@ impl Watch {
             braked,
         } = at;
         let suspicion = self.suspicion(p, braked).ok_or(Decline::StaleSuspicion)?;
-        if now
-            .checked_sub(p.observed_at)
-            .is_none_or(|age| age >= self.horizon())
-        {
+        if !self.fresh(p, now) {
             return Err(Decline::StaleSuspicion);
         }
         let mut votes = [NO_VOTE; MAX_PROBERS];
