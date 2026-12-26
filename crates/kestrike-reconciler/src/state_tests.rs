@@ -626,6 +626,20 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
     );
 }
 
+#[test]
+fn unshared_returns_the_error_of_a_pin_that_finds_no_watermark_behind_the_load() {
+    let scratch = Counted::new("unpinned-log");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let log = State::open(&path).unwrap().log().unwrap();
+    log.load().unwrap();
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    assert_eq!(
+        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        Some("No such file or directory (os error 2)".to_owned())
+    );
+}
+
 /// `mkfs.ext4` creates `lost+found` in the file system's root, so a fresh ext4 mount point fails `init`'s
 /// empty-directory check.
 #[test]
@@ -713,13 +727,33 @@ pub(crate) fn not_run(reason: &str) {
     println!("not run: {reason}");
 }
 
+const MARK: &str = "KESTRIKE_RECONCILER_MOUNT_CASE";
+
+/// `unshare --user --map-root-user` maps the caller's UID to UID 0 in the child.
+fn maps_one_id() -> bool {
+    let map = fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    matches!(
+        map.split_whitespace().collect::<Vec<_>>()[..],
+        ["0", _, "1"]
+    )
+}
+
 /// The namespace child returns `true` to run case `id`. If the probe exits with status 1, the parent returns
 /// `false`; if the probe succeeds, the parent starts the child under `unshare --user --map-root-user --mount`,
 /// requires its one case to pass and returns `false`.
+///
+/// # Panics
+///
+/// When `MARK` names `id`, `in_a_mount_namespace` requires `/proc/self/uid_map` to be readable and contain
+/// exactly three whitespace-separated fields matching `0 <outer-uid> 1`. A read error or mismatch triggers a
+/// panic.
 pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     use std::process::{Command, Stdio};
-    const MARK: &str = "KESTRIKE_RECONCILER_MOUNT_CASE";
     if std::env::var(MARK).ok().as_deref() == Some(id) {
+        assert!(
+            maps_one_id(),
+            "{MARK} names {id} outside the namespace the case makes"
+        );
         return true;
     }
     let bounded = |seconds: &str| {
@@ -848,6 +882,53 @@ pub(crate) fn covered(held: std::os::fd::BorrowedFd<'_>, decoy: &Path) -> Option
         "premise: under the cover the held descriptor's path names the decoy"
     );
     Some(cover)
+}
+
+#[test]
+fn a_mount_case_refuses_a_marker_it_inherits_outside_the_namespace_it_makes() {
+    const CASE: &str =
+        "state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement";
+    if maps_one_id() {
+        return not_run("this process stands in a user namespace of one mapped ID");
+    }
+    let mut child = Command::new("timeout");
+    child.args(["--kill-after=5s", "60s"]);
+    child.arg(std::env::current_exe().expect("the test executable has a path"));
+    child.args(["--exact", CASE, "--test-threads=1"]);
+    child.stdin(std::process::Stdio::null());
+    let output = spawned(child.env(MARK, CASE)).unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && printed.contains("outside the namespace the case makes"),
+        "a mount case whose marker an outer process set ran outside a namespace: {output:?}"
+    );
+}
+
+#[test]
+fn an_open_under_a_covered_descriptor_directory_is_refused_for_a_path_that_reaches_another_directory()
+ {
+    const ID: &str = "state::tests::an_open_under_a_covered_descriptor_directory_is_refused_for_a_path_that_reaches_another_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("covered-open");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    drop(State::create(&state).unwrap());
+    fs::create_dir(&decoy).unwrap();
+    let above = fs::File::open(scratch.path()).unwrap();
+    let Some(_cover) = covered(above.as_fd(), &decoy) else {
+        return;
+    };
+    let refused = State::open(&state).map(drop).unwrap_err().to_string();
+    let named = refused.strip_prefix("the mount of the file /proc/thread-self/fd/");
+    let cause =
+        named.and_then(|rest| rest.split_once("/. or of its directory could not be read: "));
+    assert_eq!(
+        cause.map(|(number, cause)| (number.parse::<u32>().is_ok(), cause)),
+        Some((true, "the path reached another directory than the held one")),
+        "the open of a state directory whose descriptor's path leads to another directory: {refused}"
+    );
+    println!("body ran {ID}");
 }
 
 #[test]
