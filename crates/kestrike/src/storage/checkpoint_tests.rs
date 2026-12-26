@@ -3809,13 +3809,13 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let mut possible = PossiblyNamed::new((shard(), (3 << 32) | 8), wide, None);
     let current = read(&mut host);
     let fifth = suffix((3 << 32) | 10, 40, 40, 50);
-    let before = stored(&store);
+    let (before, asked) = (stored(&store), store.0.borrow().asked());
     assert_eq!(
         reserve_unbound(&mut host, &mut possible, (&current, own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a suffix of another session than the set's tenure refuses below the cap, before any request"
     );
-    assert_eq!(stored(&store), before);
+    assert_eq!((stored(&store), store.0.borrow().asked()), (before, asked));
     // A record naming no checkpoint, which restart and takeover refuse beside a suffix, gets no suffix.
     let bare = Shared::new();
     let record = ShardRecord {
@@ -3825,7 +3825,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     client(&bare).create_shard(record).unwrap();
     let mut bare_host = client(&bare);
     let bare_read = read(&mut bare_host);
-    let bare_before = stored(&bare);
+    let (bare_before, bare_asked) = (stored(&bare), bare.0.borrow().asked());
     assert_eq!(
         reserve_unbound(
             &mut bare_host,
@@ -3837,7 +3837,10 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         Err(WriteRefused::Chain),
         "a record naming no checkpoint refuses a suffix before any request"
     );
-    assert_eq!(stored(&bare), bare_before);
+    assert_eq!(
+        (stored(&bare), bare.0.borrow().asked()),
+        (bare_before, bare_asked)
+    );
     let own_suffix = suffix((3 << 32) | 8, 30, 33, 40);
     reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
     assert_eq!(
@@ -3853,12 +3856,14 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         .collect();
     let (full_store, mut full_host, full_own) = tenure(5, &four);
     let full = read(&mut full_host);
+    let full_asked = full_store.0.borrow().asked();
     assert_eq!(
         reserve_unbound(&mut full_host, &mut suffix_set(5), (&full, full_own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a full chain refuses the tenure's own suffix before any request"
     );
     assert_eq!(stored(&full_store).1.ancestry.as_slice(), &four[..]);
+    assert_eq!(full_store.0.borrow().asked(), full_asked);
     assert_eq!(
         certify(
             &mut host,
@@ -3948,7 +3953,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         &[predecessor, suffix(own_session, 10, 10, 15)],
         "an extension raises only the end of the tenure's own suffix"
     );
-    let followed = stored(&store);
+    let (followed, asked) = (stored(&store), store.0.borrow().asked());
     let raised = certify(
         &mut host,
         &mut possible,
@@ -3963,9 +3968,9 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         "a predecessor's certified end stays once the tenure's own suffix follows it"
     );
     assert_eq!(
-        stored(&store),
-        followed,
-        "the refused certification reaches no store request"
+        (stored(&store), store.0.borrow().asked()),
+        (followed, asked),
+        "the refused certification sends the store no request and leaves the record as it stood"
     );
     let current = read(&mut host);
     let before = stored(&store);
@@ -7881,6 +7886,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
 #[test]
 fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     use crate::storage::recovery::delta::BlockHole;
+    use crate::storage::recovery::delta_replay::bytes as replay_bytes;
     let count = 300;
     let entries = entries(count);
     let mut limits = load_limits(count);
@@ -7891,7 +7897,10 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
     let first = ancestry[0];
     assert!(
-        first.end > first.start + 2 && ancestry.len() == 2 && ancestry[1].session != first.session,
+        first.end > first.start + 2
+            && ancestry.len() == 2
+            && ancestry[1].session != first.session
+            && ancestry[1].start == ancestry[1].end,
         "premise: a suffix of several blocks that an empty suffix of another session follows: {ancestry:?}"
     );
     let whole = suffix_reader(&layout, (ck, &ancestry), limits, routing(4)).bytes();
@@ -7902,9 +7911,20 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     );
     let delta = (layout.units - region) * unit;
     let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-    assert!(
-        reader.bytes() < whole,
-        "the estimate charges the blocks below the certified end alone"
+    let slot = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        4,
+        (WINDOWS, READ_LEN as usize),
+    );
+    let slot = slot.expect("premise: the slot's charge fits");
+    let charge =
+        |blocks: u64| slot + replay_bytes(blocks).expect("premise: the replay's charge fits");
+    assert_eq!(
+        (whole, reader.bytes()),
+        (charge(first.end - first.start), charge(1)),
+        "the estimate of the open suffix charges each of its blocks, and the estimate of the closed one the \
+         one block below the certified end, where the empty suffix behind it holds none"
     );
     let issued = drive(&mut reader, &bytes, |len| len - 1);
     let blocks: Vec<u64> = (issued.iter())
@@ -7947,8 +7967,16 @@ fn a_second_read_below_a_closed_end_covers_the_blocks_of_its_first_read_alone() 
     let delta = (layout.units - region) * unit;
     let below = DeviceRange::new(delta + first.start % region * unit, 2 * unit as u32).unwrap();
     let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-    let mut issued = Vec::new();
+    const ROUNDS: usize = 64;
+    let (mut issued, mut rounds) = (Vec::new(), 0);
     while !reader.done() {
+        assert!(
+            rounds < ROUNDS,
+            "stalled: the reader is not done after {ROUNDS} rounds of its reads and decode jobs, with {} \
+             suffix reads issued",
+            issued.len()
+        );
+        rounds += 1;
         while let Some(range) = reader.next_read() {
             let start = range.start() as usize;
             let mut read = bytes[start..start + range.byte_len() as usize].to_vec();
