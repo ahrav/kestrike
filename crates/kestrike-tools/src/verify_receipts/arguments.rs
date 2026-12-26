@@ -20,10 +20,19 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     checkout's top, and refuses an entry whose link to a record of verification/obligations.json\n\
     does not resolve. A verification ledger holds rows, each with the judge that names its record;\n\
     a formal ledger holds targets and properties, a property naming its record in intent.ref. A\n\
-    file of another form is refused by name. With no --ledger, admit reads each ledger that a line\n\
+    file of another form is refused by name. A ledger is a JSON file. A row holds id, status\n\
+    (open or credited), judge, statement.path and mutant.path, each a path below the top, and\n\
+    the texts mutant.old, mutant.new and mutant.expect, each one line, and an assumption of a\n\
+    row or a property's intent.ref names a record by the words verification/obligations.json,\n\
+    record ID and nothing ahead of them. admit refuses a row that lacks one of those five\n\
+    members, or whose mutant.old or mutant.new holds a line feed, by the reading that row\n\
+    makes of them, and prints a line ledger-word on standard error, with no refusal, for an\n\
+    assumption or an intent.ref that is a record's id in one word and so names no record.\n\
+    With no --ledger, admit reads each ledger that a line\n\
     of verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n\
     --base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\n\
-    base of REF and HEAD.\n\n\
+    base of REF and HEAD, and refuses a row that the base holds and that now reads neither\n\
+    open nor credited.\n\n\
     row --ledger PATH [--project PATH] --row ID --job LANE, with --module MODULE behind the job\n\
     for the jobs loom, genmc, kani and tlc alone, and with --record ID, or with --package\n\
     NAME --target TARGET and --test ID once or more, judges one row of a verification ledger\n\
@@ -33,7 +42,20 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
-    native install that HEAD's workflow states. HEAD holds the root manifest, the lock file,\n\
+    native install that HEAD's workflow states. A stored run of the workspace lane is made\n\
+    outside the workflow at the commit that row judges, in a clean checkout, by the commands\n\
+    of the workflow's workspace job under one EVIDENCE and the workflow's env values, with\n\
+    SPDK_PKG_CONFIG_PATH naming the host's own install: bash scripts/rust-lane.sh toolchains\n\
+    where the host lacks a pinned toolchain, then bash scripts/rust-lane.sh workspace, with\n\
+    CARGO_BUILD_JOBS=2, then bash scripts/rust-lane.sh summary workspace, then bash\n\
+    scripts/tool.sh verify-receipts credit --job workspace --evidence with that directory,\n\
+    which saves the receipt there. The evidence names no commit, so make no edit, commit or\n\
+    checkout between the lane's start and the credit step. Each workspace row of a ledger is\n\
+    then judged with EVIDENCE naming that directory, so those rows cost one lane run. An\n\
+    EVIDENCE at which no directory stands, or whose directory holds no receipt.json, is exit\n\
+    2 ahead of the admission. A run from a clean tree whose lane left no report.json says\n\
+    beside its refusal how the lane's first step ended its error stream.\n\
+    HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files. The admission\n\
     reads a package's sources in the checkout, so an entry that Git does not track, an\n\
     ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
@@ -96,7 +118,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     standard error, and in no receipt.\n\
     Under --mutant a request that row refuses (a target no frozen path covers, an old text that\n\
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
-    judgment, also where the lane run is incomplete. A run that row refuses behind its reading of\n\
+    judgment, also where the lane run is incomplete, and the first two of them ahead of the\n\
+    admission. A run that row refuses behind its reading of\n\
     the receipt's place leaves no file there, and a place that row refuses is left as it stood.\n\
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
     option, an ambiguous prefix, --module or another option with no operand) and words that row\n\
