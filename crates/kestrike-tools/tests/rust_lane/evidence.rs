@@ -141,11 +141,13 @@ fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_reco
                         fs::remove_dir_all(&inner).expect("the repository leaves");
                         symlink(root.join("absent"), &inner).expect("a link to nothing");
                     }
-                    let (inner, outer) = (inner.display(), outer.display());
-                    let passed = format!(
-                        "git rev-parse --git-dir passes over {inner} and names {outer} for"
+                    reason = format!(
+                        "a lane writes and removes its records under EVIDENCE, and at {at} git \
+                         rev-parse --git-dir names {}, neither the entry .git there nor the \
+                         directory that entry's gitdir line names, so Git lists the tracked \
+                         entries of another repository than the one at {at}",
+                        outer.display()
                     );
-                    reason = reason.replace(&unnamed, &passed);
                 }
                 "owned" => drop(command.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")),
                 _ => {
