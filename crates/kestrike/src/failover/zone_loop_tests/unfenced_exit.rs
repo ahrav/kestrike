@@ -192,6 +192,7 @@ fn idle(cell: &mut Cell, named: &ShardRecord) {
         let (tick, _) = round(cell);
         assert!(!replaces(&tick, 1));
         assert_eq!(row_of(&tick, 1), (ShardState::Initial, None));
+        assert_eq!(read(&tick, 1).page_zero, None, "a page read, exit closed");
     }
     let kept = receipt(cell, 1).unwrap();
     assert_eq!(kept.request.generation, named.generation);
