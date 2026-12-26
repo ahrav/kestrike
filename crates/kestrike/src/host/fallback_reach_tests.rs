@@ -173,9 +173,11 @@ impl<'w> Host<'w> {
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
-        Host::over((store, &registry, media), storage).run(|brought, _, _, given| {
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -191,6 +193,34 @@ impl<'w> Host<'w> {
                 &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
             );
             (fence, ended, cause, fallen)
+        })
+    }
+
+    pub(crate) fn cold<R>(
+        (store, media): (&Shared, &Media),
+        storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
+        covered: &[[u8; 32]],
+        served: impl FnOnce() -> R,
+    ) -> (bool, Readiness, u64, Vec<bool>, R) {
+        let registry = own_holds();
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.run(|brought, _, _, given| {
+            let Ok(owner) = brought else {
+                panic!("the start ended short of an owner");
+            };
+            let (readiness, installed) =
+                (owner.readiness(), owner.recovery_report().warm.installed);
+            let fencing = owner.coverage_mut().expect("the installed fencing");
+            let version = CacheVersion(0);
+            let admits = covered.iter().map(|key| fencing.admits(key, version));
+            (
+                given.is_some(),
+                readiness,
+                installed,
+                admits.collect(),
+                served(),
+            )
         })
     }
 }

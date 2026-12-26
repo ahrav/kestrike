@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use kestrike_tools::genmc::configuration::shapes_as_variable;
+use kestrike_tools::python::hexdigest;
 
 use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
@@ -15,6 +16,7 @@ use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::tool::{host, peak_binary};
 use crate::rust_lane::{LIMIT, Lane};
+use crate::rust_lane_checker_tools::mounting;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -69,6 +71,12 @@ case "$1 $2" in
     shift; exec "$STUB_TOOLS" . "$@" ;;
 esac
 case "$1 $2 $3" in
+  "scripts/tool.sh judge-quint trees") exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
+  "scripts/tool.sh judge-quint installed" | "scripts/tool.sh judge-quint identity")
+    [ -z "${STUB_STARTS:-}" ] || exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
+esac
+case "$1 $2 $3" in
+  "scripts/tool.sh judge-quint installed") exit 0 ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
     echo quint-shard-1-42-1; exit 0 ;;
@@ -78,7 +86,8 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-quint judge")
     echo judge >> "$STUB_CALLS"
     [ -z "${STUB_JUDGED:-}" ] || printf '%s\n' "${@:4}" > "$STUB_JUDGED"
-    [ -z "${STUB_REPORT:-}" ] || printf '%s\n' "$STUB_REPORT" > "$5/report.json"
+    [ -z "${STUB_REPORT:-}" ] || { printf '%s\n' "$STUB_REPORT" > "$5/report.json"; echo judged > "$5/receipt.json"; }
+    [ -z "${STUB_AT_JUDGE:-}" ] || eval "$STUB_AT_JUDGE"
     exit "${STUB_JUDGE:-0}" ;;
 esac
 case "$1 $2" in
@@ -515,6 +524,328 @@ fn a_failed_tools_step_leaves_no_result_of_an_earlier_run() {
             "fetch failed; see fetch.txt in the evidence\n",
             "{words:?}"
         );
+    }
+}
+
+const TREES: [(&str, &str, &str, &str); 4] = [
+    ("java", "jdk.tar.gz", "jdk", "bin/java"),
+    ("node", "node.tar.xz", "node", "bin/node"),
+    (
+        "apalache",
+        "apalache.tgz",
+        "home/apalache-dist-0.0.0",
+        "apalache/bin/apalache-mc",
+    ),
+    ("quint", "quint.tgz", "npm/node_modules", ".bin/quint"),
+];
+
+const STAND_IN: &str = "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$STUB_STARTS\"\n[ \"${2:-}\" != ci ] || { cp -R \"$STUB_TREES/quint.tgz\" \"$4/node_modules\" && : > \"$4/node_modules/.package-lock.json\"; }\n";
+
+const TAG: (&str, &str) = (
+    "@informalsystems/quint/dist/src/apalache.js",
+    "DEFAULT_APALACHE_VERSION_TAG = '0.0.0'\n",
+);
+
+const FETCHED: &str =
+    "#!/bin/bash\necho curl >> \"$STUB_CALLS\"\nprintf '%s\\n' \"${3##*/}\" > \"$3\"\n";
+
+const UNPACKED: &str = "#!/bin/bash\ncp -R \"$STUB_TREES/${2##*/}/.\" \"$4\"\n";
+
+fn stand_in(other: bool) -> String {
+    format!("{STAND_IN}{}", if other { "# other\n" } else { "" })
+}
+
+fn plant(tree: &Path, program: &str, other: bool) {
+    let path = tree.join(program);
+    directory(path.parent().expect("a program has a parent"), 0o700);
+    executable(&path, &stand_in(other));
+    if program == ".bin/quint" {
+        written(&tree.join(TAG.0), TAG.1);
+    }
+}
+
+fn manifest(program: &str, other: bool) -> String {
+    let mut lines = format!("x {} {program}\n", hexdigest(stand_in(other).as_bytes()));
+    if program == ".bin/quint" {
+        lines += &format!("- {} {}\n", hexdigest(TAG.1.as_bytes()), TAG.0);
+    }
+    hexdigest(lines.as_bytes())
+}
+
+struct Kept {
+    lane: Lane,
+    root: PathBuf,
+    entry: PathBuf,
+}
+
+fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let mut names = Vec::new();
+    let tools = TREES.map(|(tool, archive, _, program)| {
+        let sha256 = hexdigest(format!("{archive}\n").as_bytes());
+        names.push(sha256[..12].to_owned());
+        plant(&lane.path("trees").join(archive), program, tool == unpacked);
+        format!(
+            r#""{tool}": {{"sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}"}}"#,
+            manifest(program, false)
+        )
+    });
+    names.push(manifest(".bin/quint", false)[..12].to_owned());
+    let entry = lane
+        .path("home/.cache/kestrike-quint")
+        .join(names.join("-"));
+    if let Some(differs) = planted {
+        for (tool, _, tree, program) in TREES {
+            plant(&entry.join(tree), program, tool == differs);
+        }
+    }
+    let quint = root.join("verification/quint");
+    fs::write(
+        quint.join("expected.json"),
+        format!("{{{}, \"workers\": 1}}\n", tools.join(", ")),
+    )
+    .expect("the declaration is written");
+    for name in ["package.json", "package-lock.json"] {
+        fs::write(quint.join(name), "{}\n").expect("the package file is written");
+    }
+    Kept { lane, root, entry }
+}
+
+impl Kept {
+    fn run(&self, word: &str) -> (Run, Option<String>) {
+        self.run_under(word, &[])
+    }
+
+    fn run_under(&self, word: &str, inherited: &[(&str, &str)]) -> (Run, Option<String>) {
+        let mut command = quint(&self.lane, &self.root, &[word]);
+        command
+            .env("STUB_STARTS", self.lane.path("starts"))
+            .env("STUB_TREES", self.lane.path("trees"))
+            .envs(inherited.iter().copied());
+        let step = self.lane.run(command);
+        let starts = self.lane.path("starts");
+        (step, (!absent(&starts)).then(|| read(&starts)))
+    }
+}
+
+#[test]
+fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_nothing_of_it_started()
+{
+    let kept = cached(Some("none"), "none");
+    let (step, starts) = kept.run("quint");
+    let started = [
+        "jdk/bin/java -version",
+        "node/bin/node --version",
+        "npm/node_modules/.bin/quint --version",
+    ]
+    .map(|start| format!("{}/{start}\n", kept.entry.display()));
+    assert_eq!(starts, Some(started.concat()), "{}", shown(&step));
+    assert_eq!(
+        calls(&kept.lane),
+        "",
+        "an entry as declared fetches nothing"
+    );
+    for (tool, _, tree, program) in TREES {
+        let kept = cached(Some(tool), "none");
+        let (step, starts) = kept.run("quint");
+        assert_eq!(step.code, Some(1), "{tool}: {}", shown(&step));
+        assert_eq!(starts, None, "{tool}: {}", shown(&step));
+        assert_eq!(calls(&kept.lane), "curl\n", "{tool}");
+        assert_eq!(
+            kept.lane.read("evidence/failure.txt"),
+            format!(
+                "fetch failed; see fetch.txt in the evidence; the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: judge-quint: the {tool} tree {}/{tree} digests to {}, declared {}\n",
+                kept.entry.display(),
+                manifest(program, true),
+                manifest(program, false)
+            )
+        );
+    }
+}
+
+#[test]
+fn a_quint_install_is_compared_behind_its_fetch_and_takes_the_place_of_an_entry_that_differs() {
+    for (planted, unpacked) in [
+        (None, "none"),
+        (Some("java"), "none"),
+        (Some("quint"), "none"),
+        (Some("node"), "java"),
+        (None, "apalache"),
+    ] {
+        let row = format!("{planted:?} {unpacked}");
+        let kept = cached(planted, unpacked);
+        executable(&kept.lane.bin().join("curl"), FETCHED);
+        executable(&kept.lane.bin().join("tar"), UNPACKED);
+        let (step, starts) = kept.run("quinttools");
+        let entry = kept.entry.display();
+        let install = format!(
+            "{entry}.partial/node/bin/node {entry}.partial/node/bin/npm ci --prefix {entry}.partial/npm --no-audit --no-fund --ignore-scripts\n"
+        );
+        assert_eq!(starts, Some(install), "{row}: {}", shown(&step));
+        assert_eq!(calls(&kept.lane), "curl\n".repeat(4), "{row}");
+        for (tool, _, tree, program) in TREES {
+            let stands = read(&kept.entry.join(tree).join(program));
+            assert_eq!(stands, stand_in(tool == unpacked), "{row}: {tool}");
+        }
+        let differing = TREES.iter().find(|(tool, ..)| *tool == unpacked);
+        assert_eq!(
+            step.code,
+            Some(i32::from(differing.is_some())),
+            "{row}: {}",
+            shown(&step)
+        );
+        if let Some((tool, _, tree, program)) = differing {
+            assert_eq!(
+                kept.lane.read("evidence/failure.txt"),
+                format!(
+                    "the Quint tools differ from their declaration behind their install: judge-quint: the {tool} tree {entry}/{tree} digests to {}, declared {}\n",
+                    manifest(program, true),
+                    manifest(program, false)
+                ),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_declared_digest_that_names_a_path_outside_the_quint_cache_removes_nothing_and_fetches_nothing()
+{
+    for (part, planted) in [
+        ("aaaaaaaaaaaa", "../../victim"),
+        ("bbbbbbbbbbbb", "/../../../b/"),
+        ("cccccccccccc", "/../../../c/"),
+        ("dddddddddddd", "/../../../d/"),
+        ("eeeeeeeeeeee", "/../../../e/"),
+        ("eeeeeeeeeeee", "EEEEEEEEEEEE"),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let declared = DECLARATION.replace(part, planted);
+        fs::write(root.join("verification/quint/expected.json"), declared)
+            .expect("the declaration is written");
+        let step = lane.run(quint(&lane, &root, &["quinttools"]));
+        assert_eq!(step.code, Some(1), "{planted}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{planted}");
+        let failure = lane.read("evidence/failure.txt");
+        let reason = "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under ";
+        assert!(failure.starts_with(reason), "{planted}: {failure}");
+        assert!(failure.contains(planted), "{planted}: {failure}");
+    }
+    for word in ["quinttools", "quint"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let declared = DECLARATION.replace("aaaaaaaaaaaa", "../../victim");
+        fs::write(root.join("verification/quint/expected.json"), declared)
+            .expect("the declaration is written");
+        let name = PREFIX.replace("aaaaaaaaaaaa", "victim");
+        let outside = lane.path("home").join(name).join("kept");
+        written(&outside, "kept\n");
+        directory(&lane.path("home/.cache/kestrike-quint"), 0o700);
+        let step = lane.run(quint(&lane, &root, &[word]));
+        assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
+        assert_eq!(read(&outside), "kept\n", "{word}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{word}");
+        let failure = lane.read("evidence/failure.txt");
+        let reason = "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under ";
+        assert!(failure.starts_with(reason), "{word}: {failure}");
+    }
+}
+
+#[test]
+fn an_apalache_version_that_is_no_directory_name_or_no_text_leaves_the_quint_cache_as_it_stands() {
+    let no_name = "the declared Apalache version gives ";
+    let unread = "rust-lane.sh failed at line ";
+    for (version, reason) in [
+        (r#""version": "/../../../../victim""#, no_name),
+        (r#""version": """#, no_name),
+        (r#""version": "0.0.0/x""#, no_name),
+        (r#""versions": "0.0.0""#, unread),
+    ] {
+        for (planted, word) in [
+            (None, "quinttools"),
+            (Some("none"), "quinttools"),
+            (Some("java"), "quinttools"),
+            (Some("java"), "quint"),
+        ] {
+            let kept = cached(planted, "none");
+            let at = kept.root.join("verification/quint/expected.json");
+            let declared = read(&at);
+            let (ahead, apalache) = declared.split_once(r#""apalache": {"#).expect("the tool");
+            let apalache = apalache.replacen(r#""version": "0.0.0""#, version, 1);
+            fs::write(&at, format!("{ahead}\"apalache\": {{{apalache}")).expect("the pins");
+            let outside = kept.lane.path("home/.cache/victim/kept");
+            written(&outside, "kept\n");
+            let (step, starts) = kept.run(word);
+            let row = format!("{version} {planted:?} {word}: {}", shown(&step));
+            assert_eq!(step.code, Some(1), "{row}");
+            assert_eq!((calls(&kept.lane).as_str(), starts), ("", None), "{row}");
+            let failure = kept.lane.read("evidence/failure.txt");
+            assert!(failure.starts_with(reason), "{row}: {failure}");
+            assert!(
+                failure.contains("quint_apalache") || reason == no_name,
+                "{row}: {failure}"
+            );
+            assert_eq!(read(&outside), "kept\n", "{row}");
+            let java = kept.entry.join("jdk/bin/java");
+            assert_eq!(java.is_file(), planted.is_some(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command() {
+    let removal = "the lane could not remove the tool cache entry ";
+    let staged = "the lane could not stage the Quint package in ";
+    for (program, on, fetched, reason) in [
+        ("mount", "/mounted", 0, removal),
+        ("mount", "", 0, removal),
+        ("rm", "-rf*", 0, removal),
+        ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
+        ("cp", "verification/*", 4, staged),
+        (
+            "rm",
+            "*/archives.sha256",
+            4,
+            "the lane could not remove the archives and npm's lockfile from ",
+        ),
+        (
+            "mv",
+            "-T*",
+            4,
+            "the lane could not put the Quint install in place at ",
+        ),
+    ] {
+        let kept = cached(Some("java"), "none");
+        executable(&kept.lane.bin().join("curl"), FETCHED);
+        executable(&kept.lane.bin().join("tar"), UNPACKED);
+        let mut startup = None;
+        if program == "mount" {
+            startup = mounting(&kept.lane, on);
+            if startup.is_none() {
+                continue;
+            }
+        } else {
+            let real = shell_word(&which(program));
+            let fails =
+                format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n");
+            executable(&kept.lane.bin().join(program), &fails);
+        }
+        let inherited: Vec<(&str, &str)> = startup.iter().map(|at| ("BASH_ENV", &**at)).collect();
+        let (step, _) = kept.run_under("quinttools", &inherited);
+        let row = format!("{program} {on}: {}", shown(&step));
+        assert_eq!(step.code, Some(1), "{row}");
+        let failure = kept.lane.read("evidence/failure.txt");
+        assert!(failure.starts_with(reason), "{row}: {failure}");
+        assert!(
+            failure.contains("; the lane starts nothing of the cached Quint install, "),
+            "{row}: {failure}"
+        );
+        assert_eq!(calls(&kept.lane), "curl\n".repeat(fetched), "{row}");
+        if startup.is_some() {
+            assert_eq!(read(&kept.root.join("kept")), "mounted\n", "{row}");
+        }
     }
 }
 
@@ -1071,6 +1402,66 @@ fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
 }
 
 #[test]
+fn a_join_ends_at_a_shards_entry_that_is_a_link_or_holds_no_directory_and_keeps_a_single_run_s_records()
+ {
+    for (planted, reason) in [
+        ("link", "is a symbolic link"),
+        ("empty", "holds no directory"),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = root.join("held");
+        earlier(&held);
+        let shards = held.join("shards");
+        if planted == "link" {
+            directory(&lane.path("elsewhere"), 0o700);
+            symlink(lane.path("elsewhere"), &shards).expect("the link is made");
+        } else {
+            directory(&shards, 0o700);
+        }
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        command.env("EVIDENCE", &held);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{planted}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{planted}");
+        let line = format!(
+            "::error::the Quint join reads each shard's evidence under {shards}, and {shards} \
+             {reason}\n",
+            shards = shards.display()
+        );
+        assert!(step.stderr.ends_with(&line), "{planted}: {}", shown(&step));
+        kept(&held, planted);
+        assert_eq!(read(&held.join("failure.txt")), "earlier\n", "{planted}");
+    }
+}
+
+#[test]
+fn a_run_ends_where_the_start_resolved_no_directory_behind_a_check_that_passed() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    symlink("absent", root.join("dangling")).expect("the link is made");
+    let held = root.join("dangling/held");
+    let host = host().expect("the launcher builds the tools' binary");
+    let passing = format!(
+        "#!/bin/bash\n[ \"$2 $3\" != 'lane-read evidence' ] || exit 0\nexec {} \"$@\"\n",
+        shell_word(&peak_binary(&host))
+    );
+    executable(&lane.path("passing-tools"), &passing);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("STUB_TOOLS", lane.path("passing-tools"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    let line = format!(
+        "::error::EVIDENCE cannot be entered at {}, whose earlier records a Quint run removes\n",
+        held.display()
+    );
+    assert!(step.stderr.ends_with(&line), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+}
+
+#[test]
 fn a_join_removes_the_failure_of_an_earlier_single_run() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
@@ -1327,7 +1718,7 @@ fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
                 git(&lane, &work, &[&init[..], &[utf8(&meta)]].concat());
                 let held = meta.join("refs/heads");
                 earlier(&held);
-                directory(&held.join("shards"), 0o700);
+                directory(&held.join("shards/one"), 0o700);
                 let meta = fs::canonicalize(&meta).expect("the Git directory resolves");
                 let reason = format!(
                     "{lead} {} stands in the Git directory {}\n",
@@ -1350,7 +1741,7 @@ fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
                     _ => (bare.join("worktrees/tree"), "Git directory"),
                 };
                 earlier(&held);
-                directory(&held.join("shards"), 0o700);
+                directory(&held.join("shards/one"), 0o700);
                 let inside = match arm {
                     "inside" => fs::canonicalize(&bare),
                     _ => fs::canonicalize(&held),
@@ -1422,7 +1813,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
             _ => root.join("held"),
         };
         if arm != "unsharded" {
-            directory(&held.join("shards"), 0o700);
+            directory(&held.join("shards/one"), 0o700);
         }
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
             written(&held.join(kept), "earlier\n");
@@ -1531,7 +1922,7 @@ fn a_join_writes_under_a_linked_ancestor_and_beside_tracked_files_it_leaves() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let real = lane.path("real/join");
-    directory(&real.join("shards"), 0o700);
+    directory(&real.join("shards/one"), 0o700);
     symlink("real", lane.path("alias")).expect("the link is made");
     let spelled = lane.path("alias/join");
     let mut command = quint(&lane, &root, &["quint", "join"]);
@@ -1572,7 +1963,7 @@ fn a_join_that_ends_ahead_of_its_report_leaves_no_record_of_an_earlier_join() {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let evidence = lane.path("evidence");
-        directory(&evidence.join("shards"), 0o700);
+        directory(&evidence.join("shards/one"), 0o700);
         for name in JUDGED {
             written(&evidence.join(name), "an earlier join's\n");
         }
@@ -1615,7 +2006,7 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let evidence = lane.path("evidence");
-    directory(&evidence.join("shards"), 0o700);
+    directory(&evidence.join("shards/one"), 0o700);
     written(&evidence.join("report.json"), "an earlier join's\n");
     let mut refused = quint(&lane, &root, &["quint", "join"]);
     refused
@@ -1637,6 +2028,54 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
     assert_eq!(lane.read("evidence/report.json"), "{\"code\": 0}\n");
     assert_eq!(lane.read("evidence/exit.txt"), "0\n");
     assert!(absent(&evidence.join("failure.txt")));
+    let lock =
+        "Cargo.lock changed during the lane; a command resolved the workspace without --locked\n";
+    for (at, code, failure) in [
+        ("kill -KILL \"$PPID\"", None, None),
+        ("printf '# resolved\\n' >> Cargo.lock", Some(1), Some(lock)),
+    ] {
+        let mut ended = quint(&lane, &root, &["quint", "join"]);
+        ended
+            .env("STUB_REPORT", r#"{"code": 0}"#)
+            .env("STUB_AT_JUDGE", at);
+        let step = lane.run(ended);
+        assert_eq!(step.code, code, "{at}: {}", shown(&step));
+        assert_eq!(lane.read("evidence/exit.txt"), "pending\n", "{at}");
+        assert_eq!(lane.read("evidence/receipt.json"), "judged\n", "{at}");
+        let written = evidence.join("failure.txt");
+        let written = (!absent(&written)).then(|| read(&written));
+        assert_eq!(written.as_deref(), failure, "{at}");
+    }
+}
+
+#[test]
+fn a_join_stopped_in_its_removal_leaves_no_receipt_without_its_end() {
+    let removed = [&JUDGED[..], &WITHDRAWN[..], &["failure.txt"]].concat();
+    for last in &removed {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        directory(&evidence.join("shards/one"), 0o700);
+        for name in &removed {
+            written(&evidence.join(name), "an earlier join's\n");
+        }
+        let real = shell_word(&which("rm"));
+        let stops = format!(
+            "#!/bin/bash\nfor name in \"$@\"; do\n  [[ $name != -* ]] || continue\n  {real} -f -- \"$name\"\n  \
+             [ \"${{name##*/}}\" != {last} ] || {{ kill -KILL \"$PPID\"; exit 1; }}\ndone\n"
+        );
+        executable(&lane.bin().join("rm"), &stops);
+        let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+        assert_eq!(step.code, None, "{last}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{last}");
+        assert!(absent(&evidence.join(last)), "{last}");
+        for credit in ["receipt.json", "report.json", "credit.json"] {
+            assert!(
+                absent(&evidence.join(credit)) || !absent(&evidence.join("exit.txt")),
+                "{credit} of the earlier join stands with no end behind the removal of {last}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2009,6 +2448,53 @@ fn the_lane_reads_head_without_an_exported_object_directory_and_ends_at_a_read_t
     }
 }
 
+#[test]
+fn a_process_that_keeps_the_read_of_head_s_output_open_holds_no_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let held = lane.path("holder");
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || \
+                  { setsid sleep 45 & echo $! > \"$STUB_HOLDER\"; }\nexec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_GIT", which("git"))
+        .env("STUB_HOLDER", &held);
+    let began = std::time::Instant::now();
+    let step = lane.run(command);
+    let took = began.elapsed();
+    let holder: u32 = read(&held).trim().parse().expect("the holder's ID");
+    signal(holder, libc::SIGKILL);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert!(took < Duration::from_secs(30), "{took:?}: {}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+}
+
+#[test]
+fn a_read_of_head_that_stalls_ends_the_lane_at_its_deadline_with_the_read_s_name() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || exec sleep 600\n\
+                  exec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut stalled = quint(&lane, &root, &["quint", "1"]);
+    stalled.env("STUB_GIT", which("git"));
+    let began = std::time::Instant::now();
+    let step = lane.run_within(stalled, Duration::from_secs(150));
+    let took = began.elapsed();
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert!(
+        took >= Duration::from_secs(60),
+        "{took:?}: {}",
+        shown(&step)
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "git show-ref --verify --hash HEAD did not end within its 60s deadline\n"
+    );
+    assert_eq!(calls(&lane), "");
+}
+
 /// With an unborn HEAD and a tag named `HEAD`, the lane passes an empty `--revision` argument to
 /// `judge-quint sources`.
 #[test]
@@ -2042,7 +2528,7 @@ fn a_join_lists_tracked_entries_under_each_exported_pathspec_mode() {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         let mut join = quint(&lane, &root, &["quint", "join"]);
         join.env("EVIDENCE", &held).env(name, "1");
         let step = lane.run(join);
@@ -2079,7 +2565,7 @@ fn the_lane_s_listing_starts_no_program_that_core_fsmonitor_names() {
         &format!("#!/bin/sh\n: > {}\nexit 1\n", shell_word(&started)),
     );
     let held = root.join("held");
-    directory(&held.join("shards"), 0o700);
+    directory(&held.join("shards/one"), 0o700);
     written(&held.join("report.json"), "tracked\n");
     git(&lane, &root, &["add", "held/report.json"]);
     git(&lane, &root, &["config", "core.fsmonitor", utf8(&monitor)]);
@@ -2197,7 +2683,8 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let record = lane.path("lazy");
-    let script = "#!/bin/bash\nprintf '%s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \"$*\" >> \"$STUB_LAZY\"\n\
+    let script = "#!/bin/bash\nprintf '%s %s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \
+                  \"${GIT_ALLOW_PROTOCOL+set}:${GIT_ALLOW_PROTOCOL-}\" \"$*\" >> \"$STUB_LAZY\"\n\
                   exec \"$STUB_GIT\" \"$@\"\n";
     executable(&lane.bin().join("git"), script);
     let mut command = quint(&lane, &root, &["quint", "1"]);
@@ -2221,12 +2708,12 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
         let read = format!("{made}{words}");
         assert!(seen(&read), "{read}: {lines}");
     }
-    let exact = "1 show-ref --verify --hash HEAD";
+    let exact = "1 set: show-ref --verify --hash HEAD";
     assert!(lines.lines().any(|line| line == exact), "{exact}: {lines}");
     assert!(seen(" cat-file -t "), "cat-file -t: {lines}");
     let unswitched: Vec<_> = lines
         .lines()
-        .filter(|line| !line.starts_with("1 "))
+        .filter(|line| !line.starts_with("1 set: "))
         .collect();
     assert!(unswitched.is_empty(), "{unswitched:?}: {lines}");
 }
@@ -2292,7 +2779,7 @@ fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit()
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         written(&held.join("report.json"), "tracked\n");
         git(&lane, &root, &["add", "held/report.json"]);
         let commit = ["commit", "--quiet", "-m", "held"];
@@ -2336,7 +2823,7 @@ fn a_run_and_a_join_end_at_a_missing_index_beside_a_branch_git_cannot_read() {
         let root = rooted(&lane, false);
         git(&lane, &root, &["checkout", "--quiet", "-b", "held"]);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         written(&held.join("report.json"), "tracked\n");
         git(&lane, &root, &["add", "held/report.json"]);
         let commit = ["commit", "--quiet", "-m", "held"];
@@ -2474,7 +2961,7 @@ fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_r
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
     let held = root.join("held");
-    directory(&held.join("shards"), 0o700);
+    directory(&held.join("shards/one"), 0o700);
     let mut join = exported(quint(&lane, &root, &["quint", "join"]));
     join.env("EVIDENCE", &held);
     let step = lane.run(join);

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::super::super::link::{Faults, LinkEnd, Net, network};
+use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
@@ -1043,6 +1043,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
 
     fn rx_ring(&self) -> u32 {
         self.under.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.under.rx_drawn()
     }
 
     fn reclaim(&mut self) {
@@ -3123,7 +3127,7 @@ const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 const READY_LINE: &str = "observe: raw-wire responder ready\n";
 
 /// The test harness of this executable on the one case `case` of this file, with [`LINE_CHILD`] set to `role`
-/// and the harness's own options, its output captured. The child is spawned while no fixture or lock-holding
+/// and the harness's own options, its output captured. The child is spawned while no fixture or test
 /// membership of the process lives, as the crate's children are.
 fn harness(case: &str, role: &str) -> std::process::Command {
     let case = format!("net::host_pair_tests::raw_wire::tests::{case}");
@@ -5845,6 +5849,12 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
+    // The counting transport gives each datagram its link drew, which its probe counted as handed on. The probe's count is taken and set to zero, so a member that gave that tally in the link's place reads zero.
+    rx_drawn_stands(
+        &mut near.link,
+        near.pool,
+        probes[0].received.replace(0) as u64,
+    );
 }
 
 /// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped
