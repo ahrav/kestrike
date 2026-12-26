@@ -773,9 +773,14 @@ fn direct_child_starts(code: &str) -> Vec<String> {
             let binding = format!("let{local}=");
             let last = code[..at].rfind(&binding).filter(|_| named);
             last.is_some_and(|last| {
-                let value = &code[last + binding.len()..at];
-                let value = value.split(';').next().unwrap_or(value);
-                value.contains("child_env(")
+                let between = &code[last + binding.len()..at];
+                let value = between.split(';').next().unwrap_or(between);
+                let mut depth = 0_i32;
+                let closed = between.chars().any(|c| {
+                    depth += i32::from(c == '{') - i32::from(c == '}');
+                    depth < 0
+                });
+                value.contains("child_env(") && !closed
             })
         };
         let env = arguments.iter().rev().find(|argument| !argument.is_empty());
@@ -793,7 +798,7 @@ fn direct_child_starts(code: &str) -> Vec<String> {
 
 #[test]
 fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
-    let rows: [(&str, &[&str]); 13] = [
+    let rows: [(&str, &[&str]); 14] = [
         ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
         ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
         (
@@ -815,6 +820,10 @@ fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_chi
         (
             "let env = child_env(&given); let env = other; ExactChild::spawn(id, &env)",
             &["ExactChild::spawn(id,&env)"],
+        ),
+        (
+            "fn first() { let env = child_env(&given); } fn second(env: &[Pair]) { ExactChild::spawn(id, env) }",
+            &["ExactChild::spawn(id,env)"],
         ),
         (
             "crate::exact_child::ExactChild::spawn(id, env).unwrap()",
