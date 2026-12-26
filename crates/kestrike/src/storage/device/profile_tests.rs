@@ -248,7 +248,10 @@ fn a_boundary_offset_past_its_period_refuses() {
 /// granularity 8 is no power-of-two multiple; a 16 KiB unit exceeds an
 /// 8 KiB command; an 8 KiB sector does not divide 4 KiB; a 24-block stripe
 /// is no power of two; and NABO 8 with NABSPF 31 under a 32-block unit
-/// leaves no aligned unit that does not cross a boundary.
+/// leaves no aligned unit that does not cross a boundary. A 4-block unit at
+/// granularity 256 refuses by the same name as the 24-block unit, though
+/// 4 and 256 share their odd factor where 24 and 8 differ in theirs: a unit
+/// is its granularity times a power of two, and 4 is below 256.
 #[test]
 fn inconsistent_geometry_refuses_by_name() {
     assert_eq!(
@@ -264,6 +267,17 @@ fn inconsistent_geometry_refuses_by_name() {
         atomics(AtomicsRefusal::UnitNotGranularityPower {
             unit: 24,
             granularity: 8
+        })
+    );
+    assert_eq!(
+        derive(Fields {
+            nsfeat: 0,
+            vendor: Some((3, 255, 0)),
+            ..EBS
+        }),
+        atomics(AtomicsRefusal::UnitNotGranularityPower {
+            unit: 4,
+            granularity: 256
         })
     );
     assert_eq!(
