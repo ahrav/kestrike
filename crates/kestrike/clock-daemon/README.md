@@ -281,7 +281,12 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
    `record-refused:segment-owner`: its reader needs both numbers as the host holds them. The record's directory is `/run`, which holds the runtime
    files of every service of the host, so it is not mounted for the record.
 9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
-   ends in `writer=admitted` behind a record that the reader took.
+   ends in `writer=admitted` behind a record that the reader took. The probe has no default for its scale,
+   its two counts and its width: it is given what the owner's reader is given. The soak's bound run, the
+   one start in this tree that opens the segment, gives its reader what the probe takes as
+   `--scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000`
+   (`CLOCK`, `CLOCK_READ_ATTEMPTS` and `CLOCK_BRACKET_NS` of `crates/kestrike/src/soak/bound.rs`) and
+   waits `START_WAIT`, 30 s, for its first trusted reading, which the probe takes as `--wait-ms 30000`.
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
 that reads it. The inspector that writes the record and each reader that takes it run in the daemon's time
