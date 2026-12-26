@@ -16,6 +16,12 @@
 //! | a recorded built-in name of a protocol or a scope | `rt_protos` with its drop-in directory, `rt_scopes` | each built-in name at its built-in value |
 //! | a device by its index, an address, a metric, an MTU, a route type | none | nothing |
 //!
+//! The binder also reads two words of a listing by their spelling: `table
+//! local` on a route, as the kernel's own entry of an address, and `lookup
+//! main` on a rule, as the main table. `ip` prints a table under the name
+//! its file gives it, so the check holds the built-in table names `local`,
+//! `main` and `default` to 255, 254 and 253.
+//!
 //! The names files of words the binder never hands over (link groups,
 //! address protocols, netlink protocols) stay unread. A recorded name that
 //! a host's own file gave is handed over as recorded: the check holds it to
@@ -58,7 +64,8 @@ const DROP_INS: usize = 64;
 const LINE: usize = 511;
 
 /// The file that names the values of one kind, whether a drop-in directory `<file>.d` stands beside it, the
-/// greatest value of the kind, and the names `ip` holds built in for a word of the kind that a record can hold.
+/// greatest value of the kind, and the names `ip` holds built in for the kind that a record can hold or that
+/// the binder reads in a listing.
 type Kind = (&'static str, bool, u32, &'static [(&'static str, u32)]);
 
 const KINDS: [Kind; 5] = [
@@ -66,10 +73,10 @@ const KINDS: [Kind; 5] = [
     ("rt_scopes", false, 255, &SCOPES),
     ("rt_realms", false, 255, &[]),
     ("rt_dsfield", false, 255, &[]),
-    ("rt_tables", true, u32::MAX, &[]),
+    ("rt_tables", true, u32::MAX, &TABLES),
 ];
 
-/// The protocol and scope names of `ip`'s own tables, which it prints without reading a names file.
+/// The protocol, scope and table names of `ip`'s own tables, which it prints without reading a names file.
 #[rustfmt::skip]
 const PROTOCOLS: [(&str, u32); 21] = [
     ("unspec", 0), ("redirect", 1), ("kernel", 2), ("boot", 3), ("static", 4), ("gated", 8), ("ra", 9),
@@ -78,6 +85,7 @@ const PROTOCOLS: [(&str, u32); 21] = [
 ];
 #[rustfmt::skip]
 const SCOPES: [(&str, u32); 5] = [("global", 0), ("site", 200), ("link", 253), ("host", 254), ("nowhere", 255)];
+const TABLES: [(&str, u32); 3] = [("default", 253), ("main", 254), ("local", 255)];
 
 /// A names file, or a drop-in directory, outside the closed form: its path on the host, the line counted from 1,
 /// or 0 where the entry itself is refused, and the refused construct.
