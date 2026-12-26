@@ -271,17 +271,12 @@ stays `Enrolling` in that phase until the hold clears.
     designation of a row in phase `Enrolled`.
   - `Replacing` rows get a `Replace` under the hold only when its one write is the correlated hold.
   - `NoCandidate` and `Closed` rows hold a need the row does not print, fresh or standby. Rows in the states the
-    plan reads before the need (`NamedElsewhere`, `RetirementRequested`, `ReplacementHeld`, `Replacing`,
-    `LossUnconfirmed`, `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of
-    such a row from its shard record and the record of its active volume
-    ([reading a store record](README.md#reading-a-store-record)), as the `need-fresh` row of
-    [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
+    plan reads before the need (`RetirementRequested`, `ReplacementHeld`, `Replacing`, `LossUnconfirmed`,
+    `ReplacementExhausted`, `VolumeImpaired`) can hold a fresh need as well. Take the need of such a row from its
+    shard record and the record of its active volume ([reading a store record](README.md#reading-a-store-record)),
+    as the `need-fresh` row of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, from the lines
     `kestrike-record 'shard#<shard>'` and `kestrike-record 'volume#<volume id>'` print. The need of a row whose
     records cannot be read or decoded stays undecided.
-  - A `NamedElsewhere` row can hold a fresh need that `fresh-held-operator` counts. The plan takes no step of an
-    enrollment and no `Replace` step for its shard while the record of its active volume names another shard,
-    with the hold set or cleared: open the row `volume-named-elsewhere` of the ownership guide
-    ([RB-route-ownership](RB-route-ownership.md)).
   - A `Closed` row with blocker `AttachClosed`, or a `NoCandidate` row with blocker `Headroom`, on a volume with
     three live attaches can wait on the end that would free a slot for its candidate's new attach: the hold
     withholds that end.

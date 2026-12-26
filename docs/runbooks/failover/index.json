@@ -1707,11 +1707,6 @@
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/failover/flip.rs",
-     "symbol": "pub fn volume_state",
-     "sha256": null
     }
    ],
    "alarms": [],
@@ -2332,12 +2327,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
-     "symbol": "fn assess",
-     "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
-     "symbol": "fn protected",
+     "symbol": "fn name_foreign",
      "sha256": null
     },
     {
@@ -2351,10 +2341,10 @@
     "budget-generation",
     "budget-lsn",
     "enumeration-foreign",
+    "foreign-volume",
     "owner-lost-unfenced",
     "registrant-foreign",
     "stale-serving",
-    "volume-named-elsewhere",
     "withdrawn-unverified"
    ],
    "status": "DRAFT",

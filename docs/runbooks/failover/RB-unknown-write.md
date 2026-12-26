@@ -55,8 +55,7 @@ restart again: the rerun is the supervisor's, and no supervisor ships on this tr
 held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
-`VolumeNamedElsewhere` is one, on the row of a shard whose active volume's record names another shard.
-`StandbySilent` is another, on the row of a shard whose named standby the loop reads silent. The loop makes that
+`StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
 reading only beside an owner whose report does not read `health` `unhealthy`, which a held owner's host seals
 (HOST-HEALTH in `host/agent.rs`), so the blocker stands beside a held restart only in a report whose health
 reading has yet to follow its entry; the owner's entry and the page show the hold there. The entry's tenure is the `(g, 2E)` of the record the restart read and

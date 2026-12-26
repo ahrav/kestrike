@@ -6,7 +6,7 @@
    "hand": "judged",
    "words": ["report-forged", "stale-serving", "need-fresh", "owner-attach-ended", "host-silent",
              "budget-generation", "budget-lsn", "self-suspect-zone", "report-schema",
-             "volume-named-elsewhere"]},
+             "foreign-volume"]},
   {"case": "each_committed_guide_reads_a_sealed_status_field_first_at_its_part_path",
    "hand": "unjudged",
    "words": ["wave-halted"]},

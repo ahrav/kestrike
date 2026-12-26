@@ -106,8 +106,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   `preempt-aborted` withdrawals match only without a check and with `entries.flip` false, and check routes use
   `entries.recovery.next`, `.store` or `.kind` where named. An entry that reads
   `entries.flip` true requests the volume's retirement, which the planner reads ahead of every hold
-  (`requests_retirement`, the first return of `assess` in `failover/zone_loop/plan.rs` behind its test of another
-  shard's name on the active volume's record): a row the planner assesses
+  (`requests_retirement`, the first return of `assess` in `failover/zone_loop/plan.rs`): a row the planner assesses
   with that entry reads state `RetirementRequested` and not this blocker, and the Deviation of
   [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) routes that state. Step D2 does not run for that
   entry. For the owner's
@@ -581,7 +580,10 @@ EC2 reports the active volume impaired: its status checks read `warning` or `imp
 (`zone_loop/evidence.rs`); `insufficient-data` reads no value. The loop reads it impaired from the first such
 observation. The shard reads `VolumeImpaired` with the blocker `VolumeImpaired`, and the loop
 provisions nothing for it, alone or beside other impaired volumes. Beside a volume that reads lost, an impaired
-volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/loss.rs`).
+volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/loss.rs`). Read the volume's
+record ahead of step V1 ([reading a store record](README.md#reading-a-store-record)): where its `shard:` line
+names another shard than the row's, every sequence of the shard refuses the volume whatever its health, so open
+the row `foreign-volume` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)) first.
 
 ### Step V1: Confirm the impairment and the hold
 
