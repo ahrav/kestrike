@@ -294,6 +294,83 @@ fn the_receipt_codec_and_successor_rule() {
     assert_eq!(other.succeeds(&base), Err(SuccessorRule::Identity));
 }
 
+/// The fixed bytes test `Receipt::encode` and `Receipt::decode` independently against the stored layout of format 1
+/// and of format 2. A round trip passes if `Receipt::encode` and `Receipt::decode` agree on the same incorrect
+/// layout.
+#[test]
+fn a_receipt_encodes_its_stored_bytes() {
+    const NAMESPACE: [u8; 16] = [
+        0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e,
+        0x7f,
+    ];
+    let held = Receipt {
+        request: Request {
+            namespace: Namespace::new(NAMESPACE).unwrap(),
+            shard: Shard::new(0x0102_0304).unwrap(),
+            generation: ShardGeneration::new(0x1112_1314).unwrap(),
+        },
+        layout: Layout {
+            units: 0x3132_3334_3536_3738,
+            slots: 0x4142_4344,
+            slot_units: 0x5152_5354,
+            entries: 0x6162_6364,
+        },
+        attempt: 0x2122_2324,
+        phase: created("vol-0123456789abcdef0"),
+        held: true,
+        released: false,
+        fence: None,
+    };
+    let stored = |format: u8, held: u8, released: u8| {
+        [
+            &b"RPLC"[..],
+            &[0, format],
+            &NAMESPACE,
+            &[0x01, 0x02, 0x03, 0x04],
+            &[0x11, 0x12, 0x13, 0x14],
+            &[0x21, 0x22, 0x23, 0x24],
+            &[0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38],
+            &[0x41, 0x42, 0x43, 0x44],
+            &[0x51, 0x52, 0x53, 0x54],
+            &[0x61, 0x62, 0x63, 0x64],
+            &[2, held, released],
+            &[21],
+            b"vol-0123456789abcdef0",
+        ]
+        .concat()
+    };
+    assert_eq!(stored(1, 1, 0).len(), RECEIPT_LEN);
+    assert_eq!(held.encode(), stored(1, 1, 0));
+    assert_eq!(Receipt::decode(&stored(1, 1, 0)), Ok(held.clone()));
+    let released = Receipt {
+        held: false,
+        released: true,
+        ..held.clone()
+    };
+    assert_eq!(released.encode(), stored(1, 0, 1));
+    assert_eq!(Receipt::decode(&stored(1, 0, 1)), Ok(released));
+
+    let marked = Receipt {
+        fence: Some(FenceMark {
+            volume: VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            streak: 0x8182_8384,
+            origin_us: 0x9192_9394_9596_9798,
+        }),
+        ..held
+    };
+    let stored_marked = [
+        &stored(2, 1, 0)[..],
+        &[21],
+        b"vol-0fedcba9876543210",
+        &[0x81, 0x82, 0x83, 0x84],
+        &[0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98],
+    ]
+    .concat();
+    assert_eq!(stored_marked.len(), RECEIPT_FENCE_LEN);
+    assert_eq!(marked.encode(), stored_marked);
+    assert_eq!(Receipt::decode(&stored_marked), Ok(marked));
+}
+
 /// A zero attempt alone refuses `Field` and a held byte of 2 alone refuses `Flag`. The attempt lies before the held
 /// flag in the layout, so a receipt with both refuses `Field`, the refusal of its first failing field.
 #[test]
