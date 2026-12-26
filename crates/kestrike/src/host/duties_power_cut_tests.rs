@@ -284,6 +284,7 @@ struct Shape {
     flush_ns: Option<u64>,
     window: Option<(usize, u64)>,
     closing: bool,
+    periodic: bool,
 }
 
 impl Shape {
@@ -303,6 +304,7 @@ const PLAIN: Shape = Shape {
     flush_ns: None,
     window: None,
     closing: false,
+    periodic: false,
 };
 
 const GROWN: Shape = Shape {
@@ -540,6 +542,7 @@ fn tenure(
             if let Some(flush_ns) = shape.flush_ns {
                 duties.bounds.limits.flush_ns = flush_ns;
             }
+            duties.period_only = shape.periodic;
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
                 duties
                     .capture
@@ -2351,6 +2354,10 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
         })?;
     }
     let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let periodic = Shape {
+        periodic: true,
+        ..PLAIN
+    };
     let run = |cut| {
         let (choices, fills) = (&mut Choices(choices.0), &mut { reached.fills });
         tenure(
@@ -2358,7 +2365,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
             &held,
             choices,
             fills,
-            PLAIN,
+            periodic,
             &Start::Owner,
             cut,
         )
@@ -3399,11 +3406,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 27 short of the ledger and 59 over a durable floor;",
-        " 76 that changed payload bytes under a waiting two-unit write;",
-        " 70 behind an acknowledged cover;",
+        " 24 short of the ledger and 56 over a durable floor;",
+        " 68 that changed payload bytes under a waiting two-unit write;",
+        " 64 behind an acknowledged cover;",
         " 73 ahead of the first named checkpoint and 64 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 2cb8eeb08b50b768",
+        " chain 8 cuts, 1 over a ledger; identity 959baff0bad1b584",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3418,11 +3425,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 43 over a durable floor;",
-        " 18 that changed payload bytes under a waiting two-unit write;",
-        " 45 behind an acknowledged cover;",
+        " 13 short of the ledger and 42 over a durable floor;",
+        " 16 that changed payload bytes under a waiting two-unit write;",
+        " 44 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 47 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 5423ee5cea8c095a",
+        " chain 8 cuts, 1 over a ledger; identity c1221a7a31e7b90e",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }

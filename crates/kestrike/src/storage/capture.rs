@@ -345,6 +345,7 @@ impl Pool {
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
         let due = log.due().unwrap_or(u64::MAX);
         self.suffix_due.store(due, Ordering::Relaxed);
+        self.suffix_stamp.store(log.ends_stamp(), Ordering::Relaxed);
     }
     /// The extent rows `slot` holds, from its record's locator, which a slot keeps from its claim to its return.
     pub(super) fn capture_rows(&self, slot: usize) -> u64 {
@@ -849,9 +850,25 @@ impl<P: Platform> Storage<P> {
     /// uncounted lock: producing a report's entry changes no counter of the owner's report, so a try here that finds
     /// the mutex held raises nothing of the pool's count of lost tries.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
+        self.suffix_read(|log| log.backlog(|| self.platform.now_ticks()))?
+    }
+
+    /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex. Returns `None` during
+    /// finalization and when `capture` is held or poisoned.
+    pub(crate) fn suffix_read<T>(
+        &self,
+        f: impl FnOnce(&super::recovery::suffix::SuffixLog) -> T,
+    ) -> Option<T> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;
-        capture.suffix.backlog(|| self.platform.now_ticks())
+        Some(f(&capture.suffix))
+    }
+
+    /// `suffix_stamp` reads the published `log.ends_stamp()` with a relaxed atomic load and returns `0` during
+    /// finalization.
+    pub(crate) fn suffix_stamp(&self) -> u64 {
+        self.live_pool()
+            .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
     }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.
     ///
