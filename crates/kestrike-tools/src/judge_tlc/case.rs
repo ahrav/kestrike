@@ -84,10 +84,10 @@ pub fn evidence_rules(
             case,
             result,
             &inputs,
-            &jar,
             basis.get(name),
             pinned,
         )?;
+        command_rule(registry, case, result, &jar)?;
         judged.bounds.insert(name.as_str(), Value::Object(bounds));
         if tla_check::completes(case).map_err(runner)? && case.mutation.is_none() {
             judged.logs.insert(name.clone(), log);
@@ -159,13 +159,36 @@ fn final_check(command: Option<&Value>, name: &str) -> Result<bool, Error> {
     }
 }
 
+fn command_rule(registry: &Value, case: &Case, result: &Value, jar: &Text) -> Result<(), Error> {
+    let workers = python::str_of(index(registry, "workers", "the registry")?).to_string();
+    let module = format!("{}.tla", case.module);
+    let jar = jar.to_os().unwrap_or_default();
+    let started = tla_check::tlc_words(case.liveness, &jar, &workers, &module);
+    let started = [OsStr::new("java")].into_iter().chain(started);
+    let started = Value::Array(
+        started
+            .map(|word| Value::String(Text::from_os(word)))
+            .collect(),
+    );
+    let null = Value::Null;
+    let recorded = get(result, "command", "a result")?.unwrap_or(&null);
+    if !python::equal(recorded, &started) {
+        return Err(tool_failure(format!(
+            "{} ran {}, where the runner starts {}",
+            case.name,
+            python::repr(recorded),
+            python::repr(&started)
+        )));
+    }
+    Ok(())
+}
+
 fn case_rules(
     evidence: &Path,
     registry: &Value,
     case: &Case,
     result: &Value,
     inputs: &[(String, String)],
-    jar: &Text,
     basis: Option<&Basis>,
     pinned: bool,
 ) -> Result<(Object, String), Error> {
@@ -193,24 +216,6 @@ fn case_rules(
     if case.liveness != final_check {
         let verb = if case.liveness { "lacks" } else { "adds" };
         return Err(tool_failure(format!("{name} {verb} -lncheck final")));
-    }
-    let workers = python::str_of(index(registry, "workers", "the registry")?).to_string();
-    let module = format!("{}.tla", case.module);
-    let jar = jar.to_os().unwrap_or_default();
-    let started = tla_check::tlc_words(case.liveness, &jar, &workers, &module);
-    let started = [OsStr::new("java")].into_iter().chain(started);
-    let started = Value::Array(
-        started
-            .map(|word| Value::String(Text::from_os(word)))
-            .collect(),
-    );
-    let recorded = member("command")?;
-    if !python::equal(recorded, &started) {
-        return Err(tool_failure(format!(
-            "{name} ran {}, where the runner starts {}",
-            python::repr(recorded),
-            python::repr(&started)
-        )));
     }
     if !python::equal(member("coverage")?, &words(&case.coverage))
         || !python::equal(member("tier")?, &word(&case.tier))
