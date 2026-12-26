@@ -35,7 +35,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(super) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +43,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(super) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 

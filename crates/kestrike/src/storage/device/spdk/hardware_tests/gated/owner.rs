@@ -1491,6 +1491,7 @@ where
             connect,
             arena,
             clock: &turns,
+            single: None,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut status,
