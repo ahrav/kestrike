@@ -71,7 +71,7 @@
 //!   role again.
 //! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
 //!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
-//!   while another unwind passes it ends the process. The host contains the drop of four such values, each
+//!   while another unwind passes it ends the process. The host contains the drop of the values listed here, each
 //!   inside an unwind boundary apart from the others', on the paths named here. A contained drop that unwinds
 //!   changes the exit of the end that holds it to `Rerun::Unwound` and keeps what that end carries, as the
 //!   function that drops it states; behind an unwind that leaves, that unwind goes on with its own payload.
@@ -98,13 +98,19 @@
 //!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
 //!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
 //!     it was given, each inside a boundary of its own, ahead of its check's return.
+//!   - The lane's start, the hook, the stop and the park that `incarnate` was lent, and behind them the report
+//!     of the open, for a role that waits, which calls none of the five: where `begin` returned that the role
+//!     waits, behind the drop of the uncalled step, and the report where the step and those four dropped
+//!     without unwinding. A report whose own drop unwinds is told of no open, and its end's line is not offered.
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
 //!   transport, in a custody, in a result or in a frame that unwound; a connect closure that was called, which
 //!   drops what it holds as its call ends, while its frame still holds the driver it built; a serving clock
 //!   inside a volume, on every path but the one named above; the nonce fill of a start-up; the view period,
-//!   the nominations, the witness clock and the persist step of a standby's wait; and every other closure,
+//!   the nominations, the witness clock and the persist step of a standby's wait; those five closures of
+//!   `incarnate` wherever another end left one unused, the end of a role that waits whose unused serving clock
+//!   or connect unwound as `recover` dropped it among them; and every other closure,
 //!   writer and source these functions take. A caller whose value cannot hold to that lends a reference to it,
 //!   or a closure that owns nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the
 //!   text of one of these functions states.
