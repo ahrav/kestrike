@@ -60,22 +60,22 @@ fn an_incarnation_its_time_namespace_check_refused_is_coded_by_the_refusal_s_tex
         let cause = Cause::TimeNamespace(refusal);
         refused((&exit, cause, None), (None, Ok(())), (None, None, None))
     };
-    let text = refusal.to_string();
+    let text = "time_namespace::Refused::Unverified kind=PermissionDenied rule=ONE-TIME-NAMESPACE";
     let ending = ended(Exit::Rerun(Rerun::TimeNamespace));
     assert_eq!(
         (ending.code.as_str(), ending.reason.as_deref()),
-        (text.as_str(), Some("Exit::Rerun(TimeNamespace)"))
+        (text, Some("Exit::Rerun(TimeNamespace)"))
     );
     assert!(matches!(ending.stopped, Stopped::Clean));
     let ending = ended(Exit::Rerun(Rerun::Unwound));
     assert_eq!(
         (ending.code.as_str(), ending.reason.as_deref()),
-        (text.as_str(), Some("Exit::Rerun(Unwound)"))
+        (text, Some("Exit::Rerun(Unwound)"))
     );
     let ending = ended(Exit::Fault("lane".to_owned()));
     assert_eq!(
         (ending.code.as_str(), ending.reason.as_deref()),
-        (text.as_str(), Some("lane"))
+        (text, Some("lane"))
     );
 }
 
