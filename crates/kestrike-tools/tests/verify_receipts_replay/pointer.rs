@@ -2982,12 +2982,13 @@ fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
     );
 }
 
-/// `enclosed` runs `admit` with `words` behind it in a checkout that holds no repository of its
-/// own and stands inside another one, whose one commit holds the fixture at its own top as
-/// well: a read through the enclosing repository finds a catalog and no list of ledgers at that
-/// commit. A word `{root}` stands for the commit's id. It returns the run's exit status, the
-/// commit's id and the report's `crash`.
-fn enclosed(words: &[&str]) -> (u8, String, String) {
+/// `a_base_of_an_enclosing_repository_names_no_commit` runs `admit` with `words` behind it in a
+/// checkout that holds no repository of its own and stands inside another one, whose one commit
+/// holds the fixture at its own top as well, so a read through the enclosing repository finds a
+/// catalog at that commit. A word `{root}` stands for the commit's id. It fails unless the run
+/// ends at exit 2 with the crash by which the contract comparison says that the base names no
+/// commit of the checkout.
+fn a_base_of_an_enclosing_repository_names_no_commit(words: &[&str]) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
@@ -3016,23 +3017,22 @@ fn enclosed(words: &[&str]) -> (u8, String, String) {
         CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     let report = json::parse(&stdout).unwrap_or(Value::Null);
-    (code, root, json::line(member(&report, "crash")))
+    let crash = json::line(member(&report, "crash"));
+    let unnamed = format!("--base '{root}' names no commit of this checkout");
+    assert!(
+        code == 2 && crash.contains(&unnamed),
+        "{words:?}: exit {code}, crash {crash}"
+    );
 }
 
 /// The same holds for the comparison's base. The contract comparison stands ahead of the rule
 /// and resolves the base in the checkout's own repository alone, as the rule's reads do: Git's
 /// search ends at the checkout's top, so the base names no commit of the checkout and the run
 /// ends with that crash. A comparison that resolved the base through the enclosing repository
-/// would hold the checkout's catalog to that repository's commit, and a rule that read the
-/// list of ledgers through it would find no list there and pass.
+/// would hold the checkout's catalog to that repository's commit.
 #[test]
 fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
-    let (code, root, crash) = enclosed(&["--base", "{root}"]);
-    let unnamed = format!("--base '{root}' names no commit of this checkout");
-    assert!(
-        code == 2 && crash.contains(&unnamed),
-        "exit {code}, crash {crash}"
-    );
+    a_base_of_an_enclosing_repository_names_no_commit(&["--base", "{root}"]);
 }
 
 /// A run that names the base and its ledgers ends the same way, at the contract comparison's
@@ -3041,24 +3041,21 @@ fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
 /// first read of a named ledger at the base.
 #[test]
 fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_names_its_ledgers() {
-    let (code, root, crash) = enclosed(&["--base", "{root}", "--ledger", E, "--ledger", F]);
-    let unnamed = format!("--base '{root}' names no commit of this checkout");
-    assert!(
-        code == 2 && crash.contains(&unnamed),
-        "exit {code}, crash {crash}"
-    );
+    let words = ["--base", "{root}", "--ledger", E, "--ledger", F];
+    a_base_of_an_enclosing_repository_names_no_commit(&words);
 }
 
 /// A checkout below a directory whose name holds a colon cannot end Git's search at its top by
-/// the variable that ends it, which separates its entries by colons. The rule then asks Git
+/// the variable that ends it, which separates its entries by colons. The contract comparison and
+/// the rule then ask Git
 /// which repository it finds from the top. A checkout with a repository of its own is judged as
 /// any other: a held status at its root commit passes, and so does a run with a base and no
 /// ledger. A checkout there with no repository of its own, inside another one, is judged by no
 /// commit of that other repository: a held status ends the run with a crash that names the
 /// directory, and with no pass and no refusal. The same holds where the repository above names
 /// the checkout as its work tree by `core.worktree`: Git then prints the checkout's own path as
-/// that repository's top level, and the checkout holds no `.git` entry that names it, so the
-/// rule reads neither a check's commit nor a base of it.
+/// that repository's top level, and the checkout holds no `.git` entry that names it, so
+/// neither the comparison nor the rule reads a check's commit or a base of it.
 #[test]
 fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alone() {
     let (scratch, _removed) = CommandLine.scratch();

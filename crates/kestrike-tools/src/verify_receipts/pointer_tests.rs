@@ -824,7 +824,10 @@ fn a_row_is_compared_whole_without_its_status_member_by_member() {
 /// their own names, behind its `target`. A member of the four that a property lacks and one
 /// that it writes as `null` are one item, on either side, so a ledger that writes the `null`
 /// out and one that leaves the member out compare equal, and an `intent` that is no object
-/// holds no kind. A member with any other value is the item named against both.
+/// holds no kind. A member with any other value, an empty text and a value that is no text
+/// among them, is the item named against both and against another value. The reading is the
+/// four members' alone: a `name` that a property lacks differs from one that reads `null`. The
+/// members by which an intent cites its source, `path`, `line` and `quote`, are no items.
 #[test]
 fn the_members_that_state_a_held_property_are_items_and_an_absent_one_reads_as_null() {
     let scratch = Scratch::new("pointer-stated-members");
@@ -853,17 +856,35 @@ fn the_members_that_state_a_held_property_are_items_and_an_absent_one_reads_as_n
     for pair in unkinded.windows(2) {
         assert_eq!(unread(&items(pair[0]), &items(pair[1])), None, "{pair:?}");
     }
-    for (member, written) in [
-        ("text", r#""text": "a text", "intent": {"ref": "r"}"#),
-        ("form", r#""form": "always", "intent": {"ref": "r"}"#),
-        ("intent.kind", r#""intent": {"ref": "r", "kind": "doc"}"#),
-        ("statement", r#""statement": "", "intent": {"ref": "r"}"#),
+    let cited = r#"{"name": "n", "target": "t",
+ "intent": {"ref": "r", "path": "p", "line": 1, "quote": "q"}}"#;
+    assert_eq!(unread(&absent, &items(cited)), None);
+    let (unnamed, nulled) = (r#"{"target": "t"}"#, r#"{"name": null, "target": "t"}"#);
+    assert_eq!(unread(&items(unnamed), &items(nulled)), Some("its name"));
+    let bare = items("{}");
+    for (member, written, other) in [
+        (
+            "text",
+            r#"{"text": "a text"}"#,
+            r#"{"text": "another text"}"#,
+        ),
+        ("form", r#"{"form": "always"}"#, r#"{"form": false}"#),
+        (
+            "intent.kind",
+            r#"{"intent": {"kind": "doc"}}"#,
+            r#"{"intent": {"kind": "owner"}}"#,
+        ),
+        (
+            "statement",
+            r#"{"statement": ""}"#,
+            r#"{"statement": {"a": 1}}"#,
+        ),
     ] {
-        let held = items(&format!(r#"{{"name": "n", "target": "t", {written}}}"#));
+        let (held, other) = (items(written), items(other));
         let named = format!("its {member}");
-        for other in [&absent, &null] {
-            assert_eq!(unread(other, &held), Some(named.as_str()));
-            assert_eq!(unread(&held, other), Some(named.as_str()));
+        for (left, right) in [(&bare, &held), (&bare, &other), (&held, &other)] {
+            assert_eq!(unread(left, right), Some(named.as_str()), "{written}");
+            assert_eq!(unread(right, left), Some(named.as_str()), "{written}");
         }
     }
 }
