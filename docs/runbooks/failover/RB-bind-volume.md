@@ -3011,7 +3011,10 @@ What the read does not see:
   `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
   and a line that a failed write cut short behind their opening words,
   `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third
-  line. A line of a lab build of `kestrike-owner` that ends
+  line. Behind each notice of a park the same attempt writes a second line,
+  `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
+  and that line is a custody notice as well, wherever the owner's lines hold it. A line of a lab build of
+  `kestrike-owner` that ends
   `the process keeps its custody until the host is contained` is a custody notice as well: that program's
   `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.
   The soak's line of its park's act,
@@ -3102,7 +3105,8 @@ What the read does not see:
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
   returned or the step ended with none. Where that is not vouched, the binding is left alone and the step
-  escalates; a second read of the
+  escalates; a volume that was detached inside the boot is such a case, and step 3's Rollback names the
+  runbook that holds its release. A second read of the
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record

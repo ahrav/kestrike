@@ -4956,6 +4956,7 @@
    "region": [{"written": true}],
    "in": ["let kept = match registration.kept() {\n                Some(Kept::Unproven) => \" with its stop unproven\",\n                Some(Kept::Undetached) => \" behind a refused detach\",\n                None => \"\",\n            };\n            hold(&format!(\n                \"attach: {error}\\nkestrike: the refused attach kept the controller attached{kept}\"\n            ));"],
    "count": {"\"kestrike: {why}; custody stays held until the host is contained\\n{ENDS}\"": 1,
+             "const ENDS: &str = \"kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\";": 1,
              "\"attach: {error}\\nkestrike: the refused attach kept the controller attached{kept}\"": 1,
              "const NOTICE_PERIOD: Duration = Duration::from_secs(60);": 1}},
   {"case": "the_committed_bind_runbook_quotes_the_custody_notice_as_the_park_s_source_writes_it",
@@ -4979,6 +4980,7 @@
           "`kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`",
           "`kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,",
           "and a line that a failed write cut short behind their opening words, `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third line.",
+          "Behind each notice of a park the same attempt writes a second line, `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`, and that line is a custody notice as well, wherever the owner's lines hold it.",
           "A line of a lab build of `kestrike-owner` that ends `the process keeps its custody until the host is contained` is a custody notice as well: that program's `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.",
           "The soak's line of its park's act, `kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines`, is a custody notice as well: the soak leaves it for its park, which writes it ahead of the park's own notice, and a stream can take it and refuse the notice behind it.",
           "A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as its process lives."]}
