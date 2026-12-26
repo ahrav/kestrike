@@ -1,6 +1,3 @@
-//! Each case exchanges heartbeats between two production host agents. Probers 21 and 22 answer every open probe
-//! request with the reading the case names.
-
 use super::{
     Agent, Inputs, OWN, REPORT_US, Synced, answer, boot_of, keys, placement, record, reporting,
     slices, status,
@@ -159,7 +156,7 @@ fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
     );
 }
 
-fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
+fn beside(first_holds: bool, second: Phase, cut: std::ops::Range<u64>) -> (usize, usize) {
     let records = [record(1, PEER, Some(OWN)), record(2, PEER, Some(OWN))];
     let placement = placement();
     let synced = Synced {
@@ -205,7 +202,7 @@ fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
         let out = owner.turn(
             now,
             Inputs {
-                statuses: &[status(1, first), status(2, Phase::Serving)],
+                statuses: &[status(1, first), status(2, second)],
                 heartbeats: &slices(&beats),
                 sync: (now == 0).then_some(synced),
                 clock: clock(now),
@@ -217,6 +214,10 @@ fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
         inbound[0].extend(to_standby.map(|(_, bytes)| bytes));
     }
     (sent[0], sent[1])
+}
+
+fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
+    beside(first_holds, Phase::Serving, cut)
 }
 
 #[test]
@@ -417,5 +418,21 @@ fn a_standby_that_holds_a_shard_of_its_own_nominates_the_shard_of_a_lost_owner()
     for own_holds in [false, true] {
         let sent = beside_a_lost_owner(own_holds);
         assert!(sent > 0, "the standby holds {own_holds}: {sent}");
+    }
+}
+
+#[test]
+fn a_shard_that_still_loads_beside_a_held_one_is_nominated_with_it() {
+    let (failed, served) = beside(true, Phase::Serving, 0..0);
+    assert!(
+        failed > 0 && served == 0,
+        "a served tenure: {failed} {served}"
+    );
+    for unserved in [Phase::Recovering, Phase::Starting] {
+        let (failed, loading) = beside(true, unserved, 0..0);
+        assert!(
+            failed > 0 && loading > 0,
+            "{unserved:?} names no tenure for the heartbeat to list: {failed} {loading}"
+        );
     }
 }
