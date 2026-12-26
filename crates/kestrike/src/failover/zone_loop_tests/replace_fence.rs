@@ -3368,6 +3368,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
         fenced: BTreeSet::new(),
+        marks: BTreeSet::new(),
         silent: &waiting,
     };
     let mut clean = tick(BTreeMap::new());

@@ -5,22 +5,24 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{EventKind, Host, Layout, LayoutRefusal, VolumeId};
+use crate::failover::records::{
+    EventKind, Host, Layout, LayoutRefusal, Record, VolumeId, VolumeRecord,
+};
 use crate::failover::report::VolumeEntry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
     AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Unreachable, Witness,
 };
-use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
+use crate::storage::store::{Key, Outcome as Written, Refusal, Tracked, Write};
 
 use super::actuate::{After, Cell, Faults, Hook, Loop, plant_volume, shard};
 use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
-    FRESH_US, TICKS, alarmed, attachments, fenced_cell, first_at, free_host, listed,
-    nominated_tick, nomination, run,
+    FRESH_US, TICKS, alarmed, attachments, detach_calls, fenced_cell, first_at, free_host, listed,
+    nominated_tick, nomination, plant_shard, run,
 };
 use super::takeover_set::attach;
 use super::world::DetachFault;
@@ -84,6 +86,34 @@ impl Set {
         Self::ended(paired).last_due(owner_first)
     }
 
+    fn both_due(paired: bool) -> Self {
+        Self::ended(paired).both_kept()
+    }
+
+    fn both_kept(mut self) -> Self {
+        let hosts = [self.owner, self.third];
+        for host in hosts {
+            unlist(&mut self.cell, host);
+        }
+        for _ in 0..TICKS {
+            if hosts.iter().all(|&host| self.kept_ids(host).is_some()) {
+                break;
+            }
+            self.tick();
+        }
+        let bounds = self.cell.bounds.clone();
+        let due = self.cell.now_us + bounds.config().detach_settle_us;
+        let spent = bounds.clone().spent();
+        (self.cell.bounds, self.cell.zone.bounds) = (spent.clone(), spent);
+        while self.cell.now_us < due {
+            self.tick();
+        }
+        (self.cell.bounds, self.cell.zone.bounds) = (bounds.clone(), bounds);
+        let kept = hosts.map(|host| self.kept_ids(host).is_some());
+        assert_eq!(kept, [true; 2], "both hosts are due");
+        self
+    }
+
     fn order(&self, owner_first: bool) -> (Host, Host) {
         match owner_first {
             true => (self.owner, self.third),
@@ -136,16 +166,12 @@ impl Set {
         let (first, last) = set.order(owner_first);
         set.keeps(last);
         unlist(&mut set.cell, first);
-        let releases = Step::ReleaseAttach {
-            shard: shard(1),
-            host: last,
-        };
         for _ in 0..TICKS {
             if set.cell.volume(1).fenced(first) {
                 break;
             }
             let mut survey = set.cell.survey_of(nominating(&set.cell, set.standby));
-            (survey.edit().plan.steps).retain(|step| *step != releases);
+            (survey.edit().plan.steps).retain(|step| *step != releases(last));
             set.cell.actuate(&survey);
             set.cell.after_actuate();
         }
@@ -154,6 +180,22 @@ impl Set {
         let ids = set.kept_ids(last).expect("the first listing stands");
         assert!(ids.contains(&row(first)), "{first:?} is attached in it");
         (set, first, last)
+    }
+
+    fn parks_last(&mut self, name: &str) {
+        self.cell.fault_next(Arm::Hold);
+        self.tick();
+        let store = self.cell.store().0.borrow();
+        let parked: Vec<_> = store.parked().iter().collect();
+        let [(Key::Volume(at), Write::Exact { value, .. })] = parked[..] else {
+            panic!("{name}: {parked:?}");
+        };
+        let next = VolumeRecord::decode(value).unwrap();
+        assert_eq!(
+            (*at, next.fenced_beside(self.standby)),
+            (volume(1), Ok(())),
+            "{name}: the parked write is not the last one"
+        );
     }
 
     fn complete(&self) -> bool {
@@ -500,6 +542,7 @@ enum Beside {
     Restarted,
     Discarded(Key),
     ReceiptUnread { restarts: bool },
+    SpareUnread,
     NoDirectory,
     BarrierUnwritten,
 }
@@ -519,6 +562,7 @@ fn a_last_write_in_flight_loses_at_the_next_actuation_whatever_the_listing_and_t
         Beside::Discarded(Key::Shard(shard(1))),
         Beside::ReceiptUnread { restarts: false },
         Beside::ReceiptUnread { restarts: true },
+        Beside::SpareUnread,
         Beside::NoDirectory,
         Beside::BarrierUnwritten,
     ];
@@ -540,8 +584,7 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
     let key = Key::Volume(volume(1));
     let (mut set, first, last) = Set::due(paired, owner_first);
     let before = set.cell.volume(1);
-    set.cell.fault_next(Arm::Hold);
-    set.tick();
+    set.parks_last(name);
     assert_eq!(set.cell.volume(1), before, "{name}: the write landed");
     let listed = match shown {
         Shown::Fenced => Some(first),
@@ -567,6 +610,13 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
             }
             set.cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
         }
+        Beside::SpareUnread => {
+            set.cell.restart();
+            plant_shard(&set.cell, |record| {
+                record.spare = Some((volume(9), set.standby))
+            });
+            set.cell.faults.borrow_mut().unread = Some(Key::Volume(volume(9)));
+        }
         Beside::BarrierUnwritten => {
             set.cell.faults.borrow_mut().unwritten.push(key);
             set.tick();
@@ -586,7 +636,7 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
     }
     assert!(volume_commits(&set.cell) > from, "{name}: no write-back");
     let ahead = set.cell.volume(1);
-    assert_eq!(set.cell.store().release().len(), 1, "{name}");
+    assert_eq!(set.cell.store().release(), LOST, "{name}");
     assert_eq!(
         set.cell.volume(1),
         ahead,
@@ -598,6 +648,9 @@ fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), 
     assert!(shown == Shown::Nothing || !set.complete(), "{name}");
     set.cell.faults.borrow_mut().unread = None;
     set.cell.fixture.world.faults.volumes = false;
+    if beside == Beside::SpareUnread {
+        plant_shard(&set.cell, |record| record.spare = None);
+    }
     attachments(&mut set.cell).retain(|id| *id != row(crate::failover::sim::host(9)));
     set.completes(name);
 }
@@ -607,6 +660,8 @@ fn volume_commits(cell: &Cell) -> usize {
     cell.store().0.borrow().commit_count(&key)
 }
 
+const LOST: [Written; 1] = [Written::NotCommitted(Refusal::Condition)];
+
 const ORDERS: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
 
 #[test]
@@ -615,8 +670,7 @@ fn a_start_whose_surveys_read_no_records_of_the_shard_writes_back_at_the_first_o
         for (paired, owner_first) in ORDERS {
             let name = format!("{unread:?}, paired {paired}, owner first {owner_first}");
             let (mut set, first, _) = Set::due(paired, owner_first);
-            set.cell.fault_next(Arm::Hold);
-            set.tick();
+            set.parks_last(&name);
             set.cell.restart();
             set.cell.faults.borrow_mut().unread = Some(unread);
             let from = volume_commits(&set.cell);
@@ -628,7 +682,7 @@ fn a_start_whose_surveys_read_no_records_of_the_shard_writes_back_at_the_first_o
             list(&mut set.cell, first);
             set.tick();
             assert!(volume_commits(&set.cell) > from, "{name}: no write-back");
-            assert_eq!(set.cell.store().release().len(), 1, "{name}");
+            assert_eq!(set.cell.store().release(), LOST, "{name}");
             assert!(!set.complete(), "{name}: the write in flight landed");
             set.completes(&name);
         }
@@ -806,7 +860,7 @@ fn a_relisting_that_one_survey_or_one_writer_alone_sees_starts_the_kept_listing_
 }
 
 #[test]
-fn a_first_listing_stands_on_a_tick_with_no_records_beside_the_standby_s_own_instance_alone() {
+fn a_tick_with_no_records_beside_the_standby_s_own_instance_alone_delays_no_last_write() {
     for known in [true, false] {
         for (paired, owner_first) in ORDERS {
             let name = format!("known {known}, paired {paired}, owner first {owner_first}");
@@ -820,51 +874,38 @@ fn a_first_listing_stands_on_a_tick_with_no_records_beside_the_standby_s_own_ins
             }
             let (mut set, _, last) = set.last_due(owner_first);
             assert_eq!(*attachments(&mut set.cell), [row(standby)], "{name}");
+            assert!(set.kept_ids(last).is_some(), "{name}: no first listing");
             set.cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
             set.tick();
-            assert_eq!(set.kept_ids(last).is_some(), known, "{name}");
+            assert!(!set.complete(), "{name}: a write on a tick with no records");
             set.cell.faults.borrow_mut().unread = None;
-            set.completes(&name);
+            set.tick();
+            assert!(set.complete(), "{name}: the last write waits");
+            set.cell.clean();
         }
     }
 }
 
-fn release_verdicts(seen: &[(u64, Vec<Outcome>)], last: Host, from: u64) -> Vec<Verdict> {
-    let release = Step::ReleaseAttach {
+fn releases(host: Host) -> Step {
+    Step::ReleaseAttach {
         shard: shard(1),
-        host: last,
-    };
+        host,
+    }
+}
+
+fn release_verdicts(seen: &[(u64, Vec<Outcome>)], last: Host, from: u64) -> Vec<Verdict> {
     let behind = seen.iter().filter(|(at, _)| *at >= from);
     let rows = behind.flat_map(|(_, outcomes)| outcomes);
-    let rows = rows.filter(|of| of.step == release);
+    let rows = rows.filter(|of| of.step == releases(last));
     rows.map(|of| of.verdict).collect()
 }
 
 #[test]
 fn a_stray_instance_in_one_writer_s_last_listing_starts_the_other_host_s_kept_listing_again() {
     for paired in [true, false] {
-        let mut set = Set::ended(paired);
+        let mut set = Set::both_due(paired);
         let (hosts, standby) = ([set.owner, set.third], set.standby);
-        for host in hosts {
-            unlist(&mut set.cell, host);
-        }
-        for _ in 0..TICKS {
-            if hosts.iter().all(|&host| set.kept_ids(host).is_some()) {
-                break;
-            }
-            set.tick();
-        }
-        let bounds = set.cell.bounds.clone();
-        let settle = bounds.config().detach_settle_us;
-        let due = set.cell.now_us + settle;
-        let spent = bounds.clone().spent();
-        (set.cell.bounds, set.cell.zone.bounds) = (spent.clone(), spent);
-        while set.cell.now_us < due {
-            set.tick();
-        }
-        (set.cell.bounds, set.cell.zone.bounds) = (bounds.clone(), bounds);
-        let kept = hosts.map(|host| set.kept_ids(host).is_some());
-        assert_eq!(kept, [true; 2], "paired {paired}: both hosts are due");
+        let settle = set.cell.bounds.config().detach_settle_us;
         let clean = attachments(&mut set.cell).clone();
         let mut rows = clean.clone();
         rows.push(row(crate::failover::sim::host(9)));
@@ -891,7 +932,6 @@ fn a_stray_instance_in_one_writer_s_last_listing_starts_the_other_host_s_kept_li
 #[test]
 fn a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_its_own_write_there()
 {
-    use super::takeover_fence::plant_shard;
     use super::wide_record::{NARROW_END, chain_ending_at};
     use crate::failover::records::Reach;
     type Plant = fn(&Cell);
@@ -923,6 +963,7 @@ fn a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_i
             } else {
                 set.cell.restart();
             }
+            let (record, held) = (set.cell.shard(1), set.cell.volume(1));
             plant(&set.cell);
             let from = volume_commits(&set.cell);
             let mut survey = set.cell.survey_of(nominating(&set.cell, set.standby));
@@ -932,6 +973,19 @@ fn a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_i
             set.cell.actuate(&survey);
             let written = volume_commits(&set.cell) - from;
             assert_eq!(written, usize::from(own || at == 0), "{row}, own {own}");
+            if own || !["instance reach", "a volume of another shard"].contains(&row) {
+                continue;
+            }
+            plant_shard(&set.cell, |planted| *planted = record);
+            plant_volume(&set.cell, 1, |planted| *planted = held);
+            let from = volume_commits(&set.cell);
+            for _ in 0..2 {
+                let mut survey = set.cell.survey_of(nominating(&set.cell, set.standby));
+                survey.edit().plan.steps.clear();
+                set.cell.actuate(&survey);
+                let written = volume_commits(&set.cell) - from;
+                assert_eq!(written, 1, "{row}: once the record may be written");
+            }
         }
     }
 }
@@ -943,32 +997,49 @@ fn a_last_write_that_the_store_refuses_or_leaves_unknown_on_every_tick_alarms_fe
     for refused in [true, false] {
         for (paired, owner_first) in ORDERS {
             let name = format!("refused {refused}, paired {paired}, owner first {owner_first}");
-            let (mut set, _, last) = Set::due(paired, owner_first);
+            let mut set = Set::ended(paired);
+            let (_, last) = set.order(owner_first);
+            let seen = run(&mut set.cell, Some(set.standby), TICKS, |cell| {
+                detach_calls(cell, last) > 0
+            });
+            let asked = seen.last().unwrap().0;
+            let mut set = set.both_kept();
             let bounds = set.cell.bounds.clone();
-            let (from, tick_us) = (set.cell.now_us, bounds.config().tick_us);
+            let tick_us = bounds.config().tick_us;
+            let due = asked + tick_us + bounds.fence_us();
             if !refused {
                 set.cell.faults.borrow_mut().unwritten.push(key);
             }
             let mut seen = Vec::new();
-            while set.cell.now_us <= from + bounds.fence_us() + 3 * tick_us {
+            while set.cell.now_us <= due + 3 * tick_us {
                 if refused {
                     let store = set.cell.store().clone();
                     let moves: Then = Box::new(move || plant_stored(&store, volume(1), |_| {}));
                     *set.cell.hook.borrow_mut() = Some((key, moves));
                 }
                 let at = set.cell.now_us;
-                seen.push((at, set.tick()));
+                let entries = nominating(&set.cell, set.standby);
+                let mut survey = set.cell.survey_of(entries);
+                (survey.edit().plan.steps).retain(|step| *step == releases(last));
+                seen.push((at, set.cell.actuate(&survey)));
+                set.cell.after_actuate();
                 assert!(set.cell.hook.borrow().is_none(), "{name}: no write at {at}");
                 assert!(!set.cell.volume(1).fenced(last), "{name} at {at}");
             }
             set.cell.faults.borrow_mut().unwritten.clear();
             let alarm = first_at(&seen, alarmed(last, Reason::Fence));
-            let alarm = alarm.unwrap_or_else(|| panic!("{name}: no alarm of {last:?}"));
+            assert_eq!(alarm, Some(due), "{name}: asked for at {asked}");
+            let behind = release_verdicts(&seen, last, due);
+            let verdicts = release_verdicts(&seen, last, 0);
+            let ahead = &verdicts[..verdicts.len() - behind.len()];
+            let wait = Verdict::Wait(match refused {
+                true => Reason::Moved,
+                false => Reason::Unknown,
+            });
             assert!(
-                alarm <= from + bounds.fence_us(),
-                "{name}: the alarm at {alarm}"
+                ahead.len() > 2 && ahead.iter().all(|verdict| *verdict == wait),
+                "{name}: {ahead:?}"
             );
-            let behind = release_verdicts(&seen, last, alarm);
             let bounded = |verdict: &Verdict| *verdict == Verdict::Alarm(Reason::Fence);
             assert!(
                 behind.len() > 2 && behind.iter().all(bounded),
@@ -1169,8 +1240,8 @@ fn a_gone_write_asks_the_last_listing_of_the_owner_that_the_shard_record_names_b
  {
     use super::actuate::{plant_stored, stored};
     use super::takeover_fence::plant_shard_of;
-    use crate::failover::records::{ERA, VolumeRecord};
-    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    use crate::failover::records::ERA;
+    use crate::storage::store::Store;
     for moves in [Moves::Nothing, Moves::Owner, Moves::Active] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
@@ -1216,7 +1287,10 @@ fn a_gone_write_asks_the_last_listing_of_the_owner_that_the_shard_record_names_b
                 });
                 plant_shard_of(&store, record);
             };
-            cell.faults.borrow_mut().before = Some((Key::Volume(volume(1)), Box::new(moved)));
+            let (faults, key) = (cell.faults.clone(), Key::Volume(volume(1)));
+            let behind_the_witness: Then =
+                Box::new(move || faults.borrow_mut().before = Some((key, Box::new(moved))));
+            cell.faults.borrow_mut().before = Some((key, behind_the_witness));
         }
         cell.actuate(&survey);
         assert!(cell.faults.borrow().before.is_none(), "{moves:?}");
@@ -1229,3 +1303,6 @@ fn a_gone_write_asks_the_last_listing_of_the_owner_that_the_shard_record_names_b
         }
     }
 }
+
+#[path = "last_mark_seen.rs"]
+mod seen;

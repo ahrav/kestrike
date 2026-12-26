@@ -906,7 +906,10 @@ fn a_barrier_inside_a_withdrawal_s_reads_ends_no_entry_behind_it() {
         let bars: Peer = Box::new(move || {
             let gate = StandbyGate::qualified();
             let mut other = Reconciler::new(reconciler_client(&store));
-            other.settle_mark(&gate, lost.active).unwrap();
+            let read = other
+                .read::<VolumeRecord>(Key::Volume(lost.active))
+                .unwrap();
+            other.settle_mark(&gate, &read).unwrap();
             let held: ShardRecord = stored(&store, record);
             let (target, spare) = (Target::of(&held), held.spare);
             let witness = spare.map(|spare| {

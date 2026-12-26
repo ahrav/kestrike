@@ -5306,7 +5306,7 @@ fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
 
 /// A healthy listed volume with a layout tag. `Some(host)` gives it a record that names shard 1 and holds
 /// `host`'s one attach event; `None` leaves it with no record.
-fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
+pub(super) fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {

@@ -5070,8 +5070,9 @@ fn two_shards_whose_writes_return_unknown_every_tick_take_the_one_write_in_turn(
     cell.now_us += 10 * S;
     record_entry(&cell, third);
     let mut charged = Vec::new();
+    let keys = [1, 2].map(|number| Key::Volume(volume(number)));
+    cell.faults.borrow_mut().unwritten.extend(keys);
     for _ in 0..6 {
-        cell.fault_next(Arm::Timeout { commit: false });
         let (_, outcomes) = cell.tick();
         let unknown: Vec<_> = outcomes
             .iter()

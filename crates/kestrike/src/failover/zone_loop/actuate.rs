@@ -262,7 +262,7 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, outgrown, peers, pending, unissuable,
 };
-use crate::failover::zone_loop::reclaim::{Fresh, NO_ENTRY, relisted_steps, serves};
+use crate::failover::zone_loop::reclaim::{Fresh, Marks, NO_ENTRY, relisted_steps, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Elapsed, LoopClock, RequestSink,
@@ -967,6 +967,7 @@ pub(super) struct Tick<'a> {
     pub(super) named: BTreeSet<Shard>,
     pub(super) settling: BTreeSet<Shard>,
     pub(super) fenced: BTreeSet<Shard>,
+    pub(super) marks: Marks,
     /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
     pub(super) silent: &'a BTreeSet<Shard>,
 }
@@ -1028,7 +1029,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.actuated = survey.status().tick;
         self.page_zero.clear();
         let surveyed = (self.actuated, surveyed_us);
-        self.settle_marks(gate);
+        let marks = self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
@@ -1050,6 +1051,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             named: BTreeSet::new(),
             settling: BTreeSet::new(),
             fenced: BTreeSet::new(),
+            marks,
             silent: survey.silent(),
         };
         let config = self.bounds.config();
@@ -1245,9 +1247,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // attachments.
         budget.kept = 0;
         self.leftovers(gate, &mut tick, &mut budget, effects);
-        let reads = tick.fresh.iter();
-        let rows = reads.flat_map(|(&volume, read)| read.iter().map(move |ids| (volume, &ids[..])));
-        self.forget_relisted(view, rows);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {

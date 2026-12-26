@@ -871,8 +871,12 @@ fn listed_last(
     newest: impl FnOnce() -> Result<Vec<String>, Unlisted>,
 ) -> Result<Vec<String>, ReconcileError> {
     let newest = newest().map_err(|Unlisted| ReconcileError::Unlisted)?;
-    let clear = recorded(held, peers, &newest, own) && !shows_marked(held, newest.iter());
+    let clear = clear(held, peers, &newest, own);
     clear.then_some(newest).ok_or(ReconcileError::Conflict)
+}
+
+fn clear(held: &VolumeRecord, peers: &[Peer], listing: &[String], own: InstanceId) -> bool {
+    recorded(held, peers, listing, own) && !shows_marked(held, listing.iter())
 }
 
 /// The takeover fence checks ATTACH-OUTSIDE-DESIRED-STATE against the attachment listing for `held`'s volume.
@@ -1784,11 +1788,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::RowUnlisted`] before the end write (BIND-LISTED).
     pub fn end_deposed(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         witness: &Deposition,
         lookup: Option<InstanceId>,
         peers: &[Peer],
         listing: &[String],
+    ) -> Result<(), ReconcileError> {
+        self.end_deposed_over(gate, witness, lookup, (peers, listing), &mut || true)
+    }
+
+    pub(crate) fn end_deposed_over(
+        &mut self,
+        _gate: &StandbyGate,
+        witness: &Deposition,
+        lookup: Option<InstanceId>,
+        (peers, listing): (&[Peer], &[String]),
+        stands: &mut dyn FnMut() -> bool,
     ) -> Result<(), ReconcileError> {
         let seq = witness.latest().ok_or(ReconcileError::Conflict)?.seq;
         let (shard, volume, host) = (witness.shard, witness.volume, witness.host);
@@ -1797,6 +1812,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             lookup,
             peers,
             listing,
+            stands,
         };
         let ended = self.end(shard, volume, host, seq, None, Some(fenced), Judged::Exempt);
         ended.map(drop)
@@ -1826,17 +1842,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if tenure.attempts == 0 || tenure.active != volume {
             return Err(ReconcileError::Conflict);
         }
-        if fenced.is_some_and(|fenced| !deposes(tenure, fenced.witness)) {
+        let deposes = |fenced: &FencedEnd<'_>| deposes(tenure, fenced.witness);
+        if !fenced.as_ref().is_none_or(deposes) {
             return Err(ReconcileError::Stale);
         }
         let read = read?;
         let held = read.value();
-        if let Some(fenced) = fenced {
+        if let Some(fenced) = &fenced {
             self.stands_down(tenure, held, fenced.witness)?;
         }
         // HOLD-UNDER-NAMED-SHARD: a fenced end and an end with no zone take no entry of a volume whose record
         // names another shard. The end that brings a zone, `end_attach_bound`, takes the shard's own candidate's.
-        match (listed, fenced) {
+        match (listed, &fenced) {
             (Some((zone, ..)), None) => self.entry_exits(zone, tenure.shard, held, host)?,
             _ => nameable(held, tenure.shard)?,
         }
@@ -1844,9 +1861,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .latest(host)
             .filter(|&(latest, _)| latest == seq)
             .ok_or(ReconcileError::Conflict)?;
+        let named = fenced.is_none() && names(tenure, host);
         match event.kind {
             EventKind::Attach => {
-                if names(tenure, host) && fenced.is_none() {
+                if named {
                     return Err(ReconcileError::Conflict);
                 }
                 let paired = held.enrolled(host).is_some();
@@ -1893,6 +1911,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
                     let twice = || lookup.is_some_and(|lookup| bound(held, lookup));
+                    if !(fenced.stands)() {
+                        return Err(ReconcileError::Stale);
+                    }
                     (self.client.replace(&read, next))
                         .map_err(|refused| binding_refusal(refused, twice))?;
                 } else if end_ready(held, host).is_none() {
@@ -1928,7 +1949,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             EventKind::Ended => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let named = fenced.is_none() && names(tenure, host);
         (self.client.replace(&record, *tenure)).map_err(written_back)?;
         Ok(AttachEnded {
             volume,
@@ -2415,10 +2435,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     pub fn settle_mark(
         &mut self,
         _gate: &StandbyGate,
-        volume: VolumeId,
+        read: &Read<VolumeRecord>,
     ) -> Result<(), ReconcileError> {
-        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
-        self.pass_version(&read)
+        self.pass_version(read)
     }
 
     /// `pass_version` writes the record of `read` back unchanged. `Ok` shows that the stored version is later than the
@@ -2513,6 +2532,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             record.owner
         };
         if fence_waits(held, owner, witness.host) {
+            let later = if first.at > second.at { first } else { second };
+            if !clear(held, peers, later.instances, instance) {
+                return Err(ReconcileError::Conflict);
+            }
             listed_last(held, peers, instance, newest)?;
         }
         self.client.replace(&read, next)?;
@@ -4694,12 +4717,12 @@ fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {
 
 /// [`Reconciler::end_deposed`] checks both shard reads against `witness`, and [`mark_room`] checks the end's
 /// volume record with `peers` and `listing`.
-#[derive(Debug, Clone, Copy)]
 struct FencedEnd<'a> {
     witness: &'a Deposition,
     lookup: Option<InstanceId>,
     peers: &'a [Peer],
     listing: &'a [String],
+    stands: &'a mut dyn FnMut() -> bool,
 }
 
 /// Whether the pair `held` pins to `host`'s entry `seq` carries a key other than [`attachment_key`] of `seq` that
