@@ -2335,11 +2335,8 @@ fn a_warm_load_converts_expiry_under_the_shards_configured_contract() {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(resident(storage), entries.len());
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                0,
-                "every pair converts"
-            );
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.omitted, warm.expired), (0, 0), "every pair converts");
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             let lease = lookup(&mut reader, &key(1), 4).expect("served");
@@ -5855,24 +5852,37 @@ fn charged_root_reads(
                     armed = true;
                 }
                 super::tests::tick(volume, control);
-                let reads = device_reads(control);
+                let rooted = root_reads(control);
                 assert!(
-                    reads.len() <= charged.len() + 1,
-                    "{label:?}: one poll submits at most one read"
+                    rooted.len() <= charged.len() + 1,
+                    "{label:?}: one poll submits at most one root read"
                 );
-                if let Some(&read) = reads.get(charged.len()) {
+                if let Some(&read) = rooted.get(charged.len()) {
                     charged.push((read, volume.recovery_report().io_peak_bytes));
                 }
             }
             assert!(armed, "{label:?}: the planted refusal met its read");
-            assert!(
-                charged.iter().all(|&((start, _), _)| start < root_area()),
-                "{label:?}: every read starts in the root area"
+            assert_eq!(
+                control.refused(super::super::super::device::sim::Origin::Script),
+                usize::from(refuse.is_some()),
+                "{label:?}: the device refused the one scripted submission, and none without a script"
             );
-            assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            assert!(
+                !volume.readiness().initializing(),
+                "{label:?}: the attach ended inside its 512 polls: {charged:?}"
+            );
+            let outcome = volume.metadata_outcome();
+            if outcome != MetadataOutcome::Open {
+                assert_eq!(
+                    charged.len(),
+                    device_reads(control).len(),
+                    "{label:?}: an attach that does not open starts every read in the root area"
+                );
+                assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            }
             assert_eq!(writes(control), 0, "{label:?}: no write");
             let peak = volume.recovery_report().io_peak_bytes;
-            (volume.metadata_outcome(), charged, peak)
+            (outcome, charged, peak)
         },
     )
 }
@@ -5912,6 +5922,9 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
     longer_a.borrow_mut()[..12_288].copy_from_slice(&wide_root(12_288, false, Slot::A));
     let at_b = blank();
     at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
+    let at_both = blank();
+    at_both.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    at_both.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
     let unread = |slot| Some(MetadataOutcome::SlotUnreadable { slot });
     type Row<'a> = (
         &'a str,
@@ -5921,7 +5934,7 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
         &'a [(u64, u64)],
         u64,
     );
-    let rows: [Row<'_>; 7] = [
+    let rows: [Row<'_>; 8] = [
         (
             "a whole 8192-byte root at slot A, whose second block the nominal slot B read holds",
             &at_a,
@@ -5959,6 +5972,14 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
                 (16_384, 12_288),
             ],
             12_288,
+        ),
+        (
+            "a whole 8192-byte root at slot A and at the slot B it relocates",
+            &at_both,
+            None,
+            Some(refusals(false, Slot::A)),
+            &[(0, 0), (4096, 0), (8192, 4096), (12_288, 8192)],
+            8192,
         ),
         (
             "slot A's continuation refused for good at its submit",
@@ -6028,6 +6049,119 @@ fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to
             ],
             12_288
         )
+    );
+}
+
+#[test]
+fn an_atomic_warm_attach_under_a_committed_label_charges_each_later_root_block_of_a_pair_that_passes_the_gate()
+ {
+    use super::super::super::recovery::Labeled;
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let (outcome, charged, peak) =
+        charged_root_reads(&store, Labeled::Committed(own), (named, layout), None);
+    let blocks: ChargedReads = (0..8u64)
+        .map(|block| ((block * 4096, 4096), block.saturating_sub(1) * 4096))
+        .collect();
+    assert_eq!(
+        (outcome, charged),
+        (MetadataOutcome::Open, blocks),
+        "the gate's two probes run outside the share, each of the root area's six later blocks charges its 4096 bytes, and the attach whose own roots pass the gate goes on to open"
+    );
+    assert!(
+        peak > 6 * 4096,
+        "the load's reads charge the share beyond the six root blocks: {peak}"
+    );
+}
+
+#[test]
+fn a_sealed_warm_attach_under_a_label_spaces_its_charged_root_reads_under_a_share_that_binds() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{HostShare, Labeled};
+    use super::super::super::volume_fixture::OneBlock;
+    const INTERVAL: u64 = 10;
+    const DRAIN: u64 = INTERVAL / 2;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    store.borrow_mut()[..root_area() as usize].fill(0);
+    let storage = storage_with(|volume| {
+        volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
+        volume.recovery.adopt = volume.recovery.jobs;
+        volume.recovery.io = HostShare {
+            bytes: 2 * IO_UNIT as u64,
+            interval: INTERVAL,
+            owners: 1,
+        };
+    });
+    let (outcome, reads, report) = relaunched_under(
+        storage,
+        (&store, 1, false),
+        Labeled::Committed(own),
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            let mut reads = Vec::new();
+            for now in 1..=512u64 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+                let submitted = device_reads(control);
+                assert!(
+                    submitted.len() <= reads.len() + 1,
+                    "one poll submits at most one read"
+                );
+                if let Some(&(start, _)) = submitted.get(reads.len()) {
+                    reads.push((start, now));
+                }
+            }
+            assert!(
+                !volume.readiness().initializing(),
+                "the attach ended inside its 512 polls: {reads:?}"
+            );
+            (volume.metadata_outcome(), reads, volume.recovery_report())
+        },
+    );
+    let starts: Vec<u64> = reads.iter().map(|&(start, _)| start).collect();
+    assert_eq!(
+        (outcome, starts),
+        (
+            MetadataOutcome::BlankDevice,
+            vec![0, 4096, 8192, 12_288, 16_384]
+        ),
+        "premise: the blank root area takes the gate's two probes and the three candidate pieces, as under the ample share: {reads:?}"
+    );
+    let gaps: Vec<u64> = reads.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    assert!(
+        gaps[0] < DRAIN && gaps[1] < DRAIN,
+        "the gate's second probe and the first charged piece wait for no drain: {reads:?}"
+    );
+    assert_eq!(
+        (gaps[2], gaps[3]),
+        (DRAIN, DRAIN),
+        "each later charged piece waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks, and no longer, with one poll a tick and a device that completes each read ahead of the next poll: {reads:?}"
+    );
+    assert_eq!(
+        (report.io_peak_bytes, report.io_saturated_windows > 0),
+        (2 * IO_UNIT as u64, true),
+        "no window charges more than the part's two units, where the ample share's one window holds all three pieces, and a window refused a charge: {report:?}"
     );
 }
 
