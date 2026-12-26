@@ -4315,7 +4315,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 [body, &[]],
             );
             sent.record(report);
-            if sent == Sent::Blocked {
+            if matches!(sent, Sent::Blocked | Sent::Due) {
                 // The reply waits for the next poll.
                 return None;
             }
@@ -4371,7 +4371,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.ownership_waiting -= 1;
         Some(reply)
     }
-    /// Returns the sends this turn's ownership reply spent, 0 or 1, or `None` when the transport blocks and the reply returns to the queue.
+    /// Returns the sends this turn's ownership reply spent, 0 or 1, or `None` when the transport takes no frame of it and the reply returns to the queue.
     fn send_ownership(&mut self, now_us: u64) -> Option<usize> {
         if self.ownership_waiting == 0 {
             return Some(0);
@@ -4440,7 +4440,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             [&bytes[..len], &[]],
         );
         sent.record(&mut self.report);
-        if sent == Sent::Blocked {
+        // A bound reply that the transport refused as recovery due was not posted: the send sequence it took goes back to its session ahead of its return to the queue. One of which the transport took none with no error keeps its sequence spent.
+        if sent == Sent::Due && binding.is_some() {
+            self.sessions.give_back(peer, header.sequence);
+        }
+        if matches!(sent, Sent::Blocked | Sent::Due) {
             self.queue_ownership(at, pending);
             None
         } else {
@@ -5933,8 +5937,10 @@ pub(super) fn read_status(status: ReadStatus, verified: bool) -> Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sent {
     Taken,
-    /// The transport took no frame of the send: it would block, or its recovery is due. The frame waits for the next poll.
+    /// The transport took no frame of the send and reported no error, as one that would block. The frame waits for the next poll.
     Blocked,
+    /// The transport refused the send as recovery due, ahead of any post. The frame stays with the owner for a later poll behind the recovery, as behind [`Blocked`](Self::Blocked), and a send sequence taken for it goes back to its session.
+    Due,
     /// The frame failed to encode or tag, or the transport failed it; the report counts it in `failed`, the transfer core treats it as sent and lost, and retries recover it.
     Failed,
 }
@@ -5943,7 +5949,7 @@ impl Sent {
     fn record(self, report: &mut OwnerReport) {
         match self {
             Self::Taken => report.sent += 1,
-            Self::Blocked => {}
+            Self::Blocked | Self::Due => {}
             Self::Failed => report.failed += 1,
         }
     }
@@ -6558,9 +6564,10 @@ fn transmit<'a, T: Datagrams<'a>>(
         payload: [Payload::Inline(payload[0]), Payload::Inline(payload[1])],
     };
     match transport.send(&[datagram]) {
-        // A transport whose recovery is due took no frame, as one that would block: the frame waits for the poll behind the recovery.
-        Ok(0) | Err(DatagramError::RecoveryDue) => Sent::Blocked,
+        Ok(0) => Sent::Blocked,
         Ok(_) => Sent::Taken,
+        // A transport whose recovery is due took no frame and posted none: the frame waits with its caller for a later poll, behind the recovery.
+        Err(DatagramError::RecoveryDue) => Sent::Due,
         Err(_) => Sent::Failed,
     }
 }
