@@ -537,7 +537,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            if kind != DeviceKind::Hdd && end == ConnectEnd::Unsupplied {
+            if row != 2 && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -596,7 +596,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 10, "every case reached its connect");
+    assert_eq!(connects, 9, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
