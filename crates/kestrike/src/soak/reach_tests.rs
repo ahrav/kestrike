@@ -3780,7 +3780,12 @@ fn a_cut_that_waits_on_its_receipt_renews_the_record_window_as_a_turn_does() {
             clock.set(clock.get() + PERIOD);
             clock.get() < until
         })));
+        // With `patience` at `Duration::MAX`, the `AT_FLUSH` hook ends the cut's wait when the scene's clock
+        // reaches `until`.
+        let patience = scene.soak.config.patience;
+        scene.soak.config.patience = std::time::Duration::MAX;
         scene.soak.cut(Some(&mut *scene.records));
+        scene.soak.config.patience = patience;
         super::AT_FLUSH.take();
         assert!(now.get() >= until, "premise: the cut waited three windows");
         seen = Some((scene.soak.failure(), scene.soak.closures - closures));
