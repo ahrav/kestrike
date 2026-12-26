@@ -854,6 +854,38 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
     );
 }
 
+/// The core refuses a supervisor whose time source reads another namespace before `Record::open`: the state
+/// directory stays empty and supervision ends before `supervise` calls `Program::words`.
+#[test]
+fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
+    let stage = Stage::new("supervise-time");
+    let stop = AtomicBool::new(false);
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: VolumeId::new("vol-0a").unwrap(),
+        program: Program {
+            path: Path::new("/bin/sh"),
+            words: &|_, _| panic!("a refused supervisor starts no child"),
+            exited: &exited,
+        },
+        policy: policy(),
+        time: &Source::reading(4_026_531_835),
+        stop: &stop,
+        err: &mut err,
+    });
+    let said = match ended {
+        Err(refused @ Failed::TimeNamespace(_)) => refused.to_string(),
+        ended => panic!("the supervision ended {ended:?}"),
+    };
+    assert_eq!(
+        said,
+        "refused: time_namespace::Refused::Other inode=4026531835 initial=4026531834 rule=ONE-TIME-NAMESPACE"
+    );
+    assert_eq!(err, b"");
+    assert_eq!(fs::read_dir(&stage.state).unwrap().count(), 0);
+}
+
 /// At the record's name the open takes a regular file of the state directory alone (HELD-STATE): a link to
 /// a regular file, a directory and a FIFO that no reader holds are each refused with the error the held
 /// directory's open of a record gives for that entry, and a regular file that has a second name is refused
