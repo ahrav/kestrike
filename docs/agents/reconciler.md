@@ -718,27 +718,27 @@ with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
 host reads itself healthy, its clock is trusted, neither the agent's own
 suspicion of the owner nor a vote that still counts needs a second observer
-class, and no healthy heartbeat of the owner reached the agent within about
-one detector window, whatever the owner's progress (`Watch::recent`). It is a
-reading alone: it mints no witness and starts no takeover. A vote that reads
-the owner alive, a detector window that reads it alive and an unobserved
-window each end the cycle, and the owner's heartbeats turn the suspicion
-gray, which one observer class does not nominate on.
+class, and the owner is not heard (`Watch::heard_within_return`). The owner is
+heard while its newest heartbeat reads healthy and fewer than two empty
+detector windows stand behind it, or as many as a heartbeat's delivery bound
+spans, whatever its progress. The reading mints no witness and starts no
+takeover. A vote that reads the owner alive, a detector window that reads it
+alive and an unobserved window each end the cycle, and the owner's heartbeats
+turn the suspicion gray, which one observer class does not nominate on.
 
 An owner that is heard again ends the reading, and a new witness is refused
 with it, by a rule that `Watch::nomination` asks ahead of the count of votes.
 From the first healthy heartbeat that the agent's detector admits under a
 silent suspicion, the detector declines the nomination for `dwell` plus
-`exit_windows` windows of its `DetectBounds`, while the owner's newest
-heartbeat reads healthy and fewer than two empty windows stand behind it, or
-as many as a heartbeat's delivery bound spans. The owner keeps its attach on
-every report sealed in that time. Past that span a silent suspicion that
-still stands nominates again: heartbeats that arrive in every other window
-hold it silent, since its exit needs `exit_windows` windows in a row. A
-standing quorum then ends the owner, heard or not. A lapsed quorum reads
-`Watch::recent`, so each healthy heartbeat ends the reading for one detector
-window and the heartbeat's jitter, and a report sealed later than that, ahead
-of the next heartbeat, still ends the owner.
+`exit_windows` windows of its `DetectBounds`, while the owner is heard by that
+same function. The owner keeps its attach on every report sealed in that time.
+Past that span a silent suspicion that still stands nominates again:
+heartbeats that arrive in every other window hold it silent, since its exit
+needs `exit_windows` windows in a row. A standing quorum then ends the owner,
+heard or not. Under a lapsed quorum the owner keeps its attach on every report
+sealed while it is heard. Once it falls silent, the reading comes back at the
+close of the second empty window behind its last heartbeat, or of as many as
+the delivery bound spans.
 
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A

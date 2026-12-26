@@ -3337,11 +3337,14 @@ fn a_lapsed_quorum_keeps_no_nomination_of_an_owner_heard_in_every_other_window_w
     let (mut w, n) = silent_and_nominated();
     answer(&mut w, 50, Reading::Unknown);
     assert!(!valid(&w, &n, 54) && stands(&w, &n, 54), "a silent owner");
-    for t in (60..=200).step_by(H as usize) {
+    for t in (60..=210).step_by(H as usize) {
         if t % 20 == 0 {
             w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
         }
         answer(&mut w, t - 5, Reading::Unknown);
+        for at in t - 5..t {
+            assert!(!stands(&w, &n, at), "{at}: at most one window empty");
+        }
         tick(&mut w, t);
         assert_eq!(
             own(&w),
@@ -3355,11 +3358,13 @@ fn a_lapsed_quorum_keeps_no_nomination_of_an_owner_heard_in_every_other_window_w
             t < 105,
             "{t}: first heard at 55, and a span of 30 + 2 * 10"
         );
-        assert!(!stands(&w, &n, t), "{t}: the owner is heard");
+        for at in t..t + 5 {
+            assert!(!stands(&w, &n, at), "{at}: at most one window empty");
+        }
     }
-    tick(&mut w, 210);
-    assert!(!stands(&w, &n, 210), "15 behind the receipt at 195");
-    assert!(stands(&w, &n, 211), "h + jitter = 15 has passed");
+    assert!(!stands(&w, &n, 219), "one window empty behind 195");
+    tick(&mut w, 220);
+    assert!(stands(&w, &n, 220), "two windows empty behind 195");
 }
 
 #[test]
