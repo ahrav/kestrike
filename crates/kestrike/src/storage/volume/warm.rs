@@ -627,10 +627,6 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.expired += 1;
                 continue;
             }
-            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
-                break;
-            }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
                 let cause = match deadline {
@@ -644,6 +640,10 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
+            }
             let locator = ExtentLocator::from_bits(bits);
             let (start, units) = (locator.start_unit(), locator.len_units());
             let len = record_len(units, entry.tail);

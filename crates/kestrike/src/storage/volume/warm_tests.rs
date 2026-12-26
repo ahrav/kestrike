@@ -3025,31 +3025,47 @@ fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
     );
 }
 
+type RowEnd = (MetadataOutcome, Option<LoadCause>, (u64, u64, u64));
+
+fn row_ended(
+    (make, store): (fn() -> Storage<TestPlatform>, &Media),
+    load: impl FnOnce(&Storage<TestPlatform>, u64) -> SlotLoad,
+    covered: &[[u8; 32]],
+    untrusted: bool,
+) -> RowEnd {
+    relaunch_in(make, store, covered, load, |storage, volume, control| {
+        if untrusted {
+            volume.clock = super::super::clock::Clock::new(
+                super::super::super::portable::scripted::ScriptedClock::untrusted(),
+            );
+        }
+        let before = pristine(storage);
+        settle(volume, control);
+        let outcome = volume.metadata_outcome();
+        if matches!(outcome, MetadataOutcome::Unloadable(_)) {
+            refused(storage, volume, control, (outcome, before));
+        }
+        let warm = volume.recovery_record().warm;
+        assert_eq!(
+            warm.reason.is_some(),
+            warm.cause == Some(LoadCause::Clock),
+            "a clock reason stands beside the cause `Clock` alone"
+        );
+        (
+            outcome,
+            warm.cause,
+            (warm.installed, warm.omitted, warm.expired),
+        )
+    })
+}
+
 #[test]
 fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion()
 {
-    use super::super::super::recovery::LoadCause::Saved;
+    use super::super::super::recovery::LoadCause::{Clock, Limit, Saved};
     let (store, written, _) = written(2);
     let ended = |entries: &[CaptureEntry], covered: &[[u8; 32]]| {
-        relaunch_covered(
-            &store,
-            covered,
-            whole(entries),
-            |storage, volume, control| {
-                let before = pristine(storage);
-                settle(volume, control);
-                let outcome = volume.metadata_outcome();
-                if outcome == MetadataOutcome::Unloadable(LoadRefusal::Unrestorable) {
-                    refused(storage, volume, control, (outcome, before));
-                }
-                let warm = volume.recovery_record().warm;
-                (
-                    outcome,
-                    warm.cause,
-                    (warm.installed, warm.omitted, warm.expired),
-                )
-            },
-        )
+        row_ended((narrow, &store), whole(entries), covered, false)
     };
     let edited = |edit: fn(&mut CaptureEntry)| {
         let mut entries = written.clone();
@@ -3058,6 +3074,10 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
     };
     let malformed = edited(|entry| (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 0));
     let unissued = edited(|entry| entry.allocation &= !0xFFFF_FFFF);
+    let stepped = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        entry.deadline_ns = u64::MAX / 2;
+    });
     let unpaired = edited(|entry| {
         entry.allocation &= !0xFFFF_FFFF;
         (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
@@ -3101,6 +3121,15 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
         "a row of the incarnation 0 whose key the coverage holds is omitted as a sound covered row is"
     );
     assert_eq!(
+        ended(&stepped, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Clock),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 whose pair a backward step withholds holds the load as a sound row of that pair does"
+    );
+    assert_eq!(
         ended(&lapsed, &[]),
         (MetadataOutcome::Open, None, (1, 0, 1)),
         "a row of the incarnation 0 whose own deadline ended is counted as a sound ended row is"
@@ -3109,6 +3138,53 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
         ended(&written, &[]),
         open(2, 0),
         "control: the rows as their writer made them open"
+    );
+    let held = (
+        MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+        Some(Clock),
+        (0, 0, 0),
+    );
+    assert_eq!(
+        row_ended((narrow, &store), whole(&unissued), &[], true),
+        held,
+        "under a refused clock a kept row of the incarnation 0 with a present pair holds the load for the clock"
+    );
+    let mut absent = unpaired.clone();
+    (absent[1].deadline_ns, absent[1].lifetime_ms) = (0, 0);
+    assert_eq!(
+        row_ended((narrow, &store), whole(&absent), &[], true),
+        open(0, 2),
+        "under a refused clock a load of absent pairs opens also where a row is of the incarnation 0"
+    );
+    let (crowded, three, _) = self::written(3);
+    let mut kept = three.clone();
+    kept[0].allocation &= !0xFFFF_FFFF;
+    let past = |entries: &[CaptureEntry]| {
+        let load = entries.to_vec();
+        row_ended(
+            (two_units_usable, &crowded),
+            |storage, _| handed(storage, load),
+            &[],
+            false,
+        )
+    };
+    assert_eq!(
+        past(&three),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Units),
+            Some(Limit),
+            (0, 0, 0)
+        ),
+        "premise: three restored units of sound rows pass the two usable ones at the marks"
+    );
+    assert_eq!(
+        past(&kept),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0, 0)
+        ),
+        "a kept row of the incarnation 0 is refused at the conversion, ahead of the unit total of a set past the capacity"
     );
 }
 
