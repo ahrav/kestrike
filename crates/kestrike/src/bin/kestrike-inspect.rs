@@ -36,7 +36,7 @@
 //!
 //! `<offset>` is that read's first byte and `[<start>, <end>)` the window. The marks are whole multiples of
 //! that length in the image, so a window that ends at or below the first of them above its start writes no
-//! such line.
+//! such line. A line that standard error refuses ends the scan with exit 2.
 //!
 //! A read that the image refuses ends the scan with exit 2 and a line that names the read's length and offset
 //! ahead of the cause, as `reading "<path>": the 108 bytes at 4096: Input/output error (os error 5)`.
@@ -951,11 +951,14 @@ const STRIDE: u64 = 1 << 30;
 ///   the read, with the read's offset and the window's `bounds`, and moves `mark` to the next whole multiple
 ///   of [`STRIDE`] above that offset. `mark` starts at the first such multiple above the window's start. The
 ///   line is a function of the image's bytes and the window, so two scans of one image write the same lines.
+/// - A line that standard error refuses sets `unwritten` and returns that error, so the scan's last line
+///   names the progress line and not a read.
 /// - A read that `file` refuses returns its error with the read's length and offset ahead of the cause.
 struct Watched<'a> {
     file: &'a File,
     bounds: (u64, u64),
     mark: Cell<u64>,
+    unwritten: Cell<bool>,
 }
 
 impl<'a> Watched<'a> {
@@ -964,6 +967,7 @@ impl<'a> Watched<'a> {
             file,
             bounds,
             mark: Cell::new(next_mark(bounds.0)),
+            unwritten: Cell::new(false),
         }
     }
 }
@@ -987,7 +991,8 @@ impl Image for Watched<'_> {
             writeln!(
                 io::stderr(),
                 "kestrike-inspect: the scan reads at {offset} of [{start}, {end})"
-            )?;
+            )
+            .inspect_err(|_| self.unwritten.set(true))?;
             self.mark.set(next_mark(offset));
         }
         self.file.read_into(buf, offset).map_err(|error| {
@@ -1116,11 +1121,9 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
+    let image = Watched::new(&file, (start, end));
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| {
-            let image = Watched::new(&file, (start, end));
-            inspect(&image, window, Crc32c::detect(), |f| emit(&f))
-        })
+        .and_then(|()| inspect(&image, window, Crc32c::detect(), |f| emit(&f)))
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()
@@ -1133,11 +1136,49 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         Err(error) => {
             let step = if output_failed {
                 "writing the report of"
+            } else if image.unwritten.get() {
+                "writing the progress of"
             } else {
                 "reading"
             };
             refused(format_args!("{step} {shown}: {error}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod watched_tests {
+    //! `Watched` over a file that ends ahead of a read.
+
+    use std::fs::File;
+    use std::io;
+
+    use kestrike::storage::Image;
+
+    use crate::Watched;
+
+    /// The fixture is a record of 112 bytes with no body.
+    const EMPTY: &[u8] = include_bytes!("../storage/record/fixtures/empty.rec");
+
+    /// A read of the fixture's first 108 bytes returns them. The same read one unit on finds no byte of the
+    /// file: its error keeps its kind and holds the read's length and offset ahead of the cause.
+    #[test]
+    fn a_read_past_the_file_s_end_returns_its_length_and_offset_ahead_of_the_cause() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/storage/record/fixtures/empty.rec"
+        );
+        let file = File::open(path).unwrap();
+        let image = Watched::new(&file, (0, 8192));
+        let mut fixed = [0; 108];
+        image.read_into(&mut fixed, 0).unwrap();
+        assert_eq!(fixed[..], EMPTY[..108]);
+        let refused = image.read_into(&mut fixed, 4096).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(
+            refused.to_string(),
+            "the 108 bytes at 4096: failed to fill whole buffer"
+        );
     }
 }
 

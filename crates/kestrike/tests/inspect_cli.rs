@@ -547,50 +547,35 @@ fn a_read_that_first_reaches_a_further_whole_gibibyte_writes_one_line_on_standar
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The image is 64 GiB of zeros. The case waits for the scan's first progress line, which the scan writes
-/// ahead of its read at the first whole gibibyte, and then cuts the image to no bytes. The scan has 63 GiB
-/// still to read at that line, so the cut lands ahead of its end and its next read finds no byte: a read of
-/// the 108 fixed bytes of a header at a unit boundary from that gibibyte on.
+/// A file of sysfs is a regular file that states a length of one page and gives the few bytes of its text, so
+/// the scan's first read, of the 108 fixed bytes of a header at offset 0, ends short of them with no other
+/// process's act. The scan ends there: standard error holds the one line of that read, and standard output
+/// the `image` line alone.
 #[test]
 fn a_read_that_the_image_refuses_ends_the_scan_with_exit_2_and_names_its_length_and_offset() {
-    use std::io::{BufRead, BufReader, Read};
-    let dir = scratch("refused-read");
-    let image = dir.join("cut.img");
-    let len = 64 * STRIDE;
-    holes(&image, len);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-        .env_clear()
-        .args(["--image".as_ref(), image.as_os_str()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap());
-    let mut first = String::new();
-    lines.read_line(&mut first).unwrap();
-    assert_eq!(first, progress(STRIDE, 0, len));
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&image)
-        .unwrap()
-        .set_len(0)
-        .unwrap();
-    let mut rest = String::new();
-    lines.read_to_string(&mut rest).unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(2), "{rest}");
-    let last = rest.lines().last().expect("a line behind the first");
-    let offset: u64 = last
-        .strip_prefix(&format!(
-            "kestrike-inspect: reading {image:?}: the 108 bytes at "
-        ))
-        .and_then(|tail| tail.strip_suffix(": failed to fill whole buffer"))
-        .and_then(|digits| digits.parse().ok())
-        .unwrap_or_else(|| panic!("the last line names no read: {last}"));
+    let image = Path::new("/sys/devices/system/cpu/online");
+    let stated = fs::metadata(image).expect("premise: sysfs lists the CPUs online");
     assert!(
-        (STRIDE..len).contains(&offset) && offset.is_multiple_of(UNIT as u64),
-        "the refused read starts at a unit boundary from the first gibibyte on: {offset}"
+        stated.is_file() && stated.len() >= 108,
+        "premise: a regular file that states the header's fixed bytes: {stated:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        fs::read(image).unwrap().len() < 108,
+        "premise: the file gives fewer bytes than it states"
+    );
+    let output = scan(image);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "kestrike-inspect: reading \"/sys/devices/system/cpu/online\": the 108 bytes at 0: failed to fill whole buffer\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!(
+            "image \"/sys/devices/system/cpu/online\" ({} bytes)\n",
+            stated.len()
+        )
+    );
 }
 
 /// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
