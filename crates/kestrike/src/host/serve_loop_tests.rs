@@ -224,7 +224,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -533,6 +533,7 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
@@ -689,6 +690,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
                 unbrought,
                 rounds,
                 given,
+                arena: &arena,
             }));
         }
     };
@@ -923,9 +925,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),
