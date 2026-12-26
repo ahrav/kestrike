@@ -968,10 +968,18 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             session,
             records,
             line,
-        } = super::bound::activated(prepared, &mut client, reach, line).unwrap();
-        assert_eq!(line, format!("session {}", session.get()), "{name}");
+        } = super::bound::activated(prepared, &mut client, line).unwrap();
         let persisted = super::store::tests::shard_record(&state);
-        assert_eq!(persisted.attempts, 1, "{name}: the persisted bump");
+        assert_eq!(
+            (persisted.generation.get(), persisted.attempts),
+            (1, 1),
+            "{name}: the persisted bump"
+        );
+        assert_eq!(
+            (session.get(), line.as_str()),
+            ((1 << 32) | 2, "session 4294967298"),
+            "{name}: the session g * 2^32 + 2E of generation 1 and E = 1, and the line built from it"
+        );
         let kept = super::bound::reserved(reach, Some(limits));
         match reach {
             Reach::Shared => {

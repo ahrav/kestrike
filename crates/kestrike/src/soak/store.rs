@@ -1215,7 +1215,9 @@ pub(super) fn open_held(
     held: Hold,
     nvme: &NvmeBinding,
 ) -> Result<Prepared, String> {
-    opened(lock, held, nvme).map_err(Unopened::text)
+    let volume = attachable(nvme)?;
+    let (dir, owner) = held_dir(lock, held)?;
+    open_typed(dir, owner, &volume, reach(nvme)).map_err(Unopened::text)
 }
 
 #[cfg(test)]
@@ -1334,12 +1336,6 @@ impl Unopened {
         };
         Self::Records(format!("{text}; {step}"))
     }
-}
-
-fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Prepared, Unopened> {
-    let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
-    open_typed(dir, owner, &volume, reach(nvme))
 }
 
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
@@ -1482,9 +1478,8 @@ fn open_over<S: Store>(
             "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
         )));
     }
-    if crate::failover::flip::bumped(read.value()).is_err() {
-        return Err(failed(StoreError::AttemptsExhausted));
-    }
+    crate::failover::restart::exhausted(read.value())
+        .map_err(|refusal| Unopened::other(format!("soak store: {refusal:?}")))?;
     Ok(Prepared { client, read })
 }
 

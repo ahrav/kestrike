@@ -2140,7 +2140,7 @@ pub(in crate::soak) fn store_opened(
     String,
 > {
     let super::bound::Recorded { nvme, .. } = super::bound::recorded(host, lock)?;
-    let (nvme, reach, prepared, claim) = super::bound::store_opened(host, lock, nvme)?;
+    let (nvme, reach, prepared, claim) = super::bound::store_prepared(host, lock, nvme)?;
     Ok((nvme, reach, prepared.activate()?, claim))
 }
 
@@ -4503,18 +4503,20 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
             let serial = facts_for(1 << 30, 131_072).identity.serial;
             type Differ = fn(&mut Steps);
             let shape = selected(131_072);
-            let rows: [(&str, Differ, _, u32); 6] = [
+            let rows: [(&str, Differ, _, u32, Option<u64>); 6] = [
                 (
                     "the first attach refuses",
                     |steps| steps.refused = Some(0),
                     Err(REFUSED_ATTACH.to_owned()),
                     1,
+                    None,
                 ),
                 (
                     "the attach behind the shape change refuses",
                     |steps| steps.refused = Some(1),
                     Err(REFUSED_ATTACH.to_owned()),
                     1,
+                    None,
                 ),
                 (
                     "the second attach names another device",
@@ -4525,6 +4527,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                         Some((serial.clone(), 1))
                     ))),
                     1,
+                    None,
                 ),
                 (
                     "the last attach's controller reads a fatal status",
@@ -4533,12 +4536,14 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                         "controller: not ready, or it reports a fatal status".to_owned()
                     )),
                     1,
+                    None,
                 ),
                 (
                     "both attaches stand",
                     |_| {},
                     Ok(Ok(Some(SoakFailure::NeverServing))),
                     2,
+                    Some((1 << 32) | 4),
                 ),
                 (
                     "the second attach's queue refuses the shape",
@@ -4548,22 +4553,39 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                          Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
                     ))),
                     3,
+                    None,
                 ),
             ];
-            for (name, differ, expected, attempts) in rows {
+            for (name, differ, expected, attempts, session) in rows {
                 let super::bound::Recorded { nvme, .. } =
                     super::bound::recorded(&host, &setup.lock).unwrap();
-                let (_, reach, prepared, _claim) =
-                    super::bound::store_opened(&host, &mut setup.lock, nvme).unwrap();
+                let (_, _reach, prepared, _claim) =
+                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
                 let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
                 differ(&mut steps);
-                let mut client = None;
-                let outcome = attached_with(&mut steps, (storage, serving_arena()), || {
-                    super::bound::activated(prepared, &mut client, reach, |session| {
-                        format!("{{\"tenure_session\": {session}}}")
-                    })
+                let (mut client, mut written) = (None, Vec::new());
+                let env = Environment::detached();
+                let line = |session| format!("{{\"tenure_session\": {session}}}");
+                let outcome = super::bound::attach_and_bump(
+                    &env,
+                    (storage, serving_arena()),
+                    &mut steps,
+                    PATIENT,
+                    (serving(), prepared, &mut client, line),
+                    &QUICK_BOUND,
+                    &mut written,
+                )
+                .map(|(outcome, _watchdog, arena)| {
+                    assert_eq!(release(arena), Ok(()));
+                    outcome
                 });
                 assert_eq!(outcome, expected, "{name}");
+                let written = String::from_utf8(written).expect("a receipt of text");
+                assert_eq!(
+                    written.lines().next().map(str::to_owned),
+                    session.map(|session| format!("{{\"tenure_session\": {session}}}")),
+                    "{name}: the receipt's first line names the session g * 2^32 + 2E of the persisted bump"
+                );
                 assert!(!scripted_attached(ADDRESS), "{name}: the driver detached");
                 assert_eq!(
                     shard_record(&setup.state).attempts,

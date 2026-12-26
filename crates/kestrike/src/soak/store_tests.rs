@@ -621,34 +621,54 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
 }
 
 #[test]
-fn a_shard_record_at_its_last_attempt_refuses_at_the_open_and_keeps_its_bytes() {
+fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keeps_its_bytes() {
     use crate::failover::records::ATTEMPTS_MAX;
-    let state = state("exhausted");
-    let mut lock = lock(&state);
-    volume_session(&mut lock, "vol-0a").unwrap();
-    let key = Key::Shard(Shard::new(SHARD).unwrap());
-    rewrite_shard(&lock, |value| {
-        let record = ShardRecord {
-            attempts: ATTEMPTS_MAX,
-            ..ShardRecord::decode(value).unwrap()
-        };
-        record.encoded(&key).unwrap()
-    });
-    let shard = state.join("soak-store/shard-1");
-    let held = fs::read(&shard).unwrap();
-    let (dir, owner) = store_dir(&lock).unwrap();
-    let volume = VolumeId::new("vol-0a").unwrap();
-    let opened = open_typed(dir, owner, &volume, Reach::Shared)
-        .map(drop)
-        .map_err(Unopened::text);
-    assert_eq!(
-        opened,
-        Err("soak store: AttemptsExhausted".to_owned()),
-        "the open refuses a record whose next bump has no value"
-    );
-    assert_eq!(fs::read(&shard).unwrap(), held);
-    drop(lock);
-    remove(&state);
+    use crate::net::ownership::ShardGeneration;
+    type Spent = fn(ShardRecord) -> ShardRecord;
+    let rows: [(&str, Spent, &str); 2] = [
+        (
+            "exhausted-attempts",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX,
+                ..record
+            },
+            "soak store: AttemptsExhausted",
+        ),
+        (
+            "exhausted-generation",
+            |record| ShardRecord {
+                generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+                ..record
+            },
+            "soak store: GenerationExhausted",
+        ),
+    ];
+    for (name, spent, refusal) in rows {
+        let state = state(name);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        rewrite_shard(&lock, |value| {
+            spent(ShardRecord::decode(value).unwrap())
+                .encoded(&key)
+                .unwrap()
+        });
+        let shard = state.join("soak-store/shard-1");
+        let held = fs::read(&shard).unwrap();
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let volume = VolumeId::new("vol-0a").unwrap();
+        let opened = open_typed(dir, owner, &volume, Reach::Shared)
+            .map(drop)
+            .map_err(Unopened::text);
+        assert_eq!(
+            opened,
+            Err(refusal.to_owned()),
+            "{name}: the open refuses a record whose next bump has no value"
+        );
+        assert_eq!(fs::read(&shard).unwrap(), held, "{name}");
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,

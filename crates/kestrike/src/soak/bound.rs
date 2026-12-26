@@ -634,8 +634,8 @@ pub fn soak_bound<W: Write>(
     let serving =
         operator_serving(environment).map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
-    let (receipt, host, opened) = receipted(&Host::system(), &mut lock, receipt)?;
-    let reach = opened.1;
+    let (receipt, host, prepared) = receipted(&Host::system(), &mut lock, receipt)?;
+    let reach = prepared.1;
     let receipt = Begun {
         receipt,
         begun: false,
@@ -646,7 +646,7 @@ pub fn soak_bound<W: Write>(
             &lock,
             config,
             &bound,
-            (opened, &host),
+            (prepared, &host),
             inputs,
             receipt,
             guard,
@@ -672,7 +672,7 @@ fn bound_run<W: Write>(
     lock: &OwnerLock,
     config: SoakConfig,
     bound: &BoundConfig,
-    ((nvme, reach, prepared, claim), host): (StoreOpened, &RecordedHost),
+    ((nvme, reach, prepared, claim), host): (StorePrepared, &RecordedHost),
     (reservations, serving): (Option<ReservationLimits>, Bounds),
     receipt: W,
     guard: &mut Option<Serving>,
@@ -680,10 +680,9 @@ fn bound_run<W: Write>(
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let limits = reserved(reach, reservations);
     let mut client = None;
-    let begin = {
-        let (client, nvme) = (&mut client, &nvme);
-        let line = move |session| run_line(&config, bound.run, host, nvme, reach, session);
-        move || activated(prepared, client, reach, line)
+    let line = {
+        let nvme = &nvme;
+        move |session| run_line(&config, bound.run, host, nvme, reach, session)
     };
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
@@ -739,12 +738,12 @@ fn bound_run<W: Write>(
         built: (&config, bound, recovery),
         native: std::marker::PhantomData,
     };
-    let (outcome, watchdog, arena) = attach_and_drive(
+    let (outcome, watchdog, arena) = attach_and_bump(
         &env,
         (storage, arena),
         &mut steps,
         config,
-        (serving, begin),
+        (serving, prepared, &mut client, line),
         bound,
         receipt,
     )?;
@@ -894,6 +893,25 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
     }
+}
+
+/// `attach_and_bump` takes an unbumped [`Prepared`]. [`attach_and_drive`] increments the run's attempt count after the final attach and ready steps succeed.
+pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
+    env: &Environment,
+    first: (Storage<P>, BufferArena<P>),
+    steps: &mut impl Attaching<'l, P, N>,
+    config: SoakConfig,
+    (serving, prepared, client, line): (
+        Bounds,
+        Prepared,
+        &'c mut Option<SoakClient>,
+        impl FnOnce(u64) -> String,
+    ),
+    bound: &BoundConfig,
+    receipt: W,
+) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
+    let begin = move || activated(prepared, client, line);
+    attach_and_drive(env, first, steps, config, (serving, begin), bound, receipt)
 }
 
 pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
@@ -1085,11 +1103,11 @@ fn failure_lines(failure: &SoakFailure, act: &str) -> String {
 }
 
 pub(super) fn renewing<'c>(
-    reach: Reach,
     client: &'c mut SoakClient,
     read: crate::host::recover::Enrollment,
 ) -> Option<Renewal<'c>> {
-    (reach != Reach::Shared).then(|| {
+    let single = read.read().value().reach != Reach::Shared;
+    single.then(|| {
         let mut records = Renewal::new(client);
         records.enroll(Some(read));
         records
@@ -1112,7 +1130,6 @@ pub(super) struct Activated<'c> {
 pub(super) fn activated<'c>(
     prepared: Prepared,
     client: &'c mut Option<SoakClient>,
-    reach: Reach,
     line: impl FnOnce(u64) -> String,
 ) -> Result<Activated<'c>, String> {
     let Opened {
@@ -1122,12 +1139,12 @@ pub(super) fn activated<'c>(
     } = prepared.activate()?;
     Ok(Activated {
         line: line(session.get()),
-        records: renewing(reach, client.insert(opened), read),
+        records: renewing(client.insert(opened), read),
         session,
     })
 }
 
-pub(super) type StoreOpened = (NvmeBinding, Reach, Prepared, Option<DeviceClaim>);
+pub(super) type StorePrepared = (NvmeBinding, Reach, Prepared, Option<DeviceClaim>);
 
 /// The run's device claim, ahead of its environment: the claim the store's open took, or for a shared reach,
 /// whose open takes none, the claim of `nvme` taken now. Under the claim's device lock the PCI pair the host reads
@@ -1156,7 +1173,7 @@ pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
-) -> Result<(W, RecordedHost, StoreOpened), String> {
+) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
     let read = locked
         .mappings()
@@ -1175,16 +1192,16 @@ pub(super) fn receipted<W>(
         boot,
         nvme,
     } = current(host, lock.state_dir(), read?)?;
-    let opened = held_store(host, lock, held, nvme)?;
-    Ok((receipt, RecordedHost { instance, boot }, opened))
+    let prepared = held_store(host, lock, held, nvme)?;
+    Ok((receipt, RecordedHost { instance, boot }, prepared))
 }
 
 #[cfg(test)]
-pub(super) fn store_opened(
+pub(super) fn store_prepared(
     host: &Host,
     lock: &mut OwnerLock,
     nvme: NvmeBinding,
-) -> Result<StoreOpened, String> {
+) -> Result<StorePrepared, String> {
     let held = Hold::take(lock);
     held_store(host, lock, held, nvme)
 }
@@ -1194,15 +1211,15 @@ fn held_store(
     lock: &mut OwnerLock,
     held: Hold,
     nvme: NvmeBinding,
-) -> Result<StoreOpened, String> {
+) -> Result<StorePrepared, String> {
     let reach = super::store::reach(&nvme);
     super::policy::admitted(&nvme, reach).map_err(|refused| refused.to_string())?;
     let claim = (reach != Reach::Shared)
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
         .map_err(|error| format!("attach: {error}"))?;
-    let opened = super::store::open_held(lock, held, &nvme)?;
-    Ok((nvme, reach, opened, claim))
+    let prepared = super::store::open_held(lock, held, &nvme)?;
+    Ok((nvme, reach, prepared, claim))
 }
 
 pub(super) fn tenure(
