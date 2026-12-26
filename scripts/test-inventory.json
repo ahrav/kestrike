@@ -7013,6 +7013,7 @@
             "storage::volume::bootstrap_deadline_tests::a_late_stamp_waits_for_a_sample_at_or_above_the_highest_one_the_bootstrap_observed",
             "storage::volume::bootstrap_deadline_tests::a_left_out_completion_behind_a_skipped_or_full_pick_ends_held_at_the_next_eligible_check",
             "storage::volume::bootstrap_deadline_tests::a_loss_a_close_and_a_withdrawal_behind_a_command_held_past_the_bound_each_leave_their_own_end",
+            "storage::volume::bootstrap_deadline_tests::a_loss_behind_the_overdue_reading_of_an_atomic_scan_leaves_slot_b_unreadable",
             "storage::volume::bootstrap_deadline_tests::a_loss_latched_at_the_expirys_tick_ends_lost_with_the_outcome_bootstrapping",
             "storage::volume::bootstrap_deadline_tests::a_loss_latched_behind_a_pick_that_filled_scratch_is_read_ahead_of_the_waiting_terminal",
             "storage::volume::bootstrap_deadline_tests::a_loss_latched_behind_the_expirys_check_ends_lost_with_the_outcome_bootstrapping",
