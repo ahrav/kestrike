@@ -2342,7 +2342,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let authority = self.volume.authority_report();
             let shard = shard.map(crate::storage::store::Read::value);
             match self.handoff {
-                Some(_) => exit.observe_handoff(&authority, shard),
+                Some(Handoff::Outstanding { .. }) => exit.observe_outstanding(&authority, shard),
+                Some(Handoff::Committed) => exit.observe_handoff(&authority, shard),
                 None => exit.observe(&authority, shard),
             }
         }

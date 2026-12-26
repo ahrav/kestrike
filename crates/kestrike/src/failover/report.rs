@@ -2980,14 +2980,22 @@ impl ExitTracker {
     /// stays until a successor record exits it or [`ExitTracker::restarting`] or [`ExitTracker::refused`] restarts
     /// it.
     pub fn observe(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, false);
+        self.observe_with(authority, shard, false, false);
     }
 
     /// [`ExitTracker::observe`] while the owner's planned transfer is outstanding or committed: every record of the
     /// tracked shard at a later `(g, E)` than the receipt's is a successor, whatever host it names, and only a record
     /// at the receipt's `(g, owner, E)` sets a withdrawn request waiting.
     pub fn observe_handoff(&mut self, authority: &AuthorityReport, shard: Option<&ShardRecord>) {
-        self.observe_with(authority, shard, true);
+        self.observe_with(authority, shard, true, false);
+    }
+
+    pub fn observe_outstanding(
+        &mut self,
+        authority: &AuthorityReport,
+        shard: Option<&ShardRecord>,
+    ) {
+        self.observe_with(authority, shard, true, self.refused.is_none());
     }
 
     fn observe_with(
@@ -2995,8 +3003,9 @@ impl ExitTracker {
         authority: &AuthorityReport,
         shard: Option<&ShardRecord>,
         handoff: bool,
+        unanswered: bool,
     ) {
-        let overtaken = self.refused == Some(true);
+        let overtaken = unanswered || self.refused == Some(true);
         let Some((exit, (generation, attempts))) =
             self.last.as_mut().filter(|(exit, ..)| !ended(exit))
         else {
