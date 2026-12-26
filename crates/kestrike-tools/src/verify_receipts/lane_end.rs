@@ -1,35 +1,72 @@
-//! A judge can credit a receipt before the lane writes `exit.txt`. With `join` set, [`end_gap`]
-//! accepts a missing `exit.txt` if `failure.txt` is also absent.
+//! A checker's judge saves its receipt before the lane ends. [`end_gap`] reads the lane's end from the
+//! files `exit.txt` and `failure.txt` in the evidence directory.
 
+use std::fs;
 use std::path::Path;
 
+use super::checker::{Checker, TAG_COMPARE};
 use super::evidence::{opened, recorded};
 use super::fault::Fault;
+use crate::text::Text;
 
 const EXIT: &str = "exit.txt";
 const FAILURE: &str = "failure.txt";
-const ENDED: [&str; 6] = ["rc11", "genmc", "verus", "kani", "tlc", "quint"];
+const SHARDS: &str = "shards";
 
 pub(super) fn end_gap(job: &str, join: bool, evidence: &Path) -> Result<Option<String>, Fault> {
-    if !ENDED.contains(&job) {
+    if Checker::of(job).is_none() {
         return Ok(None);
     }
-    let why = if opened(evidence, FAILURE)?.is_some() {
-        format!("the evidence holds {FAILURE}, which the lane writes where it fails")
+    let own = if opened(evidence, FAILURE)?.is_some() {
+        Some(format!(
+            "the evidence holds {FAILURE}, which the lane writes where it fails"
+        ))
+    } else if TAG_COMPARE.contains(&job) {
+        None
     } else {
         match recorded(evidence, EXIT)? {
-            Some(exit) if exit == b"0\n" => return Ok(None),
-            Some(exit) => format!(
+            Some(exit) if exit == b"0\n" => None,
+            Some(exit) => Some(format!(
                 "{EXIT} holds \"{}\", where a lane that ends behind its judge's credit records 0",
                 exit[..exit.len().min(80)].escape_ascii()
-            ),
-            None if join => return Ok(None),
-            None => {
-                format!("the evidence holds no {EXIT}, which the lane writes behind its judge")
-            }
+            )),
+            None if join => None,
+            None => Some(format!(
+                "the evidence holds no {EXIT}, which the lane writes behind its judge"
+            )),
         }
     };
-    Ok(Some(format!(
-        "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: {why}"
-    )))
+    let why = match own {
+        None if join => shard_gap(evidence)?,
+        own => own,
+    };
+    Ok(why.map(|why| {
+        format!(
+            "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: {why}"
+        )
+    }))
+}
+
+fn shard_gap(evidence: &Path) -> Result<Option<String>, Fault> {
+    let shards = evidence.join(SHARDS);
+    let mut names = fs::read_dir(&shards)
+        .and_then(|listed| {
+            listed
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| Fault::system(&shards, &error))?;
+    names.sort();
+    for name in names {
+        for record in [FAILURE, EXIT] {
+            let below = Path::new(SHARDS).join(&name).join(record);
+            if opened(evidence, &below)?.is_some() {
+                return Ok(Some(format!(
+                    "the join holds {}, which a shard's lane writes only where it fails or is stopped",
+                    Text::from_os(below.as_os_str())
+                )));
+            }
+        }
+    }
+    Ok(None)
 }

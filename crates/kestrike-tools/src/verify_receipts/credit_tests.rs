@@ -9,7 +9,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::arguments::KEYED;
-use super::checker::PROFILED;
+use super::checker::{PROFILED, TAG_COMPARE};
 use super::credit::{CheckerAnswers, Lane, Workspace, blocked_lines, credit, credited_modules};
 use super::fault::Fault;
 use super::policy::{PENDING_JOBS, selected_jobs};
@@ -762,6 +762,7 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
     // A Quint join receipt must bind both `quint-shards.json` and `pins.txt` by digest.
     let shards = world.evidence().join("quint-shards.json");
     fs::write(shards, "[]").unwrap();
+    fs::create_dir(world.evidence().join("shards")).unwrap();
     let bound = format!(r#""{}""#, python::hexdigest(b"[]"));
     let join: Edits<'_> = &[
         ("inputs:quint-shards.json", &bound),
@@ -806,6 +807,10 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
     let digest = format!(r#""{}""#, python::hexdigest(b"{}"));
     set("results.json", Some("{}"));
     set("quint-shards.json", Some("{}"));
+    let shards = ["shards/quint-0", "shards/quint-1"];
+    for shard in shards {
+        fs::create_dir_all(world.evidence().join(shard)).unwrap();
+    }
     let ends = |job: &str, module: Option<&str>, edits: Edits<'_>| {
         let quoted = module.map_or("null".to_owned(), |module| format!(r#""{module}""#));
         let cfg = match job {
@@ -839,8 +844,13 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         ("tlc", Some("pr"), &[]),
         ("quint", None, results),
         ("quint", None, join),
+        ("rc11", None, join),
+        ("genmc", Some("pr"), join),
+        ("verus", None, join),
+        ("kani", Some("pr"), join),
+        ("tlc", Some("pr"), join),
     ] {
-        let joined = edits == join;
+        let joined = job == "quint" && edits == join;
         let ended = || ends(job, module, edits);
         set("exit.txt", Some("0\n"));
         assert_eq!(ended(), [], "{job}: the lane ended on its judge's credit");
@@ -881,6 +891,31 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
         );
         set("failure.txt", None);
     }
+    for (shard, record) in shards
+        .iter()
+        .flat_map(|shard| ["exit.txt", "failure.txt"].map(|record| (shard, record)))
+    {
+        let below = format!("{shard}/{record}");
+        let stopped = gap(&format!(
+            "the join holds {below}, which a shard's lane writes only where it fails or is stopped"
+        ));
+        for end in [Some("0\n"), None] {
+            set("exit.txt", end);
+            assert_eq!(ends("quint", None, join), [], "both shards ended");
+            set(&below, Some("143\n"));
+            assert_eq!(ends("quint", None, join), stopped, "{below}");
+            set(&below, None);
+        }
+    }
+    for job in TAG_COMPARE {
+        for callers in ["0\n", "1\n"] {
+            set("exit.txt", Some(callers));
+            assert_eq!(ends(job, None, &[]), [], "{job}: the callers' exit");
+            set("failure.txt", Some("Cargo.lock changed during the lane\n"));
+            assert_eq!(ends(job, None, &[]), failed, "{job}");
+            set("failure.txt", None);
+        }
+    }
     set("elsewhere", Some("0\n"));
     for name in ["exit.txt", "failure.txt"] {
         set("exit.txt", Some("0\n"));
@@ -902,6 +937,19 @@ fn a_completed_receipt_of_a_lane_that_records_its_end_is_credited_by_an_end_of_0
             let refusals = ends(job, module, &[("inputs:run.txt", &log)]);
             assert_eq!(refusals, [], "{job}: {exit:?}");
         }
+    }
+    let kept = "loom-env.txt holds a LOOM_ variable that the lane's environment kept";
+    for (environment, refused) in [
+        ("", Vec::new()),
+        ("LOOM_MAX_BRANCHES=1\n", one("tool-failure", kept)),
+    ] {
+        set("loom-env.txt", Some(environment));
+        let bound = format!(r#""{}""#, python::hexdigest(environment.as_bytes()));
+        let edits = [("inputs:run.txt", &*log), ("inputs:loom-env.txt", &*bound)];
+        assert_eq!(ends("loom", None, &edits), refused, "{environment:?}");
+        let stopped = [&edits[..], &[("completion", r#""timeout""#)]].concat();
+        let timeout = one("timeout", "completion 'timeout'");
+        assert_eq!(ends("loom", None, &stopped), timeout, "{environment:?}");
     }
 }
 
