@@ -70,7 +70,9 @@
   referred `shard-blocked` here at its timeout beside an empty list, with the document's `format`, `zone`, `tick`
   and `observed_at_us` and the record that no document that differs from it was read inside the window. For the
   comparisons that steps 1 and 2 make with the unit's start, the `systemctl` of `{reconciler_host}` takes
-  `--timestamp=unix`, as that of systemd 252 does.
+  `--timestamp=unix`, as that of systemd 252 does. A `systemctl` that refuses the option prints no reply: that
+  is a reading that failed, and steps 1 and 2 go by their Deviations for one, with no document counted and no
+  comparison made.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. `{since}` is
@@ -205,7 +207,7 @@
     ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
     states whether the reader of the schema this run seals was shown ahead of the install: name that record, or that
     none covers the file, in the escalation. Record the line, the start's
-    count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start followed a change of the
+    count with its time in UTC ([the recipe](README.md#reading-the-reconciler-status)), and whether the start followed a change of the
     binary, with the time of that change held to the start as a count of the same epoch; the start followed the
     change only where its count reads two or more above the change's, the room that step 2 gives a change that
     the kernel stamps from a coarser clock; a smaller difference, a change time that cannot be read, a change
@@ -468,7 +470,9 @@
   change below the start's seconds less 1. Read the resolution behind the two changes, and each parent
   directory from the nearest outward: a directory's change shows what was done to its entries, so each is
   read behind the entry it holds. A parent's change moves with every entry made or removed in it, so this
-  rule stops on an unrelated change as well. Neither reading shows a mount made over a component, or taken
+  rule stops on an unrelated change as well. It moves with a rename that puts a file at the name too, also on
+  a file system that leaves the renamed file's own change as it was, so the comparison holds for a `{config}`
+  that is written in place and for one that a rename installs. Neither reading shows a mount made over a component, or taken
   off one, since the
   start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
@@ -500,7 +504,8 @@
   the fifth case. The changes and the start are readings
   of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
   a change that a file server stamped is no such reading and shows no order. Record
-  each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
+  each count, a change's and the start's, with its time in UTC
+  ([the recipe](README.md#reading-the-reconciler-status)). In
   each of the first four cases escalate on the unit's documents and record the run apart. In the
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
