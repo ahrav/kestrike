@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -83,14 +83,16 @@ two stretches (UNFENCED-LOST in `report/status/build.rs`):
 - **Behind the bump:** the shard record reads `attempts:` above 0, at the generation, owner and attempt counter
   under which the attach record step of the loop's last actuation read coverage page 0 and found a zero fence or
   the fence of a session of an earlier generation. The reading dates from that actuation and says nothing of any
-  other page. The shard counts in `zones.needs.fresh` as well.
+  other page. The shard counts in `zones.needs.fresh` as well where its record names no standby, or one that
+  reads lost, holds no live attach of the active volume or holds one with no enrolled pair.
 
 The second stretch counts only in a loop whose caller runs the gated actuation, on the first status behind an
 actuation whose attach record step read the page. The zone reconciler service of this tree runs the survey alone
-and reads no coverage page, so its count holds the first stretch only. Behind the bump such a shard stands in
-`zones.needs.fresh`, and the row `need-fresh` of the standby-capacity guide sends it to step U2, which reads its
-page 0 by hand. Behind the bump a count of 0 shows no fence: a failed read of the page, a step that did not run,
-and a page that holds any other stamp, a later generation's fence among them, each count nothing.
+and reads no coverage page, so its count holds the first stretch only. Behind the bump such a shard of shared
+reach stands in `zones.needs.fresh` where its record gives a fresh need, as the stretch above states, and the row
+`need-fresh` of the standby-capacity guide sends a shard that it records fresh or undecided to step U2, which
+reads its page 0 by hand. Behind the bump a count of 0 shows no fence: a failed read of the page, a step that did
+not run, and a page that holds any other stamp, a later generation's fence among them, each count nothing.
 
 The count leaves out an owner that reads unknown or in conflict, a shard with no record, and a new shard whose
 host has not started while that host does not read lost. It leaves out a shard whose row reads class `Cold`: its
@@ -141,26 +143,32 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 
 - **Effect:** READ-ONLY
 - **Precondition:** `owner-lost-unfenced` fired, or `part.owners_lost_unfenced` reads above 0.
-- **Target proof:** the status part of the zone that the alarm's series names.
+- **Target proof:** the status part of the zone that the alarm's series names, or the part whose count reads
+  above 0.
 - **Action:** read `format`, `tick`, `directory_version`, `complete`, `verdicts`, `part.owners_lost_unfenced`,
   `part.owners_lost_unfenced_replaced` and `part.needs.fresh` of one document and keep the document
   ([reading the reconciler status](README.md#reading-the-reconciler-status)). A document whose `part` lacks the
   two members was written by a build that seals an earlier status schema: the members are unread, not zero.
-  Escalate to `{escalation_owner}` with the alarm record and the document, ahead of every store read. No act of a
-  person ends the state on this tree. No procedure creates a volume to replace a retained one on host evidence
-  ([the rules every runbook follows](README.md#rules-every-runbook-follows)). A second flip of a generation that
-  no session has fenced is not enabled: the loop plans none, and no runbook step makes one. The state ends in two
-  ways, and neither is a step of a person: the lost owner's host returns and its process runs the first
-  acquisition, or behind the bump the restart sequence, to the fence of page 0; or the active volume itself
-  reads lost, and the loop replaces it under a new generation with a new first owner.
+  Escalate to `{escalation_owner}` with the document, and with the alarm record where the row fired, ahead of
+  every store read. No act of a person ends the state on this tree. No procedure creates a volume to replace a
+  retained one on host evidence ([the rules every runbook follows](README.md#rules-every-runbook-follows)). A
+  second flip of a generation that no session has fenced is not enabled: the loop plans none, and no runbook
+  step makes one. The state ends in two ways, and neither is a step of a person: the lost owner's host returns
+  and its process runs the first acquisition, or behind the bump the restart sequence, to the fence of page 0;
+  or, for a shard of shared reach, the active volume itself reads lost, and the loop replaces it under a new
+  generation with a new first owner. A shard of single reach gets no replacement, so its owner's return alone
+  ends the state.
 - **Expected invariant:** ownership stays as the records name it. The status names no shard and gives the
   verdicts as counts of the zone, not by host.
 - **Timeout:** none.
 - **Deviation:** the count reads 0 on a later document: that ends nothing by itself, since a held status, a
   listing gap and, behind the bump, an unread page each read 0. Step U2 decides each candidate by its records.
+  During a long outage of the report source, or behind two gaps of the instance listing, the firing can end
+  while the loss stands, and a second ticket then names the same loss. A status that leaves the zone out counts
+  as a clear status.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the alarm record, the document and the escalation.
+- **Evidence:** the document, the escalation, and the alarm record where the row fired.
 
 ### Step U2: Name the candidates
 
@@ -170,41 +178,49 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 - **Target proof:** the document step U1 kept, or the one the `need-fresh` row recorded.
 - **Action:** take the candidate rows from the document's top-level `shards`, since `part.rows` names at most 32
   shards. Under a loop that runs the survey alone the candidates are the rows of state `Initial`,
-  `VolumeImpaired` or `LossUnconfirmed`; under a loop that actuates, and for a shard that `need-fresh` sent, they
-  are the rows of class `Fresh` or `Blocked`. Decode each candidate's shard record with
-  `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)) and record its
-  `ver:`, `generation:`, `owner:`, `attempts:` and `active:` lines. Each read comes after the document's tick and
-  shows the record as it stands now.
+  `VolumeImpaired` or `LossUnconfirmed`; under a loop that actuates they are the rows of class `Fresh` or
+  `Blocked`. A shard that `need-fresh` sent is a candidate whatever its row reads. Decode each candidate's shard
+  record with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)) and
+  record its `ver:`, `reach:`, `generation:`, `owner:`, `attempts:` and `active:` lines. Each read comes after
+  the document's tick and shows the record as it stands now.
   - A record that reads `attempts: 0` is a candidate of the first stretch.
   - For a record that reads `attempts:` above 0, decode coverage page 0 with
     `kestrike-record 'page#<shard>#<page>'`, where the page is 0, and split its `fence:` line by exact integer
-    division: the quotient by 4,294,967,296 is the fence's generation and the remainder its epoch. A fence of 0,
-    or a fence of a generation below the record's `generation:` with an even epoch above 0, makes the record a
-    candidate of the second stretch. A fence of the record's generation with an even epoch above 0 rules it
-    out. Any other value is unjudged: decode the shard record once more and judge again on that read, and where
-    the value stands, record the shard as unjudged with both lines.
+    division: the quotient by 4,294,967,296 is the fence's generation and the remainder its epoch. A session's
+    fence holds a generation from 1 to 4,294,967,294 and an even epoch from 2 to 4,294,967,292. A fence of 0, or
+    a session's fence of a generation below the record's `generation:`, makes the record a candidate of the
+    second stretch. A session's fence of the record's generation whose epoch is at most twice the record's
+    `attempts:` rules it out. Any other value is unjudged: decode the shard record once more and judge again on
+    that read, and where the value stands, record the shard as unjudged with both lines.
   - For each candidate, decode the active volume's record with `kestrike-record 'volume#<active>'` and the
     receipt with `kestrike-record 'replacement#<shard>'`. The generation came from a completed replacement where
     the volume's `shard:` line names the shard and the receipt reads `generation:` at the record's generation and
     `phase: created` with the active volume. `no item:` under the receipt's key is a shard with no receipt.
+  - A record whose `reach:` line reads `instance` or `attached` is a shard of single reach: no standby attaches
+    to it, and no replacement answers the loss of its volume. Record it so.
   - The reads name candidates and cannot show which of them the loop reads lost. The read of a host's directory
     state under this guide's access is `TBD - BLOCKS EXECUTION`: the directory file is unreadable to the read
     role. Record each candidate's owner as undecided.
+  - Where step U1 did not run and the reads make a shard a candidate, escalate to `{escalation_owner}` with the
+    document and the reads.
 - **Expected invariant:** the reads change nothing. A candidate total that equals the count confirms no shard.
 - **Timeout:** three documents.
-- **Deviation:** a record that names another generation or owner than its row's tick did, or a page 0 that holds
-  a fence of the record's generation, ends the state for that shard, and shows no service: record it, and judge
-  a new generation by its own reads. A record that moved from `attempts: 0` to `attempts:` above 0 at the same
-  generation and owner ends nothing: read its page 0. A row that left class `Fresh` ends nothing by itself.
-  Fewer candidates than the count, more candidates than the count, and a record or a page that cannot be read
-  or decoded each leave the shard unconfirmed: take nothing from an unread record, as
-  [reading a store record](README.md#reading-a-store-record) states. Past the timeout, add what the reads gave to
-  the escalation with the shard unconfirmed.
+- **Deviation:** a record that names another generation or owner than this step's earlier read of it did, or a
+  page 0 that holds a session's fence of the record's generation at an epoch of at most twice its `attempts:`,
+  ends the state for that shard, and shows no service: record it, and judge a new generation by its own reads.
+  A record that moved from `attempts: 0` to `attempts:` above 0 at the same generation and owner ends nothing:
+  read its page 0. A row that left class `Fresh` ends nothing by itself. Fewer candidates than the count, more
+  candidates than the count, and a record or a page that cannot be read or decoded each leave the shard
+  unconfirmed: take nothing from an unread record, as [reading a store record](README.md#reading-a-store-record)
+  states. A shard that `need-fresh` sent stands outside that comparison under a loop that runs the survey alone,
+  whose count does not cover it. Past the timeout, add what the reads gave to the escalation, step U1's or this
+  step's own, with the shard unconfirmed.
 - **Retry or reconcile:** read the next document, at most three.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each candidate's row and shard record lines with its `ver:` line; each page 0 `fence:` line with
   its quotient and remainder; each volume record's `shard:` line and each receipt's `generation:` and `phase:`
-  lines; each shard left unread, unjudged or unconfirmed. Add them to step U1's escalation.
+  lines; each shard left unread, unjudged or unconfirmed. Add them to the escalation, step U1's or this step's
+  own.
 
 ## The label `ended-registrant`
 
