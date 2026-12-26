@@ -838,8 +838,6 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
         std::thread::sleep(Duration::from_millis(50));
         let mut overdue = false;
         for run in held.iter_mut().filter(|run| run.ended.is_none()) {
-            // The clock is read ahead of the status, so a run counts as inside its write only up to an instant
-            // at which this read then showed it running.
             let seen = run.started.elapsed();
             run.ended = run.child.try_wait().unwrap();
             if run.ended.is_none() {

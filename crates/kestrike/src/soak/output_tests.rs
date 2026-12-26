@@ -48,6 +48,11 @@ fn polled(end: &std::fs::File, events: libc::c_short, within: Duration) -> libc:
 
 pub(super) fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
     let (reader, mut writer) = pipe();
+    let fill = fill(&mut writer, short);
+    (reader, writer, fill)
+}
+
+fn fill(writer: &mut std::fs::File, short: usize) -> usize {
     // SAFETY: `writer` is an open pipe descriptor, and `F_GETPIPE_SZ` takes no third argument.
     let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
     let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
@@ -58,7 +63,7 @@ pub(super) fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
         0,
         "the premise: the pipe reports no room for a write"
     );
-    (reader, writer, fill)
+    fill
 }
 
 fn hung_up(reader: &std::fs::File) -> bool {
@@ -67,6 +72,10 @@ fn hung_up(reader: &std::fs::File) -> bool {
 
 fn unwaited() -> bool {
     let (_reader, writer) = pipe();
+    takes_unwaited(&writer)
+}
+
+fn takes_unwaited(writer: &std::fs::File) -> bool {
     let byte = [FILL];
     let vector = libc::iovec {
         iov_base: byte.as_ptr().cast_mut().cast(),
@@ -194,7 +203,6 @@ fn the_read_end_of_a_pipe_as_the_output_returns_the_write_s_refusal_inside_the_b
     drop(writer);
 }
 
-/// Arms the next descriptor this thread builds: its hook reports each step the output thread reaches.
 fn reported() -> std::sync::mpsc::Receiver<Attempt> {
     let (steps, reached) = std::sync::mpsc::channel();
     AHEAD.set(Some(Box::new(move |attempt| {
@@ -204,16 +212,8 @@ fn reported() -> std::sync::mpsc::Receiver<Attempt> {
     reached
 }
 
-/// The output thread's hook reports `Attempt::Wait` ahead of its poll for room, which stands behind an attempt the
-/// output refused with `EAGAIN`.
 fn waits_for_room(reached: &std::sync::mpsc::Receiver<Attempt>) -> bool {
     std::iter::from_fn(|| reached.recv_timeout(SLACK).ok()).any(|step| step == Attempt::Wait)
-}
-
-fn page() -> usize {
-    // SAFETY: `sysconf` reads one configuration value.
-    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    usize::try_from(size).expect("the system states its page size")
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn a_line_for_a_pipe_at_its_capacity_lands_once_a_reader_frees_room_inside_the_b
         waits_for_room(&reached),
         "the premise: the pipe refused the first attempt and the thread waits for room"
     );
-    let mut freed = vec![0; page()];
+    let mut freed = vec![0; fill / 2];
     reader.read_exact(&mut freed).unwrap();
     assert_eq!(
         out.heard(until).map_err(|error| error.to_string()),
@@ -242,17 +242,11 @@ fn a_line_for_a_pipe_at_its_capacity_lands_once_a_reader_frees_room_inside_the_b
     assert_eq!(left[kept..], *line.as_bytes());
 }
 
-/// A FIFO at a name of its own under a scratch directory this call makes: the read end, opened without a wait for a
-/// writer, the write end, and the directory, which the caller removes.
 fn named_fifo() -> (std::fs::File, std::fs::File, std::path::PathBuf) {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "soak-output-fifo", 0o700);
     let path = dir.join("fifo");
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated path, and `mkfifo` creates that one entry or fails.
-    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    crate::bind::fixture::make_fifo(&path);
     let reader = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -262,35 +256,12 @@ fn named_fifo() -> (std::fs::File, std::fs::File, std::path::PathBuf) {
     (reader, writer, dir)
 }
 
-/// Whether `writer` refuses a write of one byte with `RWF_NOWAIT` as an operation it does not support. A byte the
-/// write took stays in the FIFO.
-fn refuses_unwaited(writer: &std::fs::File) -> bool {
-    let byte = [FILL];
-    let vector = libc::iovec {
-        iov_base: byte.as_ptr().cast_mut().cast(),
-        iov_len: byte.len(),
-    };
-    // SAFETY: `vector` names the one readable byte of `byte`, and `pwritev2` reads that one `iovec` and that byte
-    // during the call.
-    let taken = unsafe {
-        libc::pwritev2(
-            writer.as_raw_fd(),
-            &raw const vector,
-            1,
-            -1,
-            libc::RWF_NOWAIT,
-        )
-    };
-    let refused = std::io::Error::last_os_error().raw_os_error();
-    taken == -1 && matches!(refused, Some(libc::EOPNOTSUPP | libc::ENOSYS))
-}
-
 #[test]
 fn a_fifo_that_refuses_a_write_that_does_not_wait_takes_a_line_by_a_plain_write_and_ends_a_full_one_at_the_bound()
  {
     let line = "kestrike-soak: line\n";
     let (mut reader, mut writer, dir) = named_fifo();
-    if !refuses_unwaited(&writer) {
+    if takes_unwaited(&writer) {
         std::fs::remove_dir_all(&dir).unwrap();
         return eprintln!("not run: a named FIFO of this kernel takes a write with `RWF_NOWAIT`");
     }
@@ -311,10 +282,7 @@ fn a_fifo_that_refuses_a_write_that_does_not_wait_takes_a_line_by_a_plain_write_
     let mut landed = vec![0; line.len()];
     reader.read_exact(&mut landed).unwrap();
     assert_eq!(landed, line.as_bytes());
-    // SAFETY: `writer` is an open FIFO descriptor, and `F_GETPIPE_SZ` takes no third argument.
-    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
-    let capacity = usize::try_from(capacity).expect("the FIFO states its capacity");
-    assert_eq!(writer.write(&vec![FILL; capacity]).unwrap(), capacity);
+    let capacity = fill(&mut writer, 0);
     let reached = reported();
     let mut out = Threaded::new(Descriptor::new(writer), BOUND).unwrap();
     let printing = Instant::now();
@@ -448,7 +416,7 @@ fn a_write_that_ends_past_its_deadline_is_judged_undelivered_by_the_clock_of_the
 
 #[test]
 fn a_record_goes_out_in_parts_of_pipe_buf_bytes_and_no_part_starts_at_or_past_the_deadline() {
-    // Each byte differs from the one a part's length ahead of it, so a part written twice changes the bytes taken.
+    // The byte at each offset differs from the byte `PIPE_BUF` later, so a part written twice changes `taken`.
     let record: Vec<u8> = (b'a'..=b'w').cycle().take(2 * libc::PIPE_BUF + 7).collect();
     let until = Instant::now() + SETTLED;
     let mut whole = Scripted::default();
@@ -588,7 +556,7 @@ fn the_wait_for_a_result_ends_at_the_deadline_the_thread_was_given() {
         "the wait spent a patience of its own behind the deadline: {:?}",
         waiting.elapsed()
     );
-    // The wait above closed its sink, so the wait for a deadline ahead takes a sink of its own.
+    // A wait that times out closes its sink, so the second wait uses a new sink.
     let mut out = Threaded::new(Shared::default(), SETTLED).unwrap();
     let waiting = Instant::now();
     let heard = out.heard(waiting + BOUND);
@@ -603,7 +571,6 @@ fn the_wait_for_a_result_ends_at_the_deadline_the_thread_was_given() {
     );
 }
 
-/// Each write reports its start and then waits for one release.
 struct Gated {
     began: std::sync::mpsc::Sender<()>,
     gate: std::sync::mpsc::Receiver<()>,
@@ -627,8 +594,8 @@ impl Output for Gated {
     }
 }
 
-/// The thread sends the verdict of the first record ahead of its second write, so the verdict is queued once
-/// that write has begun, and the read of it at the first record's deadline takes the thread's own verdict.
+/// The output thread sends the first record's verdict before it starts the second write, so `heard` reads that
+/// verdict once the second write has begun.
 #[test]
 fn the_output_thread_sends_the_verdict_of_its_own_clock_for_a_write_that_ends_past_its_deadline() {
     let (began, begun) = std::sync::mpsc::channel();
