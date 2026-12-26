@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -115,9 +115,9 @@
     [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
     sends an EC2 denial. `ResourceNotFoundException`: the store found no table under the name at that read;
     escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
-    step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
+    step 2 where that check or the hosts' entries show an outage, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
-    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
+    count, and go on to step 2 where the provider's check or the hosts' entries show an outage. `ExpiredTokenException`: the store read the service's credentials as expired;
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
     beside a reference clock's. The line's lost call goes by its own rule, under `Unsent` and under a
     leading code alike: where it reads `stage: Credentials`
@@ -158,7 +158,7 @@
       status of their last run. Read both from the evidence of step R1, which names each unit, its state before
       the stop and, where the rollback ran, its time and what it did with each unit. Do not start or repair a
       unit under the hold and do not follow RB-control-plane step 3 for it; go on to step 2 with the hosts'
-      entries. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback
+      entries where they or the provider's check show an outage. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback
       returned or left as it was is held no longer by that run, the branches below apply to it only where no
       record of another run of step R1 still holds it, and a unit that such a record still holds stays held.
       A unit that no record that was read holds, but that this evidence does not show free of the hold,
@@ -166,7 +166,7 @@
       no repair from this step either, and RB-control-plane step 3 is not followed for it; this read stops no
       unit, and a unit that starts again by itself still does so. Record that step R1's disposition of the unit
       is unknown, and never that none was recorded, escalate to `{escalation_store}` with each record of step
-      R1 that was read, and go on to step 2 with the hosts' entries.
+      R1 that was read, and go on to step 2 with the hosts' entries where they or the provider's check show an outage.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; read
@@ -197,7 +197,7 @@
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts.
+      hosts where their entries or that check show an outage.
     - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a
       `DescribeTable call failed` line among them: there the service's read of its instance role's credentials
       failed before any request to the store, which no store outage gives. Follow
