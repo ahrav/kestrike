@@ -24,12 +24,10 @@ use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
-use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape};
+use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
-use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
-use super::endings;
+use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
@@ -51,12 +49,12 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 pub(super) fn usage(why: &str) -> i32 {
-    told(format_args!("{}", commands::closed(why, USAGE)));
+    told(format_args!("{why}\n{USAGE}"));
     2
 }
 
-/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
-/// endings record, which the start hands its owner's unit.
+/// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, which the start
+/// hands its owner's unit.
 pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -295,7 +293,6 @@ impl Owner for Cased {
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
-        names.push(Reader::name(instants::ENDINGS));
         names
     }
 
@@ -619,10 +616,6 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
     };
-    let crash = match crash.recording(var) {
-        Ok(crash) => crash,
-        Err(why) => return usage(&why),
-    };
     // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
     // take the one value observed here, behind the crash's read, which knows no arm.
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
@@ -831,7 +824,7 @@ pub(crate) fn served(
             loaded,
             (shape, pattern),
             binder,
-            (records, crash),
+            records,
             armed,
         )
     });
@@ -942,7 +935,7 @@ fn tenure(
     (serial, workload_sha256): (&str, &str),
     (shape, carried): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
-    (records, crash): (&Records<'_>, &Given),
+    records: &Records<'_>,
     armed: hold::Armed,
 ) -> bool {
     let (wide, pattern) = handed(shape, carried);
@@ -1021,7 +1014,6 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
-    let unwound = Deferred::begin();
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
     let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));
@@ -1059,7 +1051,6 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -1085,7 +1076,6 @@ fn tenure(
         timed: &timed,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
-        endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
@@ -1094,7 +1084,6 @@ fn tenure(
     reported(&mut rig.started);
     let idle = rig.idle();
     drop(rig);
-    drop(unwound);
     drop(guard);
     let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
         finish(env, arena)
@@ -1116,9 +1105,8 @@ fn tenure(
     if latched {
         told(format_args!(
             "{WRITES} latched with no hold standing: the record lacks a line, its hold's trip record \
-             did not publish or was withdrawn behind a mark that did not come away, a token was \
-             submitted again over a write whose submit unwound, or the wait for the read at the hold \
-             unwound"
+             did not publish or was withdrawn behind a mark that did not come away, or a token was \
+             submitted again over a write whose submit unwound"
         ));
     }
     parted && served && !latched
@@ -1144,9 +1132,6 @@ pub(crate) fn tenure_stopped_by(
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
-/// `WRITERS` keeps the handle of each ready-record writer that `Readying::reported` sampled.
-pub(crate) static WRITERS: kept_threads::Kept<()> = kept_threads::Kept::new();
-
 #[cfg(test)]
 thread_local! {
     /// `ADMITTED` runs once on the ready record's writer, between a granted admission and the confirmed
@@ -1161,6 +1146,7 @@ thread_local! {
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
+    #[cfg(test)]
     writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
@@ -1253,8 +1239,11 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
+        #[cfg(not(test))]
+        drop(writer);
         Self {
             done,
+            #[cfg(test)]
             writer,
             unstarted,
             confirmed,
@@ -1275,7 +1264,6 @@ impl Readying {
         if let Some(notes) = self.unstarted {
             return Err(notes);
         }
-        WRITERS.keep(self.writer);
         self.done.try_recv().unwrap_or_else(|error| {
             Err(vec![format!(
                 "the ready record's writer has no answer: {error}"
@@ -1296,13 +1284,10 @@ impl Readying {
             ])
         };
         let mut answer = self.done.recv().unwrap_or_else(lost);
-        if let Some(joined) = self.writer.map(std::thread::JoinHandle::join) {
-            let panicked = joined.is_err();
-            kept_threads::forget_payload(joined);
-            if panicked {
-                let (Ok(notes) | Err(notes)) = &mut answer;
-                notes.push("the ready record's writer panicked behind its answer".to_owned());
-            }
+        let joined = self.writer.map(std::thread::JoinHandle::join);
+        if let Some(Err(_)) = joined {
+            let (Ok(notes) | Err(notes)) = &mut answer;
+            notes.push("the ready record's writer panicked behind its answer".to_owned());
         }
         answer
     }
@@ -1325,7 +1310,6 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
-    let var: Var<'_> = &commands::passed_once(var);
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
@@ -1355,8 +1339,7 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable, where [`Given::recording`] refuses the endings record's word and where
-/// [`ahead_of_launch`] refuses the workload or the crash. The start
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the workload or the crash. The start
 /// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
@@ -1379,10 +1362,6 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
         Err(why) => return usage(&instant::beside(&why)),
-    };
-    let crash = match crash.recording(var) {
-        Ok(crash) => crash,
-        Err(why) => return usage(&why),
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
@@ -1460,171 +1439,6 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
             1
         }
     }
-}
-
-/// A wipe preserves the lifecycle, owner, and node admission lock files.
-const KEPT: [&str; 3] = [
-    commands::LIFECYCLE,
-    super::super::cell::exercise::OWNER_LOCK,
-    reading::ADMISSION,
-];
-
-fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
-    let reader = Reader(var);
-    let (run, cycle) = (reader.run()?, reader.number("CYCLE")?);
-    let (state, unread) = reader.state(placed)?;
-    if let Some(kind) = unread {
-        return Err(format!("device-directory view {kind:?}"));
-    }
-    let limit_s = reader.limit_s()?;
-    Ok(Base {
-        run,
-        cycle,
-        limit_s,
-        ..super::authority::based(state)
-    })
-}
-
-fn emptied(dir: &Path) -> Result<usize, String> {
-    let unlisted =
-        |error: std::io::Error| format!("the state directory does not list: {:?}", error.kind());
-    let mut removed = 0;
-    for entry in std::fs::read_dir(dir).map_err(unlisted)? {
-        let entry = entry.map_err(unlisted)?;
-        let name = entry.file_name();
-        if KEPT.iter().any(|kept| name == *kept) {
-            continue;
-        }
-        let unremoved =
-            |error: std::io::Error| format!("{}: {:?}", name.to_string_lossy(), error.kind());
-        let tree = entry.file_type().map_err(unremoved)?.is_dir();
-        let path = dir.join(&name);
-        let gone = match tree {
-            true => std::fs::remove_dir_all(path),
-            false => std::fs::remove_file(path),
-        };
-        gone.map_err(unremoved)?;
-        removed += 1;
-    }
-    Ok(removed)
-}
-
-pub(crate) fn unused(
-    held: &std::fs::File,
-    base: &Base,
-    units: &mut dyn Units,
-    boot: Option<&str>,
-) -> Result<(std::fs::File, OwnerLock), String> {
-    use super::super::cell::commands::{pinned, within};
-    use std::io::ErrorKind;
-    let dir = within(held);
-    let cycle = commands::lifecycle(&dir).map_err(|error| match error.kind() {
-        ErrorKind::WouldBlock => format!("the lifecycle lock is held: {}", commands::BUSY),
-        kind => format!("{}: {kind:?}", commands::LIFECYCLE),
-    })?;
-    let lock = OwnerLock::acquire(&pinned(held))
-        .map_err(|error| super::authority::unlocked(error.kind()))?;
-    let limit =
-        super::super::cell::tools::window(&mut clock_us, base.limit_s).ok_or("the clock")?;
-    let live = units
-        .active(&prefix(base), limit)
-        .map_err(|why| format!("the units of {} are unread: {why}", prefix(base)))?;
-    if !live.is_empty() {
-        return Err(format!("the unit {} is still active", shown(&live)));
-    }
-    match std::fs::symlink_metadata(dir.join("mappings")) {
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Ok(_) => {
-            return Err(
-                "a mappings record stands, so the device of an earlier cycle is not confirmed handed \
-                 back: run the cell's stop until it ends with 0"
-                    .to_owned(),
-            );
-        }
-        Err(error) => return Err(format!("the mappings record is unread: {:?}", error.kind())),
-    }
-    let boot = boot.ok_or("the host's boot id is unreadable")?;
-    super::super::cell::measure::marked(&dir, boot)
-        .map_err(|why| format!("a custody mark stands: {why}"))?;
-    Ok((cycle, lock))
-}
-
-pub(crate) fn wiped(
-    held: &std::fs::File,
-    base: &Base,
-    units: &mut dyn Units,
-    boot: Option<&str>,
-    out: &mut impl std::io::Write,
-) -> i32 {
-    let locks = match unused(held, base, units, boot) {
-        Ok(locks) => locks,
-        Err(why) => {
-            told(format_args!("wipe removed nothing: {why}"));
-            return 1;
-        }
-    };
-    let removed = emptied(&commands::within(held)).and_then(|removed| {
-        let synced = held.sync_all();
-        synced
-            .map(|()| removed)
-            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
-    });
-    drop(locks);
-    let removed = match removed {
-        Ok(removed) => removed,
-        Err(why) => {
-            told(format_args!(
-                "wipe stopped at an entry it could not remove: {why}"
-            ));
-            return 1;
-        }
-    };
-    let line = serde_json::json!({"removed": removed, "kept": KEPT});
-    match super::super::cell::measure::tagged(out, "WIPED", &line.to_string()) {
-        Ok(()) => 0,
-        Err(error) => {
-            told(format_args!(
-                "standard output: {:?}; the state directory is wiped",
-                error.kind()
-            ));
-            1
-        }
-    }
-}
-
-pub(crate) fn wipe_under<U: Units>(
-    var: Var<'_>,
-    (owner, caller): (u32, (u32, &Host)),
-    units: impl FnOnce(&Base) -> U,
-    out: &mut impl std::io::Write,
-    placed: super::super::cell::inputs::Placed<'_>,
-) -> i32 {
-    let base = match wiped_of(var, placed) {
-        Ok(base) => base,
-        Err(why) => return usage(&why),
-    };
-    let held = super::super::cell::commands::ruled(&base, owner, caller)
-        .and_then(|()| super::authority::held_by(&base.state, owner, placed));
-    let held = match held {
-        Ok(held) => held,
-        Err(why) => return usage(&why),
-    };
-    let boot = caller.1.instance_and_boot().map(|(_, boot)| boot);
-    wiped(&held, &base, &mut units(&base), boot.as_deref(), out)
-}
-
-fn wipe_command(var: Var<'_>) -> i32 {
-    let host = Host::system();
-    let units = |base: &Base| Systemd::new(base.limit_s);
-    let out = &mut super::super::cell::tools::Printed;
-    let placed = super::super::cell::inputs::placed;
-    wipe_under(var, (0, (own_euid(), &host)), units, out, &placed)
-}
-
-#[test]
-#[ignore = "needs a cell: root, a state directory of this cell alone that no command, owner or unit of the cycle uses and that holds no mappings record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_LIMIT_S of the usage text; the exercise's step wipe runs it ahead of prepare"]
-fn wipe() {
-    commands::run(wipe_command);
 }
 
 #[test]

@@ -336,7 +336,7 @@ fn the_start_and_the_owner_route_one_observed_value_and_hand_the_unit_one_reader
 
 /// `heard` runs `body` and returns it with what the process wrote to its standard error meanwhile. Its caller
 /// is a child that writes the cell's lines to its own descriptors.
-pub(super) fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+fn heard<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let path = std::env::temp_dir().join(format!("kestrike-instant-{}", std::process::id()));
@@ -374,23 +374,11 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 .chain(Instant::ALL.map(|instant| instant.name().to_owned()))
                 .collect();
             let one_refusal = |who: &str, told: &str| {
-                let line = "cell: KESTRIKE_CELL_INSTANT: it admits one of ";
-                let closing = "cell: refused with 2: KESTRIKE_CELL_INSTANT: it admits one of ";
+                let line = "KESTRIKE_CELL_INSTANT: it admits one of ";
                 let usage = super::super::cell::exercise::USAGE;
-                let texts = [
-                    ("line", line),
-                    ("closing line", closing),
-                    ("words", WORDS),
-                    ("usage", usage),
-                ];
-                for (what, text) in texts {
+                for (what, text) in [("line", line), ("words", WORDS), ("usage", usage)] {
                     assert_eq!(told.matches(text).count(), 1, "{who}: the {what}: {told}");
                 }
-                let last = told.lines().last().unwrap_or_default();
-                assert!(
-                    told.starts_with(line) && last.starts_with(closing),
-                    "{who}: {told}"
-                );
                 for word in &admitted {
                     assert!(told.contains(word.as_str()), "{who}: {word}: {told}");
                 }
@@ -418,31 +406,6 @@ fn a_word_of_neither_list_gives_the_start_and_the_owner_one_refusal_that_names_e
                 assert_eq!(owned, Some(2), "{arm:?}: {told}");
                 assert!(log.borrow().is_empty(), "{arm:?}: no custody step");
                 one_refusal("the owner", &told);
-            }
-        },
-    );
-}
-
-/// Readers who see only the final line of a status-2 refusal get the first line of `why`.
-#[test]
-fn a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason() {
-    crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::gated::instant_tests::a_refusal_with_2_ends_its_text_with_the_first_line_of_its_reason",
-        std::time::Duration::from_secs(120),
-        || {
-            let usage = super::super::cell::exercise::USAGE;
-            let refusals = [
-                ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
-                (
-                    "KESTRIKE_CELL_INSTANCE: its rule\nthe case's inputs\non two lines",
-                    "KESTRIKE_CELL_INSTANCE: its rule",
-                ),
-            ];
-            for (why, reason) in refusals {
-                let (status, told) = heard(|| super::commands::usage(why));
-                assert_eq!(status, Some(2), "{told}");
-                let whole = format!("cell: {why}\n{usage}\ncell: refused with 2: {reason}\n");
-                assert_eq!(told, whole);
             }
         },
     );
@@ -793,12 +756,6 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\nfn start_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_under(").count(), 1, "{command}");
-    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
-    let wrapped = command
-        .find(once)
-        .expect("the start's one reading of its variables");
-    assert!(wrapped < command.find("start_under(").unwrap(), "{command}");
-    assert_eq!(command.matches("passed_once(").count(), 1, "{command}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
@@ -980,8 +937,7 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// A gated start hands its owner's unit both words under the event arm with a named instant and neither under
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
-/// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, then the arm's.
+/// cycle. The unit unsets each name that either reader reads: the crash reader's three, then the arm's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -992,7 +948,6 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     let mut cycle = Cycle::new();
     cycle.manifested();
     let mut names = Given::names();
-    names.push(Reader::name(instants::ENDINGS));
     names.push(Reader::name(ARM));
     let rows = [
         (None, None, Some(None)),

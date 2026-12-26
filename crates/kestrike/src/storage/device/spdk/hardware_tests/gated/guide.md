@@ -5,20 +5,13 @@ of the network-disk kind (`ebs` in the code), or the gate file of an exercise th
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
 states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
-Each exit of 2 that a gated case words, in this module or through the cell's commands, writes its reason as
-the first line of the error stream, `cell: ` and the reason, ahead of the usage text, and ends the stream
-with one line more, `cell: refused with 2: ` and the reason's first line. A reader of the stream's last line
-meets the reason there.
-
 ## What the cell must supply
 
-A cell starts the gated cases `wipe`, `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
+A cell starts the gated cases `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,
 the test executable of the `kestrike` library target, `--ignored`, `--exact`, the case's full name and
 `--nocapture`. The
 gated `start` runs the case `owner` as its transient unit. An executable that holds no case of the name runs
-none and exits 0, so a step counts as run by what its case prints beside its exit status. A start without
-`--ignored` runs none and exits 0 as well. Where the test harness cannot write to standard output ahead of
-the case, a pipe whose reader is gone among them, it runs none and exits 101.
+none and exits 0, so a step counts as run by what its case prints beside its exit status.
 
 The gate file of the exercise `power-interruption`, which the cell holds outside this repository, lists the
 steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`, `!interrupt`, `!await`,
@@ -26,8 +19,7 @@ steps of one cycle. In order they are `wipe`, `prepare`, `start`, `fill@instant`
 takes the same place, behind the wipe and ahead of the first `start`, in a cycle of any exercise that starts
 the cache's own owner.
 
-- **`wipe`** runs the case `storage::device::spdk::hardware_tests::gated::commands::wipe`, which removes every
-  entry of the state directory but its three lock files, `cell-lifecycle.lock`, `bind.lock` and `cell-node.lock`: the host-local record `authority`, the cache's other
+- **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
   entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes`, `cell-trip` and
   `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
@@ -51,23 +43,6 @@ the cache's own owner.
   under its holder in the same way. No command of
   the cell is started while a wipe runs. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
   directory stands on the host's system disk.
-
-  The case reads `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CYCLE` and `KESTRIKE_CELL_LIMIT_S`.
-  It opens the state directory as `prepare` does, takes the lifecycle lock and then the owner lock, each
-  without waiting, and lists the active units of the run and cycle. It prints `wipe removed nothing: ` and
-  its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
-  unit is active or the units do not list, where a mappings record stands or its name does not read, where
-  the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
-  stands. Otherwise it removes each other entry, a directory with its tree and a link as the link itself,
-  syncs the directory, releases both locks, prints one line, `WIPED` and a JSON object of `removed`, the
-  count of entries, and `kept`, the three names, and exits 0. A custody mark of an earlier boot is removed
-  with the other entries. It exits 1 as well where a removal or the sync fails, with the entries behind that
-  one left, and where its line does not print. It exits 2 with the usage text for a word it cannot take, for
-  a caller that is not root or whose PID namespace does not read as the host's, and for a state directory
-  the cell's rule or the case's hold refuses, as `prepare` does. Taking the locks can create
-  `cell-lifecycle.lock` and `bind.lock`, which stay. The case reads the commands that take one of those two
-  locks and the units of its run's name: a command that holds neither and a unit of another name are the
-  cell's to establish, as the conditions above state them.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case is the one command that lays that record on a cell.
@@ -110,10 +85,8 @@ the cache's own owner.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
-  record does not read back and where its line does not print. A standard output that is closed is no such
-  case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
-  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
-  read back, and behind a write error, the
+  record does not read back and where its line does not print. Exit 1 rolls nothing back. Behind a line that
+  does not print the record is laid; behind a record that does not read back, and behind a write error, the
   entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
@@ -155,9 +128,6 @@ the cache's own owner.
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
   refused.
-- **`fill`**, the cell's case of that name, prints one line behind its last act, `FILLED` and a JSON object of
-  `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
-  them, and exits 0. A fill that ends with another status prints no such line.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
@@ -169,13 +139,6 @@ the cache's own owner.
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
   and 2 at the least, and one more.
-- An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
-  steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
-  missing file is no zero, and no comparison of times joins an armed run with an
-  unarmed one. The file is one start's, and an armed start leaves none where its tenure ended no fill and no
-  invalidation, was cut ahead of its first line or could not create the file: read whether a start was armed
-  from the words its order gave that start, and never from a missing file. "The endings record" below states
-  the input, the file, its members and the write's place.
 
 ## The two words
 
@@ -212,58 +175,6 @@ unrecorded and leaves no
 unit then gets for the crash's reader alone. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
 of the two words ahead of the cell's usage text.
 
-## The endings record
-
-`KESTRIKE_CELL_ENDINGS=record` arms the record; unset or empty leaves it off, and another word exits 2. The
-gated `start` and the owner read the variable apart from the two words above, and `start` hands it to its
-owner's unit only where it is set: the unit of every other start unsets the name, so a word that the service
-manager holds arms no owner. Off, the owner's serving turn builds no line and writes no file.
-
-Armed, the owner leaves one JSON line in `cell-endings.<start>` (the start's ordinal) for each fill and each
-invalidation it ends, in the order of the ends: what the end held ahead of its fold into the reply's `acked`,
-`refused` or `error`. A get has no line. The file stands in the state directory at mode 0600 and is created
-at the tenure's first line, with its directory synced, so a tenure that ended no fill and no invalidation
-leaves none. The members, in the line's order:
-
-| Member | Value |
-| --- | --- |
-| `form`, `run`, `cycle`, `start` | the cell's form, the run, the cycle and the start's ordinal |
-| `session` | the tenure's session |
-| `seq` | the line's place in its record, from 0 |
-| `op`, `key`, `version` | `fill` or `invalidate`, and the request's key and version |
-| `arrival` | the count of the requests of that operation, key and version the tenure was handed, from 1 |
-| `ending` | A put: the client's `published`, `failed`, `not-started` or `unknown`, or the operations' `late` (the wait passed ahead of the client's admission), `unsent` (the client refused the call), `cancelled` (the client still held the put one backstop past its wait) or `shape` (the client refused the prepare or a supply). An invalidation: `acked`, `late` (the wait passed with no acknowledgment) or `unsent` (the client refused a send, the first or a resend). An invalidation's `late` and `unsent` state no acknowledgment and not that the owner applied nothing: an earlier send may have reached it. A request ended at its start, with no frame sent: `unstarted`. |
-| `status` | beside `failed` alone, the number the owner sent. The record states the number and no meaning of it: what a number means is the owner's code at the run's commit. |
-| `phase` | for a put the client admitted, the operations' own stage at the ending: `begin` (no PREPARE taken), `reserve` (the PREPARE taken and no fragment: the owner's reservation or priming) or `data` (a fragment taken: the data or the publication). The stage states what the client had taken and no more: `reserve` does not show that the owner received the PREPARE, and `data` shows that the owner's READY reached the client, not that the owner took a fragment. |
-| `turn_us` | the reading of the cell's clock, `CLOCK_MONOTONIC` in microseconds, that the serving turn took behind its poll of the operations. It is one reading a turn, which each end the turn settled shares, and the reading a hit's reply carries as `at_us`; it is no reading of the turn clock that the open record's `first_publish` states under the same name, and readings compare inside one boot alone. |
-
-A member with no value is `null`, never 0: `status` beside every other ending, `phase` beside every other
-end, and `turn_us` where the clock gave no reading.
-
-The serving turn appends and syncs a line at its end, behind the channel's own turn. Where no drain stands
-and the stream takes the whole reply, the reply's bytes reach the socket ahead of the line's sync; whether
-the client has read them by then the owner does not wait to learn. What the stream did not take of a reply,
-a part of it or all, is offered again in each later turn that runs the channel, behind that sync, and a
-drain that stands by then or a connection that ended drops it: the line then stands with no whole reply. An
-act the owner ends in a turn where a drain stands, one whose drain stood ahead of the channel's turn, has
-its line and no reply: such a turn runs no channel, and the drain's end drops the reply. So has an act that
-ended in the poll in which the operations' link failed: that turn returns the fault and runs no channel.
-Each line holds the owner's turn for its append and its sync, and the tenure's first for the file's
-creation: the state directory's file system sets how long, nothing bounds it, and an armed start's statuses
-and times are taken under that load.
-
-A line that cannot be appended or synced latches the record: it takes no later line of the tenure, every
-reply goes out as before, and the owner tells the cause once on its error stream, behind its serving. The
-file holds no mark of a latch. A record that latched at its creation left no file of its own, or an empty
-one where the directory's sync failed; one that latched at an append ends in the part of the line the file
-took; one that latched at a sync ends in that whole line. So a whole last line shows neither a record that took every end
-nor a sync that passed, and an owner cut ahead of the end of its serving tells no cause. A tenure cut ahead
-of a line lacks it, and one cut inside a line leaves bytes with no line feed behind the last whole line, as
-a failed append does. The record appends to the file it created and does not hold its name to that file
-ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut short beside its owner keeps
-taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
-ledger row.
-
 ## The writes record
 
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose
@@ -276,12 +187,9 @@ that tenure ended ahead of its record or ran under no instant; the tenure record
 record begun then would state the later tenure's writes alone, and `start` and the owner exit 2, as they do
 beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
-under the name of one of these records that only its owner writes, each behind the tenure record:
-`cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
-alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
-alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
-list for its admission of an owner, which holds the first four. The reading holds a record's writer and the
-starts between the writer and itself by the same records. A wipe begins a cycle. The
+under the name of another record that only its owner writes, each behind the tenure record: `cell-open`,
+`cell-ready`, `cell-took` or `cell-end`. The reading holds a record's writer and the starts between the
+writer and itself by the same records. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
@@ -310,7 +218,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
-| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, whose completion finds the driver lost, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer or finds the driver lost; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
 
 A reader takes the record by these rules.
 
@@ -420,8 +328,7 @@ A reader takes the record by these rules.
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
 wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
-further line. So does an unwind out of the wait for the read at the hold, as at a lost driver, with no line of its
-own. The wrapper then refuses every later command ahead of the device, hands the cache no write's
+further line. The wrapper then refuses every later command ahead of the device, hands the cache no write's
 completion and answers the driver's loss query as lost (the driver's loss word, which other threads read, is
 the inner driver's own and does not carry the latch), and the tenure does not count as served: the owner ends 1. The read and
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
@@ -508,17 +415,14 @@ The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
-the read at the hold is refused, fails or completes on a driver that is lost by then, where an earlier write
-over the held range is still with the
+the read at the hold is refused or fails, where an earlier write over the held range is still with the
 driver at the hold, where the hold's trip record would pass the bytes its readers take, which a kept write of
 more than about thirty mebibytes gives and a landed write of more than about 4.7 mebibytes, whose record
 states seven more digests for each piece of 4096 bytes, where the driver refuses a landed write, where a landed write's completion
-states no whole transfer or comes from a driver that is lost by then, and where the driver stops ahead of that
-completion or its token is submitted
+states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
 each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
-completion passes on. A lost driver refuses the write that passes on, and the tenure ends by that loss. A
-command submitted under the token of a write whose submit unwound, the held write's
+completion passes on. A command submitted under the token of a write whose submit unwound, the held write's
 or another's, and whose completion the wrapper has not handed on latches the record, as a line that does
 not sync does: the driver may hold that write, and
 the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
@@ -539,13 +443,9 @@ root states count: a write that starts in the root area and crosses its end is n
 the first slot's still to come. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
-a failed completion, is not the second slot's. While the driver runs, the read at the hold waits on it under no
-bound of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
-its unit. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
-kernel asks for the device: the owner says so in a line, the held write's submit unwinds, the device takes no
-write, no trip record is published and the owner ends 1. Under `activation-write` the fencer's table keeps the
-command, so the driver ends contained with an unproven stop. Under the other states the tenure's end stops the
-driver. A trip record that does not
+a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
+of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
+its unit. A trip record that does not
 publish leaves the latched record and no park: the owner ends 1. The cell's publish renames ahead of its
 directory sync, so behind a failure the record may stand at its name, whole, with no park behind it: the
 wrapper cuts the entry there to no byte, in place, removes the name and tells what each step gave. An entry
