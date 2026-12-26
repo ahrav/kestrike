@@ -15,37 +15,49 @@
 //!   outcome is final.
 //! - Spent resends. Once an upload's BEGIN or PREPARE went out `attempts`
 //!   times beyond its first send with no reply, the timer pass decides by
-//!   what the owner can do with what was sent. The owner can publish an
-//!   upload whose every fragment counts as sent, and a prepared upload of no
-//!   fragment: such an upload sends no PUT CANCEL and resends nothing more on
-//!   its timer, which rests at its deadline. It keeps the source slots the
-//!   receipt has not passed and stays undecided until a late PUT RESULT or
-//!   PUT ERROR settles it or its deadline ends it `Unknown`. A reply acts on
-//!   it as on any upload. Its resends start again at the READY of a prepared
-//!   upload, at an ACK that moves its receipt base, and at each ACK it takes
-//!   once the base stands at its fragment count. In `Ready`, a READY and an
-//!   ACK at or below the base leave it waiting, and an ACK at the base makes
-//!   the fragments it names as missing due.
-//!   The owner cannot publish an upload that
-//!   has no shape yet or whose count of sent fragments is below its fragment
-//!   count: such an upload enters the cancel state once, as
-//!   [`UploadCore::cancel`] enters it, except that its PUT CANCEL carries
-//!   `TimedOut` where a caller's carries `Cancelled`. The owner ends a live
-//!   put with the CANCEL's own status, so a give-up it confirms reads
-//!   `Failed(TimedOut)`, as a put the owner ended at its own deadline does.
-//!   The owner's PUT ERROR decides the upload `Failed`
-//!   with the owner's status, or `Unknown` where the owner holds no evidence
-//!   of the put; a PUT RESULT decides it `Published`; and a CANCEL whose own
-//!   resends are spent, or the deadline where it comes first, ends it
-//!   `Unknown`. The owner holds an unsettled put until the deadline its
+//!   the client's own evidence of what the owner can hold: the count of the
+//!   upload's fragments that a send took, from fragment 0 without a gap.
+//!   An upload whose every fragment counts as sent, and a prepared upload of
+//!   no fragment, may be publishable: it sends no PUT CANCEL and resends
+//!   nothing more on its timer, which rests at its deadline, and the
+//!   fragments its last retry made due are due no more. It keeps the source
+//!   slots the receipt has not passed and stays undecided until a late PUT
+//!   RESULT or PUT ERROR settles it or its deadline ends it `Unknown`. A
+//!   reply acts on it as on any upload. Its resends start again at the READY
+//!   of a prepared upload, at an ACK that moves its receipt base, and at each
+//!   ACK it takes once the base stands at its fragment count. In `Ready`, a
+//!   READY and an ACK at or below the base leave it waiting, and an ACK at
+//!   the base makes the fragments it names as missing due.
+//!   An upload that has no shape yet, or whose count of sent fragments is
+//!   below its fragment count, cannot be published by its owner: it enters
+//!   the cancel state once, as [`UploadCore::cancel`] enters it, except
+//!   that its PUT CANCEL carries `TimedOut` where a caller's carries
+//!   `Cancelled`, and that its settlement is bounded. The CANCEL leaves once
+//!   and at most `attempts` times more, one retry interval apart, whatever
+//!   reply crosses it: an AUTHORITY, a READY or an ACK, which answers a
+//!   frame sent ahead of the give-up, leaves the CANCEL as due, as timed and
+//!   as counted as it stood. The upload's deadline moves up to the give-up
+//!   plus `attempts + 1` retry intervals where the caller's deadline lies
+//!   behind that, so the settlement ends there `Unknown` whatever the
+//!   transport took; the cutoff bounds the client and says nothing of when
+//!   the owner ends its hold. The owner ends a live put with the CANCEL's
+//!   own status, so a give-up it confirms reads `Failed(TimedOut)`, as a put
+//!   the owner ended at its own deadline does. The owner's PUT ERROR decides
+//!   the upload `Failed` with the owner's status, or `Unknown` where the
+//!   owner holds no evidence of the put, and a PUT RESULT decides it
+//!   `Published`. The owner holds an unsettled put until the deadline its
 //!   BEGIN named, so the CANCEL is what frees the peer's share of puts and
 //!   the key for a later put, once the put's writes in flight have ended.
-//!   The test reads the count of sent fragments as
-//!   an upper bound on what the transport took: where a transport reports a
-//!   datagram it sent as left unsent, the count runs low and a CANCEL goes
+//!   The count is evidence of what left the client, not of what the owner
+//!   holds. Below the fragment count a CANCEL is safe: the owner lacks a
+//!   fragment. At the count the owner need not hold the bytes, since a frame
+//!   a send took can be lost or can fail to encode, so an upload can wait
+//!   where its owner lacks a fragment, and the owner then holds the put
+//!   until the deadline its BEGIN named. A transport that reports a datagram
+//!   it sent as left unsent makes the count run low, and a CANCEL then goes
 //!   where the wait was owed. An upload no send call reached still ends
-//!   `NotStarted` there, and a refused send, the session's end and the
-//!   client's close send nothing.
+//!   `NotStarted` at its spent resends, and a refused send, the session's
+//!   end and the client's close send nothing.
 //! - Replies a conforming owner sends. The owner receipts only fragments it
 //!   received, and it can have published from `Prepared` only an upload of no
 //!   fragment, so the client drops two frames that its own sends rule out. A
