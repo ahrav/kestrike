@@ -106,7 +106,10 @@ Beside the section, three rules hold:
   editing while you work, and run `cargo check --workspace` at each coherent
   checkpoint: before you ask for review, before integration, and immediately
   after a change to an interface, a type, a config, a build script or a
-  dependency that other crates or modules consume.
+  dependency that other crates or modules consume. Where a user namespace maps your
+  user and no root, read
+  [Cases where root is unmapped](docs/agents/ci.md#cases-where-root-is-unmapped)
+  before the first `cargo test`.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,

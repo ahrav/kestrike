@@ -4345,6 +4345,41 @@ attempt, of which its table of declined attempts names one in `host/link.rs` and
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
 and the crate is `kestrike`.
 
+## Cases where root is unmapped
+
+Read this section before the first `cargo test` on a host whose user namespace maps your user and no
+root, and when a case panics with one of the texts below. On such a host no line of
+`/proc/self/uid_map` covers id 0, and each directory of root's, `/home` and `/tmp` among them, reads as
+owned by the id that `/proc/sys/kernel/overflowuid` holds, 65534 by default: `stat -c %u /home` prints
+that id. A scratch rule of the cases cannot tell root's directory from another unmapped account's
+there and refuses it, so a case that works below such a directory panics ahead of the code it tests.
+That panic is no verdict on a change. The rules stand as they are. Give the command a directory of
+your own: one that you own, that neither its group nor others can write, on a local file system,
+with every directory from `/` down to it reading as yours.
+
+- **A case of `kestrike`** takes its scratch base from `select` of `crates/kestrike/src/scratch.rs`:
+  the temporary directory, or `.tmp/kestrike-scratch` below `HOME` where the rule refuses the
+  temporary directory. The cases that take `states` of `crates/kestrike/src/bind/authority_tests.rs`
+  make their state directories below `HOME`, with no second place. With the temporary directory at
+  or below a directory of root's and `HOME` below `/home`, a case panics with
+  `scratch base <temporary directory> refused at <directory>; fallback <HOME>/.tmp/kestrike-scratch refused at /home`,
+  or with a `StateDirRefusal` whose `path` is `/home` and whose `fault` is
+  `Untrusted(Overflow(65534))`. Name a home directory of your own on the command, and Cargo's and
+  rustup's homes as they were, since each defaults to a directory below `HOME`:
+  `HOME=<directory> CARGO_HOME=<Cargo's home> RUSTUP_HOME=<rustup's home> cargo test ...`.
+  A `TMPDIR` of your own without that `HOME` gives the scratch base and leaves the state
+  directories refused.
+- **A case of the `tools` test executable of `kestrike-tools`** that takes the scratch root works
+  below `CARGO_TARGET_TMPDIR`, `tmp` of the target directory, under the rule that
+  [Pre-push checks](#pre-push-checks) states for `scratch_root`. In a checkout below `/home` such a
+  case panics with
+  `another user owns or can write ["/home"]; build under a target directory of your own`.
+  Name a target directory of your own on the command:
+  `CARGO_TARGET_DIR=<directory> cargo test ...`.
+
+Put the variables on the `cargo test` command alone, as `AGENTS.md` says of the two profile values.
+A case that still fails with them fails on another cause, which this section does not cover.
+
 ## The test inventory and the obligation catalog
 
 Read this section before you edit or repair the obligation catalog, and when
