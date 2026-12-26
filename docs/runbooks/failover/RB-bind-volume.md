@@ -434,7 +434,8 @@ statements, and what does not:
   that answered took 83.5 s, and the longest refusal 232.7 s. The two counts step 3 names for it,
   `cat /proc/sys/fs/file-nr` and `ls -d /proc/[0-9]* | wc -l`, ran once each on one aarch64 host (Linux 6.12) as an
   unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host. A later
-  run timed one closing pass of each reading with the check's code as it stands at revision 54, and no wait and no
+  run timed one closing pass of each reading with the check's code as it stands in the revision that adds this
+  sentence, and no wait and no
   bind: on one aarch64 host with 16 vCPUs (Linux 6.12), as an unprivileged user, over the process table of a PID
   namespace of that user's session planted with sleeping processes of one thread whose descriptors stood on
   `/dev/null`, with no ring, 20 passes a row. At 405 processes with 8,800 planted descriptors a ring pass's closing
