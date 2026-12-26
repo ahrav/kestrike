@@ -6,10 +6,10 @@
 //! record before each step and before the ending, so a signal recorded while no child runs interrupts
 //! the run at that check.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +22,9 @@ use super::{
 use super::{INTERRUPTED, REJECTED, STREAM_FAILED};
 use crate::args::{self, Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::Environ;
-use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
 use crate::kani::top::{LEVEL, below, unredirected};
-use crate::process::{self, INTERRUPT, Interrupt};
+use crate::process::{self, INTERRUPT, Interrupt, Overlong};
 use crate::python;
 use crate::red_green::runner::{self, NOT_REPRODUCED, RESULTS};
 use crate::text::{Text, text};
@@ -159,16 +158,17 @@ const LEVEL_LIMIT: Duration = Duration::from_secs(60);
 
 fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
     let here = std::env::current_dir().ok()?;
-    let mut git = git_spawned(environ, |git| {
-        unredirected(git);
+    let mut set = |git: &mut Command| {
+        unredirected(git.env("GIT_NO_REPLACE_OBJECTS", "1"));
         process::session(git);
         git.args(LEVEL)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Ok(())
-    })
-    .ok()?;
+    };
+    let mut git =
+        process::spawned_hooked(OsStr::new("git"), environ, Overlong::Refused, &mut set).ok()?;
     match process::captured_from(&mut git, LEVEL_LIMIT, interrupt) {
         Ok(Ok(Some(found))) => below(&here, &found).map(Text::from),
         Ok(Err(_)) => {

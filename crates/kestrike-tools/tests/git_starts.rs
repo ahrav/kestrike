@@ -167,6 +167,10 @@ const BARRED: [&str; 12] = [
     "chroot",
 ];
 
+/// The test rejects calls with these names inside the arguments of `spawned` and of
+/// `git_spawned`, behind a path or bare.
+const HOOKING: [&str; 2] = ["session", "closed_above_2"];
+
 /// `argued` holds where an argument list follows the name at `at`, directly or behind explicit
 /// type arguments, as in `arg0::<&str>(`.
 fn argued(t: &[Token], at: usize) -> bool {
@@ -198,7 +202,8 @@ fn ahead(t: &[Token], at: usize) -> Option<&Token> {
 
 fn barred(t: &[Token], at: usize) -> bool {
     let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
-    method && argued(t, at) && BARRED.iter().any(|name| ident(t.get(at), name))
+    let named = |names: &[&str]| names.iter().any(|name| ident(t.get(at), name));
+    argued(t, at) && (method && named(&BARRED) || named(&HOOKING))
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -387,6 +392,9 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
         "Err(CommandExt::r#exec(git))",
+        "crate::process::session(git); Ok(())",
+        "session(git); Ok(())",
+        "closed_above_2(git); Ok(())",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
