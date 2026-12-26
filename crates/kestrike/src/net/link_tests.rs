@@ -13,9 +13,9 @@ use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Recei
 use super::frame::{AUTHENTICATED_LEN, Direction, Kind};
 use super::link::{
     Draws, Faults, LinkLimits, Net, TxRelease, UNBOUNDED, network, network_drawn, network_later,
-    sites,
+    rx_drawn_stands, sites,
 };
-use super::owner_tests::{ENDPOINT, PRINCIPALS};
+use super::owner_tests::{ENDPOINT, Mux, PRINCIPALS};
 use super::packet::{PacketLease, PacketPool, test_arena, test_pool};
 use super::put_tests::scene;
 use super::rules::{
@@ -1675,7 +1675,9 @@ fn retiring_keeps_the_first_failure_noted_past_the_bound_first() {
 /// `delivered` counts each lease a receive hands back toward its end and
 /// nothing else: a duplicate and a stale copy count as their own
 /// deliveries, a truncated datagram counts once, an injected datagram
-/// counts, and a lost datagram and one the ring missed count none.
+/// counts, and a lost datagram and one the ring missed count none. The
+/// end's count of drawn frames holds the missed datagram with the delivered,
+/// and under each fault it is the row's deliveries: none where both sends are lost.
 #[test]
 fn delivered_counts_each_lease_a_receive_hands_back() {
     let pool = test_pool(16, 1).unwrap();
@@ -1730,8 +1732,8 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
                 got += receive(&mut far);
             }
         }
-        let report = net.borrow().report(1);
-        assert_eq!((got, report.delivered), (expected, expected), "{faults:?}");
+        let seen = [got, net.borrow().report(1).delivered, far.rx_drawn()];
+        assert_eq!(seen, [expected; 3], "{faults:?}");
     }
     let (_, mut far, net) = network(8, 8384, 5, [Faults::default(); 2]);
     net.borrow_mut().inject(1, b"injected");
@@ -1749,6 +1751,13 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
         (1, 1),
         "a missed datagram"
     );
+    // The receive drew both: the datagram it wrote into a slot and the one that found no posted buffer.
+    rx_drawn_stands(&mut far, &pool, 2);
+    // Through a multiplexer the same end draws two more and hands back one: the multiplexer gives the four draws, not the leases its links returned.
+    let (mut mux, mut into) = (Mux::new(vec![far]), [None, None]);
+    (0..2).for_each(|_| net.borrow_mut().inject(1, b"more"));
+    let handed = mux.receive(&pool, &mut into, &mut [Received::default(); 2]);
+    assert_eq!((handed, mux.rx_drawn()), (Ok(1), 4));
 }
 
 /// Each datagram's fate in carried order toward end 1 of a link that

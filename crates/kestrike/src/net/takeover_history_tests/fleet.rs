@@ -1560,7 +1560,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place";
+    b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -4243,6 +4243,10 @@ struct Fleet<'c> {
     kept_owner: bool,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
+    /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
+    /// [`Fleet::rising_at`] lists zero bring-ups for [`waves::APART`]. A GET of the cell's recovery sweep can be in
+    /// flight on that tick.
+    restart_in_sweep: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
     /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
@@ -4258,6 +4262,8 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
+    /// If the period holding `held_witness` reads its clock before stalling, `held_read` stores that reading.
+    held_read: Option<u64>,
     /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
@@ -4489,7 +4495,9 @@ impl<'c> Fleet<'c> {
             witness_hold: None,
             kept_owner: false,
             park_unpublished: false,
+            restart_in_sweep: false,
             held_witness: None,
+            held_read: None,
             actor_turns: 0,
             record_actors: true,
             parks: Vec::new(),
@@ -6063,10 +6071,11 @@ impl<'c> Fleet<'c> {
     ///
     /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
     /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
-    /// named no checkpoint, takes [`open_policy`]: its first pass is due at its open, so the record names a
-    /// checkpoint of that tenure and a later restart or takeover of the shard loads warm. A tenure that loaded a
-    /// named checkpoint takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its
-    /// suffix makes a publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
+    /// named no checkpoint, owes its first publication from its open under any capture policy (`Duties::settle`),
+    /// so the record names a checkpoint of that tenure and a later restart or takeover of the shard loads warm; it
+    /// takes [`open_policy`], whose time ceiling places its later passes. A tenure that loaded a named checkpoint
+    /// takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its suffix makes a
+    /// publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
     /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
     /// `Rerun(Planned)` and its process's next incarnation restarts the shard in place. A cell of [`Fleet::plain`]
     /// gets the duties with neither builder. In a scenario whose duties take planned requests,
@@ -6133,7 +6142,7 @@ impl<'c> Fleet<'c> {
             false => standing_policy(now_us),
         };
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
-            Ok(duties) => duties.rolling(roll_cap()),
+            Ok(duties) => duties.rolling(roll_cap(), 0),
             Err(refused) => panic!("cell {at}'s duties refused the capture policy: {refused:?}"),
         }
     }
@@ -7044,10 +7053,12 @@ fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePoli
         .expect("the fleet's capture policy")
 }
 
-/// The capture policy of a tenure that opens at `now_us` and whose first pass is due at its open: a time ceiling of
-/// `now_us` from a start of zero, and so due again once the tenure has served as long as the run had run when it
-/// opened. The volume's layout holds three checkpoint slots and a tenure writes each slot at most once, so the
-/// tenure's fourth start finds no free slot and makes its roll due.
+/// The capture policy of a tenure that opens at `now_us`: a time ceiling of `now_us` from a start of zero, due at
+/// the open, which places the first pass of a tenure that loaded a named checkpoint, and due again once the tenure
+/// has served as long as the run had run when it opened. A cold tenure's first pass is due at its open whatever the
+/// ceiling (`Duties::settle`), and the ceiling places its later passes. The volume's layout holds three checkpoint
+/// slots and a tenure writes each slot at most once, so the tenure's fourth start finds no free slot and makes its
+/// roll due.
 fn open_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(now_us.saturating_mul(1_000).max(1), 0)
 }
