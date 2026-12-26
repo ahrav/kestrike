@@ -209,6 +209,45 @@ fn a_spent_mark_that_cannot_be_looked_up_or_linked_ends_the_run_before_the_roles
 }
 
 #[test]
+fn an_operator_path_through_a_link_and_a_parent_step_finds_the_spent_mark_beside_the_file() {
+    let mut case = Case::new("approval-alias");
+    let top = case.scratch.0.clone();
+    let home = top.join("op");
+    fs::create_dir_all(home.join("sub")).expect("the operator file's directory is made");
+    std::os::unix::fs::symlink(home.join("sub"), top.join("lnk")).expect("the link is made");
+    let snapshot = top.join("snapshot");
+    let snapshot = snapshot.to_str().expect("a scratch path is UTF-8");
+    set(
+        &mut case.operator,
+        &["snapshot"],
+        Value::String(Text::from(snapshot)),
+    );
+    case.operator_at = Some(home.join("operator.json"));
+    let first = home.join("evidence");
+    fs::create_dir(&first).expect("the approved directory is made");
+    fs::copy(case.evidence.join(COPY), first.join(COPY)).expect("the copy is made");
+    let second = std::mem::replace(&mut case.evidence, first.clone());
+    case.plane.borrow_mut().evidence = first;
+    case.plane.borrow_mut().flip("gd2-guardrail-3", "ALARM");
+    case.assert_aborted(
+        "guardrail",
+        &["roles", "abort"],
+        Some(&guardrails()[2]),
+        None,
+    );
+    assert!(home.join("evidence.spent").exists(), "{}", case.output());
+    case.plane.borrow_mut().flip("gd2-guardrail-3", "OK");
+    case.operator_at = Some(top.join("lnk/../operator.json"));
+    let line = refused_again(&mut case, &second);
+    assert!(
+        line.contains("the approval names the evidence directory "),
+        "{line}"
+    );
+    assert!(case.stops().is_empty(), "{}", case.output());
+    assert!(!top.join("evidence.spent").exists(), "{}", case.output());
+}
+
+#[test]
 fn the_approvals_evidence_is_one_plain_directory_name() {
     let catalog = met();
     let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");

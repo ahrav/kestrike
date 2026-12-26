@@ -174,8 +174,7 @@ impl Operator {
 }
 
 /// `read_operator` reads the operator file at `path`, at most `limit` bytes, against GD-2's entry
-/// `gd2`, whose guardrail texts key `alarms`. The snapshot path is joined to the directory of `path`
-/// made absolute against the working directory, which a relative `path` reads.
+/// `gd2`, whose guardrail texts key `alarms`.
 ///
 /// # Errors
 ///
@@ -184,11 +183,11 @@ impl Operator {
 /// instance; `instances holds <n> IDs, not 1 to 100`; `instances repeats an instance`; each bound past
 /// 86,400 s; a deadline that holds less than the effect timeout and the observation together; each
 /// alarm name of more than 255 characters, with a leading `-` or outer white space; one alarm for two
-/// guardrails; the snapshot path and each alarm name with a control character; and
-/// `the working directory cannot be read: <reason>` for a relative `path`.
+/// guardrails; and the snapshot path and each alarm name with a control character.
 pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator, Refusal> {
     let what = Text::from("the operator file");
-    let value = read_json(path, &what, limit)?;
+    let (directory, file) = beside_its_directory(path, &what, limit)?;
+    let value = read_json(&file, &what, limit)?;
     let shaped =
         matches!(&value, Value::Object(o) if matches!(o.get("approval"), Some(Value::Object(_))));
     need(shaped, || {
@@ -309,10 +308,11 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
         })?;
     }
     let snapshot = snapshot.to_str().expect("a plain text has a UTF-8 form");
-    let (directory, _) = split(&abspath(path.as_os_str().as_bytes())?);
+    let within = directory.as_os_str().as_bytes();
+    let snapshot = PathBuf::from(OsStr::from_bytes(&join(within, snapshot.as_bytes())));
     Ok(Operator {
         path: path.to_path_buf(),
-        directory: PathBuf::from(OsStr::from_bytes(&directory)),
+        directory,
         region: region.clone(),
         identity: text_at(o, "identity").clone(),
         approval: Approval {
@@ -323,13 +323,46 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
             evidence: evidence.clone(),
         },
         instances,
-        snapshot: PathBuf::from(OsStr::from_bytes(&join(&directory, snapshot.as_bytes()))),
+        snapshot,
         alarms,
         snapshot_max_age_seconds,
         effect_timeout_seconds,
         observe_seconds,
         deadline_seconds,
     })
+}
+
+fn beside_its_directory(
+    path: &Path,
+    what: &Text,
+    limit: u64,
+) -> Result<(PathBuf, PathBuf), Refusal> {
+    let (head, name) = split(path.as_os_str().as_bytes());
+    let head = if head.is_empty() {
+        b".".as_slice()
+    } else {
+        &head
+    };
+    let name = OsStr::from_bytes(&name);
+    let resolved = if crate::paths::single(name) {
+        std::fs::canonicalize(OsStr::from_bytes(head))
+    } else {
+        Err(std::io::Error::from_raw_os_error(libc::EISDIR))
+    };
+    match resolved {
+        Ok(directory) => {
+            let file = directory.join(name);
+            Ok((directory, file))
+        }
+        Err(error) => {
+            read_json(path, what, limit)?;
+            Err(Refusal::new(sentence!(
+                what,
+                "'s directory cannot be resolved: ",
+                strerror(&error)
+            )))
+        }
+    }
 }
 
 /// `path` made absolute against the working directory and normalized lexically, as

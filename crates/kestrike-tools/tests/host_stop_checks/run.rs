@@ -370,6 +370,56 @@ fn a_relative_operator_path_names_the_snapshot_beside_it() {
     assert_eq!(o.snapshot(), beside.as_path());
 }
 
+#[test]
+fn the_operator_files_directory_is_the_directory_the_kernel_reads_the_file_in() {
+    let catalog = met();
+    let gd2 = gd2_of(&catalog).expect("GD-2 is the one written for");
+    let scratch = scratch("operator-directory");
+    let top = scratch
+        .0
+        .canonicalize()
+        .expect("the scratch directory resolves");
+    let home = top.join("op");
+    for directory in [home.join("sub"), home.join("snapshot"), top.join("snap")] {
+        fs::create_dir_all(&directory).expect("the directory is made");
+    }
+    std::os::unix::fs::symlink(home.join("sub"), top.join("lnk")).expect("the link is made");
+    std::os::unix::fs::symlink(&home, top.join("dirlink")).expect("the link is made");
+    let rows: [(&str, &str, &str, &str); 4] = [
+        (
+            "a .. behind a link",
+            "lnk/../operator.json",
+            "snapshot",
+            "op/snapshot",
+        ),
+        (
+            "a link to the directory",
+            "dirlink/operator.json",
+            "snapshot",
+            "op/snapshot",
+        ),
+        (
+            "a relative ../snap",
+            "lnk/../operator.json",
+            "../snap",
+            "snap",
+        ),
+        ("no link", "op/operator.json", "snapshot", "op/snapshot"),
+    ];
+    for (row, path, named, snapshot) in rows {
+        let mut o = operator();
+        set(&mut o, &["snapshot"], Value::String(Text::from(named)));
+        fs::write(home.join("operator.json"), json(&o)).expect("the operator file is written");
+        let read = read_operator(&top.join(path), &gd2, FILE_LIMIT).expect("the file is admitted");
+        assert_eq!(read.directory(), home.as_path(), "{row}");
+        let resolved = read
+            .snapshot()
+            .canonicalize()
+            .expect("the snapshot resolves");
+        assert_eq!(resolved, top.join(snapshot), "{row}");
+    }
+}
+
 /// The operator file's names at their edges, each through the readers with the row's outcome: an
 /// instance ID of 17 characters after `i-` is admitted and one of 18, none
 /// or a capital is refused; an approval instance is an ID; an alarm name with outer white space as
