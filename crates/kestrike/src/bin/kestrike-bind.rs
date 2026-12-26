@@ -329,6 +329,11 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
     }
 }
 
+fn state_dir_refused(arguments: &Arguments, error: &io::Error) -> Option<Slip> {
+    let release = matches!(arguments.action, Action::Release);
+    state_dir_slip(&arguments.state_dir, release, error)
+}
+
 fn lines_of(file: impl std::fmt::Display) -> String {
     format!("write the lines of {file} as kestrike-bind --help lists them")
 }
@@ -1582,8 +1587,7 @@ fn main() -> ExitCode {
     // could swap in a planted lock or mappings file, or redirect its creation.
     if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
         eprintln!("kestrike-bind: {error}");
-        let release = matches!(arguments.action, Action::Release);
-        explain(state_dir_slip(&arguments.state_dir, release, &error));
+        explain(state_dir_refused(&arguments, &error));
         return ExitCode::FAILURE;
     }
     let binder = Binder {
@@ -2088,6 +2092,31 @@ mod tests {
             "name the --state-dir by an absolute path whose links all resolve"
         );
         assert_eq!(bound.cause, released.cause);
+    }
+
+    #[test]
+    fn a_refused_state_directory_takes_its_remedy_from_the_request_s_action() {
+        let error = refused_at(STATE, StateDirFault::Untrusted(PathFault::Unread));
+        let rows = [
+            (
+                release_request(&[]),
+                "give --state-dir the directory that holds this binding's record",
+            ),
+            (
+                bind_request(&[]),
+                "name a --state-dir that root alone owns and can write",
+            ),
+        ];
+        for (arguments, remedy) in rows {
+            let slip = state_dir_refused(&arguments, &error);
+            let slip = slip.expect("premise: a slip for a directory that could not be opened");
+            assert_eq!(
+                slip.cause,
+                "the state directory /run/kb could not be opened, or its file system type or \
+                 metadata read"
+            );
+            assert!(slip.remedy.starts_with(remedy), "{slip:?}");
+        }
     }
 
     fn manifest_lines(error: &WcError) -> Vec<String> {
