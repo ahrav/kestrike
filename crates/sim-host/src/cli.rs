@@ -329,6 +329,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         if allowed.contains(&value.as_str()) {
             return Err(format!("{flag} needs a value, and {value} follows it"));
         }
+        // A value of no bytes, as an unset variable in quotes gives, would
+        // name the current directory as a state directory or a checkout.
+        if value.is_empty() {
+            return Err(format!("{flag} needs a value, and the one given is empty"));
+        }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
             return Err(format!("{flag} is given twice"));
         }
@@ -649,6 +654,40 @@ mod tests {
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1 --dispositions 0",
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
+        }
+    }
+
+    /// A value of no bytes is refused for every flag. As a path it would
+    /// name the current directory: `status --state "$STATE"` with the
+    /// variable unset would judge the record of the directory the shell
+    /// stands in.
+    #[test]
+    fn a_value_of_no_bytes_is_refused_as_a_missing_value() {
+        let build = "b".repeat(64);
+        let lines: [(&[&str], &str); 4] = [
+            (&["status", "--state", ""], "--state"),
+            (&["retire", "--state", "", "--build", &build], "--state"),
+            (
+                &[
+                    "publish",
+                    "--checkout",
+                    "",
+                    "--state",
+                    "/s",
+                    "--bucket",
+                    "sims",
+                ],
+                "--checkout",
+            ),
+            (&["watch", "--bucket", "sims", "--state", ""], "--state"),
+        ];
+        for (words, flag) in lines {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            assert_eq!(
+                parse(&words),
+                Err(format!("{flag} needs a value, and the one given is empty")),
+                "{words:?}"
+            );
         }
     }
 
