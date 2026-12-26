@@ -730,8 +730,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   and reads 1 and 2 beside read 3, has for its bound read 3's bound and one `{answer_wait}` behind it, counted from
   the read's start, and of `{answer_wait}` alone where the change named no bound, or a bound of zero. The probe prints
   reads 1 to 3 together once its wait has ended, so the one `{answer_wait}` is the time of that print, and each line
-  of it is its read's answer: read 3's line at the end of a wait that reached its bound is recorded as failed as
-  stated above. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
+  of it is its read's answer, by the rule of RB-activation step 12, only in a run that exits 0 or 1 with its whole
+  report, the first line and the three lines `read=1`, `read=2` and `read=3`: read 3's line at the end of a wait
+  that reached its bound is recorded as failed as stated above, and a run that exits with another
+  status, that a signal ends or whose report lacks one of the four lines reads each of its three reads blocked,
+  whatever lines it printed. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
   as unanswered with the bound and holds up no escalation.
   Where the host reads run side by side, one bound covers them all, counted from the start of the first. The read
   of the deployment's records takes the same bound: where it has given no answer once its bound has passed, the
@@ -853,7 +856,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
+  settings and access the probe used, the exit status of its run or the signal that ended it, with the lines it
+  printed, the word `time-ns` of the probe's first line and the link of each
   process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
