@@ -2432,7 +2432,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
         let parked = Unanswered::over(&stage.store, Arm::Hold);
         let armed = Rc::clone(&parked.armed);
         let client = Client::open(parked, MemLog::default()).unwrap();
-        // Passes start four hundred turns apart, so the third one starts behind the turns this history takes.
+        // A time ceiling holds four hundred turns, so a third pass starts behind the turns this history takes.
         let mut duties = Duties::new(
             (
                 &HostGate::qualified(),
@@ -2488,6 +2488,11 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                             duties.open,
                         ));
                     }
+                    // A publication owed behind the first Publish starts the second pass over the unchanged
+                    // membership, where a time ceiling alone defers the start of a current checkpoint's tenure.
+                    if second.is_none() && duties.capture.as_ref().unwrap().published == 1 {
+                        duties.owe_publication();
+                    }
                     // The second Publish is parked at the store: its request stays unanswered and uncommitted.
                     let submitted = (duties.lane.inline_mut().deferred().next())
                         .map(|publish| publish.staged.named());
@@ -2497,6 +2502,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                             Some(_) if second.is_none() => {
                                 second = Some(named);
                                 armed.set(true);
+                                duties.capture.as_mut().unwrap().publish_due = false;
                             }
                             Some(_) => {}
                         }
