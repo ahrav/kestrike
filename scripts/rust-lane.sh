@@ -189,7 +189,9 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+readonly CONTRACT_CASE
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
+# its lab module and, behind them, the cases of its word `run`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -208,7 +210,34 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
   lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
-  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest
+  run::tests::the_usage_text_and_the_statuses_are_one_table
+  run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
+  run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
+  run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
+  run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
+  run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
+  run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
+  run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
+  run::tests::a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven
+  run::tests::the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody
+  run::tests::a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expects_content
+  run::tests::the_lab_configuration_s_largest_object_rests_in_one_extent
+  run::tests::an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end
+  run::tests::an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role
+  run::tests::a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind
+  run::tests::a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period
+  run::tests::the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised
+  run::tests::no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
+  run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
+  run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
+  run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
+  run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
+  run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
+  run::tests::a_panic_s_place_and_message_are_kept_as_one_line
+  run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
+  run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
+  run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -222,6 +251,7 @@ LIBRARY_TREE_PEAK_MIB=7168
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
+readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
@@ -285,6 +315,7 @@ MOUNT_CASE=(
   bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
   bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
 )
+readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
 # QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
@@ -486,11 +517,24 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
+RC11_SETS=(rc11 aarch64)
+LINKED_SET=
+
 # Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
 EARLIER=()
 case ${1:-} in
   quint) ;;
-  rc11 | verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  rc11)
+    EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
+    for set in "${RC11_SETS[@]:1}"; do
+      if [ -L "$EVIDENCE/$set" ]; then
+        LINKED_SET=$set
+      else
+        EARLIER+=("$set/$RECORD" "$set/receipt.json")
+      fi
+    done
+    ;;
+  verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   kani | genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
   loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
@@ -499,6 +543,10 @@ if [ "${#EARLIER[@]}" -gt 0 ]; then
   for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
   unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
     || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
+fi
+if [ -n "$LINKED_SET" ]; then
+  printf 'rc11: the evidence directory of the set %s is a symbolic link: %q\n' "$LINKED_SET" "$EVIDENCE/$LINKED_SET" >&2
+  exit 2
 fi
 trap on_signal TERM INT
 
@@ -928,6 +976,7 @@ unheld_kept() {
 
 peak_bound() {
   local process verdict
+  [ "${#UNIT_TEST_PROCESSES[@]}" -gt 0 ] || fail "scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES"
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
     verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
       "$LIBRARY_TREE_PEAK_MIB") || fail "$verdict"
@@ -2016,31 +2065,56 @@ herdtools() {
 # library directory, so every herd7 call runs from an empty directory with
 # HERDLIB unset and absolute paths.
 rc11() {
-  local herd test name code options argv work root=$PWD
+  local herd set held log test name code options argv work cleared root=$PWD
+  local -a chosen
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
   work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rc11.XXXXXX")
   cd "$work"
-  step identity bash "$root/scripts/tool.sh" judge-rc11 identity --herd7 "$herd" --libdir "$(herd7 -libdir)" \
-    --evidence "$EVIDENCE"
-  mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 options)
-  mkdir -p "$EVIDENCE/graphs"
-  # The judge reads herd-<test>.argv, so the record and the run share one array.
-  for test in "$root"/verification/rc11/litmus/*.litmus; do
-    name=$(basename "$test" .litmus)
-    argv=("$herd" "${options[@]}" -show prop -o "$EVIDENCE/graphs" "$test")
-    printf '%s\n' "${argv[@]}" > "$EVIDENCE/herd-$name.argv"
-    code=0
-    deadline 1m "${argv[@]}" > "$EVIDENCE/herd-$name.txt" 2>&1 || code=$?
-    printf '%s\n' "$code" > "$EVIDENCE/herd-$name.exit"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE log=identity chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    [ ! -d "$held" ] || [ -r "$held" ] \
+      || fail "the lane cannot list the evidence directory of the set $set to unlink an earlier run's records there, and starts no run of the set"
+    cleared=$(set +h; command -p rm -f -- "$held"/herd-*.argv "$held"/herd-*.txt "$held"/herd-*.exit \
+      "$held/exit.txt" "$EVIDENCE/$log.txt" 2>&1) \
+      || fail "the lane could not unlink an earlier run's records of the set $set: ${cleared//$'\n'/; }"
+    if [ -L "$held/graphs" ]; then
+      cleared=$(set +h; command -p rm -f -- "$held/graphs" 2>&1) \
+        || fail "the lane could not unlink the link at the graph directory of the set $set: ${cleared//$'\n'/; }"
+    fi
+    step "$log" bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" identity --herd7 "$herd" \
+      --libdir "$(herd7 -libdir)" --evidence "$held"
+    mapfile -t options < <(bash "$root/scripts/tool.sh" judge-rc11 "${chosen[@]}" options)
+    mkdir -p "$held/graphs"
+    # The judge reads herd-<test>.argv, so the record and the run share one array.
+    for test in "$root/verification/$set/litmus"/*.litmus; do
+      name=$(basename "$test" .litmus)
+      # herd7 opens `<test>.dot` in its `-o` directory for writing. Unlinking the name first keeps herd7 from writing
+      # through a link an earlier run left there.
+      cleared=$(set +h; command -p rm -f -- "$held/graphs/$name.dot" 2>&1) \
+        || fail "the lane could not unlink an earlier run's graph of the test $name: ${cleared//$'\n'/; }"
+      argv=("$herd" "${options[@]}" -show prop -o "$held/graphs" "$test")
+      printf '%s\n' "${argv[@]}" > "$held/herd-$name.argv"
+      code=0
+      deadline 1m "${argv[@]}" > "$held/herd-$name.txt" 2>&1 || code=$?
+      printf '%s\n' "$code" > "$held/herd-$name.exit"
+    done
   done
   cd "$root"
   lock_check
-  code=0
-  bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  for set in "${RC11_SETS[@]}"; do
+    held=$EVIDENCE name=RC11 chosen=()
+    [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
+    code=0
+    bash scripts/tool.sh judge-rc11 "${chosen[@]}" judge --evidence "$held" > /dev/null || code=$?
+    printf '%s\n' "$code" > "$held/exit.txt"
+    [ "$code" -eq 0 ] || {
+      printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+      fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
+    }
+  done
 }
 
 kani_toolchain() {

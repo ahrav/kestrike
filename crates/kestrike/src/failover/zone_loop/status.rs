@@ -104,7 +104,8 @@ pub enum ShardState {
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
-    /// Enrollment covers both the standby and the fresh-host need.
+    /// Enrollment covers the standby need, the fresh-host need, and the attach request of a named standby whose
+    /// instance a complete listing of the active volume omits.
     Enrolling {
         need: Need,
         phase: EnrollPhase,

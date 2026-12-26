@@ -304,6 +304,7 @@ pub(crate) struct Stepped {
     pub(crate) actor: u32,
     pub(crate) step: Step,
     pub(crate) verdict: Verdict,
+    pub(crate) sent: bool,
 }
 
 impl Stepped {
@@ -1583,10 +1584,17 @@ impl Fleet<'_> {
                 ]
             })
             .collect();
+        let round = self.round.saturating_sub(self.host_start);
+        let (mut edges, mut zone_hold) = (0, false);
+        if let Some((from, until)) = self.zone_hold {
+            let (began, ended) = (from <= round, until.is_some_and(|until| until <= round));
+            edges = u64::from(began) + u64::from(ended);
+            zone_hold = began && !ended;
+        }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()),
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
             zone,
-            zone_hold: false,
+            zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
@@ -1921,7 +1929,7 @@ impl Fleet<'_> {
         );
         let rows = &self.recon.outcomes[rows..planned];
         let deadlines = &mut self.reconcilers[r].deadlines;
-        logged.overdue(&deadlines.overdue(&survey, rows, loop_now(self.round), periods));
+        logged.overdue = deadlines.overdue(&survey, rows, loop_now(self.round), periods);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
@@ -2843,6 +2851,7 @@ impl Fleet<'_> {
                 actor,
                 step: outcome.step,
                 verdict: outcome.verdict,
+                sent: super::degraded::sent(outcome),
             });
             let Some(at) = self.cell_of(shard) else {
                 continue;

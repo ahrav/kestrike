@@ -748,16 +748,16 @@ fn recorded_document(path: &str) -> Option<&'static str> {
 }
 
 /// `ANCHORS` pairs each campaign anchor of the recorded frame on a Python source with the anchor
-/// the twin's frame holds in its place: a declaration of a Rust source that the recorded frame
-/// anchors as well, so the twin's tree holds no further file for it.
+/// the twin's frame holds in its place: a declaration of a Rust source that no other source of the
+/// frame anchors, so the reply of that source's file is read by the one field's lookup alone.
 const ANCHORS: [(&str, &str); 2] = [
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def latency_us""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FillReadiness""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/statistics.rs", "symbol": "pub fn latency_us""#,
     ),
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def judge""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FirstSafeHit""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/judgment.rs", "symbol": "pub fn judge""#,
     ),
 ];
 
@@ -1103,12 +1103,28 @@ fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
 
 /// `check` refuses a repeated key or an unreadable record before it builds the context, so the
 /// replaying stand-ins keep every reply unread. Where the record parses, `check` builds the context
-/// and the frame check reads replies.
+/// and the frame check reads replies. The twin's frame anchors `request_tail` and `hit_latency`
+/// each on a file that no other source of it anchors, so the two files' replies stand unread ahead
+/// of that check and neither stands unread behind it: a check that resolves neither field's source
+/// leaves both unread.
 #[test]
 fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_context() {
     let mut twin = twin();
     let unread = twin.tree.unread();
     assert!(!unread.is_empty());
+    let frame = fs::read_to_string(twin.tree.root().join(FRAME)).expect("the twin's frame reads");
+    let replies = [
+        "crates/kestrike-tools/src/hit_gate/statistics.rs",
+        "crates/kestrike-tools/src/hit_gate/judgment.rs",
+    ]
+    .map(|path| {
+        assert_eq!(frame.matches(path).count(), 1, "{path} has one anchor");
+        hexdigest(&fs::read(twin.tree.root().join(path)).expect("the anchor's file reads"))
+    });
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
     let record = json::parse(std::str::from_utf8(&twin.record).expect("UTF-8")).expect("JSON");
     let text = json::indented_in_order_by(&record, 1);
     let repeated = [
@@ -1146,7 +1162,12 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     let given = parsed.to_str().expect("UTF-8");
     let (code, _, err) = ran(&["check", "--record", given], &mut twin.sources);
     assert_eq!(code, 2, "{err}");
-    assert_ne!(twin.tree.unread(), unread);
+    let behind = twin.tree.unread();
+    assert_ne!(behind, unread);
+    assert!(
+        !replies.iter().any(|reply| behind.contains(reply)),
+        "a check that resolves neither field's source leaves {replies:?} among {behind:?}"
+    );
 }
 
 #[test]

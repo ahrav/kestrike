@@ -54,7 +54,7 @@ fn the_recorded_family_files_hold_the_trees_blobs() {
 }
 
 #[test]
-fn each_family_gives_the_recorded_cases_in_order_with_their_texts_and_argv() {
+fn each_family_s_cases_follow_the_recorded_rows_in_order_with_their_texts_and_argv() {
     let rows = rows("cases");
     let mut generated = Vec::new();
     for (family, count) in [("fill", 24), ("put", 33)] {
