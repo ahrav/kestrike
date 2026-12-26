@@ -1203,7 +1203,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// # Errors
     ///
-    /// Each pair's result carries [`Client::replace`]'s errors. When the log fails to make the raised marks durable,
+    /// Each pair's result carries [`Client::replace`]'s errors, with [`StoreError::Throttled`] for a write the store
+    /// throttled. When the log fails to make the raised marks durable,
     /// the client withdraws and replaces every `Ok` result whose key is among the raised keys with
     /// [`StoreError::Log`]; the store may hold the written value.
     pub fn replace_all<'r, R: Tracked + 'r>(
