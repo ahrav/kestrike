@@ -80,8 +80,6 @@ pub struct IndexConfig<'a> {
     /// value above `A` adds no capacity there, while the scratch and every
     /// prepaid walk bound still grow with `D`.
     pub depth: usize,
-    /// Widest batch a registered reader may pass, `BatchMax`. Zero admits
-    /// only the empty batch.
     pub batch_max: usize,
     /// Fill-authority records `F[s]` per shard, in shard order; zero admits no fill on that shard.
     ///
@@ -464,7 +462,6 @@ impl ValidatedIndex {
         self.depth
     }
 
-    /// Widest batch a registered reader may pass, `BatchMax`.
     pub fn batch_max(&self) -> usize {
         self.batch_max
     }
