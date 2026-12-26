@@ -405,7 +405,7 @@ unset COPY_PID
 # exit only after the system call returns. The handler waits only if its `kill`
 # succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
-# Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
+# The handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
 # fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
@@ -426,9 +426,9 @@ on_signal() {
   trap '' TERM INT
   if [ -n "${QUINT_UNCHECKED-}" ]; then
     :
-  elif [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+  elif ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
     said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
-  elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
+  elif ! unwritten=$({ set -C; printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
     said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
   fi
   if [ -n "$CHILD" ]; then
@@ -849,14 +849,16 @@ listings() {
 # and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
 # on the runner class that runs the lane, and that line is the measure for the runner of the job.
 judge() {
+  local -
   local watchdog=$1 code copier out ended waited began=$SECONDS
   shift
   code=0 waited=0
-  coproc COPY { exec cat 3>&1 > "$EVIDENCE/run.txt"; }
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json})
+  coproc COPY { set -C; exec cat 3>&1 > "$EVIDENCE/run.txt"; }
   copier=$COPY_PID
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
   deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
-  printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  (set -C; printf '%s\n' "$code" > "$EVIDENCE/exit.txt")
   echo "suite took $((SECONDS - began)) s of its $watchdog watchdog"
   exec {out}>&-
   read -r -t 30 -u "$ended" || waited=$?
@@ -868,6 +870,7 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
+  set -C
   bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
@@ -2208,7 +2211,8 @@ kani_setup() {
   # unstable switches (`CARGO_UNSTABLE_*`, `CARGO_UNSTABLE_HOST_CONFIG` among
   # them) from the environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
-    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
+    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTFLAGS \
+    CARGO_ENCODED_RUSTFLAGS \
     CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" \
     "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}" "${!CARGO_UNSTABLE_@}"
   survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || [ "$?" -eq 1 ]; } \

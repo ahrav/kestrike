@@ -507,6 +507,16 @@ fn a_stop_ahead_of_the_rc11_lane_s_function_writes_143_through_no_entry_left_at_
 }
 
 #[test]
+fn a_stop_in_a_lane_that_started_without_noclobber_writes_143_through_no_entry_left_at_exit_txt() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let command = lane.lane(&root, &checkout(SCRIPT), &["verus"]);
+        assert_stopped_in_the_lock_digest(&lane, &lane.path("evidence"), command, kind);
+    }
+}
+
+#[test]
 fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
     let lane = Lane::new();
     built(&lane);
