@@ -671,6 +671,78 @@ fn an_owners_end_binds_no_instance_that_an_earlier_step_of_the_call_read_under_a
     }
 }
 
+#[test]
+fn an_owners_end_binds_no_instance_that_any_listing_of_its_call_shows_under_another_hosts_gone_entry()
+ {
+    use super::takeover_fence::{attachments, plant_gone};
+    for shown in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let fifth = free_host(&cell, &[third, fourth]);
+        let own = instance(owner.get());
+        let ended = [third, fifth];
+        plant_volume(&cell, 1, |held| {
+            let seq = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            plant_gone(held, fourth, own);
+            for host in ended {
+                let seq = held.push(EventKind::Attach, host, ERA).unwrap();
+                let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                let entry = entry.unwrap();
+                (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(host.get())));
+            }
+        });
+        attachments(&mut cell).retain(|id| id != own.as_str());
+        for host in ended {
+            cell.fixture.world.attach(volume, instance(host.get()));
+        }
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{shown}: {steps:?}");
+        for host in ended {
+            let planned = steps.iter().any(|step| detaches(step, host));
+            assert!(planned, "{shown}: {steps:?}");
+        }
+        steps.sort_by_key(end);
+        let later = cell.listed(1);
+        let mut earlier = later.clone();
+        if shown {
+            earlier.push(own.as_str().to_owned());
+        }
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [Ok(earlier), Ok(later)].into());
+        let before = cell.volume(1);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let unread = &cell.fixture.world.faults.answers[&volume];
+        assert!(unread.is_empty(), "{shown}: two steps read the volume");
+        let held = cell.volume(1);
+        let (seq, entry) = held.latest(owner).unwrap();
+        assert_eq!(detach_calls(&cell, owner), 0, "{shown}");
+        if shown {
+            assert_ne!(
+                verdict(&outcomes, end),
+                Some(Verdict::Advance),
+                "{outcomes:?}"
+            );
+            assert_eq!(held.event(seq), before.event(seq), "the End wrote nothing");
+            assert_eq!(held.live(owner), Some(seq));
+        } else {
+            assert_eq!(verdict(&outcomes, end), Some(Verdict::Advance));
+            assert_eq!((entry.kind, entry.instance), (EventKind::Ended, Some(own)));
+        }
+    }
+}
+
 /// TAKEOVER-FENCE under a statement's hold. The owner's entry has ended with its pair recorded and the listing
 /// shows its instance when the standby's report states that instance. The plan holds the owner's `Detach`
 /// back, each round names it with `Alarm(Binding)` and sends no detach, and from the round one fence bound

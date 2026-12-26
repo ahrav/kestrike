@@ -488,6 +488,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Some(newest) = self.newest(tick, volume) else {
                 return (Verdict::Wait(Reason::Unlisted), None);
             };
+            // The fenced End requires `newest` to contain every identifier the survey or an earlier listing of
+            // this call showed.
+            let earlier = seen(&tick.fresh, volume).chain(surveyed);
+            if earlier.into_iter().any(|id| !newest.contains(id)) {
+                return (Verdict::Wait(Reason::Moved), None);
+            }
             let stated = stated(&tick.view.hosts);
             let last = last_stated(&tick.view.hosts);
             let deposed = self.deposed(gate, tick, &record, host, &peers, &last);
