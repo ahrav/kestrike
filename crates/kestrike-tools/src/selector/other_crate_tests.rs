@@ -598,6 +598,19 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
     "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
     "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
+    "tools::measure_drive::cases::schedule_tests::a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_its_wait",
+    "tools::measure_drive::cases::schedule_tests::control_an_intended_send_set_to_the_admitting_turn_s_time_fails_the_tape_check",
+    "tools::measure_drive::cases::schedule_tests::a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time",
+    "tools::measure_drive::cases::schedule_tests::control_a_send_loop_that_sends_only_while_nothing_is_in_flight_fails_the_send_check",
+    "tools::measure_drive::cases::bytes_tests::a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_saturation",
+    "tools::measure_drive::cases::bytes_tests::the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line",
+    "tools::measure_drive::cases::bytes_tests::control_a_comparison_that_is_a_constant_false_fails_the_stop_check",
+    "tools::measure_drive::cases::read_back_tests::every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_them",
+    "tools::measure_drive::cases::read_back_tests::a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_steady_phase",
+    "tools::measure_drive::cases::read_back_tests::control_a_read_back_whose_comparison_is_a_constant_false_fails_the_stop_check",
+    "tools::measure_drive::cases::bytes_tests::a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths",
+    "tools::measure_drive::cases::rows_tests::the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_and_its_counts",
+    "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
