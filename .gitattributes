@@ -1,2 +1,11 @@
 verification/obligations.json -text
 crates/kestrike-tools/tests/scan_barriers/replay_recorded.json -text
+# A change adds its decisions at the end of a section of docs/DECISIONS.md, so two branches add theirs at
+# one place. In a clone that defines the driver `entries`, the tool `merge-entries` joins what both sides
+# added there and leaves a decision that both sides changed as a conflict. A clone without the definition
+# merges the file as text. The definition, once in a clone, on one line:
+#   git config --local merge.entries.driver 'bash scripts/tool.sh merge-entries %O %A %B %L %S %X %Y || { test $? -eq 1 && exit 1; exit 129; }'
+# The words behind `||` turn every status of the launcher and the tool other than 0 and 1 into 129, which
+# Git reads as a failed merge of the file. Git reads a status from 2 to 128 as a conflict and would list
+# the file as conflicted with no marker in it.
+docs/DECISIONS.md merge=entries
