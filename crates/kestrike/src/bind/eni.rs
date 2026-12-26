@@ -3368,8 +3368,8 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   with a `table` word, or with a type of service behind another word
 ///   than `tos` or under another name than `ip` lists, is outside what the
 ///   read compares (a release refuses, ahead of its first command, the
-///   record whose word behind `tos` spells a number in another form than
-///   `ip` lists, [`respells_tos`]): it holds a recorded key
+///   record whose word behind `tos` `ip` reads as a number in another form
+///   than it lists, [`respells_tos`]): it holds a recorded key
 ///   against main-table routes, whatever table the recorded route names.
 ///   A recorded route with a `table` word is replaced in that table where
 ///   no main-table route that is not the ENI's holds its key, under a key
@@ -3386,7 +3386,12 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   again by itself. The deployment keeps the files as judged through the
 ///   bind and through the release, and each recorded name at its value
 ///   from the bind through the release's last replay. Where one does not
-///   hold, the release replays the route under the value the name has at
+///   hold, two values can share a printed spelling at the release's read:
+///   where another device's route holds a recorded key and the ENI's own
+///   listing holds a route in the recorded words under another value, the
+///   recorded route gets no command, and the release ends `Ok` with that
+///   route missing and removes the record. Otherwise the release replays
+///   the route under the value the name has at
 ///   the replay: where the kernel takes it, the release ends `Ok` with the
 ///   route under another protocol, scope, realm or type of service than
 ///   the capture found, and removes the record; where the name stands for

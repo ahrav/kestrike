@@ -247,17 +247,20 @@ the names of its names files before it reads it as a number. They read
 each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`,
 with each `*.conf` file of `rt_protos.d` and `rt_tables.d` there,
 whichever of them the installed `ip` reads, and take an absent file or
-directory as holding no line. Each file is a regular file of at most
+directory as holding no line; a link whose target is gone is no absent
+entry and is refused. Each file is a regular file of at most
 65,536 bytes and 1,024 entries, and a drop-in directory holds at most
 64 `*.conf` files. A line is shorter than 511 bytes and holds no NUL
 byte; it holds spaces and tabs alone, a comment behind `#`, or a
 number, white space and a name, with optional text behind white space
 and `#`. The number is decimal digits, or `0x` and hexadecimal digits,
 of 0 to 255, and of 0 to 4,294,967,295 in `rt_tables`. The name spells
-no number (not digits alone, not `0x` with hexadecimal digits, no sign
-ahead of either), is not `all` in `rt_tables`, stands for one value
-among the files of its kind and, where `ip` has it built in for a
-protocol or a scope, stands for its built-in value. A host with
+no number (not digits alone, not `0x` or `0X` with hexadecimal digits,
+no sign ahead of either), is not `all` in `rt_tables`, stands for one
+value among the files of its kind and, where `ip` has it built in for a
+protocol, a scope or a table (`default`, `main` and `local`), stands
+for its built-in value; and a built-in value of a protocol or a scope
+stands under no other name. A host with
 anything else is refused with
 `Eni(Names(NamesRefusal { file: .., line: .., row: .. }))`, which names
 the file, the line (0 for the file or the directory itself) and the
@@ -267,9 +270,11 @@ listing; the judgment of the listings by a route that lists a `table`
 stays for a name this check did not read. A release
 also refuses with `Mappings(Format("eni.routes"))`, ahead of any
 command and with the mappings file kept, a mappings file whose route
-holds behind the word `tos` a type of service that spells a number in
-another form than `0x` and hexadecimal digits, the form in which `ip`
-lists one.
+holds behind a word `tos` a type of service that `ip` reads as a number
+in another form than `0x` and hexadecimal digits, the form in which
+`ip` lists one: a word that no line of the host's `rt_dsfield` names
+and that is hexadecimal digits, behind a sign and `0x` or `0X` or
+neither.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
@@ -358,7 +363,14 @@ hold:
   value from the bind through the release's last replay. The check
   reads the files once, and each `ip` reads its own again by itself.
   An `ip` built to read another directory reads files the check never
-  judged. The release replays a route under the value its name has at
+  judged. Where one of these does not hold, two values can share a
+  printed spelling when the release compares its words: where another
+  device's route stands under a recorded route's destination, type of
+  service and metric, and the ENI lists a route in the recorded words
+  that holds another value, the release runs no command for the
+  recorded route, ends with status 0 with that route missing, and
+  removes the mappings file. Otherwise the release replays a route
+  under the value its name has at
   the replay: where the
   kernel takes it, the release ends with status 0 with the route under
   another protocol, scope, realm or type of service than the bind

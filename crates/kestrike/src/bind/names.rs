@@ -45,8 +45,11 @@
 //!
 //! All three directories are judged, whichever the installed `ip` reads:
 //! that its compiled directories are among the three is a premise the check
-//! does not show. One check reads at most 3 × (5 + 2 × 64) = 399 files and
-//! 399 × 65,536 = 26,148,864 bytes, and starts no process.
+//! does not show. One check takes at most 3 × (5 + 2 × 64) = 399 names
+//! files, of 399 × 65,536 = 26,148,864 bytes together, and reads one byte
+//! more of a file to tell that it is larger. The 399 count the names
+//! files, not the six drop-in directories it lists nor an entry of one
+//! that is no `*.conf` file. It starts no process.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
