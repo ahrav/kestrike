@@ -528,7 +528,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      A reference that `{escalation_owner}` denies, or acknowledges for another key, holds back nothing: it stays in the
      record marked unverified and is its current reference no longer, no later arrival verifies a reference so marked,
      and the handler goes to act 8. At this act those two answers alone set the mark, by one conditional write under
-     the condition act 8 states for its writes, taken from the read that gave the reference put to
+     the condition on the record's version that act 8 states for its one write, taken from the read that gave the
+     reference put to
      `{escalation_owner}`: the write changes the record only where the record's version is the one that read
      returned, so where no write has reached the record behind that read. Where the condition is unmet the
      mark is not set, and the handler goes to act 8 the same. Every other answer inside the Timeout's bound that does
@@ -544,7 +545,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
      escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. This act makes one
-     write to the record behind its question, a conditional write as act 4's claim is, which holds every change that
+     write to the record behind its question, the conditional write that the Required access row names, which holds
+     every change that
      the answer, or the lack of one, calls for: the mark on a reference the answer denies, the reference it
      acknowledges, the naming of this handler, the note that the outcome of an earlier send is unknown, and an
      escalation outside the record as evidence. The write changes the record only where the record's
