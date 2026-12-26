@@ -4698,9 +4698,8 @@ fn handled(action: &Action, observation: &Observation<'_>) -> bool {
     let Some(report) = observation.report(action.host) else {
         return false;
     };
-    (report.entries.iter()).any(|entry| {
-        entry.shard == action.shard.0
-            && entry.withdrawal == Some(crate::failover::report::Withdrawal::Planned)
+    admitted_entries(report, action).any(|entry| {
+        entry.withdrawal == Some(crate::failover::report::Withdrawal::Planned)
             && entry.exit.is_some_and(|exit| {
                 exit.operation == action.id
                     && matches!(
@@ -4715,12 +4714,11 @@ fn refused(action: &Action, observation: &Observation<'_>) -> bool {
     let Some(report) = observation.report(action.host) else {
         return false;
     };
-    (report.entries.iter()).any(|entry| {
-        entry.shard == action.shard.0
-            && entry.exit.is_some_and(|exit| {
-                exit.operation == action.id
-                    && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
-            })
+    admitted_entries(report, action).any(|entry| {
+        entry.exit.is_some_and(|exit| {
+            exit.operation == action.id
+                && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
+        })
     })
 }
 
@@ -4737,11 +4735,14 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
             exit.operation == action.id && matches!(exit.status, ExitStatus::Resumed(_))
         })
     };
+    let (_, generation, attempts) = action.shard;
     match (target(action), record) {
         (Some(_), record) => admitted_entries(report, action)
             .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
             .any(reads),
-        (None, Some(record)) => entry_of(report, record).is_some_and(reads),
+        (None, Some(record)) => entry_of(report, record)
+            .filter(|entry| at_tenure(entry, generation, attempts))
+            .is_some_and(reads),
         (None, None) => admitted_entries(report, action)
             .filter(|entry| entry.volume == action.volume)
             .any(reads),

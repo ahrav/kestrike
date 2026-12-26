@@ -115,7 +115,7 @@ use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::Host;
 use crate::failover::report::{ExitStatus, HostReport};
-use crate::failover::rollout::grade::target;
+use crate::failover::rollout::grade::{admitted_entries, target};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome, cancel_identity,
@@ -254,13 +254,10 @@ fn exiting(view: &ZoneView, action: &Action) -> bool {
 }
 
 fn exit_of(view: &ZoneView, action: &Action) -> Option<ExitStatus> {
-    let (shard, ..) = action.shard;
     let report = (view.hosts.iter())
         .find(|host| host.entry.host == action.host)
         .and_then(|host| host.report.as_deref())?;
-    let exits = (report.entries.iter())
-        .filter(|entry| entry.shard == shard)
-        .filter_map(|entry| entry.exit);
+    let exits = admitted_entries(report, action).filter_map(|entry| entry.exit);
     let mut named = exits.filter(|exit| exit.operation == action.id);
     named.next().map(|exit| exit.status)
 }

@@ -354,8 +354,8 @@
   A status counts for this handoff only from the owner's entry for the shard whose `entries.tenure` stands at
   the action's tenure, `(g, 2E)` for step 2's `(g, E)`, under the id this step watches, that of step 2's action
   or of its retry (Deviation): the same id on another shard's entry, at another tenure or with the tenure not
-  read supplies no status of this handoff. The gate's match is not that one in full: its `handled` matches `withdrawn`, `waiting` or `exited`
-  under the id on any entry for the shard whose `entries.withdrawal` reads `planned`, in the owner's fresh report, without checking tenure.
+  read supplies no status of this handoff. The gate's `handled` reads the same entry: it matches `withdrawn`, `waiting` or `exited`
+  under the id on an entry for the shard at the action's tenure whose `entries.withdrawal` reads `planned`, in the owner's fresh report (`admitted_entries` in `failover/rollout/grade.rs`).
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
   `planned`) submits the transfer write, in the same turn. Even after a refused or unknown transfer write,

@@ -42,7 +42,7 @@ that holds `OPERATIONS_MAX` (64) accepted operations answers `Full` to every new
 refuses, and nothing inside that tenure clears it: the roll intake keeps one ledger a tenure and acts on `Accept`
 alone (`admit_request` in `host/duties_roll.rs`), so no remote caller sees `Full`, or any other refusal, as a typed
 answer. Inside one open deploy phase the loop sends an operation again, as the same operation under a new
-  sequence, once its resend interval has passed since the last copy, whatever that delivery read, while the record stands at the admitted tenure, no entry of the owner's report names the operation and the gate reads the action deliverable (`Deploy::resend` and `Deploy::send` in `failover/zone_loop/deploy.rs`); an owner can refuse a copy that the transport accepted, and such a refusal leaves no entry in its report. A reopened phase holds no record of an earlier phase's
+  sequence, once its resend interval has passed since the last copy, whatever that delivery read, while the record stands at the admitted tenure, no entry of the owner's report for the action's shard at that tenure names the operation and the gate reads the action deliverable (`Deploy::resend` and `Deploy::send` in `failover/zone_loop/deploy.rs`); an owner can refuse a copy that the transport accepted, and such a refusal leaves no entry in its report. A reopened phase holds no record of an earlier phase's
 deliveries (`ZoneLoop::open_deploy`), so it can send again an unreleased action that its rebuild restored,
 while the action is deliverable, as the same operation under a higher sequence, whatever the earlier phase's
 delivery read. Each copy meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
@@ -322,7 +322,7 @@ abandoned action is accounted for.
   proofs alone end the wait.
   The bound counts from the last copy of the operation that a loop can still send. A deploy phase sends a copy
   of an action only while its gate holds the action unreleased, with the shard record at the action's tenure
-  and no entry of the owner naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
+  and no entry of the owner for the action's shard at that tenure naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
   `failover/zone_loop/deploy.rs`). `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the
   phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a
   `Refused` decision releases nothing and starts no bound. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`, and its copies can leave

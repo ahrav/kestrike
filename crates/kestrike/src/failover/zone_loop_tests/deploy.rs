@@ -2011,6 +2011,27 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
 }
 
 #[test]
+fn an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend() {
+    let sent = requests_beside(|zone| {
+        let record = zone.record();
+        zone.sibling = Some(VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            }),
+            volume_state: Some(VolumeState::Retired),
+            ..entry(
+                volume(2).as_str(),
+                1,
+                record.generation.get(),
+                record.attempts - 1,
+            )
+        });
+    });
+    assert_eq!(sent, (2, vec![Ok(())]));
+}
+
+#[test]
 fn an_owner_s_attached_volume_of_a_shard_the_directory_omits_withholds_the_resend() {
     for state in [None, Some(VolumeState::Active)] {
         let withheld = (1, vec![Err(Reason::Inventory)]);
