@@ -2756,6 +2756,7 @@
             "failover::zone_loop::tests::survey::a_resumed_bare_reservation_records_no_attach_past_the_in_flight_limit",
             "failover::zone_loop::tests::survey::a_retirement_request_beside_a_lost_volume_plans_no_replacement",
             "failover::zone_loop::tests::survey::a_self_suspecting_standby_outranks_quorum_unreachable",
+            "failover::zone_loop::tests::survey::a_lost_owner_beside_a_standby_with_an_untrusted_clock_reads_standby_stalled",
             "failover::zone_loop::tests::survey::a_silent_shard_that_the_last_census_place_leaves_out_reads_standby_silent",
             "failover::zone_loop::tests::survey::a_slot_beside_a_live_named_standby_resumes_its_hosts_enrollment",
             "failover::zone_loop::tests::survey::a_slot_host_ended_or_ending_holds_no_in_flight_unit",
