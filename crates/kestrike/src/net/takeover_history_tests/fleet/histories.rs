@@ -30,7 +30,8 @@ const DEFINITION: &str = "definition\tA round is one turn of the fleet: 0.0001 s
      restarts and starts sum over the faulted shards, other_moves and other_unserved over every other shard, \
      max_moves is the highest count of moves of one shard, unhealthy_rounds sums each running host's rounds with \
      its agent's health bit false, flip_requests is the fleet's count of flip requests that tenures and recoveries of the \
-     faulted shards raised, page_unsettled is the first round the catalog row shard-unserved fired in, and \
+     faulted shards raised, page_unsettled is the first round the catalog row shard-unserved fired in (HISTORY_UNSETTLED names other \
+     rows, separated by commas), and \
      pages and tickets name each catalog row that fired with its first round.";
 
 const COLUMNS: &str = "columns\thistory\troot\trounds\tunserved\tunserved_by_shard\tmoves\trestarts\tstarts\t\
@@ -299,6 +300,22 @@ const ENDS: [fn(&Fleet<'_>) -> bool; 8] = [
     ends::<0>, ends::<1>, ends::<2>, ends::<3>, ends::<4>, ends::<5>, ends::<6>, ends::<7>,
 ];
 
+fn kill_due<const T: u64>(fleet: &Fleet<'_>) -> bool {
+    let since = fleet.round.saturating_sub(fleet.host_start);
+    hosts::booted(fleet) && since >= T && !fleet.rising_at(LOOP.get().cell)
+}
+
+const TIMED: [fn(&Fleet<'_>) -> bool; 8] = [
+    kill_due::<1>,
+    kill_due::<41>,
+    kill_due::<81>,
+    kill_due::<121>,
+    kill_due::<161>,
+    kill_due::<201>,
+    kill_due::<241>,
+    kill_due::<281>,
+];
+
 struct History {
     name: &'static str,
     config: fn(u64) -> Config,
@@ -376,6 +393,7 @@ impl Figures {
             }
         }
         let fired = samples.fired();
+        let unsettled = std::env::var("HISTORY_UNSETTLED").unwrap_or_else(|_| UNSETTLED.to_owned());
         let rows = |page: bool| {
             let of = fired.iter().filter(move |(.., paging)| *paging == page);
             listed(of.map(|(row, round, _)| format!("{row}@{round}")).collect())
@@ -415,7 +433,7 @@ impl Figures {
                     .collect(),
             ),
             unsettled: (fired.iter())
-                .find(|(row, ..)| row == UNSETTLED)
+                .find(|(row, ..)| unsettled.split(',').any(|named| named == row))
                 .map(|(_, round, _)| *round),
             pages: rows(true),
             tickets: rows(false),
@@ -649,23 +667,25 @@ fn away_three() -> Vec<Episode> {
     store_away(vec![2, 3, 4])
 }
 
-fn one_kill() -> Vec<Episode> {
-    vec![Episode {
-        trigger: Trigger::When(hosts::booted),
-        scope: Vec::new(),
-        action: Action::Kill(FAULTED),
-        heal: None,
-    }]
-}
-
-fn kills() -> Vec<Episode> {
-    let kill = |&due: &fn(&Fleet<'_>) -> bool| Episode {
+fn kill_when(&due: &fn(&Fleet<'_>) -> bool) -> Episode {
+    Episode {
         trigger: Trigger::When(due),
         scope: Vec::new(),
         action: Action::Kill(FAULTED),
         heal: None,
-    };
-    ENDS.iter().map(kill).collect()
+    }
+}
+
+fn kills() -> Vec<Episode> {
+    ENDS.iter().map(kill_when).collect()
+}
+
+fn timed_kills() -> Vec<Episode> {
+    TIMED.iter().map(kill_when).collect()
+}
+
+fn one_kill() -> Vec<Episode> {
+    TIMED.iter().take(1).map(kill_when).collect()
 }
 
 #[test]
@@ -759,7 +779,7 @@ fn the_store_away_for_300_rounds_for_three_hosts() {
 #[ignore = "a measured history of the fault table; run by name with --ignored --nocapture"]
 fn a_loop_that_travels_with_the_shard_whose_starts_end_inside_one_round() {
     table(&History {
-        script: Some(one_kill),
+        script: Some(timed_kills),
         grace: Some(GRACE_ROUNDS),
         looped: Loop::refused(FAULTED, FIVE_MINUTES, false),
         ..History::standing("loop-travels-short-load", Config::settle, &[FAULTED])
