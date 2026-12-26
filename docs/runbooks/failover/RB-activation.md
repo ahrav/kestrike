@@ -612,7 +612,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   send it counts from and the read of an entry's status published after it. With the bound and without either
   read, that step's wait still ends by its three proofs alone, and its stop holds the zone's dispatch as it
   does with no bound. It ends no hold for an action whose owner's report shows the
-  request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited` or `restarting-*`), and it shows
+  request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `overtaken` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
   its read of the write, stand past the bound. An `Abandon`
   cancels no request, so without the bound that step keeps a zone's deploy dispatch stopped, a rollback included,
