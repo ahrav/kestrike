@@ -425,7 +425,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 1
    minute each, 11 times that, so a listing that reaches its deadline
-   hung. Check has 3 minutes and clippy 30. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -458,7 +458,10 @@ Pull requests and pushes to `main` run, in dependency order:
    deadline held 1.8 times that run's build of the step.
    The lane's present record is of 2026-12-26, in the frame its runner
    has now: two runs of the lane itself on the tree of `main`'s commit
-   `582758ce2a`, each alone on an aarch64 host of 32 CPUs, at two Cargo
+   `582758ce2a`, by the lane script of the commit `e6730f2b29`, which
+   differs from that tree's in the bound of 15,360 MiB and its remedy
+   alone, with `CARGO_BUILD_JOBS=2` in the lane's environment, each alone
+   on an aarch64 host of 32 CPUs, at two Cargo
    jobs from empty target directories, in a cgroup with a four-CPU quota,
    a 16 GiB memory maximum and no swap. The first read the SPDK install
    under `/usr/local`. It took 58 s for `check`, 913 s for `clippy` and
@@ -475,9 +478,11 @@ Pull requests and pushes to `main` run, in dependency order:
    eight build steps 290 s, 490 s, 483 s, 377 s, 400 s, 587 s, 638 s and
    630 s, their largest processes read 8,215, 12,876, 12,613, 10,963,
    11,204, 13,196, 11,814 and 4,922 MiB, and `build` found the six targets
-   built. Neither run had a kill. The two runs' builds of one step differ
-   by at most 10 s, at `build-storage`, and the first run's second compile
-   is among the causes. Each build step's deadline is the
+   built. Neither run had a kill. Ahead of `build`, the two runs' builds
+   of one step differ by at most 10 s, at `build-storage`, and the first
+   run's second compile is among the causes; `build` took 155 s longer in
+   the first run, which compiled the six whole-tree targets again there.
+   Each build step's deadline is the
    least whole minute that holds 1.8 times the step's build in the record
    with those 10 s added:
    `build-worker` has 9 minutes, `build-net` 15, `build-failover` 15,
@@ -542,11 +547,12 @@ Pull requests and pushes to `main` run, in dependency order:
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
    there. The watchdog holds 1.84 times the suite's 3,990 seconds, where
-   it held 140 minutes and twice them: the workflow's step holds 303
-   minutes, its file changes by the chaos contract's route alone, the
-   lab steps behind `lab-doc` take 6 of those minutes, the step
+   it held 140 minutes and twice them: when it was cut to 123, the
+   workflow's step held 303
+   minutes, its file changed by the chaos contract's route alone, the
+   lab steps behind `lab-doc` took 6 of those minutes, the step
    `measure` 1, and the step
-   `build-cell` and the build steps at 1.8 times their builds take 13
+   `build-cell` and the build steps at 1.8 times their builds took 13
    more. The watchdog had every minute the listings, `clippy` and the
    build steps left of the 298 minutes that the lane's deadlines summed
    to until 2026-12-26, and it keeps its 123 minutes where the deadlines
@@ -567,7 +573,15 @@ Pull requests and pushes to `main` run, in dependency order:
    323. The workflow's file stays as it is while the workflow is switched
    off. So the workflow's `timeout` stands behind every deadline of the
    lane no longer: a run whose every step went to its deadline would be
-   ended by the workflow ahead of the last ones. The lane's self-test,
+   ended by the workflow ahead of the last ones. The row judge holds the
+   same 303 minutes a second time, and it runs while the workflow is
+   switched off: the recipe of `bash scripts/tool.sh verify-receipts row`
+   for a row of the workspace lane (`RECIPE` of
+   `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) starts
+   the lane under `timeout --kill-after=60s 303m` where `EVIDENCE` names
+   no stored run of the lane, as [The row judge](#the-row-judge) states. A row run
+   whose every step went to its deadline is ended by that limit ahead of
+   the last ones as well, and reads as a timeout. The lane's self-test,
    `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
    of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
    deadlines and holds the sentence above, the one such sentence of this
@@ -580,7 +594,13 @@ Pull requests and pushes to `main` run, in dependency order:
    takes the 14 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
-   holds the job ten minutes above the budgets of its steps.
+   holds the job ten minutes above the budgets of its steps. The row
+   judge's recipe moves in the same change: a case of the verifier holds
+   its two commands to the workflow's, word for word, and
+   `verification/invariants/project.yaml` states the limit of 303
+   minutes among the row judge's premises. The workflow's file and the
+   verifier's sources are frozen paths, so the three move by that
+   route.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -7662,8 +7682,12 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
 four-CPU quota, with autostart enabled. A VM of that size holds one service
 with a memory maximum of 16 GiB beside one with 12 GiB. The workspace lane
-goes to the service of 16 GiB, and every other lane's frame is the service of
-12 GiB. Each job
+requires the service of 16 GiB, and every other lane's frame is the service of
+12 GiB. No label and no check of the lane holds that requirement today: the
+workflow's `runs-on` names a VM's label, which both registrations of a VM
+carry, and the lane reads no memory maximum of the cgroup it runs in. On a
+service of 12 GiB the kernel ends the compilers of three build steps, as the
+record of 2026-12-25 below shows. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
 lane's step, which the workflow gives two Cargo workers, the ASan lane's three
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
@@ -7820,7 +7844,8 @@ that bound; with `net::world_tests` and its 977 cases left out it read
 `net::takeover_history_tests` alone read 9,823 MiB, because each target
 compiles the tree's test support again.
 The frame then grew to the service of 16 GiB and the bound of 15,360 MiB. On
-2026-12-26, on the tree of `main`'s commit `582758ce2a`, two runs of the
+2026-12-26, on the tree of `main`'s commit `582758ce2a` and by the lane
+script of the commit `e6730f2b29`, two runs of the
 lane, each alone on such a host, on two Cargo jobs from empty target
 directories, in a cgroup with a four-CPU quota, a 16 GiB memory maximum, no
 swap and no memory-high threshold, had no kill: the cgroup's count of kills
