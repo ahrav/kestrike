@@ -6419,6 +6419,7 @@ fn ran_under(
     set: &[(&str, &std::ffi::OsStr)],
     prefix: &[&str],
 ) -> (Option<i32>, String) {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
     let mut bash = std::process::Command::new("env");
     let defaults = IGNORED.replacen("trap '' ", "--default-signal=", 1);
     bash.arg(defaults.replace(' ', ","));
@@ -11795,6 +11796,7 @@ fn a_file_that_takes_the_discard_name_behind_the_discard_s_read_stands_and_the_r
 
 #[test]
 fn a_file_that_takes_the_discard_name_behind_a_tenure_s_read_stays_there_and_no_lock_is_given() {
+    let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
     let (named, moved) = (mappings_path(&bound.state), bound.state.join(DISCARD));
     std::fs::rename(&named, &moved).unwrap();
@@ -11805,8 +11807,7 @@ fn a_file_that_takes_the_discard_name_behind_a_tenure_s_read_stays_there_and_no_
             std::fs::write(&at, b"foreign\n").unwrap();
         }
     };
-    let acquired = handing(takes, || OwnerLock::acquire(&bound.state));
-    let refused = acquired.map(drop).map_err(|error| error.to_string());
+    let refused = handing(takes, || tenured(&bound.state));
     let foreign = format!("another entry took {DISCARD} behind its read");
     assert_eq!(refused, Err(foreign));
     assert_eq!(listing(&bound.state), names(&["bind.lock", DISCARD]));
@@ -12035,6 +12036,27 @@ fn an_entry_at_the_discard_name_that_is_no_regular_file_stays_there_through_a_te
         let lock = locked(&bound.state);
         let refused = format!("the mappings file: no file, and {HELD_DISCARD}");
         assert_eq!(held(&lock, bound.mappings.pair()), Err(refused), "{kind}");
+    }
+}
+
+#[test]
+fn a_parked_record_past_the_record_bound_stays_at_the_discard_name_and_one_inside_it_returns() {
+    let _quiet = spawn_quiet();
+    for (pad, returns) in [(1usize << 19, true), (4usize << 20, false)] {
+        let bound = Bound::on("nvme");
+        let (named, moved) = (mappings_path(&bound.state), bound.state.join(DISCARD));
+        let text = std::fs::read_to_string(&named).unwrap();
+        let long = |line: &str| match line.starts_with("wc.kernel=") {
+            true => format!("{line}{}", "k".repeat(pad)),
+            false => line.to_owned(),
+        };
+        let lines: Vec<String> = text.lines().map(long).collect();
+        std::fs::remove_file(&named).unwrap();
+        std::fs::write(&moved, format!("{}\n", lines.join("\n"))).unwrap();
+        assert_eq!(tenured(&bound.state), Ok(()), "{pad}");
+        let stands = if returns { "mappings" } else { DISCARD };
+        let left = names(&["bind.lock", stands]);
+        assert_eq!(listing(&bound.state), left, "{pad}");
     }
 }
 
