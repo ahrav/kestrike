@@ -10,7 +10,10 @@
 //! it runs a session of committed windows into it, and given a session, it
 //! replays it into a new directory and compares the two; given a bundle
 //! and a new file, it writes the bundle's narrative into it. Those forms
-//! read the named manifest and bundle paths and the executable's own bytes;
+//! read the named manifest and bundle paths and the executable's own bytes,
+//! or, in a process that a worker of the same executable started, the
+//! digest of those bytes that worker hands it in `KESTRIKE_WORKER_IMAGE`
+//! beside its process number;
 //! every form that runs the turn loop also reads the monotonic clock for
 //! its wall-time diagnostic, which stays outside the digest, and the branch
 //! form reads it for each child's watchdog deadline, which no decision
@@ -589,7 +592,8 @@ LOCATION: PAYLOAD`, 2 when the tape ends before or inside a decision the run
 draws or the input is refused, 3 when the host cannot read BUNDLE or write
 DIR/replay.bundle. --reduce minimizes the failing mixed-world BUNDLE,
 replaying it and every kept step in a fresh process whose environment
-holds only this one's LD_LIBRARY_PATH, into DIR/original.bundle,
+holds only this one's LD_LIBRARY_PATH and, in KESTRIKE_WORKER_IMAGE, its
+process number and its digest of the executable, into DIR/original.bundle,
 regression.manifest, regression.bundle, scenario.txt, steps.txt and
 conditions.txt, beside DIR/step-N.bundle for the Nth bundle it verifies,
 the original first, and the directory DIR/step-N.replay that check's
@@ -1880,7 +1884,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// A command running `worker` in a fresh process whose environment
     /// holds only `library_path` as `LD_LIBRARY_PATH`, when there is one, so
     /// the fresh process searches the same library directories as its
-    /// parent.
+    /// parent, and this worker's process number and digest ([`handed`]).
     fn fresh_worker(
         worker: &std::path::Path,
         library_path: Option<&std::ffi::OsStr>,
@@ -1890,6 +1894,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if let Some(path) = library_path {
             command.env("LD_LIBRARY_PATH", path);
         }
+        handed(&mut command);
         command
     }
 
@@ -2199,14 +2204,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             Ok(Self { worker, dir })
         }
 
-        /// The worker as a fresh process with a cleared environment.
+        /// The worker as a fresh process whose environment holds this
+        /// worker's process number and digest ([`handed`]) and nothing
+        /// else.
         fn command(&self) -> std::process::Command {
             let mut command = std::process::Command::new(&self.worker);
             command.env_clear();
+            handed(&mut command);
             command
         }
 
-        /// Runs the worker in a fresh process with a cleared environment.
+        /// Runs the worker in a fresh process with the environment of
+        /// [`Self::command`].
         fn run(&self, args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
             self.command()
                 .args(args)
@@ -2762,14 +2771,36 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(())
     }
 
-    /// The SHA-256 of the running executable, lowercase hex. It reads the
-    /// image `/proc/self/exe` opens, the file this process executes even
-    /// when another file has since replaced it at its path, through one
-    /// fixed buffer; no decision reads it.
+    /// The variable in which a worker hands a fresh process it starts its
+    /// own process number and the digest of its own executable, as
+    /// `NUMBER:DIGEST`.
+    const IMAGE: &str = "KESTRIKE_WORKER_IMAGE";
+
+    /// The file this process executes, even when another file has since
+    /// replaced it at its path.
+    const OWN_IMAGE: &str = "/proc/self/exe";
+
+    /// The SHA-256 of the running executable, lowercase hex; no decision
+    /// reads it. A process reads it once and keeps it: from its parent
+    /// where [`inherited`] takes the parent's word, and otherwise by
+    /// hashing its image ([`hashed`]).
     fn own_digest() -> Result<String, String> {
+        static KEPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(known) = KEPT.get() {
+            return Ok(known.clone());
+        }
+        let digest = match inherited() {
+            Some(digest) => digest,
+            None => hashed()?,
+        };
+        Ok(KEPT.get_or_init(|| digest).clone())
+    }
+
+    /// The SHA-256 of [`OWN_IMAGE`], read through one fixed buffer.
+    fn hashed() -> Result<String, String> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
-        let mut file = std::fs::File::open("/proc/self/exe").map_err(|error| error.to_string())?;
+        let mut file = std::fs::File::open(OWN_IMAGE).map_err(|error| error.to_string())?;
         let (mut digest, mut buffer) = (Sha256::new(), vec![0_u8; 64 * 1024]);
         loop {
             match file.read(&mut buffer) {
@@ -2778,6 +2809,71 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.to_string()),
             }
+        }
+    }
+
+    /// The digest in [`IMAGE`], when this process's parent handed it, the
+    /// parent executes the file this process executes, and the kernel
+    /// refuses a writer of that file; `None` sends the caller to its own
+    /// image.
+    ///
+    /// - The value names the parent's process number ahead of 64 lowercase
+    ///   hex digits. A value that a process passed on from its own
+    ///   environment names that process's parent, and is passed over.
+    /// - `/proc` shows one device and inode behind both images, and the
+    ///   parent is the same process before and after that reading, so it
+    ///   was alive across it. A parent that executes another file, such as
+    ///   a shell or a second copy of the worker, holds no reading of this
+    ///   file.
+    /// - An open of the image for writing fails with `ETXTBSY`: this kernel
+    ///   keeps writers off a file while a process executes it. An open that
+    ///   succeeds changes nothing and closes at once, and one that fails
+    ///   for another reason, such as a file this user may not write, shows
+    ///   no such refusal.
+    ///
+    /// A worker hands a process it starts the digest it holds of its own
+    /// image ([`handed`]). It executed that file from its reading until
+    /// this check, and the process it started has executed the same file
+    /// since its start, so no writer of this host reached the file in
+    /// between and its bytes are the ones the parent read: a measurement
+    /// stands until a writer could have changed what was measured (Sailer,
+    /// Zhang, Jaeger and van Doorn, *Design and Implementation of a
+    /// TCG-based Integrity Measurement Architecture*, USENIX Security
+    /// 2004).
+    fn inherited() -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::parent_id;
+        let handed = std::env::var(IMAGE).ok()?;
+        let (issuer, digest) = handed.split_once(':')?;
+        let parent = parent_id();
+        let well_formed = digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if issuer != parent.to_string() || !well_formed {
+            return None;
+        }
+        let file = |image: &str| {
+            let image = std::fs::metadata(image).ok()?;
+            Some((image.dev(), image.ino()))
+        };
+        if file(OWN_IMAGE)? != file(&format!("/proc/{parent}/exe"))? || parent_id() != parent {
+            return None;
+        }
+        let refused = matches!(
+            std::fs::OpenOptions::new().write(true).open(OWN_IMAGE),
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+        );
+        refused.then(|| digest.to_owned())
+    }
+
+    /// Hands the process `command` starts this worker's process number and
+    /// its digest in [`IMAGE`], where the worker can read its own
+    /// executable. A worker started from this worker's file takes the
+    /// digest ([`inherited`]) in place of a pass over that file.
+    fn handed(command: &mut std::process::Command) {
+        if let Ok(digest) = own_digest() {
+            command.env(IMAGE, format!("{}:{digest}", std::process::id()));
         }
     }
 
@@ -3486,7 +3582,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// manifest naming another platform is refused by both the run and the
     /// inspection, a worker unable to read its own executable reports
     /// incomplete evidence, and a bundle path the host cannot create or
-    /// read is incomplete evidence while a missing one is refused. The
+    /// read is incomplete evidence while a missing one is refused. A fresh
+    /// process names the digest of the file it executes, which it takes
+    /// from this worker only where it executes this worker's file. The
     /// executable's path locates the worker and its scratch directory for
     /// this check alone; no decision reads it. The case ends by recording
     /// one `contended` bundle in two fresh processes and replaying it in a
@@ -3795,6 +3893,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             }
         }
         pin_checks_classify_their_failures(&executable)?;
+        a_fresh_process_names_the_file_it_executes(&scratch, &executable, &other)?;
         println!(
             "bundle: {} recorded alike by two fresh processes, complete pass with every obligation fired",
             hex(&first.digest)
@@ -3909,6 +4008,87 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         } else {
             Err(format!("{} lists no witness {witness}", path.display()))
         }
+    }
+
+    /// A fresh process names the digest of the file it executes, read here
+    /// from its refusal of `other`, a manifest that pins another
+    /// executable. A process this worker starts from its own file names
+    /// `executable`, the digest of that file. It takes the digest from this
+    /// worker where this host refuses a writer of the worker's file: handed
+    /// another digest under this worker's process number, it names that one
+    /// there and hashes the file on a host that gives no such refusal. A
+    /// digest under another process's number, of 63 digits or with a letter
+    /// past `f` is passed over. A second file, the worker's bytes and one
+    /// more, names the digest of its own bytes under this worker's number
+    /// and digest, since its parent executes another file.
+    fn a_fresh_process_names_the_file_it_executes(
+        scratch: &Scratch,
+        executable: &str,
+        other: &std::path::Path,
+    ) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let named = |mut command: std::process::Command| -> Result<String, String> {
+            let target = scratch.dir.join("named.bundle");
+            let refused = command
+                .arg("--manifest")
+                .arg(other)
+                .arg("--bundle")
+                .arg(&target)
+                .output()
+                .map_err(|error| error.to_string())?;
+            let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+            match error.trim_end().rsplit_once("; this worker is ") {
+                Some((_, digest)) if refused.status.code() == Some(REFUSED) && !target.exists() => {
+                    Ok(digest.to_owned())
+                }
+                _ => Err(format!("a refused pin exited {}: {error}", refused.status)),
+            }
+        };
+        let mut bytes = std::fs::read(&scratch.worker).map_err(|error| error.to_string())?;
+        bytes.push(0);
+        let longer = hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+        let second = scratch.dir.join("second-worker");
+        std::fs::write(&second, &bytes).map_err(|error| error.to_string())?;
+        drop(bytes);
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let writer_refused = matches!(
+            std::fs::OpenOptions::new().write(true).open(&scratch.worker),
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+        );
+        let another = "1".repeat(64);
+        let taken = if writer_refused { &another } else { executable };
+        let (own, above) = (std::process::id(), std::os::unix::process::parent_id());
+        let given = |program: &std::path::Path, issuer: u32, digest: &str| {
+            let mut command = std::process::Command::new(program);
+            command.env_clear().env(IMAGE, format!("{issuer}:{digest}"));
+            command
+        };
+        let worker = &scratch.worker;
+        for (process, command, expected) in [
+            ("this worker's file", scratch.command(), executable),
+            ("another digest", given(worker, own, &another), taken),
+            (
+                "another digest under this worker's parent",
+                given(worker, above, &another),
+                executable,
+            ),
+            ("63 digits", given(worker, own, &another[1..]), executable),
+            (
+                "a letter past f",
+                given(worker, own, &"g".repeat(64)),
+                executable,
+            ),
+            ("a second file", given(&second, own, executable), &longer),
+        ] {
+            let digest = named(command)?;
+            if digest != expected {
+                return Err(format!(
+                    "a fresh process, {process}, names {digest}, not {expected}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// A worker that cannot read its own executable reports incomplete
@@ -4732,10 +4912,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// unplanted one and nothing for the planted ones, and its regression
     /// replays in another fresh process with the original's failure
     /// identity. The acked and corrupted summaries name the identity their
-    /// reductions keep. A reducer's fresh process runs with only the
-    /// library search path it is given in its environment, and with an
-    /// empty one without it. The executable's path locates the worker and
-    /// its scratch directory for this check alone; no decision reads it.
+    /// reductions keep. A reducer's fresh process runs with this worker's
+    /// process number and digest and the library search path it is given
+    /// in its environment, and with the first two alone without that path.
+    /// The executable's path locates the worker and its scratch directory
+    /// for this check alone; no decision reads it.
     ///
     /// For a panicking run, the reducer keeps a step only when a fresh rerun
     /// reproduces the panic, and a refused rerun or an unreadable rerun
@@ -4745,10 +4926,12 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let scratch = Scratch::new("sim-replays")?;
         let dir = &scratch.dir;
         let env = std::path::Path::new("/usr/bin/env");
-        for (given, expected) in [
+        let executable = own_digest()?;
+        for (given, library) in [
             (Some("/archive/lib"), "LD_LIBRARY_PATH=/archive/lib\n"),
             (None, ""),
         ] {
+            let expected = format!("{IMAGE}={}:{executable}\n{library}", std::process::id());
             let listed = fresh_worker(env, given.map(std::ffi::OsStr::new))
                 .output()
                 .map_err(|error| error.to_string())?;
@@ -4759,7 +4942,6 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 ));
             }
         }
-        let executable = own_digest()?;
         let text = crate::sim::manifest_tests::sample("planted", &executable, &platform());
         let manifest = Manifest::parse(&text).map_err(|error| format!("{error:?}"))?;
         std::fs::write(dir.join("run.manifest"), &text).map_err(|e| e.to_string())?;
