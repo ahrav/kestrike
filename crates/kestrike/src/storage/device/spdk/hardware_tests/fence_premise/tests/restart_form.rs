@@ -869,7 +869,7 @@ fn checked(setup: &Setup) -> Result<Enrolled, String> {
 /// its one live attach at entry 0, whose key carries incarnation 1. The mappings admit the record, and the
 /// enrollment refuses its pair with `Key`, in words; through the case's check under `start_behind`, the
 /// stand-in for the environment's start is not called. A fixture that unwraps its enrollment panics here in the
-/// refusal's place, and in the case would do so behind the earlier incarnation's writes and its stop.
+/// refusal's place.
 #[test]
 fn a_recorded_pair_the_restarts_fixture_cannot_enroll_is_refused_with_no_environment_started() {
     let setup = Setup::new();

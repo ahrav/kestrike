@@ -620,7 +620,8 @@ fn locked() -> (OwnerLock, Mappings) {
 }
 
 /// The half of [`bound`] behind the lock: an environment allowing only the controller of `mappings`, which are
-/// the ones [`locked`] returned, so the environment is given the address of the function the lock holds.
+/// the ones [`locked`] returned, so the environment is given the address of the function that the locked
+/// mappings file names.
 #[cfg(test)]
 fn started(mappings: &Mappings) -> Environment {
     // SAFETY: reads this thread's CPU.
@@ -2945,8 +2946,9 @@ struct Enrolled {
 /// The fixture's enrollment of `record` for a same-host restart under `limits`. The fixture's volume record
 /// holds one live attach of its host, at entry 0, and a volume record enrolls a pair for a live attach only
 /// under that entry's own key: the fixture enrolls the pair of a record whose key is the key of attach entry
-/// 0, as the records of the production attach case carry it, and of no other. It reads the record it is given
-/// and nothing of the device or of a state directory, so a case calls it ahead of its first attach.
+/// 0, as the records of the production attach case carry it where that case wrote them, and of no other. It
+/// reads the record it is given and nothing of the device or of a state directory, so a case calls it ahead of
+/// its first attach.
 ///
 /// # Errors
 ///
@@ -3002,8 +3004,8 @@ fn enrolled(
 /// one sequence of the standing restart case and of the fence premise's restart form. The store it runs over
 /// holds the enrolled volume record, and the connect takes the enrolled record. It reads no local record
 /// itself: the sequence's own second step reads the record of `lock` and holds it to the pair enrolled here,
-/// so a record that changed behind the caller's enrollment is refused there, ahead of the connect. Every
-/// device step passes through a
+/// so a record whose pair, instance or volume changed behind the caller's enrollment is refused there, ahead
+/// of the connect. Every device step passes through a
 /// [`Tapped`](fence_premise::tap::Tapped) wrapper. Returns the sequence's result, what the fencer released, for
 /// the caller's proven stop, and what the wrapper saw.
 #[cfg(test)]

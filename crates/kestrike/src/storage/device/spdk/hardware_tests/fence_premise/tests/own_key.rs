@@ -1803,9 +1803,9 @@ fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
 }
 
 /// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
-/// check of the local record through `start_behind`, as the own key's case and the restart's case run it, with
-/// a stand-in for the environment's start that counts its calls. Returns the pair the check admitted, or its
-/// refusal, and the stand-in's count.
+/// check of the local record through `start_behind`, as the own key's case runs it, with a stand-in for the
+/// environment's start that counts its calls; the restart's check goes on to the enrollment of the admitted
+/// record. Returns the pair the check admitted, or its refusal, and the stand-in's count.
 fn begun(setup: &Setup) -> (Result<Pair, String>, usize) {
     let starts = Cell::new(0);
     let behind = start_behind(
@@ -1841,34 +1841,43 @@ fn a_local_record_the_mappings_admit_starts_the_environment_once() {
 /// The own key's case and the restart's case start their environment through their check alone. No device
 /// runs either body here, so their text is read: neither file calls `bound`, which starts the environment
 /// ahead of any check; each calls `start_behind` once, the check of the recorded pair once and the
-/// environment's start once; and in each the check and the start stand, in that order, among the arguments of
-/// the one call of `start_behind`. A body that kept `bound` ahead of its check, one that called the start
-/// outside `start_behind`, and one that handed `start_behind` another check than the recorded pair's would
-/// each pass the two cases above and are refused here.
+/// environment's start once; and each file's one call of `start_behind` reads whole, white space apart, as
+/// the call held here for it. The own key's call takes the check of the recorded pair and the environment's
+/// start. The restart's takes a check that hands on the recorded pair's refusal by its `?` and then enrolls
+/// the admitted record, and the environment's start behind that check. A body that kept `bound` ahead of its
+/// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
+/// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
+/// environment's start, would each pass the two cases above and are refused here.
 #[test]
 fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
     let cases = [
-        ("cases/own_key.rs", include_str!("../cases/own_key.rs")),
+        (
+            "cases/own_key.rs",
+            include_str!("../cases/own_key.rs"),
+            "start_behind(|| recorded_pair(&lock, &host), || started(&mappings))",
+        ),
         (
             "cases/restart_form.rs",
             include_str!("../cases/restart_form.rs"),
+            "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
+             enrolled(recorded.record().clone(), limits) }, || started(&mappings))",
         ),
     ];
-    for (file, text) in cases {
-        let (seam, check, start) = (
-            "start_behind(",
-            "recorded_pair(&lock, &host)",
-            "|| started(&mappings)",
-        );
+    // A text with its white space out, and with it the comma that rustfmt puts behind the last argument of a
+    // call it breaks over lines, so a call reads the same on one line and on several.
+    let flat = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+    for (file, text, call) in cases {
         assert_eq!(text.matches("bound(").count(), 0, "{file} calls `bound`");
-        for (word, call) in [(seam, seam), ("recorded_pair(", check), ("started(", start)] {
+        for word in ["start_behind(", "recorded_pair(", "started("] {
             assert_eq!(text.matches(word).count(), 1, "{file}: {word}");
-            assert_eq!(text.matches(call).count(), 1, "{file}: {call}");
         }
-        let at = |call: &str| text.find(call);
         assert!(
-            at(seam) < at(check) && at(check) < at(start),
-            "{file}: the check and the start are the arguments of `start_behind`, in that order"
+            flat(text).contains(&flat(call)),
+            "{file}: its one call of `start_behind` is not, white space apart, `{call}`"
         );
     }
 }

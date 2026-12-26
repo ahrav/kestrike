@@ -119,7 +119,8 @@
 //! locked mappings file, under their owner lock and ahead of their environment's start; a refusal ends the case
 //! at its start with no environment started and nothing attached. The restart's case refuses there as well a
 //! recorded pair that its successor's fixture does not enroll: the fixture enrolls a pair under the key of the
-//! volume's attach entry 0 alone, the key the records of the production attach case carry. A start
+//! volume's attach entry 0 alone, the key the records of the production attach case carry where that case
+//! wrote them. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
