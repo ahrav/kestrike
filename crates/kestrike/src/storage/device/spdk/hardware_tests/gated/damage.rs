@@ -57,8 +57,8 @@ use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units, named, prefix};
 use super::check::failed_as;
 use super::commands::{carried, usage};
-use super::crash::{Interrupted, scanned};
-use super::instants::{Given, INSTANT, Instant, Record, line, recorded};
+use super::crash::{Interrupted, misses, scanned};
+use super::instants::{Given, INSTANT, Instant, Record, line, owed, recorded};
 use super::reading::{Found, node};
 use super::sizing::{self, Wide};
 use crate::failover::records::{
@@ -1025,6 +1025,15 @@ pub(super) struct Behind {
     pub(super) refused: Option<Account>,
 }
 
+/// What the one interrupted session of a cycle owes the recovery behind damage above its certified end.
+pub(super) struct Killed {
+    session: u64,
+    /// The count of the session's first ledger rows whose sampled journal end lies at or below the stated end.
+    owed: u64,
+    /// The keys with a row above it, by [`above`].
+    above: BTreeSet<u64>,
+}
+
 impl Behind {
     /// `read` returns `None` for a cycle that this module's rule does not judge: no damage record stands below
     /// `last`, and `last` holds no account, so it was given no kind of damage. An open record that does not stand
@@ -1095,9 +1104,8 @@ impl Behind {
     }
 
     /// `killed` places the cycle's `interrupted` starts for [`Behind::ruled`]. It returns `None` where every damage
-    /// was made at rest and no start was interrupted, and the keys with a row above the stated end, by [`above`],
-    /// where the cycle's one damage record is of the kind `journal-blocks-uncertified` behind its one interrupted
-    /// start.
+    /// was made at rest and no start was interrupted, and what the killed session owes where the cycle's one damage
+    /// record is of the kind `journal-blocks-uncertified` behind its one interrupted start.
     ///
     /// # Errors
     ///
@@ -1108,7 +1116,7 @@ impl Behind {
         &self,
         interrupted: &[Interrupted],
         ledger: &Ledger,
-    ) -> Result<Option<BTreeSet<u64>>, String> {
+    ) -> Result<Option<Killed>, String> {
         let rests = self.damages.iter().all(|(damage, _)| damage.kind.rests());
         if rests && interrupted.is_empty() {
             return Ok(None);
@@ -1123,21 +1131,26 @@ impl Behind {
         };
         let hold = (start.record.as_ref()).filter(|hold| hold.in_flight.is_none());
         let held = hold.and_then(|hold| Some((hold.session, hold.ends.as_deref()?)));
-        let (held, suffix) = held.zip(damage.suffix).ok_or_else(|| {
+        let ((session, ends), suffix) = held.zip(damage.suffix).ok_or_else(|| {
             let start = start.ordinal;
             format!("start {start} left no record of its hold with no act in flight")
         })?;
-        above(ledger, held, suffix.certified).map(Some)
+        let stated = suffix.certified;
+        Ok(Some(Killed {
+            session,
+            owed: owed(ends, stated),
+            above: above(ledger, (session, ends), stated)?,
+        }))
     }
 
-    /// `excused` names the keys of `above`, by [`Behind::killed`], whose miss passes: the damage record names the
-    /// key, and `ledger` holds no row of it from a session behind the killed one.
-    pub(super) fn excused(&self, above: &BTreeSet<u64>, ledger: &Ledger) -> BTreeSet<u64> {
+    /// `excused` names the keys with a row of the `killed` session above the stated end whose miss passes: the
+    /// damage record names the key, and `ledger` holds no row of it from a session behind that one.
+    pub(super) fn excused(&self, killed: &Killed, ledger: &Ledger) -> BTreeSet<u64> {
         let named = |key: &&u64| {
             let row = ledger.last(**key);
             row.is_some_and(|row| self.names(**key, row.session))
         };
-        above.iter().filter(named).copied().collect()
+        killed.above.iter().filter(named).copied().collect()
     }
 
     /// `ruled` holds the misses of the judged start to the damage and account records in the place of the standing
@@ -1147,15 +1160,15 @@ impl Behind {
     /// account of the refused start ahead of it, must give the loss a cause, which every miss then has. Every other
     /// standing failure stays as it reads. The kind of the open is stated and not judged.
     ///
-    /// Behind a kill the standing rules stay and no account is read. `killed` holds the keys with a row above the
-    /// stated end and those of them that [`Behind::excused`] named ahead of the standing check's reads. A filled key
-    /// that missed passes where it is excused. Another one fails: as the crash's rules fail an owed fill where its
-    /// every row lies at or below that end, and else as unaccounted.
+    /// Behind a kill the standing rules stay and no account is read. `killed` holds what the killed session owes and
+    /// the keys that [`Behind::excused`] named ahead of the standing check's reads. A filled key that missed passes
+    /// where it is excused. Another one fails: as the crash's rule on an owed fill reads it ([`misses`]) where its
+    /// every row lies at or below the stated end, and else as unaccounted.
     pub(super) fn ruled(
         &self,
         opening: &Opening,
         (ledger, missed): (&Ledger, &BTreeSet<u64>),
-        killed: Option<(&BTreeSet<u64>, &BTreeSet<u64>)>,
+        killed: Option<(&Killed, &BTreeSet<u64>)>,
         result: &mut Value,
     ) -> Value {
         let filled = |key: &u64| ledger.last(*key).filter(|row| row.op == Op::Fill);
@@ -1172,9 +1185,13 @@ impl Behind {
             Opened::Refused => (&self.account, covers(&self.account)),
             Opened::Cold => (&self.refused, covers(&self.refused)),
         };
-        let rule = match killed {
-            Some((above, _)) if !unnamed.is_subset(above) => "check:missed-fill",
-            _ => UNACCOUNTED,
+        let owes = |(killed, _): (&Killed, _)| {
+            let below = unnamed.difference(&killed.above).copied().collect();
+            misses(ledger, &[(killed.session, killed.owed)], &below, None).0 > 0
+        };
+        let rule = match killed.is_some_and(owes) {
+            true => "check:missed-fill",
+            false => UNACCOUNTED,
         };
         let code = result["reason_code"].as_str();
         let replaced = code.is_some_and(|code| ["check:3", "check:open"].contains(&code));

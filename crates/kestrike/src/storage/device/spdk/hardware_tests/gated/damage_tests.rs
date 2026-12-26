@@ -1067,18 +1067,18 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
     };
     for (rows, keys, missed, code, named) in cases {
         let (ledger, behind) = (rows_of(rows), behind(tail, keys));
-        let above = behind.killed(&[start(Some(hold(&[1, 2, 3])))], &ledger);
-        let above = above.unwrap().expect("a killed session");
-        let excused = behind.excused(&above, &ledger);
+        let killed = behind.killed(&[start(Some(hold(&[1, 2, 3])))], &ledger);
+        let killed = killed.unwrap().expect("a killed session");
+        let excused = behind.excused(&killed, &ledger);
         let missed = missed.iter().copied().collect();
         let judged = |open, ok: bool, reason: &str| {
             let mut result = json!({"ok": ok, "reason_code": reason});
-            let killed = Some((&above, &excused));
+            let owing = Some((&killed, &excused));
             let opening = Opening {
                 open,
                 ..opening.clone()
             };
-            let report = behind.ruled(&opening, (&ledger, &missed), killed, &mut result);
+            let report = behind.ruled(&opening, (&ledger, &missed), owing, &mut result);
             (
                 result["reason_code"].clone(),
                 report["named"].clone(),

@@ -1424,8 +1424,8 @@ fn overwritten(base: &Base, (last, opening): (u64, &Opening), ledger: &Ledger) -
     let excused = || {
         let behind = Behind::read(dir, base, last)?.ok_or("no damage")?;
         let interrupted = Interrupted::all(dir, base, (last, opening))?;
-        let above = behind.killed(&interrupted, ledger)?.ok_or("no kill")?;
-        Ok::<_, String>(behind.excused(&above, ledger))
+        let killed = behind.killed(&interrupted, ledger)?.ok_or("no kill")?;
+        Ok::<_, String>(behind.excused(&killed, ledger))
     };
     excused().unwrap_or_default()
 }
@@ -2589,8 +2589,8 @@ fn judged(
         // reason to withhold a result.
         let withheld = behind.unmade().or(unplaced).or(beyond);
         let withheld = withheld.filter(|_| stood(&result).is_none());
-        let above = killed.as_ref().map(|above| (above, &reads.overwritten));
-        report["damage"] = behind.ruled(&opening, (ledger, missed), above, &mut result);
+        let owing = killed.as_ref().map(|killed| (killed, &reads.overwritten));
+        report["damage"] = behind.ruled(&opening, (ledger, missed), owing, &mut result);
         if killed.is_some() {
             report["damage"]["unreadable"] = json!(reads.unreadable);
         }
