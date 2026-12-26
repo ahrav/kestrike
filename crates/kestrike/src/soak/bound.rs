@@ -365,6 +365,28 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+/// `Complaint` tracks a threaded write to standard error and the deadline for waiting on its result.
+pub(super) struct Complaint {
+    sink: super::output::Threaded,
+    until: Instant,
+}
+
+impl Complaint {
+    /// `begun` queues `line` with a trailing newline and returns without waiting for the write's result. It
+    /// returns `None` when the sink or the queueing fails.
+    pub(super) fn begun(line: impl std::fmt::Display) -> Option<Self> {
+        use std::os::fd::AsFd;
+        let mut sink = super::output::sink(std::io::stderr().as_fd(), SMOKE.patience).ok()?;
+        let until = sink.begin(format!("{line}\n")).ok()?;
+        Some(Self { sink, until })
+    }
+
+    /// `ended` waits for the write's result until the deadline.
+    pub(super) fn ended(mut self) {
+        let _ = self.sink.heard(self.until);
+    }
+}
+
 const STARTUP_PATIENCE: Duration = Duration::from_secs(1);
 
 pub fn startup_notice(line: impl std::fmt::Display) {

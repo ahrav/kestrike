@@ -10,7 +10,8 @@ use super::monitor_tests::fixture;
 use super::*;
 use crate::failover::records::Reach;
 use crate::soak_tests::{
-    Shut, another_holder, another_host_holds, answer_from_the_quiesce, leave_a_report_out, serving,
+    Shut, another_holder, another_host_holds, answer_from_the_quiesce, hold_a_read,
+    leave_a_report_out, serving,
 };
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform, last_read};
 use crate::storage::{BufferArena, CommandToken};
@@ -204,6 +205,56 @@ fn a_withdrawal_the_close_reads_behind_a_sigterm_ends_the_run_withdrawn() {
     keeps_the_volume(ended.failure);
     let line = lifecycle(&ended.receipt);
     assert!(line.contains("\"replaced\": \"Interrupted\""), "{line}");
+}
+
+/// A cancelled read retains its outstanding command until `close` applies the command's terminal. When quiesce
+/// collects that terminal with the final `Report` terminal, `close` applies both before reporting `drained`.
+#[test]
+fn the_close_applies_a_cancelled_read_s_terminal_that_the_quiesce_collects_beside_the_last_report()
+{
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    let token = hold_a_read(&mut soak, &control);
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    soak.interrupt();
+    soak.config.patience = Duration::from_millis(20);
+    let turns = Rc::new(Cell::new(0_u32));
+    let (seen, answers, device) = (Rc::clone(&turns), Rc::clone(&registry), control.clone());
+    AT_QUIESCE.set(Some(Box::new(move || {
+        seen.set(seen.get() + 1);
+        if seen.get() > 1 {
+            return;
+        }
+        assert!(
+            device.held().iter().any(|held| held.token == token),
+            "premise: the drain ended with the read's command at the device"
+        );
+        answers.borrow_mut().budget = None;
+        device.release(token);
+        device.tick(64);
+        assert_eq!(
+            (device.pending(), device.deliverable() > 0),
+            (0, true),
+            "premise: (the commands the device has not posted, a completion a pick would deliver)"
+        );
+    })));
+    let ended = soak.close();
+    AT_QUIESCE.take();
+    assert!(turns.get() > 0, "premise: the quiesce took a turn");
+    let line = lifecycle(&ended.receipt);
+    assert_eq!(
+        (ended.failure, ended.replaced),
+        (Some(withdrawn()), Some(SoakFailure::Interrupted)),
+        "{line}"
+    );
+    assert!(
+        line.contains("\"lifecycle\": \"drained\"")
+            && line.contains("\"unsettled\": 0, \"reads\": 0, \"commands_pending\": 0, \"commands_abandoned\": 0,"),
+        "{line}"
+    );
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
 }
 
 #[test]

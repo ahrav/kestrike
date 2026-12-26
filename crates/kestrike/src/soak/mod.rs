@@ -507,6 +507,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     failure: Option<SoakFailure>,
     replaced: Option<SoakFailure>,
     named: bool,
+    /// `close` waits for the registrant write to finish before writing its own lines to standard error.
+    naming: Option<bound::Complaint>,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -606,6 +608,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure: None,
             replaced: None,
             named: false,
+            naming: None,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -1197,7 +1200,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 && let Some(lines) = registrant_lines(outcome, self.volume.foreign_registrants())
             {
                 self.named = true;
-                bound::complain(lines);
+                self.naming = bound::Complaint::begun(lines);
             }
         }
     }
@@ -1810,6 +1813,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             report.metadata_failed,
         );
         self.record(&line, None, false);
+        if let Some(naming) = self.naming.take() {
+            naming.ended();
+        }
         if let Some(replaced) = &self.replaced {
             bound::complain(bound::replaced_line(replaced));
         }
