@@ -66,10 +66,11 @@ impl Document {
     /// `bytes` from reading as a document, with the member's name, and of
     /// one such member where several stand: the reader's own error for a
     /// value of another type gives a line and a column and no name, and an
-    /// assignment is often one line. Each member is read in a document that
-    /// reads without it. `None` where `bytes` hold no object or no such
-    /// member, as for a member that is missing, unknown or given twice,
-    /// which the reader's error names.
+    /// assignment is often one line. Each member the document knows is
+    /// read in a document that reads without it, by the last value the
+    /// object gives it. `None` where `bytes` hold no object or no such
+    /// member, as for a member that is missing or unknown, which the
+    /// reader's error names.
     fn mistyped(bytes: &[u8]) -> Option<String> {
         let members: serde_json::Map<String, serde_json::Value> =
             serde_json::from_slice(bytes).ok()?;
@@ -86,6 +87,7 @@ impl Document {
         })
         .ok()?;
         members.into_iter().find_map(|(name, value)| {
+            readable.get(&name)?;
             let mut document = readable.clone();
             *document.get_mut(&name)? = value;
             let error = serde_json::from_value::<Self>(document).err()?;
@@ -250,9 +252,9 @@ mod tests {
     }
 
     /// A member whose value is of another type is refused by its name, with
-    /// the value: the reader's line and column name no member, and the
-    /// guide's assignments are one line each. A member that is unknown or
-    /// missing keeps the reader's line, which names it.
+    /// the text or the number it holds: the reader's line and column name
+    /// no member, and the guide's assignments are one line each. A member
+    /// that is unknown or missing keeps the reader's line, which names it.
     #[test]
     fn a_member_of_another_type_is_refused_by_its_name() {
         for (from, to, member, value) in [

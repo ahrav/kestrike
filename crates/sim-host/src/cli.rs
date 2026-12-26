@@ -658,16 +658,37 @@ mod tests {
         }
     }
 
-    /// A value of no bytes is refused for every flag. As a path it would
-    /// name the current directory: `status --state "$STATE"` with the
-    /// variable unset would judge the record of the directory the shell
-    /// stands in.
+    /// A value of no bytes is refused for every flag, a path's, a name's
+    /// and a number's alike. As a path it would name the current
+    /// directory: `status --state "$STATE"` with the variable unset would
+    /// judge the record of the directory the shell stands in.
     #[test]
     fn a_value_of_no_bytes_is_refused_as_a_missing_value() {
         let build = "b".repeat(64);
-        let lines: [(&[&str], &str); 4] = [
+        let lines: [(&[&str], &str); 7] = [
             (&["status", "--state", ""], "--state"),
             (&["retire", "--state", "", "--build", &build], "--state"),
+            (
+                &[
+                    "retire",
+                    "--state",
+                    "/s",
+                    "--build",
+                    &build,
+                    "--root",
+                    "",
+                    "--finding",
+                    "f1",
+                    "--dispositions",
+                    "0",
+                ],
+                "--root",
+            ),
+            (&["report", "--bucket", ""], "--bucket"),
+            (
+                &["check", "--bucket", "sims", "--system-cores", ""],
+                "--system-cores",
+            ),
             (
                 &[
                     "publish",
