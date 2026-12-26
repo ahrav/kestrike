@@ -53,11 +53,23 @@ fn a_name_in_the_target_or_git_directory_of_the_top_alone_is_left_out() {
 }
 
 #[test]
-fn a_top_that_cannot_be_listed_ends_with_its_own_status() {
+fn a_top_or_a_directory_below_it_that_cannot_be_listed_ends_with_its_own_status() {
+    use std::os::unix::fs::PermissionsExt;
+    let unlisted = |top: &std::path::Path, path: &std::path::Path| {
+        let ended = exact_names(top).expect_err("the directory has no listing");
+        assert_eq!((ended.code, ended.stdout.as_str()), (UNRESOLVED, ""));
+        let path = path.display().to_string();
+        assert!(ended.stderr.starts_with(&path), "{ended:?}");
+    };
     let scratch = Scratch::new("exact-names");
     let absent = scratch.0.join("absent");
-    let ended = exact_names(&absent).expect_err("an absent directory has no listing");
-    assert_eq!((ended.code, ended.stdout.as_str()), (UNRESOLVED, ""));
-    let path = absent.display().to_string();
-    assert!(ended.stderr.starts_with(&path), "{ended:?}");
+    unlisted(&absent, &absent);
+    let closed = scratch.0.join("closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let listed_by_root = fs::read_dir(&closed).is_ok();
+    if !listed_by_root {
+        unlisted(&scratch.0, &closed);
+    }
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is set");
 }
