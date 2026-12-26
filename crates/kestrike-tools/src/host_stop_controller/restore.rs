@@ -24,6 +24,8 @@ use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
 use crate::text::{Text, text};
 
+const WRITTEN_ONCE: &str = "injection/restoration.json exists: the restoration is written once";
+
 /// The times a ready read is dated against: restore's start, a wall reading; the latest time among
 /// the stop, the stopped report and the abort; and the stopped report's time where one stands.
 #[derive(Clone, Copy)]
@@ -71,9 +73,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let stop_read = read_bytes(&beside(&injection, "stop.json"), &what, limit)?;
         let stop = Request::checked(&parsed(&stop_read, &what)?, &what)?;
         if self.stands_in(&injection, "restoration.json")? {
-            return Err(refused(
-                "injection/restoration.json exists: the restoration is written once",
-            ));
+            return Err(refused(WRITTEN_ONCE));
         }
         let what = Text::from("injection/stop.json instance");
         let instance = instance_id(&Value::String(stop.instance().clone()), &what)?;
@@ -92,6 +92,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let held = self.locked(&injection)?;
         self.at_its_name(&held, &injection)?;
+        // Another `restore` may have written the mark and released the lock after the first lookup.
+        if self.stands_in(&injection, "restoration.json")? {
+            return Err(refused(WRITTEN_ONCE));
+        }
         let shown = self.stands_in(&injection, "stopped.json")?;
         let aborted = self.stands_in(&injection, "abort.json")?;
         if !(aborted || shown) {
@@ -115,6 +119,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                          restore read before it took the lock, or holds none, so the request \
                          restore checked is not the sealed one; run restore again",
                     ));
+                }
+                if loaded.mark("injection/restoration.json").is_some() {
+                    return Err(refused(WRITTEN_ONCE));
                 }
                 let stopped = loaded.mark("injection/stopped.json");
                 let abort = loaded.mark("injection/abort.json");
