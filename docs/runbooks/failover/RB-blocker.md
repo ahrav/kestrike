@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 116 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1478,8 +1478,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp and one more pick behind that sample is empty and
   drained as well, unless a close or a device loss the volume observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its
   stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step which reads no command overdue takes in a drained tick behind
-  that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written
-  before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake
+  that submit. The count starts at that check, behind the driver's poll of that tick, by which on the SPDK driver the command's doorbell has rung, in that poll or an
+  earlier one: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake
   age and never over it, and is no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased,
   and while samples keep failing no count starts, no check reads an expiry and no finite time to the end holds, while the count of a stamped read is the next
   valid sample less its stamp, so the time across failed samples counts in full at that check. The bound assumes faithful monotonic readings: a single false
@@ -1489,10 +1489,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
   driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
   measures the deadline; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
-  tick strictly past the bound whose pick behind the sample is empty and drained as well, with the read still outstanding.
+  tick strictly past the bound whose pick behind the sample is empty and drained as well and observed no loss, with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
-  warm open over the native fake through the real tick. A withdrawal of the
+  warm open over the native fake through the real tick; the cases of a stall of the owner ahead of the driver's poll stand over the reserving test double, and none runs the driver's native poll across a stall. A withdrawal of the
   readiness, or of a record-basis tenure's authority, ends the host's bring-up while that read is still in the
   device. Behind the readiness move a withdrawal leaves the outcome and the answer as they stand, a withdrawal that
   lands between the move and the store included, and so
@@ -2753,7 +2753,10 @@ tenure below the shard record's `(g, 2E)` for longer than the fresh window (STAL
 `failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out
 first. A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
 `failover/serving.rs`; `entries.withdrawal` reads `flipped`); a host that keeps reporting serving has not read the
-record since.
+record since. The row fires where the zone's count starts and again at each status whose count is above the last one
+read (`again` 0 of the row in `failover/report/alarms.json`), so a second pair pages beside the first. A host whose
+reports stop for longer than the fresh window leaves the count, and the same pair pages again once the loop has seen
+its reports read stale for a whole fresh window anew.
 
 ### Step V1: Compare the host with the record
 
@@ -2849,7 +2852,11 @@ stand in fewer than two partitions (QUORUM-PREMISE in `failover/zone_loop/plan.r
 possible probers are the hosts outside the owner's partition, other than the owner and the standby, that do not
 read lost; a retired host whose instance still runs counts as one. Every valid quorum counts at least two
 partitions, so the standby gathers fresh replies from fewer partitions than any quorum counts, and a nomination
-can form only from votes it already holds within their lifetime. The blocker names the condition: the loop plans
+can form only from votes it already holds within their lifetime. The page fires where the zone's count of such shards
+starts and again at each status whose count is above the last one read (`again` 0 of the row in
+`failover/report/alarms.json`), so it can stand for one shard more than the last page: step Q1 reads the rows. A failed
+read of a lost owner's report takes the shard out of the count until a silent window has been answered anew, and the
+return pages again. The blocker names the condition: the loop plans
 no step for it and moves no ownership. Where the takeover fence has ended the owner's attach already, the standby
 needs no further nomination by its detector: behind the owner's mark its process starts a takeover at each role read
 (`stand_by` in `host/recover.rs`), whatever its probers answer. The first one that finds each other displaced host of

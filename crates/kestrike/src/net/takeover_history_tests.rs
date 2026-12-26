@@ -3745,6 +3745,7 @@ fn open<'w>(
         readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     }
     let attached = (authority, own);
+    let clock = (clock, crate::storage::volume_fixture::TICK);
     let (volume, control, registry) =
         attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {

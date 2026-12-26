@@ -1,0 +1,322 @@
+use crate::failover::loss::{Health, Receipt};
+use crate::failover::reconcile::{OperatorRelease, StandbyGate};
+use crate::failover::records::{Record, ShardRecord};
+use crate::failover::report::VolumeEntry;
+use crate::failover::report::alarm_tests::{
+    catalog, fired_on_parts, row, row_fired_on_parts, signal_on_part,
+};
+use crate::failover::report::status::ZonePart;
+use crate::failover::serving::State;
+use crate::failover::sim::{host, layout};
+use crate::failover::zone_loop::evidence::{InstanceState, ListedVolumeState, VolumeStatus};
+use crate::failover::zone_loop::sources::Unreachable;
+use crate::net::ownership::ShardGeneration;
+use crate::storage::store::Key;
+use crate::storage::store::sim::Arm;
+
+use super::directory::instance;
+use super::observe::{Fixture, S, START, condition, entry, error, id, owner, reconciler, volume};
+use super::survey::{designate_all, warm};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alarm {
+    Lost,
+    Quorum,
+    Held,
+    Exhausted,
+    Stale,
+}
+
+const ALARMS: [Alarm; 5] = [
+    Alarm::Lost,
+    Alarm::Quorum,
+    Alarm::Held,
+    Alarm::Exhausted,
+    Alarm::Stale,
+];
+
+impl Alarm {
+    fn row(self) -> &'static str {
+        match self {
+            Self::Lost => "volume-lost",
+            Self::Quorum => "quorum-unreachable",
+            Self::Held => "replacement-held",
+            Self::Exhausted => "replacement-exhausted",
+            Self::Stale => "stale-serving",
+        }
+    }
+}
+
+struct Zone {
+    alarm: Alarm,
+    fixture: Fixture,
+    ended: Vec<u64>,
+    claims: Vec<(u64, VolumeEntry)>,
+    unlisted: bool,
+    now_us: u64,
+    parts: Vec<ZonePart>,
+}
+
+impl Zone {
+    fn of(alarm: Alarm) -> Self {
+        let mut fixture = Fixture::new(6, 5);
+        warm(&mut fixture, 12);
+        designate_all(&mut fixture);
+        let mut zone = Self {
+            alarm,
+            fixture,
+            ended: Vec::new(),
+            claims: Vec::new(),
+            unlisted: false,
+            now_us: START + 200 * S,
+            parts: Vec::new(),
+        };
+        match alarm {
+            Alarm::Quorum => zone.end(6),
+            Alarm::Exhausted => [1, 5].into_iter().for_each(|number| zone.exhaust(number)),
+            Alarm::Lost | Alarm::Held | Alarm::Stale => {}
+        }
+        zone.ticks(40);
+        assert_eq!(zone.fired(), 0, "{alarm:?}: ahead of the first alarm");
+        zone.parts.clear();
+        zone
+    }
+
+    fn end(&mut self, number: u64) {
+        let mut rows = self.fixture.world.instances.iter_mut();
+        let row = rows.find(|row| row.instance == instance(number)).unwrap();
+        row.state = InstanceState::Terminated;
+        self.ended.push(number);
+    }
+
+    fn exhaust(&mut self, number: u32) {
+        let key = Key::Shard(id(number));
+        let read = owner(&self.fixture.store).read::<ShardRecord>(key);
+        let mut record = *read.unwrap().value();
+        record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+        super::loss::overwrite(&self.fixture.store, key, record.encode());
+    }
+
+    fn begin(&mut self, number: u32) {
+        let own = u64::from(number) + 1;
+        match self.alarm {
+            Alarm::Lost | Alarm::Exhausted => self.fixture.world.volume(volume(number), error()),
+            Alarm::Quorum => self.end(if number == 1 { 2 } else { 5 }),
+            Alarm::Held => {
+                let lost = (volume(number), Health::Lost);
+                let mut loop_of = reconciler(&self.fixture.store);
+                let gate = StandbyGate::qualified();
+                let held = loop_of.replacement(&gate, id(number), lost, 1, layout());
+                assert!(held.unwrap().unwrap().value().held);
+            }
+            Alarm::Stale => {
+                let mut client = owner(&self.fixture.store);
+                let read = client.read::<ShardRecord>(Key::Shard(id(number))).unwrap();
+                let record = *read.value();
+                client.bump(&read).unwrap();
+                let (shard, generation) = (record.shard.get(), record.generation.get());
+                let claim = VolumeEntry {
+                    serving: Some(State::Serving),
+                    ..entry(record.active.as_str(), shard, generation, record.attempts)
+                };
+                self.claims.push((own, claim));
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        for number in 1..=self.fixture.hosts {
+            if !self.ended.contains(&number) {
+                let own = self.claims.iter().filter(|(host, _)| *host == number);
+                let entries: Vec<VolumeEntry> = own.map(|(_, claim)| *claim).collect();
+                self.fixture.publish(number, &entries);
+            }
+        }
+        let directory = match self.unlisted {
+            true => Err(Unreachable),
+            false => Ok(self.fixture.directory()),
+        };
+        let tick = (self.fixture.zone).tick(directory, &mut self.fixture.world, self.now_us);
+        self.now_us += 10 * S;
+        self.parts.push(tick.part);
+    }
+
+    fn ticks(&mut self, count: usize) {
+        (0..count).for_each(|_| self.tick());
+    }
+
+    fn counts(&self) -> Vec<u64> {
+        let counts = self.parts.iter();
+        let read = |part| signal_on_part(self.alarm.row(), part).as_u64().unwrap();
+        counts.map(read).collect()
+    }
+
+    fn fired(&self) -> usize {
+        fired_on_parts(self.alarm.row(), &self.parts)
+    }
+}
+
+#[test]
+fn a_second_alarm_ten_ticks_behind_the_first_pages_beside_it() {
+    for alarm in ALARMS {
+        let mut zone = Zone::of(alarm);
+        zone.tick();
+        zone.begin(1);
+        zone.ticks(10);
+        zone.begin(5);
+        zone.ticks(30);
+        let counts = zone.counts();
+        let reads = |count: u64| counts.iter().position(|&read| read == count).unwrap();
+        let fired = |parts: usize| fired_on_parts(alarm.row(), &zone.parts[..parts]);
+        let (first, second) = (reads(1), reads(2));
+        assert_eq!(second - first, 10, "{alarm:?}: {counts:?}");
+        let around = [first, first + 1, second, second + 1, counts.len()].map(fired);
+        assert_eq!(around, [0, 1, 1, 2, 2], "{alarm:?}: {counts:?}");
+    }
+}
+
+#[test]
+fn one_standing_alarm_pages_once() {
+    for alarm in ALARMS {
+        let mut zone = Zone::of(alarm);
+        zone.begin(1);
+        zone.ticks(60);
+        assert_eq!(zone.fired(), 1, "{alarm:?}: {:?}", zone.counts());
+    }
+}
+
+#[test]
+fn a_store_read_that_fails_beside_two_standing_alarms_pages_nobody() {
+    for alarm in [Alarm::Lost, Alarm::Quorum, Alarm::Held, Alarm::Stale] {
+        let mut zone = Zone::of(alarm);
+        zone.begin(1);
+        zone.begin(5);
+        zone.ticks(30);
+        let ahead = zone.fired();
+        let asked = |zone: &Zone| zone.fixture.store.0.borrow().asked();
+        let before = asked(&zone);
+        zone.tick();
+        let reads = asked(&zone) - before;
+        let mut dips = std::collections::BTreeSet::new();
+        for failed in 0..reads {
+            (0..failed).for_each(|_| zone.fixture.store.schedule(Arm::Pass));
+            zone.fixture.store.schedule(Arm::Unavailable);
+            zone.tick();
+            zone.fixture.store.0.borrow_mut().unschedule();
+            assert!(
+                !zone.parts.last().unwrap().flags.store,
+                "{alarm:?} {failed}"
+            );
+            dips.extend(zone.counts().last().copied());
+            zone.tick();
+        }
+        assert_eq!(dips, [0, 1, 2].into(), "{alarm:?}: {:?}", zone.counts());
+        assert_eq!(zone.fired(), ahead, "{alarm:?}: {:?}", zone.counts());
+    }
+}
+
+#[test]
+fn an_alarm_that_begins_on_the_tick_another_ends_on_pages_nobody_through_the_count() {
+    let mut zone = Zone::of(Alarm::Held);
+    zone.begin(1);
+    zone.ticks(10);
+    let read = owner(&zone.fixture.store).read::<Receipt>(Key::Replacement(id(1)));
+    let request = read.unwrap().value().request;
+    let released =
+        reconciler(&zone.fixture.store).release_hold(&OperatorRelease::diagnosed(), request);
+    released.unwrap();
+    zone.begin(5);
+    zone.ticks(10);
+    assert_eq!(zone.counts(), [1; 20]);
+    assert_eq!(zone.fired(), 1, "the second shard's hold");
+}
+
+#[test]
+fn a_monitor_that_starts_while_two_alarms_stand_pages_once_for_both() {
+    for alarm in ALARMS {
+        let mut zone = Zone::of(alarm);
+        zone.begin(1);
+        zone.begin(5);
+        zone.ticks(30);
+        zone.parts.drain(..20);
+        assert_eq!(zone.counts(), [2; 10], "{alarm:?}");
+        assert_eq!(zone.fired(), 1, "{alarm:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    DirectoryRead,
+    LostHostReportRead,
+    VolumeListing,
+    StatusOfOneVolume,
+    RowOfOneVolume,
+    ReportsOfOneHost,
+}
+
+impl Zone {
+    fn faulted(&mut self, fault: Fault, count: usize) {
+        let gap = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+        let mut omitted = None;
+        match fault {
+            Fault::DirectoryRead => self.unlisted = true,
+            Fault::LostHostReportRead => drop(self.fixture.world.faults.reports.insert(host(2))),
+            Fault::VolumeListing => self.fixture.world.faults.volumes = true,
+            Fault::StatusOfOneVolume => self.fixture.world.volume(volume(5), gap),
+            Fault::RowOfOneVolume => {
+                let listed = &mut self.fixture.world.volumes;
+                let at = listed.iter().position(|row| row.volume == volume(5));
+                omitted = at.map(|at| listed.remove(at));
+            }
+            Fault::ReportsOfOneHost => self.ended.push(2),
+        }
+        self.ticks(count);
+        self.unlisted = false;
+        self.fixture.world.volumes.extend(omitted);
+        self.fixture.world.faults.reports.clear();
+        self.fixture.world.faults.volumes = false;
+        match fault {
+            Fault::StatusOfOneVolume => self.fixture.world.volume(volume(5), error()),
+            Fault::ReportsOfOneHost => drop(self.ended.pop()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
+    for (alarm, fault, ticks, lowest, pages, pages_at_1) in [
+        (Alarm::Lost, Fault::DirectoryRead, 1, 2, 0, 0),
+        (Alarm::Lost, Fault::StatusOfOneVolume, 1, 2, 0, 0),
+        (Alarm::Lost, Fault::RowOfOneVolume, 1, 1, 1, 0),
+        (Alarm::Quorum, Fault::LostHostReportRead, 1, 0, 1, 1),
+        (Alarm::Exhausted, Fault::VolumeListing, 1, 0, 1, 1),
+        (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 0, 2, 1),
+        (Alarm::Stale, Fault::ReportsOfOneHost, 6, 1, 1, 0),
+    ] {
+        let mut zone = Zone::of(alarm);
+        zone.begin(1);
+        zone.begin(5);
+        zone.ticks(30);
+        let standing = zone.parts.len() - 1;
+        zone.faulted(fault, ticks);
+        zone.ticks(20);
+        let case = format!("{alarm:?} {fault:?}");
+        let counts = zone.counts();
+        let whole = |part: &ZonePart| {
+            let flags = part.flags;
+            flags.reports && flags.instances && flags.volumes && flags.store
+        };
+        let behind = zone.parts.iter().zip(&counts).skip(standing);
+        let dipped = behind
+            .filter(|(part, _)| whole(part))
+            .map(|(_, count)| *count);
+        assert_eq!(dipped.min(), Some(lowest), "{case}: {counts:?}");
+        assert_eq!(counts.last(), Some(&2), "{case}: {counts:?}");
+        let mut stated = row(&catalog(), alarm.row());
+        let fired = |row: &serde_json::Value| row_fired_on_parts(row, &zone.parts[standing..]) - 1;
+        assert_eq!(fired(&stated), pages, "{case}: {counts:?}");
+        stated["again"] = serde_json::json!({"reports": 1});
+        assert_eq!(fired(&stated), pages_at_1, "{case}: again 1: {counts:?}");
+    }
+}
