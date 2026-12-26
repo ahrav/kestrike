@@ -351,6 +351,50 @@ fn the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_t
 }
 
 #[test]
+fn the_soak_s_rule_accepts_the_nvme_row_of_instance_reach_alone_whatever_the_thread_selects() {
+    use super::acceptance::{assume_label, assume_supplies, serves_kind, soaks_kind};
+    let rows = [
+        (DeviceKind::Ebs, EBS_PCI, false),
+        (DeviceKind::Nvme, CD01, true),
+        (DeviceKind::Hdd, EBS_PCI, false),
+        (DeviceKind::Hdd, CD02, false),
+        (DeviceKind::Nvme, EBS_PCI, false),
+        (DeviceKind::Nvme, CD02, false),
+        (DeviceKind::Ebs, CD01, false),
+    ];
+    let read = move || rows.map(|(kind, pci, _)| soaks_kind(kind, pci));
+    let expected = rows.map(|(_, _, soaked)| soaked);
+    assert_eq!(
+        read(),
+        expected,
+        "a rule that reads the thread's selection, as `serves_kind` does, refuses nvme here"
+    );
+    assert_eq!(
+        std::thread::spawn(read).join().unwrap(),
+        expected,
+        "another thread"
+    );
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        for select in [assume_supplies, assume_label] {
+            let _selected = select(kind);
+            assert!(
+                kind != DeviceKind::Hdd || attaches_kind(kind, CD02),
+                "premise: under its selection the device table attaches hdd on the instance pair"
+            );
+            assert_eq!(
+                read(),
+                expected,
+                "{kind} selected: a rule that follows the table and the reach takes hdd on the instance pair"
+            );
+        }
+    }
+    assert!(
+        !serves_kind(DeviceKind::Nvme, CD01),
+        "the serving rule refuses the row the soak's rule accepts"
+    );
+}
+
+#[test]
 fn the_exclusion_selector_answers_each_recorded_identity_by_its_ownership_mechanism() {
     use super::acceptance::{Exclusion, exclusion};
     use crate::failover::records::Reach;
