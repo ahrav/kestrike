@@ -374,11 +374,7 @@ fn main() {
     // plan's copies are. The copy's link name carries the SHA-256 of the copy's bytes, so a file
     // of another build under that name holds the same bytes. Where the record holds `Archive: ` lines, each copy in that directory, the plan's and the
     // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
-    // the lane states, and a bare name whose archive the record states a row for has a copy. A
-    // bare name's copy that fails, a copy that the record states no such row for or that is not
-    // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
-    // no digest and fail no build: the link then takes the plan's own directory, which holds no
-    // file of that attempt. The digest comes with
+    // the lane states, and each record row for a bare-name archive requires a copy. The digest comes with
     // the bare names whose copies the link then takes, each with its copy's SHA-256.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
     let attempt = out.join(ATTEMPT);
