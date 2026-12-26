@@ -1432,6 +1432,18 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     assert_eq!(status, Some(0), "{stderr}");
     let digest = digest.expect("a build hands cargo the digest");
     assert_eq!(word(), (Some(0), std::format!("{digest}\n")));
+    let run = bindings_only_run(&script, NATIVE, &tree.0);
+    let lines = String::from_utf8(run.stdout).unwrap();
+    let mut watched: Vec<&str> = lines
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed=native/patches/"))
+        .collect();
+    watched.sort_unstable();
+    assert_eq!(
+        watched,
+        ["B.patch", "a.patch", "b\\c.patch", "m.patch", "z.patch"],
+        "{lines}"
+    );
     let unnamed = "the name is no UTF-8 or holds a carriage return";
     for name in [&b"\xff.patch"[..], b"c\rd.patch"] {
         let entry = patches.join(OsStr::from_bytes(name));

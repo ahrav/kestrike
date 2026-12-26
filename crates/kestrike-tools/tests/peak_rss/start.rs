@@ -152,18 +152,20 @@ fn a_temporary_directory_that_takes_no_file_leaves_the_binary_its_end_and_a_row_
             "printf '%s %s' \"${PEAK_RSS_OWN-unset}\" \"${PEAK_RSS_RUNNER-unset}\"; exit 7",
         ],
     );
-    cmd.env("TMPDIR", dir.0.join("absent"))
+    let absent = dir.0.join("absent");
+    cmd.env("TMPDIR", &absent)
         .env("PEAK_RSS_OWN", "an outer runner's file")
         .env("PEAK_RSS_RUNNER", "1");
     let out = run(cmd);
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     assert_eq!(out.stdout, b"unset unset");
-    let said = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        said.starts_with("peak-rss: no file for the binary's own peak: ") && said.ends_with('\n'),
-        "{said}"
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "peak-rss: no file for the binary's own peak: '{}': No such file or directory\n",
+            absent.display()
+        )
     );
-    assert_eq!(said.lines().count(), 1, "{said}");
     let rows = own_record(&dir.0);
     assert_eq!(rows.len(), 1);
     assert_eq!((&*rows[0].1, rows[0].3), ("exit 7", None));

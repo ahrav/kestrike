@@ -391,6 +391,9 @@ const QUOTING: [(&str, &str); 2] = [
     ("invalid type: ", "a value of the wrong type"),
 ];
 
+/// The journal splits lines at line feeds and splits lines that exceed `LineMax` across entries.
+const NAMED_MAX: usize = 4096;
+
 /// The text of a parse error of an input file, with no value of the file in it. serde's text for a syntax error
 /// quotes nothing, and its text for a missing or repeated field names a field of the schema. Its text for an
 /// unknown field quotes the name the file gives the field: `names` keeps that text, and without it the error
@@ -402,7 +405,8 @@ pub(crate) fn shape(error: &serde_json::Error, names: bool) -> String {
     let opens = |prefix: &str| text.starts_with(prefix);
     let unknown = opens("unknown field `");
     let schema = opens("missing field `") || opens("duplicate field `");
-    if !error.is_data() || schema || (unknown && names) {
+    let named = unknown && names && text.len() <= NAMED_MAX && !text.chars().any(char::is_control);
+    if !error.is_data() || schema || named {
         return text;
     }
     let quoting = QUOTING.iter().find(|(prefix, _)| opens(prefix));

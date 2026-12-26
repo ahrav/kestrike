@@ -325,6 +325,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
+///
+/// Through `start_up`, `bring_up` returns [`Exit::Held`] at the tenure's target for a volume label other than `Labeled::Shared` when `records` is `None` or the tenure's enrollment supplies no read that names the tenure.
+/// Through `turn_up`, `bring_up` returns [`Exit::Fault`] with the error's `StoreClass` as its text when a turn's due `Renewal::read` returns a `StoreError` other than `StoreError::Unavailable`.
 #[expect(clippy::too_many_arguments)]
 pub fn bring_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
@@ -468,6 +471,7 @@ pub(crate) enum Rising {
     Short(Exit),
 }
 
+/// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1357,9 +1361,7 @@ fn clock_line(
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's role read names
-/// that role, and [`stand_by`](super::recover::stand_by) holds the work of those two roles, inside the next
-/// incarnation for a standby role (`incarnation::standby`) and in its caller's hands for an unnamed one
-/// ([`Recovery::Waits`](super::recover::Recovery::Waits)). A set `stop` ends the park
+/// that role. A set `stop` ends the park
 /// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed

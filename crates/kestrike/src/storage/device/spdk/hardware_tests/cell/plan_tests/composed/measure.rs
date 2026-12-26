@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
-use super::cell::commands::{Var, own_euid, within};
+use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
@@ -29,7 +29,7 @@ use super::cell::tools::{
     Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
     children_awaited, limits_as_errors, relayed, tool,
 };
-use super::file::{COMPOSED, seal};
+use super::file::{COMPOSED, closing};
 use super::input::Composed;
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
@@ -70,23 +70,31 @@ The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_S
 names a build that holds measure-composed with its words tape and judge; a build with measure-tape and
 measure-judge alone ends the run at its tape, behind the bind. The tape's open section may hold invalidate
 rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class, each only where the
-member's share of its word is above 0. The owner starts a replace as a fill at its version. The tape's text is
+member's share of its word is above 0, and a get of a loaded key only where the two shares sum to less than 1.
+The owner starts a replace as a fill at its version. The tape's text is
 held whole while it is read under the run's clock, and the rows of its open section are held twice for the
-five phases.
+five phases. Behind the tape, ahead of the first tenure, the command counts the tape's invalidate and replace
+rows, each once where steady replays it and once where the restart's span holds it, and refuses a tape whose count
+passes the rows that cell-composed holds at 133 bytes a row beside 393216 bytes for its run line and its phase
+lines and the 171 bytes of its digest line.
 Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
-run's clock ahead of the next start or the next poll; behind a phase's last settle neither follows, and that
-call is not made. A reading of that clock that fails or reaches the phase's cut ends the calls, the restarts
+run's clock ahead of the next start or the next poll. Behind a phase's last settle the call is made only where
+the loop prepares one more row or polls once more: a restart or a saturation can prepare a row, make the call,
+then read its cutoff and leave the row unstarted, so a call can end behind the phase's last operation. A reading of that clock that fails or reaches the phase's cut ends the calls, the restarts
 and the forwarded prepare and poll. A fill of load that is refused starts again behind the next call until it
-ends otherwise or a cut ends the loop, and gives one row that spans every attempt; a fill of load that ends in
-error cuts the run.
+ends otherwise or a cut ends the loop, and gives one row that spans every attempt; a fill that a cut leaves
+waiting for its next attempt gives no row, and a fill of load that ends in error cuts the run.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
-publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
+publication otherwise. A refused invalidation whose second lookup ends in another error than missing or expired
+counts as lookup with that error. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
-accepted where its start stays in flight or is acknowledged; one whose start ends in error revokes nothing.
-An invalidation's absence lookup is taken at its preparation, outside its row's span, and the row of a refused
+accepted where its start stays in flight or is acknowledged. One whose start ends in error counts as not
+accepted, whatever the storage did with it, so a fill that it revoked reads as an error.
+An invalidation's absence lookup is taken at its preparation, ahead of its row's start reading: the row's
+span from its start leaves the lookup out, and its span from its intended time holds it. The row of a refused
 start includes the second ask.
 cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills
 alone; the record's counts of payload writes count every write of a phase's storage, a replace's among them.
@@ -98,15 +106,21 @@ refused by cause; history; absent, the acknowledged invalidations of keys the st
 restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
 poll of the phase's loop applied as failed, which counts no write refused at its submit and no failed
 publication; maintained, the calls and their microseconds by
-result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
+result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut or the samples
+did not take the phase's end. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
-refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
-busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
-line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
-phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
-published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
-it. The input check refuses an entry at cell-samples.tmp or cell-record.tmp in the state directory, which
-the run's publication of those two files would meet, and leaves it as it is. An admitted run removes
+refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
+poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
+run in is busy, and none of an idle turn. cell-composed holds at most 1073741824 bytes, its
+digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
+phase. The last line of the published cell-composed of a run whose record states no cut states the SHA-256 of the bytes
+ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
+judge holds both files to it. The file of a run whose record states a cut ends with no such line, so the judge
+refuses it: a run that the runner cut, one whose phase reported a hit from its draining state, and one whose
+generator probe gave no figures. With no
+targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
+cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
+it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -144,39 +158,10 @@ fn located(path: &Path) -> std::io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-fn reserved(state: &Path, entry: &Path) -> bool {
-    let first = (entry.strip_prefix(state).ok()).and_then(|below| below.components().next());
-    (first.and_then(|first| first.as_os_str().to_str()))
-        .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == COMPOSED)
-}
-
-fn crosses(state: &Path, path: &Path, links: usize) -> std::io::Result<bool> {
-    let levels: Vec<&Path> = path.ancestors().collect();
-    for level in levels.into_iter().rev() {
-        let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
-            continue;
-        };
-        let holder = fs::canonicalize(parent)?;
-        let entry = holder.join(name);
-        if reserved(state, &entry) {
-            return Ok(true);
-        }
-        if fs::symlink_metadata(&entry)?.file_type().is_symlink() {
-            let fewer = links.checked_sub(1);
-            let fewer = fewer.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ELOOP))?;
-            if crosses(state, &holder.join(fs::read_link(&entry)?), fewer)? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 fn composed_at(state: &Path, path: &Path) -> bool {
-    let Ok(at) = located(path) else {
-        return true;
-    };
-    reserved(state, &at) || crosses(state, standing(path), 40).unwrap_or(true)
+    [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")]
+        .iter()
+        .any(|name| crosses(&state.join(name), path).unwrap_or(true))
 }
 
 fn free_pages(count: &Path) -> Option<u64> {
@@ -213,7 +198,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
-    if let Some(name) = [SAMPLES, RECORD]
+    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER]
         .into_iter()
         .find(|name| state::staged(&state, name))
     {
@@ -358,7 +343,12 @@ pub(super) fn begun_composed(
         Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
     };
     let own = retired(held).map_err(|why| (format!("KESTRIKE_CELL_STATE: {why}"), standing));
-    began.and(own)
+    match (began, own) {
+        (Err((why, standing)), Err((retirement, _))) => {
+            Err((format!("{why}; {retirement}"), standing))
+        }
+        (began, own) => began.and(own),
+    }
 }
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
@@ -431,7 +421,9 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     let copy = Pinned::of(text.as_bytes()).map_err(unpublished)?;
     match state::lodged_held(held, COMPOSED, text.as_bytes()) {
         Ok(true) => Ok(copy),
-        Ok(false) => Err(unpublished(state::another(held, COMPOSED))),
+        Ok(false) => Err(format!(
+            "{COMPOSED} was not published: an entry stands at its name"
+        )),
         Err(error) => {
             let _ = state::remove_own(held, COMPOSED);
             Err(unpublished(error))
@@ -462,7 +454,27 @@ pub(super) fn judged(
     if code != 0 {
         return Err(format!("measure-composed judge exited {code}"));
     }
-    relayed(&text, kind)
+    let lines = relayed(&text, kind)?;
+    match inputs.targets.is_none() && lines.is_empty() {
+        true => Err("measure-composed judge printed no MEASURE line".to_owned()),
+        false => Ok(lines),
+    }
+}
+
+pub(super) fn completed(ran: &phases::Ran, generator: &serde_json::Value) -> bool {
+    let cut = ran.cut.is_some() || ran.drained_hit().is_some();
+    !cut && ran.samples.whole() && generator.is_object()
+}
+
+/// `closed_for` appends the digest line to `text` only when `ran` contains a run that satisfies [`completed`].
+pub(super) fn closed_for(
+    text: &mut String,
+    ran: Option<&phases::Ran>,
+    generator: &serde_json::Value,
+    samples_sha256: &str,
+) -> Result<(), String> {
+    let cut = !ran.is_some_and(|ran| completed(ran, generator));
+    closing(text, samples_sha256, cut)
 }
 
 fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
@@ -620,8 +632,11 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     let lines = match (sealing.as_ref(), third.take(), &copy) {
-        (Some(lock), Some(mut text), Ok(copy)) => seal(&mut text, copy.sha256())
-            .and_then(|()| published(&binding::held_state(lock), &text)),
+        (Some(lock), Some(mut text), Ok(copy)) => {
+            let uncut = ran.as_ref().ok();
+            closed_for(&mut text, uncut, &provenance.generator, copy.sha256())
+                .and_then(|()| published(&binding::held_state(lock), &text))
+        }
         _ => Err(format!("{COMPOSED} was not published")),
     };
     let ran: Result<phases::Ran, String> = ran.map(shed);

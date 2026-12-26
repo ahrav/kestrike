@@ -109,6 +109,13 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
+
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
 /// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
 /// from its store's. No check tells a directory's value from a namespace of the same sixteen bytes.
@@ -143,6 +150,10 @@ pub trait Store {
     ///
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 

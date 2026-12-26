@@ -882,6 +882,11 @@ impl Host {
         self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        Self::read_within(self.kernel(&entry).ok()?, ID_BYTES)
+    }
+
     fn instance_and_boot_by(
         &self,
         read: impl Fn(&Path) -> Option<String>,

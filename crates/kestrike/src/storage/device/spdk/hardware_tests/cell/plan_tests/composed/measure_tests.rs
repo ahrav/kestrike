@@ -26,6 +26,8 @@ use super::measure::{
 use super::tape::Taped;
 
 const PLAIN: &str = include_str!("../../fixtures/workload.json");
+const MEASURED: &str =
+    r#"MEASURE {"target": "made-composed.steady-p99", "value": 2, "low": 1, "high": 3}"#;
 
 fn composed_inputs(scratch: &Scratch) -> HashMap<String, String> {
     let workload = scratch.path().join("composed.json");
@@ -67,8 +69,20 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
     );
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
+    let vacant = state.join("vacant");
+    let unread = given(&whole, &[("WC_MANIFEST", vacant.to_str().unwrap())]);
+    let taken = on_low_cpus(|| checked(&|name| unread.get(name).cloned().map(Into::into)));
+    assert!(
+        taken.is_ok(),
+        "the control: the input check reads no manifest, so a vacant name passes it"
+    );
     for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
         let kept = state.join(name);
+        assert_eq!(
+            refusal(&whole, &[("WC_MANIFEST", kept.to_str().unwrap())]),
+            "KESTRIKE_CELL_WC_MANIFEST",
+            "a reserved name that holds no entry yet"
+        );
         std::fs::write(&kept, WORKLOAD).unwrap();
         let kept = kept.to_str().unwrap();
         assert_eq!(refusal(&whole, &[("TOP", kept)]), "KESTRIKE_CELL_TOP");
@@ -112,6 +126,28 @@ fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_n
     }
 }
 
+#[test]
+fn the_input_check_of_the_command_holds_the_file_s_population() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |from: &str, to: &str| {
+        assert_eq!(WORKLOAD.matches(from).count(), 1, "{from}");
+        let workload = scratch.path().join("other.json");
+        std::fs::write(&workload, WORKLOAD.replace(from, to)).unwrap();
+        let changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    let population = "\"population_objects\": 8";
+    assert_eq!(check(population, "\"population_objects\": 7008"), Ok(()));
+    let refused = check(population, "\"population_objects\": 20000").unwrap_err();
+    assert!(
+        refused.starts_with(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 20000 objects charge "
+        ),
+        "{refused}"
+    );
+}
+
 /// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
 #[test]
 fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {
@@ -150,18 +186,29 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
     );
     let kept = std::fs::read_to_string(&samples).unwrap();
     assert_eq!(kept, "another writer's staging\n");
+    for name in [record, samples] {
+        std::fs::remove_file(name).unwrap();
+    }
+    assert_eq!(
+        check(),
+        Ok(()),
+        "the control: both staging names are vacant again"
+    );
+    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+        let staging = state.join(owned);
+        std::fs::write(&staging, "another writer's staging\n").unwrap();
+        let staged = identity_of(&staging);
+        let refused =
+            format!("KESTRIKE_CELL_STATE: {owned}: the staging name is occupied or unread");
+        assert_eq!(check(), Err(refused));
+        assert_eq!(identity_of(&staging), staged);
+        std::fs::remove_file(&staging).unwrap();
+    }
     for name in earlier {
         let kept = std::fs::read_to_string(state.join(name)).unwrap();
         assert_eq!(kept, "an earlier run's\n", "{name}");
     }
-    let names = [
-        earlier[0],
-        earlier[1],
-        "cell-record.tmp",
-        earlier[2],
-        "cell-samples.tmp",
-    ];
-    assert_eq!(listed(&state), names);
+    assert_eq!(listed(&state), earlier);
 }
 
 #[test]
@@ -441,6 +488,171 @@ fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_n
 }
 
 #[test]
+fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_other() {
+    use super::cell::ops::Drained;
+    use super::cell::owner::Cut;
+    use super::cell::record::Provenance;
+    use super::measure::{closed_for, completed};
+    use super::run_tests::fixture_run;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let whole = fixture_run().cell;
+    assert_eq!(whole.cut, None, "premise: no cut ends the fixture's run");
+    let probed = provenance().generator;
+    let mut cut = fixture_run().cell;
+    cut.cut = Some(Cut::new("limit"));
+    let mut drained = fixture_run().cell;
+    let reported = Drained { hit: 1, other: 0 };
+    drained.drained.push(("steady", reported));
+    let unprobed = serde_json::Value::Null;
+    let hit = "steady: 1 of its hits reported from the draining state";
+    let runs = [
+        (&whole, &probed, None),
+        (&whole, &unprobed, Some("generator")),
+        (&cut, &probed, Some("limit")),
+        (&drained, &probed, Some(hit)),
+    ];
+    let samples = "0".repeat(64);
+    let unsealed = "the run's lines\n";
+    for (ran, generator, stated) in runs {
+        let provenance = Provenance {
+            generator: generator.clone(),
+            ..provenance()
+        };
+        let judge = || Ok(Vec::new());
+        let run = (&inputs, "made-composed");
+        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
+        assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
+        let mut text = unsealed.to_owned();
+        assert_eq!(
+            closed_for(&mut text, Some(ran), generator, &samples),
+            Ok(())
+        );
+        match stated {
+            Some(cut) => assert_eq!(text, unsealed, "a run cut {cut} takes no digest line"),
+            None => {
+                let line = text.strip_prefix(unsealed).expect("the lines stand");
+                let closes = format!("\",\"samples_sha256\":\"{samples}\"}}\n");
+                assert!(line.len() == 171 && line.ends_with(&closes), "{line}");
+            }
+        }
+    }
+    let mut text = unsealed.to_owned();
+    assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
+    assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+}
+
+#[test]
+fn a_judge_that_prints_no_measure_line_fails_the_judgment_where_no_targets_file_is_given() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let [samples, lines, targets] =
+        ["samples", "lines", "targets"].map(|name| scratch.path().join(name));
+    let judge = |inputs: &Inputs| {
+        let files = (samples.as_path(), lines.as_path());
+        judged(
+            (inputs, &sh()),
+            "made-composed",
+            files,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    stand_in(&inputs, "true");
+    assert_eq!(inputs.targets, None);
+    assert_eq!(
+        judge(&inputs),
+        Err("measure-composed judge printed no MEASURE line".to_owned())
+    );
+    let targeted = Inputs {
+        targets: Some(targets.clone()),
+        ..inputs.clone()
+    };
+    assert_eq!(
+        judge(&targeted),
+        Ok(Vec::new()),
+        "a targets file that holds no row of the kind gives no line"
+    );
+}
+
+#[test]
+fn the_tape_s_capture_and_parse_take_the_workload_s_bounds_and_the_judge_s_capture_its_own() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    let printed = format!("cat {}", shell_word(&golden));
+    let bound = (8 + 18 + 8) * 64 + 4096;
+    let padded = |lines: usize| format!("{printed}; printf '%{lines}s' '' | tr ' ' '\\n'");
+    let tape = |inputs: &Inputs| taped((inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    stand_in(&inputs, &padded(bound - TAPE.len() + 1));
+    assert_eq!(
+        tape(&inputs),
+        Err("cell-tape: printed more than 6272 bytes".to_owned()),
+        "one byte past 64 bytes a row of the workload's three sections and 4096 for the head"
+    );
+    stand_in(&inputs, &padded(bound - TAPE.len()));
+    let parsed = tape(&inputs).unwrap_err();
+    assert!(
+        parsed.ends_with(": a line behind the last section"),
+        "a capture at the bound reaches the parse: {parsed}"
+    );
+
+    let shorter = TAPE
+        .replacen("[2833333,\"replace\",1,1,19]\n", "", 1)
+        .replacen("\"rows\":18", "\"rows\":17", 1);
+    assert_eq!(shorter.lines().count() + 1, TAPE.lines().count());
+    assert_eq!(
+        Taped::read(&shorter, None).map(drop),
+        Ok(()),
+        "the text is a tape of 17 open rows"
+    );
+    let other = scratch.path().join("shorter");
+    std::fs::write(&other, &shorter).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&other)));
+    let counted = tape(&inputs).unwrap_err();
+    assert!(
+        counted.contains("section open declares 17 rows"),
+        "the parse holds the tape to the workload's 18 open rows: {counted}"
+    );
+
+    stand_in(&inputs, &printed);
+    let late = taped((&inputs, &sh()), &composed, (&mut || Some(100), 100));
+    assert_eq!(
+        late,
+        Err("cell-tape: the limit passed ahead of its start".to_owned())
+    );
+
+    let [samples, lines] = ["samples", "lines"].map(|name| scratch.path().join(name));
+    let files = (samples.as_path(), lines.as_path());
+    stand_in(&inputs, "printf '%65537s' ''");
+    let over = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(
+        over,
+        Err("cell-measures: printed more than 65536 bytes".to_owned())
+    );
+    stand_in(&inputs, &format!("echo '{MEASURED}'"));
+    let late = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut || Some(100), 100),
+    );
+    assert_eq!(
+        late,
+        Err("cell-measures: the limit passed ahead of its start".to_owned())
+    );
+}
+
+#[test]
 fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and_a_replacement() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
@@ -476,12 +688,12 @@ fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and
         );
         assert_eq!(opened().as_deref(), Some(WORKLOAD), "the tape's word");
         assert_eq!(tape, Taped::read(TAPE, None));
-        handed("true");
+        handed(&format!("echo '{MEASURED}'"));
         let files = (golden.as_path(), golden.as_path());
         let judging = (&read.inputs, &sh());
         let lines = judged(judging, "made-composed", files, (&mut clock(), u64::MAX));
         assert_eq!(opened().as_deref(), Some(WORKLOAD), "the judge's word");
-        assert_eq!(lines, Ok(Vec::new()));
+        assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
     }
 }
 
@@ -522,7 +734,7 @@ fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_
     let tape = taped((&staging, &sh()), &composed, (&mut clock(), u64::MAX));
     staged("cell-tape");
     assert_eq!(tape, Taped::read(TAPE, None));
-    stand_in("true");
+    stand_in(&format!("echo '{MEASURED}'"));
     let files = (golden.as_path(), golden.as_path());
     let lines = judged(
         (&staging, &sh()),
@@ -531,7 +743,7 @@ fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_
         (&mut clock(), u64::MAX),
     );
     staged("cell-measures");
-    assert_eq!(lines, Ok(Vec::new()));
+    assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
     assert_eq!((listed(&state), listed(&aside)), (Vec::new(), Vec::new()));
 
     let other = captured_in(&inputs, &std::fs::File::open(&state), admitted);

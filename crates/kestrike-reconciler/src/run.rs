@@ -107,6 +107,18 @@ fn micros(duration: Duration) -> u64 {
     u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
+/// The count measures store reads the tick sent a second time.
+struct SecondSends(u32);
+
+impl fmt::Display for SecondSends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => Ok(()),
+            count => write!(f, ", second sends: {count}"),
+        }
+    }
+}
+
 /// Microseconds since the Unix epoch on the wall clock, 0 for a clock before the epoch.
 fn wall_us() -> u64 {
     SystemTime::now()
@@ -159,8 +171,19 @@ fn name_admitted(
     }
 }
 
-/// The longest deadline of one read of a tick, a zone listing's, in microseconds.
-const READ_US: u64 = kestrike_aws::EC2.deadline.as_secs() * 1_000_000;
+/// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
+const READ_US: u64 = {
+    let listing = kestrike_aws::EC2.deadline.as_micros();
+    let store = kestrike_aws::DYNAMODB.deadline.as_micros();
+    let longest = if listing > store { listing } else { store };
+    assert!(longest <= u64::MAX as u128);
+    longest as u64
+};
+
+/// Clock readings count as tick progress when their interval is at most two read deadlines and one tick period.
+fn late_us(tick_us: u64) -> u64 {
+    READ_US.saturating_mul(2).saturating_add(tick_us)
+}
 
 /// Microseconds on `clock` since `origin`.
 ///
@@ -230,7 +253,7 @@ where
         volumes,
         failures,
         marks,
-        late_us: (READ_US.saturating_mul(2)).saturating_add(service.bounds.config().tick_us),
+        late_us: late_us(service.bounds.config().tick_us),
     };
     run(service, &directory, log, (exchange, faults), &mut sources)
 }
@@ -238,8 +261,8 @@ where
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
 /// `state` holds open, and reports a tick on standard error if its start follows the previous tick's
 /// [`gap_origin`] by more than `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, its publish
-/// and print take longer than one tick period, two of its clock readings stand further apart than [`READ_US`]
-/// and one tick period, or the loop refused its directory by succession. The loop reports a tick's end to the
+/// and print take longer than one tick period, the interval between tick clock readings exceeds the limit returned
+/// by [`late_us`], or the loop refused its directory by succession. The loop reports a tick's end to the
 /// zone loop unless two of the tick's clock readings stand that far apart. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
@@ -291,7 +314,7 @@ where
             Ok(now_us) => now_us,
             Err(exit) => return exit,
         };
-        marks.take();
+        let _ = marks.take();
         if let Some(previous) = previous
             && now_us.saturating_sub(previous) > gap_us
         {
@@ -379,12 +402,18 @@ where
         }
         if context.overran() {
             cli::report(format_args!(
-                "tick {} took {} us, longer than tick_us ({tick_us} us)",
-                tick.survey.status().tick,
-                context.duration_us()
+                "{}{}",
+                format_args!(
+                    "tick {} took {} us, longer than tick_us ({tick_us} us)",
+                    tick.survey.status().tick,
+                    context.duration_us()
+                ),
+                SecondSends(tick.resent)
             ));
         }
         let number = tick.survey.status().tick;
+        let observed = tick.survey.observation().id.clone();
+        drop((tick, document, sealed));
         let mut done_us = loop_us(&mut clock, origin);
         if let Ok(printed_us) = done_us
             && printed_us.saturating_sub(ended_us) > tick_us
@@ -399,16 +428,21 @@ where
             Ok(done_us) => done_us,
             Err(exit) => return exit,
         };
-        let (still_us, bound_us) = (marks.take(), sources.late_us);
+        let bound_us = sources.late_us;
         previous = Some(now_us);
-        if still_us > bound_us {
-            cli::report(format_args!(
+        match marks.take() {
+            Err(error) => cli::report(format_args!(
+                "tick {number}: a reading of the boot clock failed at a mark of the tick's progress ({error}), so \
+                 its listings count from its start"
+            )),
+            Ok(still_us) if still_us > bound_us => cli::report(format_args!(
                 "tick {number} made no progress for {still_us} us, longer than two reads' deadlines and one tick \
                  period ({bound_us} us), so its listings count from its start"
-            ));
-        } else {
-            zone_loop.ended(number, done_us);
-            previous = Some(gap_origin(now_us, done_us, tick_us));
+            )),
+            Ok(_) => {
+                zone_loop.ended(&observed, done_us);
+                previous = Some(gap_origin(now_us, done_us, tick_us));
+            }
         }
         let deadline = zone_loop
             .deadline()
@@ -420,3 +454,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

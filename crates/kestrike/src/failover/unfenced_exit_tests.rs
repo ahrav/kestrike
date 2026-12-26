@@ -159,7 +159,7 @@ fn seal(store: &Shared) -> Result<PageZero, ReconcileError> {
 fn witness(store: &Shared) -> Result<Displacement, ReconcileError> {
     let record = shard_now(store);
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
-    reconciler(store).displacement(&StandbyGate::qualified(), shard(), target, spare, &[])
+    reconciler(store).displacement(&StandbyGate::qualified(), shard(), target, spare, &[], &[])
 }
 
 fn judged(store: &Shared, sealing: Sealing) -> Displacement {

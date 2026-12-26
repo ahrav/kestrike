@@ -2053,7 +2053,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
-    /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
+    /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {

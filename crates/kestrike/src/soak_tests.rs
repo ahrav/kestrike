@@ -298,9 +298,6 @@ fn a_serving_soak_whose_report_shows_another_host_s_registration_fails_withdrawn
 
 #[test]
 fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_withdrawn() {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     use crate::failover::evidence::{NotSole, Registrant};
     use crate::failover::serving::{Cause, ReportTrigger};
     use crate::storage::gate_fixture::{Ticking, arena_with, attach_reserving, foreign};
@@ -313,7 +310,7 @@ fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_wi
     );
     volume.set_serving_clock(Box::new(Ticking::default()));
     let reader = storage.register().unwrap();
-    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    let mut soak = Soak::new(&storage, volume, reader, UNTIMED, Vec::new());
     soak.device = Some(control.clone());
     for _ in 0..512 {
         let _ = soak.step();
@@ -326,26 +323,20 @@ fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_wi
         let _ = soak.step();
     }
     assert_eq!(soak.failure(), None, "premise: no failure while it serves");
-    let flushes = Rc::new(Cell::new(0_u32));
-    let (seen, others) = (Rc::clone(&flushes), Rc::clone(&registry));
-    crate::soak::AT_FLUSH.set(Some(Box::new(move || {
-        if seen.get() == 0 {
-            others.borrow_mut().entries.push(Registrant {
-                cntlid: 11,
-                holder: false,
-                pair: foreign(),
-            });
-        }
-        seen.set(seen.get() + 1);
-        seen.get() <= 2_000
-    })));
+    let registers = |others: &crate::storage::gate_fixture::Control| {
+        others.borrow_mut().entries.push(Registrant {
+            cntlid: 11,
+            holder: false,
+            pair: foreign(),
+        });
+    };
+    let waited = pend_until_a_report(&registry, registers, || {});
     let ended = soak.close();
     crate::soak::AT_FLUSH.take();
     assert!(
-        flushes.get() > 2_000,
+        waited.delivered.get() && waited.pending.get() > 0,
         "premise: the other host registered behind the read-back, at the first flush of the close's cut, \
-         and the cut then polled 2,000 times: {}",
-        flushes.get()
+         and the cut waited until the driver delivered a Report: {waited:?}"
     );
     let trigger = ReportTrigger::new(NotSole::ForeignRegistrant).unwrap();
     assert_eq!(
@@ -360,6 +351,62 @@ fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_wi
 
 type ReservingSoak<'s, 'a, W> =
     Soak<'s, 'a, TestPlatform, crate::storage::gate_fixture::Reserving, W>;
+
+/// `UNTIMED` gives each wait of the soak a patience of `Duration::MAX`, so an event of the case's doubles ends
+/// the wait.
+const UNTIMED: SoakConfig = SoakConfig {
+    patience: Duration::MAX,
+    ..CONFIG
+};
+
+/// The hook of [`pend_until_a_report`] panics at its `REPORT_POLLS`th pending flush.
+const REPORT_POLLS: u32 = 4_096;
+
+#[derive(Debug, Default)]
+struct Waited {
+    pending: std::cell::Cell<u32>,
+    delivered: std::cell::Cell<bool>,
+}
+
+fn pend_until_a_report(
+    registry: &crate::storage::gate_fixture::Control,
+    change: impl FnOnce(&crate::storage::gate_fixture::Control) + 'static,
+    delivered: impl FnOnce() + 'static,
+) -> std::rc::Rc<Waited> {
+    use std::rc::Rc;
+    let waited = Rc::new(Waited::default());
+    let (seen, table) = (Rc::clone(&waited), Rc::clone(registry));
+    let (mut change, mut delivered) = (Some(change), Some(delivered));
+    let mut logged = 0;
+    crate::soak::AT_FLUSH.set(Some(Box::new(move || {
+        if let Some(change) = change.take() {
+            change(&table);
+            let mut table = table.borrow_mut();
+            table.budget = Some(1);
+            logged = table.log.len().saturating_sub(1);
+        }
+        if let Some(delivered) = delivered.take_if(|_| table.borrow().budget == Some(0)) {
+            let since = table.borrow().log[logged..].to_vec();
+            assert!(
+                since.iter().all(|command| command.is_report()),
+                "premise: the driver's answer behind the change is a Report's: {since:?}"
+            );
+            table.borrow_mut().budget = None;
+            seen.delivered.set(true);
+            delivered();
+        }
+        if seen.delivered.get() {
+            return false;
+        }
+        seen.pending.set(seen.pending.get() + 1);
+        assert!(
+            seen.pending.get() < REPORT_POLLS,
+            "premise: the driver delivers a Report within {REPORT_POLLS} polls of the change"
+        );
+        true
+    })));
+    waited
+}
 
 fn serving<'s, 'a, W: std::io::Write>(
     storage: &'s Storage<TestPlatform>,
@@ -520,13 +567,8 @@ fn a_report_answered_in_the_turn_of_the_device_s_stop_that_shows_another_holder_
     assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
 }
 
-const BRIEF: SoakConfig = SoakConfig {
-    patience: Duration::from_millis(300),
-    ..CONFIG
-};
-
-fn timed_out_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Option<SoakFailure> {
-    let error = ReceiptError::of(&std::io::Error::from(std::io::ErrorKind::TimedOut));
+fn unwritten_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Option<SoakFailure> {
+    let error = ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
     Some(SoakFailure::Receipt { error, withdrawn })
 }
 
@@ -539,8 +581,8 @@ pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
     lines.expect("a failure prints its lines")
 }
 
-const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: timed out, withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
-     kestrike-soak: cause: a line of the receipt did not reach its file: timed out, and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
+const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
+     kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
      kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
      kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's";
 
@@ -551,24 +593,17 @@ fn a_receipt_line_that_fails_behind_a_withdrawal_in_its_wait_names_the_withdrawa
     use std::rc::Rc;
     let (storage, _) = fixture();
     let arena = crate::storage::gate_fixture::arena_with(16, 8);
-    let (mut soak, _control, registry) = serving(&storage, &arena, BRIEF, Vec::new());
-    let flushes = Rc::new(Cell::new(0_u32));
-    let (seen, others) = (Rc::clone(&flushes), Rc::clone(&registry));
-    crate::soak::AT_FLUSH.set(Some(Box::new(move || {
-        if seen.get() == 0 {
-            another_host_holds(&others);
-        }
-        seen.set(seen.get() + 1);
-        true
-    })));
+    let shut = Rc::new(Cell::new(false));
+    let (mut soak, _control, registry) = serving(&storage, &arena, UNTIMED, Shut(Rc::clone(&shut)));
+    let waited = pend_until_a_report(&registry, another_host_holds, move || shut.set(true));
     soak.checkpoint();
     crate::soak::AT_FLUSH.take();
     assert!(
-        flushes.get() > 2_000,
-        "premise: the cut polled 2,000 times behind the other host's hold: {}",
-        flushes.get()
+        waited.delivered.get() && waited.pending.get() > 0,
+        "premise: the line's flush was pending until the driver delivered a Report behind the other host's \
+         hold, and the receipt was shut there: {waited:?}"
     );
-    assert_eq!(soak.failure(), timed_out_beside(Some(another_holder())));
+    assert_eq!(soak.failure(), unwritten_beside(Some(another_holder())));
     assert_eq!(printed(soak.failure()), UNWRITTEN_BESIDE_ANOTHER_HOLDER);
 }
 
@@ -583,7 +618,10 @@ impl std::io::Write for Shut {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        match self.0.get() {
+            true => Err(std::io::Error::from_raw_os_error(libc::ENOSPC)),
+            false => Ok(()),
+        }
     }
 }
 
@@ -598,11 +636,9 @@ fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_
     leave_a_report_out(&mut soak, &registry);
     shut.set(true);
     soak.checkpoint();
-    let error = ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
-    let unwritten = |withdrawn| Some(SoakFailure::Receipt { error, withdrawn });
     assert_eq!(
         soak.failure(),
-        unwritten(None),
+        unwritten_beside(None),
         "premise: the cut's line failed with no withdrawal"
     );
     another_host_holds(&registry);
@@ -610,14 +646,8 @@ fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_
     let ended = soak.close();
     crate::soak::AT_QUIESCE.take();
     assert!(turns.get() > 0, "premise: the quiesce took a turn");
-    assert_eq!(ended.failure, unwritten(Some(another_holder())));
-    assert_eq!(
-        printed(ended.failure),
-        "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
-         kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
-         kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
-         kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
-    );
+    assert_eq!(ended.failure, unwritten_beside(Some(another_holder())));
+    assert_eq!(printed(ended.failure), UNWRITTEN_BESIDE_ANOTHER_HOLDER);
 }
 
 #[test]

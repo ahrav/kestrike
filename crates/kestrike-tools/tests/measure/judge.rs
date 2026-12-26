@@ -520,6 +520,67 @@ fn sealed_job_is_the_ebs_golden(kind: &str) {
 }
 
 #[test]
+fn the_hdd_workload_file_holds_the_figures_its_rules_file_states() {
+    let targets = package().join("../../verification/measurement/targets");
+    let workload = |kind: &str| {
+        let bytes = read(&targets.join(format!("workload-{kind}.json")));
+        Workload::read(&bytes).unwrap_or_else(|refusal| panic!("{kind}: {refusal}"))
+    };
+    let (hdd, ebs) = (workload("hdd"), workload("ebs"));
+    let rules = String::from_utf8(read(&targets.join("value-rules-raw.md"))).expect("UTF-8");
+    let figure = |ahead: &str| -> u64 {
+        let behind = rules.split_once(ahead).map(|(_, behind)| behind);
+        let behind = behind.unwrap_or_else(|| panic!("the rules file holds no: {ahead}"));
+        let written = |c: &char| c.is_ascii_digit() || *c == ',';
+        let digits: String = (behind.chars().take_while(written))
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("no figure behind: {ahead}"))
+    };
+
+    let population =
+        figure("The `hdd` workload file holds the figure the rule gives at the measured W, ");
+    assert_eq!(hdd.population_objects(), population);
+    let writes = figure("so W is ");
+    assert!(rules.contains("so W is 31,501 writes over 60.015 s"));
+    let objects = 3_600 * writes * 2_000 / (60_015 * 9);
+    assert_eq!(
+        (objects, objects / 10_000 * 10_000),
+        (419_908, population),
+        "the objects that 3,600 s hold at 4.5 writes an object and {writes} writes in 60.015 s, and the largest multiple of 10,000 at or below them"
+    );
+    assert!(population <= ebs.population_objects());
+
+    let cap =
+        figure("- `durations.refill_cap_s`: `nvme` takes the `ebs` figure, 1,800. On `hdd` it is ");
+    assert_eq!((hdd.refill_cap_s(), cap), (cap, 3_600 * 3 / 2));
+    let rate =
+        figure("The `hdd` workload file holds the figure the rule gives at the measured rates, ");
+    assert_eq!(hdd.requests_per_second(), rate);
+    assert!(rules.contains("The slower cell decides: half of 145.888 is 72.944"));
+    assert_eq!(rate, 72 / 10 * 10, "72.944 rounded down to a ten");
+    let span = figure("- `volume_gib`: both kinds take the `ebs` figure, ");
+    assert_eq!((hdd.volume_gib(), ebs.volume_gib()), (span, span));
+
+    let own = "the `hdd` workload file differs from the `ebs` file in `population_objects` and `durations.refill_cap_s` as well as in `kind`, `inputs`, `requests_per_second` and `raw_flush`, and holds the `ebs` file's sizes, weights, `volume_gib`, `concurrency`, `miss_share`, other durations and seeds.";
+    assert!(rules.contains(own), "the rules file states: {own}");
+    assert_eq!(hdd.kind(), "hdd");
+    assert_eq!(hdd.object_bytes(), ebs.object_bytes());
+    assert_eq!(hdd.metadata_bytes(), ebs.metadata_bytes());
+    assert_eq!(hdd.weights(), ebs.weights());
+    assert_eq!(hdd.large_object_bytes(), ebs.large_object_bytes());
+    assert_eq!(hdd.concurrency(), ebs.concurrency());
+    assert_eq!(hdd.miss_share(), ebs.miss_share());
+    assert_eq!(
+        (hdd.steady_s(), hdd.saturation_s(), hdd.restart_span_s()),
+        (ebs.steady_s(), ebs.saturation_s(), ebs.restart_span_s())
+    );
+    assert_eq!(hdd.seeds(), ebs.seeds());
+}
+
+#[test]
 fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");

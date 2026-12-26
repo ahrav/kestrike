@@ -75,7 +75,7 @@ use crate::host::cause::Cause;
 use crate::host::duties::{Open, Periods};
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::{
-    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, incarnate,
+    self, Announce, Composition, Device, Fell, Held, Opening, Point, incarnate,
 };
 use crate::host::link::Status;
 use crate::host::recover::Role;
@@ -269,11 +269,9 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
-/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
-/// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
-/// both threads hold it through their shared descriptor table.
+/// A `Publisher` writes a named record in the supplied directory using the given `Put` form. The gated tenure
+/// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
+/// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -616,25 +614,33 @@ impl Scope<'_> {
         let name = self.name();
         let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let removal = match self.offered.get() {
-            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
-                let spared = self.spared.load(Ordering::Acquire);
-                let own = |bytes: &[u8]| {
-                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
-                };
-                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
-                removed
-                    .err()
-                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
-            }
-            _ => None,
-        };
+        let reclaimed = (self.offered.get()).filter(|_| !self.foreign.load(Ordering::Acquire));
+        let removal = reclaimed.and_then(|(accepted, spare)| {
+            let spared = self.spared.load(Ordering::Acquire);
+            let own = |bytes: &[u8]| {
+                bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+            };
+            let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+            removed
+                .err()
+                .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
+        });
         match state::lodged(&self.dir, &name, line.as_bytes()) {
             Ok(true) => {
                 let (record, note) = self.stands(&line);
                 (record, joined(removal, note))
             }
-            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Ok(false) => {
+                // With a line offered, `Ok(false)` establishes only that the link found an existing entry. The
+                // entry's publisher remains unknown.
+                let found = match self.offered.get() {
+                    Some(_) => {
+                        format!("{name} holds an entry of no confirmed publication, which stays")
+                    }
+                    None => stays,
+                };
+                (Recorded::Unresolved, Some(removal.unwrap_or(found)))
+            }
             Err(error) if state::replaced(&error) => {
                 (Recorded::Unresolved, joined(removal, Some(stays)))
             }
@@ -1529,6 +1535,7 @@ where
         witness_us: &mut || boot_ticks().map_or(u64::MAX, |ticks| ticks / 1_000),
         window_us: 0,
         persist: &mut |_| Err(AdmissionError::AttemptConsumed),
+        attached: &mut || false,
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,
@@ -1855,6 +1862,7 @@ where
     });
     let incarnation::Ending {
         exit,
+        role: read,
         left,
         open: outcome,
         fallback,
@@ -1862,11 +1870,14 @@ where
         stopped: released,
         client,
         refusal: class,
-        ..
-    } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
-        Incarnated::Ended(ending) => ending,
-    };
+    } = incarnated;
+    let waited = matches!(
+        (&exit, &outcome),
+        (Exit::Stopped, Opening::Refused(Cause::Exit(Exit::Stopped)))
+    );
+    if read == Some(Role::Unnamed) && waited {
+        return Err(clocked(Ending::clean(WAITS)));
+    }
     PARKED.set(Some((left, link.status.take())));
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));

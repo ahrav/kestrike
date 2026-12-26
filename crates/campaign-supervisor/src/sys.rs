@@ -2872,7 +2872,9 @@ pub(crate) mod tests {
     pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
     /// The kernel admits one listener among a thread's filters, so one
-    /// filter reports every system call of `calls` to `answer`. Returns
+    /// filter reports every system call of `calls` to `answer`. The
+    /// listener serves until the filter's last task exits. `calls` leaves
+    /// out `futex`, by which the caller hands the listener over. Returns
     /// the listener's descriptor number.
     pub(crate) fn answered_each(
         calls: &[libc::c_long],
@@ -2880,11 +2882,33 @@ pub(crate) mod tests {
     ) -> libc::c_int {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
+        // The C library's `fork` holds the allocator's locks through its
+        // `clone`. The listener's own allocations end ahead of this
+        // barrier, so it can answer that call where `answer` allocates
+        // nothing.
+        let serving = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let served = std::sync::Arc::clone(&serving);
         std::thread::spawn(move || {
             let Ok(listener) = taken.recv() else {
                 return;
             };
+            serving.wait();
             loop {
+                // On Linux 6.1 a receive waits on once no task holds the
+                // filter. The poll reports that end on every kernel.
+                let mut ready = libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `ready` is writable storage for one `pollfd`.
+                let polled = unsafe { libc::poll(&raw mut ready, 1, -1) };
+                if polled < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if ready.revents & libc::POLLIN == 0 {
+                    return;
+                }
                 // SAFETY: every field of `seccomp_notif` admits an
                 // all-zero bit pattern.
                 let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
@@ -2892,7 +2916,7 @@ pub(crate) mod tests {
                 // SAFETY: `notice` is writable storage for one
                 // `seccomp_notif`.
                 if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
-                    return;
+                    continue;
                 }
                 let value = answer(&notice.data);
                 let mut response = libc::seccomp_notif_resp {
@@ -2905,10 +2929,9 @@ pub(crate) mod tests {
                     },
                 };
                 let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
+                // The send fails where a kill ended the reported call first.
                 // SAFETY: `response` lives through the call, which reads it.
-                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
-                    return;
-                }
+                unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) };
             }
         });
         let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -2939,6 +2962,7 @@ pub(crate) mod tests {
         let listener = unsafe { OwnedFd::from_raw_fd(listener) };
         let number = listener.as_raw_fd();
         given.send(listener).expect("premise: the thread waits");
+        served.wait();
         number
     }
 
@@ -4894,10 +4918,17 @@ pub(crate) mod tests {
             Some(-i64::from(if waits { libc::EINTR } else { libc::EIO }))
         });
         let mut leader = quiet("/bin/sh");
-        leader.arg("-c").arg(format!(
-            "sleep 600 & echo $$ $! > '{0}.part' && mv '{0}.part' '{0}'; wait",
-            noted.display()
-        ));
+        // The leader ends as `sleep`, which waits on no child. In the shell's
+        // `wait` it can reap the killed helper before its own kill ends it.
+        leader
+            .args([
+                "-c",
+                "/bin/sh -c 'echo $PPID $$ > \"$1.part\" && mv \"$1.part\" \"$1\"
+                    exec sleep 600' sh \"$1\" &
+                exec sleep 600",
+                "sh",
+            ])
+            .arg(&noted);
         let refused = super::spawn_leader(hooked(leader), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
         handed_back(&refused);

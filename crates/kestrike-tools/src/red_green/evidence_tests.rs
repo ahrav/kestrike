@@ -120,7 +120,7 @@ fn write_leased_within(
 /// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
 /// server grants no delegation.
 #[cfg(target_os = "linux")]
-fn on_a_network_file_system(file: &fs::File) -> bool {
+pub(crate) fn on_a_network_file_system(file: &fs::File) -> bool {
     // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
     // of `file`.
     let kind = unsafe {
