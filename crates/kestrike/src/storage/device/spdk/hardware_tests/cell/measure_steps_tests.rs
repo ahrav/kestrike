@@ -4783,6 +4783,37 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
 }
 
 #[test]
+fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
+    use super::measure::{FREE_PAGES, free_pages_of};
+    let scratch = Scratch::new();
+    let sys = scratch.path().join("sys");
+    let count = sys.join("kernel/mm/hugepages/hugepages-2048kB/free_hugepages");
+    std::fs::create_dir_all(count.parent().unwrap()).unwrap();
+    std::fs::write(&count, "7\n").unwrap();
+    assert_eq!(shown_attribute(&sys, &count).as_deref(), Some("7"));
+    assert_eq!(
+        free_pages_of(&sys, &count),
+        None,
+        "a plain directory's file"
+    );
+
+    let real = Path::new(FREE_PAGES);
+    let Some(text) = attribute_within(real, 4096) else {
+        println!("not run: this host has no count of free 2 MiB pages");
+        return;
+    };
+    let free = text.trim().parse::<u64>().ok();
+    assert!(free.is_some(), "{text:?}");
+    let read = |sys: &str| free_pages_of(Path::new(sys), real);
+    assert_eq!(read("/sys").is_some(), free.is_some(), "the mount's root");
+    assert!(
+        read("/sys/kernel").is_some(),
+        "a directory of the same sysfs mount"
+    );
+    assert_eq!(read("/proc"), None, "another mount");
+}
+
+#[test]
 fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let workload = scratch.path().join("workload.json");

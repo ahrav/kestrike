@@ -130,9 +130,19 @@ fn base(root: &Path, own: libc::c_long) -> Option<u64> {
 }
 
 fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    shown_where(root, own, path, limit, |_| true)
+}
+
+fn shown_where(
+    root: &Path,
+    own: libc::c_long,
+    path: &Path,
+    limit: usize,
+    admits: impl FnOnce(&File) -> bool,
+) -> Option<Vec<u8>> {
     let base = base(root, own)?;
     let file = opened(path)?;
-    if mount(&file)?.0 != base {
+    if mount(&file)?.0 != base || !admits(&file) {
         return None;
     }
     within(file, limit)
@@ -2817,7 +2827,15 @@ pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/f
 const NODE_PAGES: &str = "hugepages/hugepages-2048kB/free_hugepages";
 
 fn free_pages(count: &Path) -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), count)?;
+    free_pages_of(Path::new("/sys"), count)
+}
+
+/// `free_pages_of` reads `count` only through a sysfs descriptor on the same mount as `sys`.
+pub(crate) fn free_pages_of(sys: &Path, count: &Path) -> Option<u64> {
+    let sysfs = |file: &File| on(file, libc::SYSFS_MAGIC);
+    let bytes = shown_where(sys, libc::SYSFS_MAGIC, count, ATTRIBUTE_BYTES, sysfs)?;
+    let count = String::from_utf8(bytes).ok()?;
+    let count = count.trim();
     let canonical = count == "0" || !count.starts_with('0');
     let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
     (canonical && digits).then(|| count.parse().ok()).flatten()
