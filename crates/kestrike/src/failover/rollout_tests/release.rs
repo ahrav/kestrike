@@ -672,6 +672,16 @@ fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_low
             "succession {succession}"
         );
         assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+        let between = lower + 1;
+        assert!(between < held, "succession {succession}");
+        let start: fn(Release, Authorization) -> Command = under;
+        for (send, installed) in [(start, between), (back, lower)] {
+            let (mut live, mut view) = (successor.clone(), world.clone());
+            let command = send(release(1, NEW), granted(A, NEW, between));
+            let sent = tick(&mut live, &mut view, vec![command]);
+            assert_eq!(sent.decisions, [Decision::Accepted]);
+            assert_eq!(end_of(&live), Some(installed), "succession {succession}");
+        }
 
         world.inputs.store_alarm = true;
         let alarmed = run(&mut successor, &mut world, vec![], 1, World::complete);
@@ -691,6 +701,17 @@ fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_low
         assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
         let delivery = successor.deliverable(canary, &world.observation());
         assert_eq!(delivery, Err(Reason::Halted), "succession {succession}");
+        let mut next = successor_of(&successor, world.now_us);
+        let mut view = world.clone();
+        let replay = back(release(1, NEW), granted(A, NEW, held));
+        let replayed = run(&mut next, &mut view, vec![replay], 1, World::complete);
+        assert_eq!(
+            replayed.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(next.halt(), halted, "succession {succession}");
+        assert_eq!(end_of(&next), Some(lower), "succession {succession}");
 
         held += 1;
         let above = back(release(1, NEW), granted(A, NEW, held));
@@ -712,10 +733,100 @@ fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_low
     }
 }
 
-fn two_restarts_in_flight_and_a_build_halt(
-    first: Vec<([u8; 32], FormatSet)>,
-    reason: Reason,
-) -> (Gate, World, [Action; 2]) {
+fn installed_of(gate: &Gate) -> Option<(u64, u64)> {
+    (gate.installed()).map(|(release, granted)| (release.id, granted.until_us))
+}
+
+#[test]
+fn a_rollback_at_or_below_its_mark_installs_nothing_behind_the_install_of_another_release() {
+    let halted = Some(Reason::StoreRegression);
+    for again in [false, true] {
+        let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+        world.inputs.operator = true;
+        let high = world.now_us + HOUR_US;
+        let lower = high - HOUR_US / 2;
+        let replayed = back(release(1, NEW), granted(A, NEW, high));
+        let mut installs = vec![
+            replayed.clone(),
+            under(release(2, NEW), granted(A, NEW, high + 1)),
+        ];
+        if again {
+            installs.push(under(release(1, NEW), granted(A, NEW, lower)));
+        }
+        for command in installs {
+            let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+            assert_eq!(shown.decisions, [Decision::Accepted], "again {again}");
+        }
+        let installed = match again {
+            true => (1, lower),
+            false => (2, high + 1),
+        };
+        assert_eq!(installed_of(&gate), Some(installed), "again {again}");
+        world.inputs.store_alarm = true;
+        let alarmed = run(&mut gate, &mut world, vec![], 1, World::complete);
+        assert_eq!(alarmed.last(), (State::Halted, halted), "again {again}");
+        world.inputs.store_alarm = false;
+
+        let copied = run(&mut gate, &mut world, vec![replayed], 1, World::complete);
+        let answer = match again {
+            true => Decision::Accepted,
+            false => Decision::Refused(Reason::Authorization),
+        };
+        assert_eq!(copied.decisions, [answer], "again {again}");
+        assert_eq!(gate.halt(), halted, "again {again}");
+        assert_eq!(installed_of(&gate), Some(installed), "again {again}");
+
+        let above = back(release(1, NEW), granted(A, NEW, high + 2));
+        let taken = run(&mut gate, &mut world, vec![above], 1, World::complete);
+        assert_eq!(taken.decisions, [Decision::Accepted], "again {again}");
+        assert_eq!(gate.halt(), None, "again {again}");
+        assert_eq!(installed_of(&gate), Some((1, high + 2)), "again {again}");
+    }
+}
+
+#[test]
+fn the_install_of_a_ninth_pair_leaves_the_lowest_mark_as_a_floor_for_every_pair_the_list_lacks() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    world.inputs.operator = true;
+    let base = world.now_us + HOUR_US;
+    for id in 1..=9 {
+        let command = back(release(id, NEW), granted(A, NEW, base + id));
+        let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+        assert_eq!(shown.decisions, [Decision::Accepted], "release {id}");
+    }
+    assert_eq!(installed_of(&gate), Some((9, base + 9)));
+    let refused = Decision::Refused(Reason::Authorization);
+    let rows = [
+        ("the pair whose mark left the list", 1, base + 1, refused),
+        ("a pair the gate never installed", 10, base + 1, refused),
+        ("a pair the list holds, at its mark", 2, base + 2, refused),
+        (
+            "the pair that left, above the floor",
+            1,
+            base + 2,
+            Decision::Accepted,
+        ),
+        (
+            "a new pair above the floor",
+            10,
+            base + 2,
+            Decision::Accepted,
+        ),
+    ];
+    for (name, id, until_us, answer) in rows {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let command = back(release(id, NEW), granted(A, NEW, until_us));
+        let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+        assert_eq!(shown.decisions, [answer], "{name}");
+        let installed = match answer {
+            Decision::Accepted => (id, until_us),
+            _ => (9, base + 9),
+        };
+        assert_eq!(installed_of(&gate), Some(installed), "{name}");
+    }
+}
+
+fn two_restarts_in_flight(first: Vec<([u8; 32], FormatSet)>) -> (Gate, World, [Action; 2]) {
     let mut world = World::new();
     let fifth = Hosted {
         placement: placed(5, A),

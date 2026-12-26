@@ -1161,11 +1161,7 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
-    /// `Gate::parted` sets `lapsed`, and `Gate::start` clears it at the next install. While it is set,
-    /// `authorization.until_us` and `highest_us` are times of the predecessor's clock.
     lapsed: bool,
-    /// `highest_us` is the highest `until_us` among the authorizations that this release and wave have held.
-    highest_us: u64,
     /// The colors of the release that read done on a tick with whole store reads, no halt and no unreleased action of
     /// the release, in the order they were recorded. A recorded color stays done whatever ownership later reads;
     /// a `Start` or `Rollback` of another release id starts an empty list.
@@ -1183,6 +1179,37 @@ fn owner_of(observation: &Observation<'_>, shard: Shard, color: Color) -> Option
     let owner = observation.shard(shard)?.record?.owner;
     let placed = observation.host(owner)?.placement.color == color;
     placed.then_some(owner)
+}
+
+const MARKS: usize = 8;
+
+#[derive(Debug, Clone, Default)]
+struct Marks {
+    listed: Vec<((u64, Color), u64)>,
+    floor: Option<u64>,
+}
+
+impl Marks {
+    fn of(&self, release: u64, color: Color) -> Option<u64> {
+        let listed = (self.listed.iter()).find(|(pair, _)| *pair == (release, color));
+        listed.map(|&(_, mark)| mark).or(self.floor)
+    }
+
+    fn raise(&mut self, release: u64, color: Color, until_us: u64) {
+        let pair = (release, color);
+        let held = self.of(release, color);
+        let mark = held.map_or(until_us, |held| held.max(until_us));
+        self.listed.retain(|(listed, _)| *listed != pair);
+        self.listed.push((pair, mark));
+        if self.listed.len() <= MARKS {
+            return;
+        }
+        let lowest = (0..self.listed.len()).min_by_key(|&at| self.listed[at].1);
+        if let Some(at) = lowest {
+            let (_, left) = self.listed.remove(at);
+            self.floor = Some(self.floor.map_or(left, |floor| floor.max(left)));
+        }
+    }
 }
 
 impl Started {
@@ -1316,6 +1343,7 @@ pub struct Gate {
     refused: bool,
     surveyed: bool,
     wave: Option<Started>,
+    marks: Marks,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
@@ -1511,6 +1539,7 @@ impl Gate {
             refused: false,
             surveyed: false,
             wave: None,
+            marks: Marks::default(),
             actions: Vec::new(),
             halt: None,
             held_us: None,
@@ -3309,25 +3338,24 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        let replaced = |held: &Release, granted: &Authorization| {
-            held == release
-                && granted.wave == authorization.wave
-                && authorization.until_us <= granted.until_us
-        };
-        // `Rollback` checks for a copy against `highest_us`, also on a lapsed wave.
+        let mark = self.marks.of(release.id, wave.color);
+        let below = rollback && mark.is_some_and(|mark| authorization.until_us <= mark);
         // `Start` checks for a copy against the held `until_us` only while the wave stays live.
         let copied = (self.wave.as_ref()).is_some_and(|started| {
-            let held = match rollback {
-                true => Authorization {
-                    until_us: started.highest_us,
-                    ..started.authorization
-                },
-                false => started.authorization,
-            };
-            (rollback || !started.lapsed) && replaced(&started.release, &held)
+            let live = !started.lapsed && authorization.until_us <= started.authorization.until_us;
+            let named =
+                started.release == *release && started.authorization.wave == authorization.wave;
+            named
+                && match rollback {
+                    true => below,
+                    false => live,
+                }
         });
         if installed.is_some_and(|at| order < at) || copied {
             return Head::Decided(Decision::Accepted);
+        }
+        if below {
+            return Head::Decided(Decision::Refused(Reason::Authorization));
         }
         Head::Install(order)
     }
@@ -3425,16 +3453,12 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| started.finished_hosts.clone())
             .unwrap_or_default();
-        let highest_us = (self.wave.as_ref())
-            .filter(|_| renewed)
-            .map_or(authorization.until_us, |started| {
-                started.highest_us.max(authorization.until_us)
-            });
+        self.marks
+            .raise(release.id, wave.color, authorization.until_us);
         self.wave = Some(Started {
             release,
             authorization,
             lapsed: false,
-            highest_us,
             done,
             finished_hosts,
             members,
