@@ -1906,6 +1906,37 @@ fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
     );
 }
 
+#[test]
+fn a_read_of_an_opened_file_takes_the_file_from_offset_zero_and_refuses_a_later_offset() {
+    use std::io::{Seek, SeekFrom};
+    let dir = scratch("read-offset");
+    let path = dir.join("record");
+    fs::write(&path, b"0123456789").unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    let read = |file: &mut fs::File, offset: Option<u64>| {
+        if let Some(offset) = offset {
+            file.seek(SeekFrom::Start(offset)).unwrap();
+        }
+        Mappings::read_opened(file, 64, |_| true).map_err(|error| error.kind())
+    };
+    let seen = [
+        read(&mut file, None),
+        read(&mut file, None),
+        read(&mut file, Some(1)),
+        read(&mut file, Some(0)),
+    ];
+    fs::remove_dir_all(dir).unwrap();
+    let whole = || Ok(b"0123456789".to_vec());
+    let refused = || Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        seen,
+        [whole(), refused(), refused(), whole()],
+        "the read of a ten-byte file through one descriptor [as opened, behind that read with the offset at \
+         the file's end, from offset 1, from offset 0 again]: a reader that took what stands behind a later \
+         offset for the file would answer no bytes and then nine"
+    );
+}
+
 /// The create-only write takes a record's name only where it links nothing, by its path and in a held
 /// directory alike. Over an absent name it takes the steps of the replacing write and leaves the written
 /// bytes closed to group and others, with no staging file. Over a name that links an entry, a file, a link or
