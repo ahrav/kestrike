@@ -2298,6 +2298,54 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
     );
 }
 
+/// The backoff doubles behind each incarnation that did not serve (CORE-DECIDES): a status that is no
+/// `Serving` one steps the core and counts for no tenure. Four children in a row each write a `Starting`
+/// status and exit, under the cases' policy, whose backoff of 10 ms doubles to 80 ms, and the record's times
+/// hold each next start to its backoff from below: 10, 20, 40 and 80 ms behind the four ends. A shell that
+/// gave the core `Serving` for every status would start each child 10 ms behind the end before it, so the
+/// third start would stand less than 20 ms behind the second end and the fifth less than 80 ms behind the
+/// fourth.
+#[test]
+fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status() {
+    exact_child::run(
+        "bind::supervise::tests::the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unserved");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", status(incarnation, Phase::Starting, ended))]
+            };
+            let unserved = "f=starting,b,x=0";
+            let acts = [unserved, unserved, unserved, unserved, "serve"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the fifth start", || stage.starts().get(4).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            assert_eq!(starts.len(), 5, "{starts:?}");
+            let unserved = |nth: usize| {
+                [
+                    format!("start {nth}"),
+                    format!("status {nth} phase=Starting"),
+                    format!("end {nth} exit=0 label=stopped"),
+                ]
+            };
+            let mut told: Vec<String> = (1..=4).flat_map(unserved).collect();
+            told.extend(["start 5", "end 5 exit=0 label=stopped"].map(str::to_owned));
+            assert_eq!(stage.told(), told);
+            let record = stage.record();
+            let ends = record.iter().filter(|line| line.starts_with("end "));
+            let at_us = |line: &String| field(line, "at_us=").parse::<u64>().unwrap();
+            let backoffs = [10_000, 20_000, 40_000, 80_000];
+            for ((end, next), backoff) in ends.map(at_us).zip(&starts[1..]).zip(backoffs) {
+                assert!(next.incarnation >= end + backoff, "{backoff}: {record:#?}");
+            }
+        },
+    );
+}
+
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
