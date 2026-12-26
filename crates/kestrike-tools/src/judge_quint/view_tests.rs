@@ -132,7 +132,7 @@ fn the_view_gives_the_runner_s_constants_and_the_session_model_s_actions_and_wit
     let model = fs::read_to_string(top().join("quint/session.qnt")).unwrap();
     let defined: Vec<&str> = model
         .lines()
-        .filter_map(|line| line.strip_prefix("  val ")?.split_once(" = "))
+        .filter_map(|line| line.strip_prefix("  val ")?.split_once(" ="))
         .map(|(name, _)| name)
         .filter(|name| name.starts_with("witness"))
         .collect();

@@ -107,6 +107,8 @@ fn a_value_of_another_form_in_the_host_variable_is_refused() {
         "host-20261204T112307Z-9f2c61ag",
         "host-20261204T112307-9f2c61ab",
         "host-20261204112307Z-9f2c61ab",
+        "host-20261204t112307Z-9f2c61ab",
+        "host-20261204T112307z-9f2c61ab",
         "host-2026124T112307Z-9f2c61ab",
         " host-20261204T112307Z-9f2c61ab",
         "Host-20261204T112307Z-9f2c61ab",

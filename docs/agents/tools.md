@@ -710,8 +710,11 @@ The case `the_whole_listing_holds_each_declared_case_with_its_input_texts_and_it
 `crates/kestrike-tools/src/quint_check/listing_tests.rs` holds the listing to the dispatch: each case in
 its order with its declaration's fields, the input texts the dispatch gives and a join case's module.
 `crates/kestrike-tools/tests/quint_cases.rs` holds the built tool's three forms to the names of the
-registry and to each other. The recording of each family holds its cases' fields, argv and input
-texts. The family CLI tests replay recorded outputs and refusals. The loss writer's recording test
+registry and to each other. A family's recording holds the fields, argv and input texts of the cases
+it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
+lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
+`crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
+in no recording either, and its family's test file holds it. The family CLI tests replay recorded outputs and refusals. The loss writer's recording test
 in `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
 counts.
 

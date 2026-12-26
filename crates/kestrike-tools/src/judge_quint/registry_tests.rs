@@ -337,6 +337,17 @@ fn a_cases_map_off_the_runner_s_names_outcomes_or_counts_is_a_tool_failure() {
         ),
         (
             typecheck,
+            r#""typecheck": {"outcome": "ok"}, "extra": {"outcome": "ok"}"#,
+            "the registry's cases omit [] and add ['extra']",
+        ),
+        (
+            typecheck,
+            r#""typecheck": {"outcome": "ok", "note": 1}"#,
+            "typecheck: the registry entry {'outcome': 'ok', 'note': 1} holds fields other than its \
+             outcome and count",
+        ),
+        (
+            typecheck,
             r#""typecheck": ["ok"]"#,
             "typecheck: the registry entry ['ok'] is not a mapping",
         ),

@@ -351,15 +351,18 @@ fn a_passing_result_gives_its_kind_s_bounds_and_the_digest_of_the_log_the_runner
             assert_eq!(judged.as_deref(), Ok(bounds), "{kind}");
         }
     }
-    let made = made("violation");
-    fs::write(&made.view.log, "one\r\ntwo\rthree\n").expect("the log is written");
-    let credited = made.result().expect("the evidence passes");
-    let log = "one\ntwo\nthree\n";
-    assert_eq!(credited.digest(), hexdigest(log.as_bytes()));
-    assert_eq!(
-        *made.view.judged.borrow(),
-        [(log.to_owned(), "12".to_owned())]
-    );
+    for exit in ["12", "-1", "137"] {
+        let mut made = made("violation");
+        made.set(&[("returncode", exit)]);
+        fs::write(&made.view.log, "one\r\ntwo\rthree\n").expect("the log is written");
+        let credited = made.result().expect("the evidence passes");
+        let log = "one\ntwo\nthree\n";
+        assert_eq!(credited.digest(), hexdigest(log.as_bytes()));
+        assert_eq!(
+            *made.view.judged.borrow(),
+            [(log.to_owned(), exit.to_owned())]
+        );
+    }
     for seconds in ["0", "1.7976931348623157e308"] {
         assert_eq!(
             edited("typecheck", &[("seconds", seconds)]),
