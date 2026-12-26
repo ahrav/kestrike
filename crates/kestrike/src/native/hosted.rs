@@ -281,7 +281,7 @@ use std::net::Ipv4Addr;
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2637,6 +2637,25 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
     }
 }
 
+/// What a lock's line adds where the kernel denied the step the state directory or its lock file: the user
+/// the step runs as beside the directory's owner and mode. A unit's state directory is root's, so a `check`
+/// run as another user ends on this error, and the two users on one line say so. Empty for every other
+/// error and where either user cannot be read.
+fn denied(state: &Path, error: &std::io::Error) -> String {
+    if error.raw_os_error() != Some(libc::EACCES) {
+        return String::new();
+    }
+    let own = std::fs::metadata("/proc/thread-self");
+    let read = std::fs::metadata(state).and_then(|entry| Ok((entry, own?)));
+    read.map_or_else(
+        |_| String::new(),
+        |(entry, own)| {
+            let (step, directory) = (own.uid(), held_by(&entry));
+            format!("; this step runs as user {step}; the state directory: {directory}")
+        },
+    )
+}
+
 /// `check` for the state directory `state` names: the line [`check`]
 /// gives, rendered while the step holds the state directory's lock and
 /// written to `out` once it has dropped the lock, so a reader that takes
@@ -2657,7 +2676,10 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
                     "check:running",
                 ),
                 _ => (
-                    format!("taking the lock `{LOCK_NAME}`: {error}"),
+                    format!(
+                        "taking the lock `{LOCK_NAME}`: {error}{}",
+                        denied(state, &error)
+                    ),
                     "check:state",
                 ),
             })?;

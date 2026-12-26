@@ -916,6 +916,18 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
     assert!(said.starts_with(lock), "{said}");
     let lock = "kestrike-client: the state directory: taking the lock `bind.lock`: ";
     refused("serve", &locked, &mappings, lock);
+    // A directory the step's user cannot enter, as a unit's state directory, which is root's, is to another user: the lock's line holds the step's user and the directory's owner and mode. Root enters every directory, so the read is made as another user alone. A line that ends at the error says nothing of either user.
+    if user() != 0 {
+        mode(&bound, 0o000);
+        let checked = client(&["check".as_ref(), "--state".as_ref(), bound.as_os_str()]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        let me = user();
+        let denied = format!(
+            "kestrike-client: check:state: --state: taking the lock `bind.lock`: Permission denied (os error 13); this step runs as user {me}; the state directory: it is user {me}'s, with mode 0000; no record was read\n"
+        );
+        assert_eq!(said, denied);
+        mode(&bound, 0o700);
+    }
     mode(&shared, 0o700);
     let _ = fs::remove_dir_all(&root);
 }
