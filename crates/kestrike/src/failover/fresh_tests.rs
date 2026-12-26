@@ -17,7 +17,7 @@ use crate::failover::sim::{FOREIGN, Plane};
 use crate::storage::DeviceStatus;
 use crate::storage::activation::{Activation, Damage};
 use crate::storage::gate_fixture::{bounds_of, encode_report, foreign, limits};
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
 use crate::storage::store_tests::{SPARE, client, record as shard_of, shard};
 
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -3256,16 +3256,62 @@ fn created() -> ShardRecord {
 /// attach. `one_host` also returns the next shard's record, which names the same owner and active volume.
 fn one_host() -> (Shared, ShardRecord) {
     let store = Shared::new();
-    let mut reconciler = Reconciler::new(client(&store));
-    let first =
-        reconciler.provision_first(shard(), volume_id(), volume_record().layout, host(), ERA);
-    reconciler.create_shard(&first.unwrap(), created()).unwrap();
-    reconciler.record_attach(volume_id(), host(), ERA).unwrap();
+    let made = provisioner(&store).create_first(created(), volume_record().layout, ERA);
+    assert_eq!(made.map(|read| *read.value()), Ok(created()));
     let theirs = ShardRecord {
         shard: Shard::new(shard().get() + 1).unwrap(),
         ..created()
     };
     (store, theirs)
+}
+
+fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
+    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
+}
+
+#[test]
+fn a_second_shard_s_act_over_a_volume_that_serves_writes_nothing_and_the_owner_s_poll_continues() {
+    use crate::failover::poll::{Reads, Verdict, poll};
+    let (store, theirs) = one_host();
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let activated = run(&store, &mut plane(), &mut local, &mut card).expect("shard 7 serves");
+    let held = || {
+        let sim = store.0.borrow();
+        let item = |key: &Key| (*key, sim.current(key).cloned());
+        sim.keys().map(item).collect::<Vec<_>>()
+    };
+    let before = held();
+    let refused = provisioner(&store).create_first(theirs, volume_record().layout, ERA);
+    assert_eq!(
+        refused.map(drop),
+        Err(ReconcileError::VolumeRecorded(volume_id()))
+    );
+    assert_eq!(held(), before, "no record of either shard takes a write");
+    let tenure = shard_now(&store);
+    let volume = client(&store).read::<VolumeRecord>(Key::Volume(volume_id()));
+    let volume = volume.unwrap();
+    let listed = vec![holder().instance.as_str().to_owned()];
+    let reads = Reads {
+        shard: Some(&tenure),
+        volume: Some(volume.value()),
+        listed: Some(&listed),
+        peers: &[],
+    };
+    let entries = [registrant(own(), 1, true)];
+    let report = crate::failover::poll_tests::report_of(&entries);
+    let target = activated.session().target();
+    let bounds = bounds_of(limits());
+    let verdict = poll(
+        &holder(),
+        target,
+        own(),
+        Some(0),
+        Ok(&report),
+        &reads,
+        &bounds,
+    );
+    assert_eq!(verdict, Verdict::Continue);
 }
 
 #[test]

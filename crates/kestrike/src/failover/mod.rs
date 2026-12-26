@@ -167,6 +167,8 @@ mod arbiter_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod census_live_attach_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod create_first_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod create_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod detect_route_replay_tests;

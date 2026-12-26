@@ -1,0 +1,205 @@
+use crate::failover::poll_tests::volume as volume_of;
+use crate::failover::reconcile::{ReconcileError, Reconciler};
+use crate::failover::records::{
+    CodecError, CoveragePage, ERA, Layout, LayoutRefusal, MIN_ERA, Namespace, Reach, Record,
+    ShardRecord, VolumeState,
+};
+use crate::failover::sim::{host, layout};
+use crate::net::ownership::Shard;
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
+use crate::storage::store::{Client, Item, Key, Store, StoreError, Write};
+use crate::storage::store_tests::{record, shard};
+
+const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
+
+fn creation(reach: Reach) -> ShardRecord {
+    ShardRecord {
+        spare: None,
+        reach,
+        ..record()
+    }
+}
+
+fn provisioner<S: Store>(store: S) -> Reconciler<AsProvisioner<S>, MemLog> {
+    let mut client = Client::open(AsProvisioner(store), MemLog::default()).unwrap();
+    client.admit_single_reach_creates();
+    Reconciler::new(client)
+}
+
+fn act(store: &Shared, record: ShardRecord) -> Result<ShardRecord, ReconcileError> {
+    let created = provisioner(store.clone()).create_first(record, layout(), ERA);
+    created.map(|read| *read.value())
+}
+
+fn held(store: &Shared) -> Vec<(Key, Item)> {
+    let sim = store.0.borrow();
+    let item = |key: &Key| (*key, sim.current(key).cloned().unwrap());
+    sim.keys().map(item).collect()
+}
+
+#[test]
+fn the_act_creates_the_volume_s_record_then_the_pages_then_the_shard_record_for_each_reach() {
+    for reach in REACHES {
+        let store = Shared::new();
+        let trace = Recorder::new(&store);
+        let record = creation(reach);
+        let created = provisioner(trace.clone()).create_first(record, layout(), ERA);
+        let (shard, volume) = (Key::Shard(record.shard), Key::Volume(record.active));
+        let create = |key, bytes| Request::Write(key, Write::Create(bytes));
+        let page = |page| {
+            create(
+                Key::Page(record.shard, page),
+                CoveragePage::default().encode(),
+            )
+        };
+        let requests = [
+            Request::Read(shard),
+            create(volume, volume_of(VolumeState::Fresh, record.owner).encode()),
+            Request::Read(shard),
+            page(0),
+            page(1),
+            create(shard, record.encode()),
+        ];
+        assert_eq!(created.map(|read| *read.value()), Ok(record), "{reach:?}");
+        assert_eq!(trace.take(), requests, "{reach:?}");
+        let another = ShardRecord {
+            owner: host(15),
+            ..record
+        };
+        let stood = held(&store);
+        let refused = provisioner(trace.clone()).create_first(another, layout(), ERA);
+        assert_eq!(
+            refused.map(drop),
+            Err(ReconcileError::Conflict),
+            "{reach:?}"
+        );
+        assert_eq!(
+            (trace.take(), held(&store)),
+            (vec![Request::Read(shard)], stood)
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ending {
+    Cut,
+    Kept,
+    Dropped,
+}
+
+const WRITES: [usize; 4] = [1, 3, 4, 5];
+
+#[test]
+fn a_cut_or_a_lost_reply_at_each_write_ends_as_a_rerun_and_another_shard_s_act_find_it() {
+    let other = Shard::new(shard().get() + 1).unwrap();
+    for reach in REACHES {
+        for (written, at) in WRITES.into_iter().enumerate() {
+            for ending in [Ending::Cut, Ending::Kept, Ending::Dropped] {
+                let (store, record) = (Shared::new(), creation(reach));
+                let (passes, arm) = match ending {
+                    Ending::Cut => (at + 1, Arm::Unavailable),
+                    Ending::Kept => (at, Arm::Timeout { commit: true }),
+                    Ending::Dropped => (at, Arm::Timeout { commit: false }),
+                };
+                (0..passes).for_each(|_| store.schedule(Arm::Pass));
+                store.schedule(arm);
+                let first = act(&store, record);
+                store.0.borrow_mut().unschedule();
+                let left = held(&store);
+                let rerun = act(&store, record);
+                let behind = held(&store);
+                let theirs = ShardRecord {
+                    shard: other,
+                    ..record
+                };
+                let theirs = act(&store, theirs);
+
+                let case = format!("{reach:?}: {ending:?} at request {at}");
+                let stood = written + usize::from(ending != Ending::Dropped);
+                let recorded = Err(ReconcileError::VolumeRecorded(record.active));
+                assert_eq!(left.len(), stood, "{case}: the records the first call left");
+                if ending != Ending::Cut {
+                    let unknown = Err(ReconcileError::Store(StoreError::Unknown));
+                    assert_eq!(first, unknown, "{case}");
+                }
+                match stood {
+                    0 => assert_eq!((rerun, behind.len()), (Ok(record), 4), "{case}"),
+                    4 => assert_eq!((rerun, &behind), (Ok(record), &left), "{case}"),
+                    _ => assert_eq!((rerun, &behind), (recorded, &left), "{case}"),
+                }
+                assert_eq!((theirs, held(&store)), (recorded, behind), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_record_the_store_would_refuse_is_refused_before_any_request() {
+    let clean = creation(Reach::Shared);
+    let unclean = ShardRecord {
+        attempts: 1,
+        ..clean
+    };
+    let floor = Layout {
+        units: 18,
+        ..layout()
+    };
+    let elsewhere = ShardRecord {
+        namespace: Namespace::new([0x22; 16]).unwrap(),
+        ..clean
+    };
+    let no_delta = ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 });
+    let format = StoreError::Codec(CodecError::Version);
+    let rows = [
+        (
+            "an unclean record",
+            unclean,
+            layout(),
+            ERA,
+            ReconcileError::Unclean,
+        ),
+        (
+            "a layout below the created floor",
+            clean,
+            floor,
+            ERA,
+            no_delta,
+        ),
+        (
+            "an era below the least",
+            clean,
+            layout(),
+            MIN_ERA - 1,
+            ReconcileError::Conflict,
+        ),
+        (
+            "a format no create writes",
+            creation(Reach::Instance),
+            layout(),
+            ERA,
+            format.into(),
+        ),
+        (
+            "another namespace",
+            elsewhere,
+            layout(),
+            ERA,
+            StoreError::Namespace.into(),
+        ),
+        (
+            "a withdrawn client",
+            clean,
+            layout(),
+            ERA,
+            StoreError::Withdrawn.into(),
+        ),
+    ];
+    let store = Shared::new();
+    let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
+    let mut provisioner = Reconciler::new(client);
+    for (what, record, layout, era, refusal) in rows {
+        let refused = provisioner.create_first(record, layout, era).map(drop);
+        assert_eq!(refused, Err(refusal), "{what}");
+        assert_eq!(store.0.borrow().asked(), 0, "{what}: no request");
+    }
+}

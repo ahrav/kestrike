@@ -1079,10 +1079,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The record's named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
-        self.admit()?;
-        self.namespaced(&record)?;
-        self.creation(&Key::Shard(record.shard), &record)
-            .map_err(StoreError::Codec)?;
+        self.check_shard(&record)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
             let key = Key::Page(record.shard, page);
@@ -1097,6 +1094,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
         }
         self.create(Key::Shard(record.shard), record)
+    }
+
+    pub(crate) fn check_shard(&mut self, record: &ShardRecord) -> Result<(), StoreError> {
+        self.admit()?;
+        self.namespaced(record)?;
+        self.creation(&Key::Shard(record.shard), record)
+            .map(drop)
+            .map_err(StoreError::Codec)
     }
 
     /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the

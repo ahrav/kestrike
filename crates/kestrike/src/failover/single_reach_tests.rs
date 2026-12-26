@@ -508,6 +508,53 @@ fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_
     );
 }
 
+#[test]
+fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start_activates() {
+    use crate::failover::reconcile::{ReconcileError, Reconciler};
+    use crate::failover::records::{ERA, VolumeId};
+    use crate::storage::store::sim::{AsProvisioner, MemLog};
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        let record = single(fresh_fixture::shard_record(0), reach);
+        let cut = ShardRecord {
+            active: VolumeId::new("vol-0dead").unwrap(),
+            ..record
+        };
+        let act = |record| {
+            let principal = AsProvisioner(store.clone());
+            let mut client = Client::open(principal, MemLog::default()).unwrap();
+            client.admit_single_reach_creates();
+            let layout = fresh_fixture::volume_record().layout;
+            Reconciler::new(client).create_first(record, layout, ERA)
+        };
+        let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+            store.schedule(arm);
+        }
+        let stopped = act(cut).map(drop);
+        let left = stored();
+        let rerun = act(cut).map(drop);
+        let renamed = act(record).map(|read| *read.value());
+        let (mut local, mut script) = (Locals::default(), fresh_script().mapping(reach));
+        let started = fresh_for(reach).run(&mut client(&store), &mut local, &mut script);
+
+        let unavailable = ReconcileError::Store(StoreError::Unavailable);
+        assert_eq!(stopped, Err(unavailable), "{reach:?}: the cut");
+        assert_eq!(
+            (rerun, renamed),
+            (Err(ReconcileError::VolumeRecorded(cut.active)), Ok(record)),
+            "{reach:?}: the rerun, then the act under the new name"
+        );
+        assert!(started.is_ok(), "{reach:?}: {:?}", started.err());
+        assert_eq!(shard_now(&store).attempts, 1, "{reach:?}");
+        assert!(
+            left.is_some(),
+            "{reach:?}: the cut left the volume's record"
+        );
+        assert_eq!(stored(), left, "{reach:?}: the left record keeps its bytes");
+    }
+}
+
 pub(crate) fn reaches() -> [Reach; 3] {
     [
         instance(),

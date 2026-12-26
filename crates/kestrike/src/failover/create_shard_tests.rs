@@ -5,10 +5,10 @@
 
 use core::num::{NonZeroU16, NonZeroU32};
 
+use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
-    AttachmentEvent, CreationSource, ERA, EventKind, Host, Lineage, Namespace, Record, ShardRecord,
-    VolumeId, VolumeRecord, VolumeState,
+    ERA, Namespace, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::sim::{host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -271,29 +271,6 @@ fn stored_volume(store: &Shared, volume: VolumeId) -> VolumeRecord {
     VolumeRecord::decode(&item.unwrap().value).unwrap()
 }
 
-pub(crate) fn first_volume(shard: Shard, volume: VolumeId, owner: Host) -> VolumeRecord {
-    VolumeRecord {
-        volume,
-        state: VolumeState::Fresh,
-        source: CreationSource::Provisioned,
-        lineage: Lineage::None,
-        modification: None,
-        layout: layout(),
-        next: 1,
-        forced: false,
-        fence: 0,
-        pairs: Vec::new(),
-        events: vec![AttachmentEvent {
-            seq: 0,
-            kind: EventKind::Attach,
-            host: owner,
-            era: ERA,
-            instance: None,
-        }],
-        shard: Some(shard),
-    }
-}
-
 #[test]
 fn the_first_volume_s_record_stands_fresh_with_its_owner_s_attach_as_event_0() {
     let store = Shared::new();
@@ -303,7 +280,7 @@ fn the_first_volume_s_record_stands_fresh_with_its_owner_s_attach_as_event_0() {
     let repeated = Reconciler::new(client(&store)).record_attach(volume, host(OWNER), ERA);
 
     assert_eq!(made.map(drop), Ok(()));
-    assert_eq!(stood, first_volume(shard(), volume, host(OWNER)));
+    assert_eq!(stood, volume_of(VolumeState::Fresh, host(OWNER)));
     assert_eq!(repeated.map(drop), Ok(()), "the same host and era");
     assert_eq!(
         (

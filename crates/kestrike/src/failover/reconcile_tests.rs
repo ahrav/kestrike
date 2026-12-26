@@ -221,10 +221,7 @@ fn world() -> Shared {
 }
 
 fn create_first(store: &Shared, record: ShardRecord) -> Result<Read<ShardRecord>, ReconcileError> {
-    let mut provisioner = provisioner(store);
-    let first =
-        provisioner.provision_first(record.shard, record.active, layout(), record.owner, ERA)?;
-    provisioner.create_shard(&first, record)
+    provisioner(store).create_first(record, layout(), ERA)
 }
 
 fn unnamed_world() -> Shared {
