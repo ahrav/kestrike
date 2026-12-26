@@ -943,8 +943,7 @@ fn returns(log: impl FnOnce() + Send + 'static) -> bool {
 }
 
 fn limited<T>(resource: c_int, soft: u64, body: impl FnOnce() -> T) -> T {
-    // A limit is the pair of its soft and its hard value.
-    let mut entered = [0_u64; 2];
+    let mut entered = [0u64; 2];
     // SAFETY: `getrlimit` writes `entered`, and both `setrlimit` calls read a live limit.
     assert_eq!(unsafe { getrlimit(resource, &raw mut entered) }, 0);
     let [_, hard] = entered;
