@@ -13,11 +13,12 @@ use std::process::Stdio;
 
 use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
 use crate::json::{self, Value};
+#[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::python::hexdigest;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::tools::no_python::{
-    SETS, STORED, Start, Tree, entered, is_object_id, output, output_of,
+    LISTING, SETS, STORED, Start, Tree, entered_of, is_object_id, looked_up, output, output_of,
 };
 use crate::verify_receipts::walk::{self, Unopened};
 use crate::verify_receipts::{Link, bounded_read, open_nowait};
@@ -45,7 +46,10 @@ With --commit, COMMIT is the full object id of a commit in the repository Git fi
 checkout, and WORKLOAD is the workload file's path from the top of that commit's tree. The tool
 reads the workload file and each row's file from the commit's tree, through one listing of the
 tree and one read of each blob, and reads no file of the working tree. A link or a submodule
-at a row's path or at WORKLOAD exits 2.
+at a row's path or at WORKLOAD exits 2. So do a listing of more than 67108864 bytes, a listed
+object that Git states as no blob, and a path for which Git's own lookup in the commit fails or
+gives another object than the listing: a tree entry whose own name holds a slash lists as a
+path below a directory, and the lookup finds no object there.
 A seal takes its rows at the commit it is made from: check a seal with --commit and that
 commit. Without --commit a pass holds for the working tree while no other process changes it,
 and it shows nothing of a commit. A pass in either form says nothing of a file that no row
@@ -166,6 +170,15 @@ pub(super) fn judged(top: &Path, workload: &Path) -> Result<Vec<String>, String>
 }
 
 pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Vec<String>, String> {
+    committed_of(start, id, workload, LISTING)
+}
+
+pub(super) fn committed_of(
+    start: Start<'_>,
+    id: &str,
+    workload: &str,
+    listing: u64,
+) -> Result<Vec<String>, String> {
     if !is_object_id(id.as_bytes()) {
         return Err(format!("{id:?} is no full object id"));
     }
@@ -178,7 +191,7 @@ pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Ve
     if reply.strip_suffix(b"\n") != Some(id.as_bytes()) {
         return Err(format!("{id} is the id of no commit"));
     }
-    let listed = entered(start, Tree::Commit(id))?;
+    let listed = entered_of(start, Tree::Commit(id), listing)?;
     let blob = |path: &str, most: u64| -> Result<Option<Vec<u8>>, String> {
         let at = listed.binary_search_by(|(kept, _)| kept.as_slice().cmp(path.as_bytes()));
         let Ok(at) = at else {
@@ -190,6 +203,13 @@ pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Ve
                 "{path}: the commit holds no regular file at the path"
             ));
         };
+        looked_up(start, id, path, blob.as_bytes())?;
+        let kind = output(start, &["cat-file", "-t", blob])?;
+        if kind != b"blob\n" {
+            return Err(format!(
+                "{path}: the object that the commit lists at the path is no blob"
+            ));
+        }
         let stated = output(start, &["cat-file", "-s", blob])?;
         let size = stated
             .strip_suffix(b"\n")
@@ -225,6 +245,7 @@ pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Ve
 }
 
 fn at_commit(top: &Path, id: &str, workload: &str) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "linux")]
     refuse_ignored_sigchld()?;
     let mut environ = caller_environ();
     environ.retain(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_TRACE"));

@@ -1514,6 +1514,7 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "r#true",
         "not(r#true)",
         "not(r#false)",
+        "r#false",
         "test,,",
         "feature = \"\\u{_6d}easure\"",
         "feature = \"\\u{+6d}easure\"",
@@ -1959,6 +1960,8 @@ fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent
         .filter(|(_, text)| text.lines().any(|line| line.starts_with("kestrike =")))
         .count();
     assert!(taking > 0, "no manifest under crates/ takes the crate");
+    let root = std::fs::read_to_string(crates.join("../Cargo.toml")).unwrap();
+    dependents.push(("the workspace root".to_owned(), root));
     let read: Vec<(&str, &str)> = dependents
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
@@ -2060,6 +2063,18 @@ fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
     }
     let apart = "[package]\nname = \"kestrike-tools\"\nrepository = \"https://github.com/ahrav/kestrike\"\n# kestrike/measure\n\n[dependencies]\nkestrike = { path = \"../kestrike\" }\nkestrike_sys = \"1\"\n";
     assert_eq!(measure_gaps(OWN, &[("apart", apart)]), Vec::<String>::new());
+    let aliased = "[workspace.dependencies]\ncache = { package = \"kestrike\", path = \"crates/kestrike\", features = [\"measure\"] }\n";
+    let inheriting = "[dependencies]\ncache = { workspace = true }\n";
+    let members = [("taker", TAKES), ("member", inheriting)];
+    assert_eq!(measure_gaps(OWN, &members), Vec::<String>::new());
+    let rooted = [members[0], members[1], ("the workspace root", aliased)];
+    assert_eq!(
+        measure_gaps(OWN, &rooted),
+        [
+            "the workspace root: cache = { package = \"kestrike\", path = \"crates/kestrike\", \
+             features = [\"measure\"] }"
+        ]
+    );
     let own = format!(
         "{OWN}\n[dev-dependencies]\nkestrike = {{ path = \".\", features = [\"measure\"] }}\n"
     );

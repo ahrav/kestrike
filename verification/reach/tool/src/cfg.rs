@@ -28,11 +28,15 @@ pub const FALSE: [&str; 8] = [
 /// is false, a `cfg_attr` whose predicate is true and that applies such an
 /// attribute, or a test attribute such as `#[test]` or `#[tokio::test]`.
 pub fn gated(attributes: &[Attribute]) -> bool {
-    attributes.iter().any(|attribute| match &attribute.meta {
+    attributes.iter().any(|attribute| excludes(&attribute.meta))
+}
+
+fn excludes(meta: &Meta) -> bool {
+    match meta {
         Meta::Path(path) => gates(&names(path), None),
         Meta::List(list) => gates(&names(&list.path), Some(&list.tokens)),
         Meta::NameValue(_) => false,
-    })
+    }
 }
 
 fn names(path: &Path) -> Vec<String> {
@@ -85,18 +89,8 @@ fn applies_gate(arguments: &TokenStream) -> bool {
     };
     evaluate(&predicate) == Some(true)
         && parts.any(|attribute| {
-            let names: Vec<String> = attribute
-                .iter()
-                .filter_map(|tree| match tree {
-                    TokenTree::Ident(ident) => Some(ident.unraw().to_string()),
-                    _ => None,
-                })
-                .collect();
-            let arguments = attribute.iter().find_map(|tree| match tree {
-                TokenTree::Group(group) => Some(group.stream()),
-                _ => None,
-            });
-            gates(&names, arguments.as_ref())
+            let applied: TokenStream = attribute.into_iter().collect();
+            syn::parse2::<Meta>(applied).is_ok_and(|meta| excludes(&meta))
         })
 }
 

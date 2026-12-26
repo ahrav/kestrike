@@ -592,6 +592,37 @@ fn pinned_has_no_verdict_for_a_tree_that_names_a_directory_twice() {
 }
 
 #[test]
+fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
+    let fixture = fixture("record-places-slash-behind");
+    let repo = &fixture.repo;
+    let first = repo.blob(AT_COMMIT.as_bytes());
+    let second = repo.blob(b"fn two() {}\n");
+    let source = literal_tree(repo, &[("100644 a.rs", first.as_str())]);
+    let entries = [
+        ("40000 src", source.as_str()),
+        ("100644 src/b.rs", second.as_str()),
+    ];
+    let root = literal_tree(repo, &entries);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    let absent = repo
+        .command("git")
+        .args(["cat-file", "-e", &format!("{commit}:src/b.rs")])
+        .status();
+    assert!(
+        !absent.expect("git starts").success(),
+        "Git finds no src/b.rs in the commit"
+    );
+    for name in RECORDS {
+        let text = record(&commit, "`src/b.rs`, `two`: \"fn two() {}\"\n");
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    let opening = format!("{NAME}: src/b.rs: Git's lookup finds no object at the path: ");
+    assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
 fn pinned_has_no_verdict_for_a_tree_that_names_a_file_and_a_directory_by_one_name() {
     let fixture = fixture("record-places-file-and-directory");
     let repo = &fixture.repo;

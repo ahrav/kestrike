@@ -6,7 +6,7 @@ use std::path::Path;
 use super::record::{CELL, Place, read};
 use super::source::{commit, committed, in_tree, standing};
 use crate::text::escaped;
-use crate::tools::no_python::{Start, Tree, entered, is_object_id};
+use crate::tools::no_python::{Start, Tree, entered, is_object_id, looked_up};
 
 /// `RECORDS` holds paths relative to the tree root.
 pub const RECORDS: [&str; 2] = [
@@ -89,7 +89,11 @@ fn blobs<'a>(
             .filter_map(|(path, id)| Some((path.as_slice(), id.as_deref()?)))
             .collect();
         for source in run {
+            if ids.contains_key(source) {
+                continue;
+            }
             if let Some(id) = listed.get(source.1.as_bytes()) {
+                looked_up(start, commit, source.1, id)?;
                 ids.insert(*source, String::from_utf8_lossy(id).into_owned());
             }
         }

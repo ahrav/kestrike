@@ -2439,7 +2439,12 @@ which reads the whole index from any directory of the work tree, under a relativ
 their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A
 commit's listing carries its directory records too: a directory record at the path of an earlier
 file, link or submodule record gives no verdict, and so does a record below a directory whose own
-record does not stand ahead of it, which is the listing of a tree entry whose name holds a `/`. A path
+record does not stand ahead of it, which is the listing of a tree entry whose name holds a `/`
+where the tree holds no directory of that prefix. Behind a real directory of the prefix such an
+entry lists as a path below it, so `record-places pinned` and `workload-inputs --commit` ask Git's
+own lookup of `<commit>:<path>` for each path they take from a commit's listing and give no
+verdict where it fails or gives another object. A listing of more than 67,108,864 bytes gives no
+verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -3956,7 +3961,9 @@ a full object id, through one listing of that tree and one read of each blob, an
 of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
 row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
 standard error for a top that is no directory, a workload file or a row it refuses and a file
-whose read fails. A usage fault exits 2 with the whole usage text on standard error, which states
+whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
+for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
+exits 2 with the whole usage text on standard error, which states
 the form of a row, the two lines and the bounds.
 
 A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that

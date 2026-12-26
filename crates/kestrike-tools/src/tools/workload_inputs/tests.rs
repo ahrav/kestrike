@@ -1,7 +1,12 @@
 use std::fs;
+use std::io;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 
-use super::{INPUT_MAX_BYTES, Row, USAGE, WORKLOAD_MAX_BYTES, differing, judged, rows};
+use super::{
+    INPUT_MAX_BYTES, Row, USAGE, WORKLOAD_MAX_BYTES, committed, committed_of, differing, judged,
+    rows,
+};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 
@@ -204,4 +209,71 @@ fn a_constant_outside_json_and_a_top_that_is_no_directory_end_the_check() {
         let refused = format!("the top {} is no directory that reads", top.display());
         assert_eq!(judged(&top, &file), Err(refused));
     }
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const LISTED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+fn stand_in(script: &str) -> impl Fn(&[&str], bool) -> io::Result<Child> + '_ {
+    move |args, _| {
+        Command::new("sh")
+            .args(["-c", script, "git"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    }
+}
+
+fn scripted(marker: &Path, kind: &str) -> String {
+    let text = workload("[]");
+    format!(
+        "case $1 in rev-parse) case $4 in *:*) printf '{LISTED}\\n';; *) printf '{COMMIT}\\n';; \
+         esac;; ls-tree) printf '100644 blob {LISTED}\\tw.json\\0';; cat-file) case $2 in -t) \
+         printf '{kind}';; -s) : > '{marker}'; printf '{size}\\n';; blob) printf '%s' \
+         '{text}';; esac;; esac",
+        marker = marker.display(),
+        size = text.len(),
+    )
+}
+
+#[test]
+fn a_listing_within_its_byte_bound_is_read_and_one_byte_more_ends_the_check_ahead_of_a_blob() {
+    let scratch = Scratch::new("workload-inputs");
+    let marker = scratch.0.join("sized");
+    let script = scripted(&marker, "blob\\n");
+    let start = stand_in(&script);
+    let record = format!("100644 blob {LISTED}\tw.json\0");
+    let most = u64::try_from(record.len()).expect("a record's length");
+    let above = committed_of(&start, COMMIT, "w.json", most - 1).expect_err("one byte more");
+    let bound = format!("Git wrote more than {} bytes to standard output", most - 1);
+    assert!(above.contains(&bound), "{above}");
+    assert!(
+        !marker.exists(),
+        "a blob's size is asked behind the refusal"
+    );
+    assert_eq!(committed_of(&start, COMMIT, "w.json", most), Ok(Vec::new()));
+    assert!(marker.exists(), "the sound run asks the blob's size");
+}
+
+#[test]
+fn a_listed_object_that_git_states_as_no_blob_ends_the_check_ahead_of_its_size() {
+    let scratch = Scratch::new("workload-inputs");
+    for kind in ["tag\\n", "tree\\n", "commit\\n", "", "blob", "blob\\n\\n"] {
+        let marker = scratch.0.join("sized");
+        let script = scripted(&marker, kind);
+        let refused = committed(&stand_in(&script), COMMIT, "w.json").expect_err(kind);
+        assert_eq!(
+            refused, "w.json: the object that the commit lists at the path is no blob",
+            "{kind}"
+        );
+        assert!(!marker.exists(), "{kind}: the size is asked of no blob");
+    }
+    let marker = scratch.0.join("sized");
+    let script = scripted(&marker, "blob\\n");
+    assert_eq!(
+        committed(&stand_in(&script), COMMIT, "w.json"),
+        Ok(Vec::new())
+    );
 }

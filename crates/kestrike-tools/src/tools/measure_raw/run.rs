@@ -703,26 +703,31 @@ fn writable(device: &str, flushed: bool, sys: &Path) -> Result<Opened, String> {
         .metadata()
         .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?;
     let kind = status.file_type();
-    let regular = kind.is_file().then(|| Opened::Regular {
-        dev: status.dev(),
-        ino: status.ino(),
-    });
-    let block = kind.is_block_device().then(|| status.rdev());
-    identified(regular, block, flushed, sys, device)
+    let opened = if kind.is_file() {
+        Some(Opened::Regular {
+            dev: status.dev(),
+            ino: status.ino(),
+        })
+    } else {
+        kind.is_block_device().then(|| Opened::Block {
+            rdev: status.rdev(),
+        })
+    };
+    identified(opened, flushed, sys, device)
 }
 
 pub(super) fn identified(
-    regular: Option<Opened>,
-    block: Option<u64>,
+    opened: Option<Opened>,
     flushed: bool,
     sys: &Path,
     device: &str,
 ) -> Result<Opened, String> {
-    match (regular, block) {
-        (Some(file), _) => Ok(file),
-        (_, Some(rdev)) if flushed => Ok(Opened::Block { rdev }),
-        (_, Some(rdev)) => unflushed(sys, device, rdev).map(|()| Opened::Block { rdev }),
-        _ => Err(unfit(device)),
+    match opened {
+        Some(Opened::Block { rdev }) if !flushed => {
+            unflushed(sys, device, rdev).map(|()| Opened::Block { rdev })
+        }
+        Some(opened) => Ok(opened),
+        None => Err(unfit(device)),
     }
 }
 

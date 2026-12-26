@@ -1248,19 +1248,18 @@ fn the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty() {
 #[test]
 fn the_admission_asks_the_report_of_an_unflushed_block_device_alone() {
     let (disk, file) = (libc::makedev(259, 7), Opened::Regular { dev: 5, ino: 77 });
-    let block = Ok(Opened::Block { rdev: disk });
+    let device = Opened::Block { rdev: disk };
+    let block = Ok(device);
     let back = reported(Some("write back\n"));
     let through = reported(Some("write through\n"));
-    let at = |sys: &Scratch, regular, block, flushed| {
-        identified(regular, block, flushed, &sys.0, "/dev/cell")
-    };
-    assert_eq!(at(&through, None, Some(disk), false), block);
-    assert_eq!(at(&back, None, Some(disk), true), block);
-    let refused = at(&back, None, Some(disk), false).expect_err("a volatile write cache");
+    let at = |sys: &Scratch, opened, flushed| identified(opened, flushed, &sys.0, "/dev/cell");
+    assert_eq!(at(&through, Some(device), false), block);
+    assert_eq!(at(&back, Some(device), true), block);
+    let refused = at(&back, Some(device), false).expect_err("a volatile write cache");
     assert!(refused.contains("holds \"write back\\n\""), "{refused}");
     for flushed in [false, true] {
-        assert_eq!(at(&back, Some(file), None, flushed), Ok(file), "{flushed}");
-        let neither = at(&through, None, None, flushed).expect_err("another kind of file");
+        assert_eq!(at(&back, Some(file), flushed), Ok(file), "{flushed}");
+        let neither = at(&through, None, flushed).expect_err("another kind of file");
         assert!(
             neither.contains("names neither a block device"),
             "{neither}"

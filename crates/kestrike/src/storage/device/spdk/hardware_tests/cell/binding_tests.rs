@@ -3349,6 +3349,16 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
         !missing.status.success(),
         "a read with no GIT_NO_LAZY_FETCH fetched the blob over the file transport"
     );
+    let mut fetching = git_command(&clone, &["cat-file", "-e", &blob]);
+    fetching
+        .env_remove("GIT_NO_LAZY_FETCH")
+        .env("GIT_ALLOW_PROTOCOL", "file");
+    let fetched = output_quiet(&mut fetching).expect("git starts");
+    assert!(
+        fetched.status.success(),
+        "a read with neither fetch guard fetches the blob: {}",
+        git_said(&fetched)
+    );
     assert!(git_in(&source, &["cat-file", "-e", &blob]).status.success());
     let parent = |commit: &str| told(&source, &["rev-parse", &format!("{commit}^{{tree}}")]);
     let (own, other) = (parent(&first), parent(&second));
@@ -3356,15 +3366,12 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
     told(&source, &["replace", &first, &second]);
     told(&source, &["config", "core.useReplaceRefs", "true"]);
     assert_eq!(parent(&first), own, "the read followed the replacement");
-    let mut unguarded = std::process::Command::new("git");
-    unguarded
-        .arg("-C")
-        .arg(&source)
-        .args(["rev-parse", &format!("{first}^{{tree}}")])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env_remove("GIT_NO_REPLACE_OBJECTS");
+    let replaced = format!("{first}^{{tree}}");
+    let words = ["-c", "core.useReplaceRefs=true", "rev-parse", &replaced];
+    let mut unguarded = git_command(&source, &words);
+    unguarded.env_remove("GIT_NO_REPLACE_OBJECTS");
     let unguarded = output_quiet(&mut unguarded).expect("git starts");
+    assert!(unguarded.status.success(), "{}", git_said(&unguarded));
     assert_eq!(
         String::from_utf8_lossy(&unguarded.stdout).trim_end(),
         other,
