@@ -474,7 +474,8 @@ impl Trusted {
     /// file system of the directory that holds the link.
     fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let held = super::held_directory::path_descriptor(component, libc::O_NOFOLLOW)
+        let pin = libc::O_PATH | libc::O_NOFOLLOW;
+        let held = super::held_directory::opened_path(component, pin, 0)
             .map_err(|_| refused(PathFault::Unread))?;
         match file_system_type(held.as_fd()) {
             Ok(kind) if local_fs::local(kind) => {}

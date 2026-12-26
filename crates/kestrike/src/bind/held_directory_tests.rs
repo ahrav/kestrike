@@ -1054,10 +1054,10 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
 }
 
 #[test]
-fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+fn an_open_by_path_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
     use std::os::fd::AsRawFd;
 
-    use super::held_directory::path_descriptor;
+    use super::held_directory::{CALLS, opened_path};
     let dir = scratch("path-descriptor");
     std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
     let held = |opened: std::io::Result<fs::File>| {
@@ -1068,13 +1068,27 @@ fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
             (flags & libc::O_PATH != 0, link)
         })
     };
-    let directory = held(path_descriptor(&dir, libc::O_DIRECTORY));
-    let link = held(path_descriptor(&dir.join("link"), libc::O_NOFOLLOW));
+    CALLS.set(0);
+    let directory = held(opened_path(&dir, libc::O_PATH | libc::O_DIRECTORY, 0));
+    let pin = libc::O_PATH | libc::O_NOFOLLOW;
+    let link = held(opened_path(&dir.join("link"), pin, 0));
+    let by_path = CALLS.replace(0);
+    let held_directory = HeldDirectory::open(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let by_open = CALLS.replace(0);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
-        (directory, link),
-        (Ok((true, false)), Ok((true, true))),
+        (directory, link, by_path),
+        (Ok((true, false)), Ok((true, true)), 2),
         "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
-         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`], and the module's `openat` calls of the two opens: an \
+         open that lost `O_PATH` fails on the link with `ELOOP`, and an open through the standard library's \
+         options counts no call"
+    );
+    assert_eq!(
+        (held_directory, by_open),
+        (Ok(()), 1),
+        "(the held directory's open, the module's `openat` calls it made)"
     );
 }

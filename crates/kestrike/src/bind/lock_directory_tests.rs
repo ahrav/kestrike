@@ -858,7 +858,7 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     use std::rc::Rc;
 
     use super::fixture::{OpenWatch, data_opened};
-    use super::held_directory::{PINNED, path_descriptor};
+    use super::held_directory::{PINNED, opened_path};
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
@@ -869,7 +869,7 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     });
     let seen = [&file, &fifo, &directory].map(|path| {
         let pin_alone = data_opened(path, || {
-            drop(path_descriptor(path, libc::O_NOFOLLOW));
+            drop(opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0));
         });
         let watch = Rc::new(OpenWatch::on(path));
         let (at_pin, raised) = (Rc::clone(&watch), Rc::new(Cell::new(None)));
