@@ -296,7 +296,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     starts no child and ends with status 2 itself. Status 9 is the end of the owner's store cycle, behind which
     the supervisor starts no child either, and the next start follows a `reset`. Both wait for an operator.
     Every other end of a `run` is followed by the next start, a start that the mark of the boot refused among
-    them: under a mark of the running boot each such start is refused again, at the backoff's cap, until the
+    them: under a mark of the running boot each such start is refused again, behind the backoff, until the
     host boots again. A `run` that keeps its process is no end, and the supervisor waits on it. A stop sends
     SIGTERM to the unit's control group (`KillMode=control-group`, `KillSignal=SIGTERM`); the supervisor
     forwards it through the child's descriptor, sends no SIGKILL and exits behind the child's end, and the
