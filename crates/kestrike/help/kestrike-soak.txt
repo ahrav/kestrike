@@ -237,7 +237,9 @@ The run line follows in the same write, behind the volume's attach and
 ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,
 volume, serial, PCI address, reach), the instance and the boot of the
-mappings record, and the session the run took from the soak store. It holds
+mappings record, and the session the run took from the soak store. Its
+`occupied_bytes` counts the bytes of the volume that the run occupies, from
+the volume's start, and `volume_bytes` beside it is the volume's size. It holds
 the host's wall clock at the run's start, in seconds since the Unix epoch,
 as `own_wall_clock_unix_seconds`, or null where that clock reads a time
 before the epoch. That number is the host's own reading: no other party
@@ -290,7 +292,10 @@ that the run recorded no failure, that every record the soak held at its
 close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
-earlier run on the volume. The read-back and the drain share one patience
+earlier run on the volume. A run occupies the first 64 MiB of the volume and
+holds at most 32 records of up to 200,000 bytes there: a pass shows nothing
+of the rest of the volume, nor of its speed. The read-back and the drain
+share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
