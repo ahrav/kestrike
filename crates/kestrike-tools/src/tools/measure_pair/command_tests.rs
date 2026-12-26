@@ -645,7 +645,10 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
     let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
     let three = uncounted(&failed(under + 1));
-    assert!(three.ends_with(": 799 planned misses, 0 refused, 3 failed"), "{three}");
+    assert!(
+        three.ends_with(": 799 planned misses, 0 refused, 3 failed"),
+        "{three}"
+    );
     let notes: Vec<String> = [three].into_iter().chain(hits).collect();
     assert_eq!(noted(&ended), notes);
 
@@ -1020,11 +1023,11 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[5]).collect();
     assert_eq!(targets(&ended.out), kind_rows(&printed));
     let misses = driver.iter().filter(|line| line.contains("\"miss\""));
+    let misses = misses.count();
     let notes = [
         format!(
-            "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for \
-             no measure",
-            misses.count()
+            "measure-pair: {misses} samples are neither a hit nor an acknowledged fill and count \
+             for no measure: {misses} planned misses, 0 refused, 0 failed"
         ),
         "measure-pair: hit-throughput: of the requests the phase saturation started, by record \
          size, 8076: 0 of 0, 8192: 0 of 0, 15743: 0 of 0, 241011: 0 of 0 ended with another \
