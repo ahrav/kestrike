@@ -39,10 +39,10 @@ pub const GAP_ACK_US: u64 = 1_000;
 
 /// Timing of the client's retries and its window.
 ///
-/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after the turn that handed its first GET to the transport, where each due retry is polled at its time. [`new`](FetchCore::new) and [`Client::initialize`](super::Client::initialize) take any two values: neither calls [`check_ladder`](Self::check_ladder), which holds the two to their low ends for the start that calls it.
+/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after the turn that handed its first GET to the transport, where each due retry is polled at its time. [`new`](FetchCore::new) takes any two values, and [`Client::initialize`](super::Client::initialize) any but a retry time of zero: neither calls [`check_ladder`](Self::check_ladder), which holds the two to their low ends for the start that calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchConfig {
-    /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a retry falls due again at each poll with no time passed.
     pub retry_us: u64,
     /// `attempts` limits consecutive unanswered retries. The owner's PARKED answer resets the count for the request it names. At zero a request sends its first GET, resends nothing and ends one `retry_us` behind the turn that handed that GET to the transport.
     pub attempts: u32,
