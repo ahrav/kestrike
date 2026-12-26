@@ -1,6 +1,6 @@
 //! A frame tag as a polynomial MAC: the POLYVAL (RFC 8452) of a frame's MAC input under a hash key, encrypted as one AES-128 block (FIPS 197) under a block key.
 //!
-//! The construction is the universal-hash MAC of Wegman and Carter (*New Hash Functions and Their Use in Authentication and Set Equality*, 1981) with a block cipher in the place of the one-time pad, the form AES-GCM-SIV (RFC 8452) gives its tag: two inputs take one tag only where their POLYVALs collide, and the cipher hides each POLYVAL from a peer without the key. A tag costs one pass of carry-less multiplies over fourteen blocks and ten cipher rounds, and no step of one tag waits on another tag's.
+//! The construction is the universal-hash MAC of Wegman and Carter (*New Hash Functions and Their Use in Authentication and Set Equality*, 1981) with a block cipher in the place of the one-time pad, the form AES-GCM-SIV (RFC 8452) gives its tag: two inputs take one tag only where their POLYVALs collide, and the cipher hides each POLYVAL from a peer without the key. A tag costs one pass of carry-less multiplies over fourteen blocks and ten cipher rounds, with a second pass over a covered body that is no digest, and no step of one tag waits on another tag's.
 //!
 //! Invariants owned by this module:
 //!
@@ -9,11 +9,11 @@
 //! - Tagging allocates nothing and returns the same tag on every CPU.
 //! - A key's subkeys stay in the [`PolyKey`] and the computation; the type has no `Debug`, so diagnostics carry none of them.
 //!
-//! What the construction does not give: a holder of the key can build two inputs with one tag, since the hash is linear in its blocks, where HMAC-SHA256 leaves a holder a birthday search over the tag. Two given inputs share a frame hash with chance at most 14 in 2^128, and two given bodies of at most `n` blocks share a body hash with chance at most `n` in 2^128, so `q` tags under one key hold a colliding pair with chance at most `q^2 (14 + n) / 2^129`.
+//! What the construction does not give: a holder of the key can build two inputs with one tag, since the hash is linear in its blocks, where HMAC-SHA256 leaves a holder a birthday search over the tag. Two given block strings share a frame hash with chance at most 14 in 2^128. Two given bodies of one length and at most `n` blocks share a body hash with chance at most `n` in 2^128; bodies of two lengths can share one under every key, as a body and the same body with a zero byte behind it do, and the length block tells them apart. So `q` tags under one key hold a colliding pair with chance at most `q^2 (14 + n) / 2^129`.
 
 use sha2::block_api::compress256;
 
-use super::auth::{Keyed, TAG_LEN, digest_bytes, keyed, outer_block};
+use super::auth::{KEY_LEN, Keyed, TAG_LEN, digest_bytes, keyed, outer_block};
 use super::block_cipher::{BLOCK, BlockKey};
 use super::data_hash::{DataHash, MIDDLE_LEN};
 use super::frame::{AUTHENTICATED_LEN, MacInput, Suffix};
@@ -25,8 +25,8 @@ const BODIES_LABEL: [u8; BLOCK] = *b"poly-tag bodies\0";
 /// The label of the block key.
 const BLOCK_LABEL: [u8; BLOCK] = *b"poly-tag block\0\0";
 
-/// The header's bytes are the eleven blocks between the domain block and the last two.
-const _: () = assert!(AUTHENTICATED_LEN == MIDDLE_LEN && TAG_LEN == BLOCK);
+/// The header's bytes are the eleven blocks between the domain block and the last two, and a peer's key fits the one block [`keyed`] takes.
+const _: () = assert!(AUTHENTICATED_LEN == MIDDLE_LEN && TAG_LEN == BLOCK && KEY_LEN <= 64);
 
 /// A peer key's three subkeys: the hash of a frame's blocks, the hash of a covered body and the block cipher.
 pub struct PolyKey {
@@ -37,11 +37,7 @@ pub struct PolyKey {
 
 impl PolyKey {
     /// The subkeys of `key`.
-    ///
-    /// # Panics
-    ///
-    /// If `key` is longer than one SHA-256 block, 64 bytes.
-    pub fn derive(key: &[u8]) -> Self {
+    pub fn derive(key: &[u8; KEY_LEN]) -> Self {
         let keyed = keyed(key);
         Self {
             frames: DataHash::new(subkey(&keyed, &FRAMES_LABEL)),
@@ -52,7 +48,7 @@ impl PolyKey {
 
     /// The subkeys of `key` on the portable hash and cipher, whatever the CPU.
     #[cfg(test)]
-    pub(super) fn portable(key: &[u8]) -> Self {
+    pub(super) fn portable(key: &[u8; KEY_LEN]) -> Self {
         let keyed = keyed(key);
         Self {
             frames: DataHash::portable(subkey(&keyed, &FRAMES_LABEL)),

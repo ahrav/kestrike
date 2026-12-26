@@ -119,7 +119,7 @@ fn a_covered_body_stands_in_through_its_hash_on_both_engines() {
 
 /// One flipped bit of the endpoint, of the direction, of any authenticated header byte or of any covered body byte changes the tag, so a tag that left a header range or the domain block out of its hash keeps the tag of some flip.
 #[test]
-fn a_tag_changes_with_each_covered_bit() {
+fn a_tag_changes_with_a_flipped_bit_of_each_covered_byte() {
     let mut rng = SplitMix64::new(0x7A60_0004);
     let key = PolyKey::derive(&KEY);
     let header = header(&mut rng, Kind::PutBegin);

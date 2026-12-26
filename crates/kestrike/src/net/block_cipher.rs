@@ -45,7 +45,7 @@ impl BlockKey {
     pub(super) fn encrypt(&self, block: [u8; BLOCK]) -> [u8; BLOCK] {
         #[cfg(all(target_arch = "aarch64", not(miri)))]
         if self.instructions {
-            // SAFETY: `instructions` is set only by `new`, after runtime detection reported `neon` and `aes`, every CPU feature `aese::rounds` enables.
+            // SAFETY: `instructions` is true only where `new` set it, after runtime detection reported `neon` and `aes`, every CPU feature `aese::rounds` enables.
             return unsafe { aese::rounds(&self.rounds, block) };
         }
         portable(&self.rounds, block)

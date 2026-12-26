@@ -18,7 +18,7 @@ const BLOCK: usize = 16;
 /// Bytes of the eleven blocks between the first and the last two of [`DataHash::fourteen`].
 pub(super) const MIDDLE_LEN: usize = 11 * BLOCK;
 
-/// A session's data key as a keyed POLYVAL hash.
+/// A 16-byte key as a keyed POLYVAL hash: a session's data key, or a hash subkey of a frame tag's `PolyKey`.
 pub(super) struct DataHash {
     engine: Engine,
 }
@@ -211,8 +211,6 @@ mod pmull {
         middle: &[u8; MIDDLE_LEN],
         last: [u128; 2],
     ) -> [u8; BLOCK] {
-        #[cfg(test)]
-        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalPmull);
         let (blocks, _) = middle.as_chunks::<BLOCK>();
         let entries = &powers.entries[PAIRS - 7..];
         let [a, b, c, d, e, f, g] = [
