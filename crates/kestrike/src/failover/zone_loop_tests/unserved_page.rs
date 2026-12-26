@@ -4,7 +4,8 @@ use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
 use crate::failover::report::alarm_tests::controls::slot;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
-use crate::failover::report::{Phase, VolumeEntry};
+use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
+use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
@@ -633,6 +634,22 @@ fn an_entry_in_phase_serving_that_names_no_serving_state_counts_as_unserved() {
         entry.serving = None;
     });
     fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+}
+
+#[test]
+fn an_entry_in_state_serving_that_a_refusal_or_a_hold_denies_counts_as_unserved() {
+    let denied: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.refusal = Some(Refusal::ReportTimeout),
+        |entry| entry.hold = Some(Hold::Held),
+    ];
+    for deny in denied {
+        let parts = sealed_with(|entry| {
+            deny(entry);
+            let read = (entry.serving, entry.withheld);
+            assert_eq!(read, (Some(State::Serving), false));
+        });
+        fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+    }
 }
 
 #[test]
