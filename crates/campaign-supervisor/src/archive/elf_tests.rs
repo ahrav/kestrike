@@ -670,8 +670,8 @@ fn refusals_with_a_stand_in(
         let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
         first.expect("it verifies");
         let steps: Vec<usize> = steps(&reached).collect();
-        // The test creates the stand-in in the archive directory before the traced check because
-        // `Identity` compares the directory's size.
+        // The test creates the stand-in before `observed_stamped`: adding a name between the two
+        // identity readings can change the archive directory's size.
         stand_in(&output.join(entry), &output.join("stood"));
         let names = [entry, "stood"].map(|name| CString::new(name).expect("it holds no NUL"));
         let inode = fs::metadata(output.join("worker"))
