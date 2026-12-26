@@ -3869,34 +3869,51 @@ and the log's append does not read.
 
 At the initial state and after each step the replay compares the head,
 the durable prefix, the capacity, the recorded suffix (its session, start,
-certified end and reserved end), the next entry's id, whether the open block
-holds a record, the count of pending blocks and the front one's content, each
-unit of the region as `delta::open` reads it, and the payload units held for a
-removal, as `reusable` answers for the removal's position with no right
-outstanding and admission open. The driver pairs each such unit with the
-position its append returned; no slot is retired, so no slot's stored position
-is read. From its block's `seal` on, a record is compared by its blocks: each
-block the replay reads is compared with its part of the bytes the record's
-codec writes. Those bytes must decode to the record, the record's own fields
-must name the model's kind, key, ids and units, and the two parts of a split
-record must carry the one sequence number the log gave it. The replay compares
-each append's answer too: the block of a taken record's position, and for a
-refused one that the log is unchanged and that the cause is the first that the
-model's state gives in the log's own order, the tenure's bound, the capacity,
-the reserved end and the uncertified limit. A record split across two blocks
-moves the model's head at `seal`, where `record` queues its first block and
-raises `head()` at the append: behind such an append (`splitCut` state 1,
-`splitTombFirstDamaged` and `splitTombLastDamaged` state 4) the log's head
-and queued blocks are
-the model's and that one block. Behind a `land`, which one trace reaches
-(`splitCut` state 3), the log holds the landed block as its outstanding
-write, so its queued blocks are the model's pending ones and that block, and
-it hands out no block; the front one is read there once that last state is
-compared and the landed write acknowledged, which is no step of the model. A
-trace is held to its own recipe by the names of the recorded actions, and the
-model's `ev` at a driven step to that name, or to `refusedRange` behind an
-append. A driven step takes its picks as Quint recorded them: the lane's
-runner holds each file to the recipe registered for its name, and the bytes
+certified end and reserved end), whether the open block holds a record, the
+count of pending blocks and the front one's content, and each unit of the
+region: a landed block as `delta::open` reads it, and an empty one by the
+model's empty block and the bytes the image was made with. It compares the
+payload units held for a removal as `reusable` answers for the removal's
+position, with no right outstanding and admission open. The driver pairs each
+such unit with the position its append returned; no slot is retired, so no
+slot's stored position is read. Two values of the model are held to the driver
+and to no answer of the log: `ev`, the name of the step's action or
+`refusedRange` behind an append, and `nextId`, one past the entries that the
+taken appends brought.
+
+From its block's `seal` on, a record is compared by its blocks: each block the
+replay reads is compared with its part of the bytes the record's codec writes,
+under the number that a count of the taken appends gives the record, which
+both parts of a split record carry. Those bytes must decode to the record, and
+its own fields must name the model's kind and the key, the id and the unit of
+the entry it brings. A removal carries no unit: it must name the entry the
+driver appended for the model's old id, and that entry the removed key, id and
+unit. A pending block behind the front one is held to the part the driver
+sealed under its LSN. Where the model has no block pending, the log hands out
+one only behind a split record's append. A read of the front block leaves the
+log printing as before.
+
+The replay compares each append's answer too: the block of a taken record's
+position, and for a refused one that the log is unchanged, that the record
+names what the model's does, and that the cause is the first bound it reaches
+by the model's state and the recorded limit, in the log's own order: a span
+that never fits, the tenure's bound, the capacity, the reserved end and the
+uncertified limit.
+
+A record split across two blocks moves the model's head at `seal`, where
+`record` seals and queues its first block and raises `head()` at the append:
+behind such an append (`splitCut` state 1, `splitTombFirstDamaged` and
+`splitTombLastDamaged` state 4) the log's head is the model's and that one
+block. The count that `SuffixLog::queued` returns is the model's pending
+blocks, that early block, the open block where it holds a record, and the
+landed block behind a `land`, which the log holds as its outstanding write.
+One trace reaches a `land` (`splitCut` state 3). There the log hands out no
+block, and the front one is read once that state, the last the replay drives,
+is compared and the landed write acknowledged, which is no step of the model.
+
+A trace is held to its own recipe by the names of the recorded actions. A
+driven step takes its picks as Quint recorded them: the lane's runner holds
+each file to the recipe and the limit registered for its name, and the bytes
 made again hold the picks. Every other variable of the model is compared
 nowhere; the record `suffix-trace-correspondence` lists them. No step of
 the 130 disagrees.
@@ -3908,35 +3925,43 @@ at the uncertified limit. No driven step moves the session, the start,
 the certified end, the reserved end or the capacity, so each is compared
 at its opening value, and no block takes an LSN above 2, so none wraps the
 region. Not reached are an append while a block is pending, a `complete`
-behind a `land`, a REPLACE that fits one block, a refused `replace`, a refusal
-at the capacity or past both bounds, a refused I/O share, and every action the
-driver has no step for: those of the store and of the pass, which this world
-does not hold; `corrupt`, for which the driver plants no fault; `lose`, which
-ends the tenure and with it the live log; `recover`, which opens a successor;
-`fallBack`, which drops the record behind a loss or a transfer; and those of
-the planned exit's machine.
+behind a `land`, a write of a split record's first block ahead of the `seal`,
+though the log hands it out from the append on, a REPLACE that fits one block,
+a refused `replace`, a refusal of a span that never fits, at the capacity or
+past both bounds, a refused I/O share and a charge kept past a failed write,
+since each take's share is new, and every action the driver has no step for:
+those of the store and of the pass, which this world does not hold; `corrupt`,
+for which the driver plants no fault; `lose`, which ends the tenure and with
+it the live log; `recover`, which opens a successor; `fallBack`, which drops
+the record behind a loss or a transfer; and those of the planned exit's
+machine.
 
 A driver that never tells the log of a completed block fails `tombLost`
-at state 3 on the durable prefix, one that hands the log another version
-of an entry or maps it to another unit fails it at state 2 on the front block,
-and one that hands the log a REPLACE as an INSERT, or lands a split record's
-second block under another sequence number, fails `splitTombFirstDamaged` at
-states 5 and 7. A landed block handed back as failed fails `splitCut` at state
-3, a log closed ahead of the refused `fill` of `logFull` fails at state 10 on
-the cause, and a log under an uncertified limit of 4 takes the REMOVE that
-`uncertifiedCap` refuses at step 7. Each of thirty-nine edits to a recorded
-state, one or more for each compared variable, fails its trace at that state.
-A trace of another model text, step count or stop, and one that records
-another action than its recipe's, is refused by name. The `suffix-replay` case
-makes the traces again with `suffix_fixtures`, requires each to equal its
-committed fixture byte for byte and replays them; the runner holds its report
-to the 130 steps the family declares as driven. Its result and its receipt
-state under `trace_bounds`, by the name of each trace, the `BOUND` and the
-`UNCERTIFIED` it ran under and, apart from them, the steps driven of it. They
-stand there in the place of the `constants` of every other case, since the
-defaults of the replay's own case text describe two of the thirty traces
-alone, `logFull` and `midRegion`. The replay
-is a simulation result: it shows agreement on these schedules and is
+at state 3 on the durable prefix, and one that hands the log another version
+of an entry, or an entry on another unit, on two units, under another key or
+under another id, fails it at state 2 on the front block. One that removes
+another version of an entry fails `sameLevelDamage` at state 5, one that hands
+the log a REPLACE as an INSERT, or lands a split record's second block under
+another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
+landed block handed back as failed fails `splitCut` at state 3, and a front
+block that a comparison keeps fails `damagedTombReused` at state 2. A log
+closed ahead of the refused `fill` of `logFull` fails at state 10 on the
+cause, and a log under an uncertified limit of 4 takes the REMOVE that
+`uncertifiedCap` refuses at step 7. Each edit of the case's table to a
+recorded state, one or more for each compared variable, fails its trace at
+that state. A trace of another model text, step count or stop, one with a
+malformed value, and one that records another action than its recipe's, is
+refused by name.
+
+The `suffix-replay` case makes the traces again with `suffix_fixtures`,
+requires each to equal its committed fixture byte for byte and replays them;
+the runner holds its report to the 130 steps the family declares as driven.
+Its result and its receipt state under `trace_bounds`, by the name of each
+trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
+the steps driven of it. They stand there in the place of the `constants` of
+every other case, since the defaults of the replay's own case text describe
+two of the thirty traces alone, `logFull` and `midRegion`. The replay is a
+simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
 DEPLOYED-COMPOSITION of `docs/storage-assumptions.md` as well, which it does

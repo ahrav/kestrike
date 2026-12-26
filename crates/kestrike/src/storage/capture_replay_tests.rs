@@ -256,7 +256,7 @@ pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, Strin
     if record["steps"].as_u64() != Some(recipe as u64) || states != recipe + 1 {
         return Err("fixture steps".into());
     }
-    plain(&mut trace);
+    plain(&mut trace)?;
     Ok(trace)
 }
 
@@ -654,7 +654,8 @@ impl Kept {
 }
 
 /// Replays `json` under `driver` and returns the choice of the model's `step` each of its steps took, or the
-/// first disagreement with the index of its state.
+/// first disagreement with the index of its state. A trace whose text or record is refused, and a storage of another
+/// shape, give an error with no index.
 fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
     let trace = parsed(json, "capture", MODEL)?;
     let states = trace["states"].as_array().unwrap();
