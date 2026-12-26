@@ -44,6 +44,11 @@ fn an_entry_at_the_name_stands_and_the_source_stays() {
 
 const APART: [&str; 3] = ["/dev/shm", "/tmp", "/var/tmp"];
 
+const REFUSALS: [io::ErrorKind; 2] = [
+    io::ErrorKind::PermissionDenied,
+    io::ErrorKind::ReadOnlyFilesystem,
+];
+
 /// `absent` treats a dangling final symlink as present and returns true only for `NotFound`.
 fn absent(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
@@ -57,6 +62,16 @@ fn absent(path: &Path) -> bool {
 /// `apart` returns a candidate's status error, prefixed with the candidate's path, unless the error's
 /// kind is `NotFound`.
 fn apart(candidates: &[&Path], near: u64) -> io::Result<(Option<Scratch>, Vec<String>)> {
+    apart_by(candidates, near, |candidate| {
+        Scratch::tried(candidate, "rename-noreplace-apart")
+    })
+}
+
+fn apart_by(
+    candidates: &[&Path],
+    near: u64,
+    tried: impl Fn(&Path) -> io::Result<Scratch>,
+) -> io::Result<(Option<Scratch>, Vec<String>)> {
     let mut passed = Vec::new();
     for candidate in candidates {
         let shown = candidate.display();
@@ -74,9 +89,12 @@ fn apart(candidates: &[&Path], near: u64) -> io::Result<(Option<Scratch>, Vec<St
             ));
             continue;
         }
-        match Scratch::tried(candidate, "rename-noreplace-apart") {
+        match tried(candidate) {
             Ok(made) => return Ok((Some(made), passed)),
-            Err(refusal) => passed.push(format!("{shown} admits no scratch directory: {refusal}")),
+            Err(refusal) if REFUSALS.contains(&refusal.kind()) => {
+                passed.push(format!("{shown} admits no scratch directory: {refusal}"));
+            }
+            Err(error) => return Err(io::Error::new(error.kind(), format!("{shown}: {error}"))),
         }
     }
     Ok((None, passed))
@@ -100,10 +118,13 @@ fn a_rename_the_kernel_refuses_moves_nothing() {
         assert_eq!(renamed(&from, &to), 2, "a rename across file systems");
         assert!(absent(&to), "no copy stands at the name");
     } else {
-        eprintln!(
-            "not run: the rename across file systems; {}",
-            passed.join("; ")
+        let passed = passed.join("; ");
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: the rename across \
+             file systems; {passed}"
         );
+        eprintln!("not run: the rename across file systems; {passed}");
     }
     assert_eq!(std::fs::read_to_string(&from).unwrap(), "staged");
     let to = scratch.0.join("copy");
@@ -128,6 +149,32 @@ fn a_candidate_whose_status_read_fails_is_an_error_and_an_absent_one_is_passed_o
     assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
     let named = format!("{}: ", below.display());
     assert!(error.to_string().starts_with(&named), "{error}");
+}
+
+#[test]
+fn a_candidate_whose_directory_fails_for_another_cause_than_a_refusal_is_an_error() {
+    let scratch = Scratch::new("rename-noreplace-unmade");
+    let elsewhere = std::fs::metadata(&scratch.0).unwrap().dev().wrapping_add(1);
+    let failing = |kind: io::ErrorKind| {
+        apart_by(&[&scratch.0], elsewhere, |_| {
+            Err(io::Error::new(kind, "no directory"))
+        })
+    };
+    let shown = scratch.0.display();
+    for kind in [
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::ReadOnlyFilesystem,
+    ] {
+        let (made, passed) = failing(kind).unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+        assert!(made.is_none(), "{kind:?}");
+        let refusal = format!("{shown} admits no scratch directory: no directory");
+        assert_eq!(passed, [refusal], "{kind:?}");
+    }
+    let Err(error) = failing(io::ErrorKind::StorageFull) else {
+        panic!("a full file system is no refused candidate");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    assert_eq!(error.to_string(), format!("{shown}: no directory"));
 }
 
 #[test]
