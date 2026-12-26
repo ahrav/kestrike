@@ -515,7 +515,7 @@
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-6)"},
   {"id": "clock-prerequisite", "domain": "dependencies", "class": null, "requirement": "R3",
-   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
+   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them, on an AArch64 host, check 12.12 and, on an x86-64 host, check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["revision", "runbook", "policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner of the bounded-clock reader"},
   {"id": "route-monotonic", "domain": "overload-and-client-behavior", "class": null, "requirement": "R1",
