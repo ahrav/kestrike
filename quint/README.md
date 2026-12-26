@@ -8491,7 +8491,8 @@ kind of step:
 
 The model leaves out the layout of a disk, which the code compares ahead of
 an adoption; the units of the zone's loop; and the wait of the new owner
-for the former one's end, which no model here holds. The label stands in
+for the former one's end, which the configuration `W` of
+[the overlap model](#former-owner-overlap-model) holds. The label stands in
 the mark, where the model compares it.
 
 ### Checks
