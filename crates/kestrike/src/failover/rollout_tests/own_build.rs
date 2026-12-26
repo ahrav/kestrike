@@ -365,6 +365,65 @@ fn a_start_waits_for_each_fresh_build_to_read_the_requests_this_build_writes() {
     }
 }
 
+fn request_rows() -> (FormatSet, FormatSet, FormatSet) {
+    let current = FormatSet::current();
+    let family = Family::Request;
+    let sealed = current.versions(family).writes.1;
+    let row = |low: u32| Versions {
+        reads: (low, sealed + 2),
+        writes: (sealed + 1, sealed + 1),
+    };
+    let set = |row| with_row(current, family, row);
+    let (reader, unread) = (set(row(sealed)), set(row(sealed + 1)));
+    assert!(reader.reads(&current, family) && !unread.reads(&current, family));
+    (reader, unread, reader)
+}
+
+#[test]
+fn an_admission_waits_for_its_host_s_fresh_build_to_read_the_requests_this_build_writes() {
+    let (reader, unread, target) = request_rows();
+    let refused = (vec![], Some(Reason::Incompatible));
+    for (present, expected) in [(unread, refused), (reader, (vec![(1, 1)], None))] {
+        assert_eq!(compatible(&present, &target), Ok(()));
+        let (mut gate, mut world) = (gate(), solo());
+        for hosted in world.hosts.values_mut() {
+            hosted.fresh = false;
+        }
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let installed = tick(&mut gate, &mut world, vec![start(A, release)]);
+        assert_eq!(installed.decisions, [Decision::Accepted]);
+        assert_eq!(read(&installed), (State::Held, Some(Reason::Stale)));
+        world.later(20);
+        for hosted in world.hosts.values_mut() {
+            hosted.fresh = true;
+        }
+        let next = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((admitted_pairs(&next), next.reason), expected);
+    }
+}
+
+#[test]
+fn a_delivery_waits_for_its_host_s_fresh_build_to_read_the_requests_this_build_writes() {
+    const THIRD: [u8; 32] = [0x2F; 32];
+    let (reader, unread, target) = request_rows();
+    assert_eq!(compatible(&unread, &target), Ok(()));
+    for (later, expected) in [(reader, Ok(())), (unread, Err(Reason::Incompatible))] {
+        let (mut gate, mut world) = (gate(), solo());
+        let mut release = release(1, NEW);
+        release.formats = vec![(OLD, reader), (NEW, target), (THIRD, later)];
+        let first = tick(&mut gate, &mut world, vec![start(A, release)]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        let action = first.admitted[0];
+        assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
+        world.hosts.get_mut(&action.host).unwrap().digest = Some(THIRD);
+        world.later(20);
+        let sent = gate.deliverable(action.id, &world.observation());
+        assert_eq!(sent, expected);
+        assert_eq!(unreleased(&gate), [action.id]);
+    }
+}
+
 const HELD: (State, Option<Reason>) = (State::Held, Some(Reason::OwnBuild));
 
 fn unreleased(gate: &Gate) -> Vec<ExitOperation> {

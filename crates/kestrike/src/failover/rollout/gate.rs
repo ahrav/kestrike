@@ -4592,6 +4592,13 @@ impl Gate {
         if self.unwritten(action, observation).is_some() {
             return Err(Reason::Incompatible);
         }
+        let unread =
+            (self.bound().zip(report.host.build.digest)).is_some_and(|(release, digest)| {
+                !requests_read(release, &digest, &FormatSet::current())
+            });
+        if unread {
+            return Err(Reason::Incompatible);
+        }
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
             if record.owner == host {

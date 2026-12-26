@@ -3666,6 +3666,7 @@
           "Without that record a retained file of such a build is no rollback target under the entry.",
           "The check is the default of every such start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit among them, and a zone's first reconciler start.",
           "It is waived only where both schemas are read and equal: the schema read from that executable and the schema the running service seals, read from the running invocation's line as the paragraph above states.",
+          "An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and the reader is confirmed by the SHA-256 of the status contract that the executable's build pins.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],
    "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]},
   {"case": "the_committed_reconciler_guide_installs_and_enables_the_unit_and_states_what_a_run_takes_of_its_host",
