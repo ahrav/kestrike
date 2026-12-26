@@ -5381,6 +5381,7 @@
         "host::duties::step_tests::one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling",
         "host::duties::step_tests::a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass",
         "host::duties::step_tests::a_start_behind_a_pass_that_began_inside_a_wait_waits_for_a_view_of_its_own",
+        "host::duties::step_tests::a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view",
         "storage::recovery::capture_tests::stale_capture_handles_cannot_mix_snapshots_or_submit_units",
         "storage::recovery::capture_tests::capture_refusals_leave_counter_and_cursor_unchanged",
         "storage::recovery::capture_tests::no_pass_after_the_close_drain_proves_a_cut_without_the_drained_objects",
