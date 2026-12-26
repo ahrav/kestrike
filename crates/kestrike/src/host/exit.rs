@@ -29,10 +29,6 @@ pub enum Exit {
     Held {
         recovery: Target,
     },
-    /// A later tenure of the shard exists: a sequence's records name another owner or another active volume, a
-    /// coverage page holds a later activated session's fence, or a serving tenure's authority observed one
-    /// (`serve::ended`) through a later shard record, such a coverage page, or a store write refused for a later
-    /// tenure.
     /// The process ends, and the exit carries no retirement request (ROLE-BOUND).
     Deposed,
     /// A flip request at `target`, the `(g, owner, E)` the request names. A sequence refusal that requests the flip

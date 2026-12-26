@@ -75,9 +75,13 @@ fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
         spare: None,
         ..record()
     };
-    Reconciler::new(client).create_shard(created).unwrap();
+    Reconciler::new(client)
+        .create_shard_witnessed(created)
+        .unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(&store));
-    reconciler.provision(volume(number), layout()).unwrap();
+    reconciler
+        .provision(shard(number), volume(number), layout())
+        .unwrap();
     reconciler
         .record_attach(volume(number), owner, ERA)
         .unwrap();
