@@ -1291,23 +1291,17 @@ fn nominated_part(
 fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_their_twins() {
     use crate::failover::report::alarm_tests::{controls, fired_on_parts};
     use crate::failover::report::status::{ALARMS, Alarmed};
-    let run = |alarm: Alarmed, faulted: bool| {
+    let run = |reason: Reason, faulted: bool| {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         if faulted {
-            match alarm {
-                Alarmed::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
-                Alarmed::Fence => {
-                    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64])
-                }
+            match reason {
+                Reason::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
+                _ => (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64]),
             }
         }
         cell.lose(owner.get());
         reach_verdict(&mut cell, owner, HostEvidence::Lost);
-        let reason = match alarm {
-            Alarmed::Foreign => Reason::Foreign,
-            Alarmed::Fence => Reason::Fence,
-        };
         let (mut parts, mut first) = (Vec::new(), None);
         for _ in 0..TICKS {
             let (part, outcomes) = nominated_part(&mut cell, standby);
@@ -1326,21 +1320,23 @@ fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_thei
         (first, parts)
     };
     let slot = |alarm| controls::slot(ALARMS, alarm);
-    for (alarm, row, control) in [
-        (Alarmed::Foreign, "fence-foreign", controls::fence_foreign()),
-        (Alarmed::Fence, "fence-overdue", controls::fence_overdue()),
+    let foreign = (Alarmed::Foreign, Reason::Foreign);
+    let fence = (Alarmed::Fence, Reason::Fence);
+    for ((alarm, reason), row, control) in [
+        (foreign, "fence-foreign", controls::fence_foreign()),
+        (fence, "fence-overdue", controls::fence_overdue()),
     ] {
-        let (first, faulted) = run(alarm, true);
+        let (first, faulted) = run(reason, true);
         let at = first.expect("the faulted fence alarms");
         let fault = [
-            faulted[at].events.alarms[slot(alarm)],
-            faulted[at + 1].events.alarms[slot(alarm)],
+            faulted[at].events.begun[slot(alarm)],
+            faulted[at + 1].events.begun[slot(alarm)],
         ];
-        let (none, clean_parts) = run(alarm, false);
+        let (none, clean_parts) = run(reason, false);
         assert_eq!(none, None, "{row}: the clean fence raises no alarm");
-        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.alarms[slot(alarm)]);
+        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.begun[slot(alarm)]);
         assert_eq!(controls::Twin { fault, clean }, control, "{row}");
-        assert!(fired_on_parts(row, &faulted) >= 1, "{row}");
+        assert_eq!(fired_on_parts(row, &faulted), 1, "{row}");
         assert_eq!(fired_on_parts(row, &clean_parts), 0, "{row}");
     }
 }
@@ -3783,6 +3779,7 @@ struct Held {
     standby: Host,
     is: Owner,
     parts: Vec<crate::failover::report::status::ZonePart>,
+    pages: usize,
     warming: bool,
 }
 
@@ -3801,6 +3798,7 @@ impl Held {
             standby,
             is,
             parts: Vec::new(),
+            pages: 0,
             warming: false,
         }
     }
@@ -3834,6 +3832,8 @@ impl Held {
         cell.after_actuate();
         self.parts.drain(..self.parts.len().saturating_sub(1));
         self.parts.push(tick.part);
+        self.pages +=
+            crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts);
         (at, nominated, outcomes)
     }
 
@@ -3866,7 +3866,7 @@ impl Held {
     }
 
     fn paged(&self) -> usize {
-        crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts)
+        self.pages
     }
 }
 
