@@ -16,6 +16,14 @@ const SEAL_TEXT: [&str; 3] = [
 ];
 pub(super) const SEAL_BYTES: usize =
     SEAL_TEXT[0].len() + SEAL_TEXT[1].len() + SEAL_TEXT[2].len() + 2 * 64;
+/// `ROW_BYTES` is the length of the longest row: three times, a key and a size of twenty digits each, the word `invalidate`, the outcome word `mismatched`, and thirteen bytes of brackets, commas, quotes and the line feed.
+pub(super) const ROW_BYTES: usize = 5 * 20 + "invalidate".len() + "mismatched".len() + 13;
+/// `LINES_ROOM` reserves 65,536 bytes for each of six lines: the run line and the five phase lines.
+const LINES_ROOM: usize = 6 << 16;
+
+pub(super) fn rows_within(limit: usize) -> u64 {
+    (limit.saturating_sub(SEAL_BYTES + LINES_ROOM) / ROW_BYTES) as u64
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Figures {

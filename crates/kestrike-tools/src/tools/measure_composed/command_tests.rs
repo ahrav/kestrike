@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::super::member::split;
-use super::{Word, arguments, judged};
+use super::super::member::{Member, split};
+use super::super::third::{ACKED, Composed};
+use super::{Word, arguments, judged, short_of_full};
 use crate::measure::judge;
 use crate::measure::samples::Samples;
 use crate::measure::sha256;
@@ -66,6 +67,10 @@ fn changed(text: &str, from: &str, to: &str) -> String {
 }
 
 const RECOVERED: &str = "\"target\": \"made-composed.first-recovered-hit\"";
+const NOT_FULL: &str = "the run is no run of a full volume and enters no row: ";
+const UNEVICTED: &str = "load, steady and saturation evicted nothing";
+const UNREPLACED: &str = "steady acknowledged no replace";
+const UNINVALIDATED: &str = "steady acknowledged no invalidation of a held key";
 const RESTART_REPLACES: &str = "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"history\":9";
 
 #[test]
@@ -79,7 +84,9 @@ fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_sample
     let samples = Samples::read(samples.as_bytes()).unwrap();
     let present = judge::judge(&workload, &samples).unwrap();
     assert_eq!(judged.lines, present.text());
-    assert_eq!(judged.notes, present.notes());
+    let (first, others) = judged.notes.split_first().unwrap();
+    assert_eq!(*first, format!("{NOT_FULL}{UNEVICTED}"));
+    assert_eq!(others, present.notes());
     assert!(judged.lines.lines().count() >= 4, "{}", judged.lines);
     assert!(judged.lines.contains(RECOVERED));
     let unsplit = Workload::read(files.workload.as_bytes()).unwrap_err();
@@ -664,6 +671,82 @@ fn lined(text: &str, number: usize, from: &str, to: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     lines[number - 1] = changed(&lines[number - 1], from, to);
     lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_run_short_of_the_full_volume_condition_is_named_ahead_of_the_other_notes_and_keeps_its_lines()
+{
+    let files = files();
+    let whole = files.judged(None).unwrap();
+    let (first, others) = whole.notes.split_first().unwrap();
+    assert_eq!(
+        *first,
+        format!("{NOT_FULL}{UNEVICTED}"),
+        "the golden run evicts nothing, and its steady acknowledges 4 replaces and 3 invalidations of held keys"
+    );
+    let with = |composed: String| {
+        let files = Files {
+            composed,
+            ..self::files()
+        };
+        files.judged(None).unwrap()
+    };
+    let evicting = |line: usize| lined(&files.composed, line, "\"evicted\":0", "\"evicted\":1");
+    for (line, phase) in [(2, "load"), (10, "steady"), (11, "saturation")] {
+        let full = with(evicting(line));
+        assert_eq!(full.notes, others, "an eviction of {phase}");
+        assert_eq!(full.lines, whole.lines, "{phase}");
+    }
+    for (line, phase) in [(20, "restart"), (21, "refill")] {
+        assert_eq!(with(evicting(line)), whole, "an eviction of {phase}");
+    }
+    let absent = |keys: u64| {
+        let absent = format!("\"absent\":{keys}");
+        with(lined(&evicting(2), 10, "\"absent\":0", &absent))
+    };
+    assert_eq!(
+        absent(3).notes.first(),
+        Some(&format!("{NOT_FULL}{UNINVALIDATED}")),
+        "each of steady's three acknowledged invalidations is of an absent key"
+    );
+    assert_eq!(absent(2).notes, others, "one of the three is of a held key");
+    let unheld = with(lined(&files.composed, 10, "\"absent\":0", "\"absent\":3"));
+    assert_eq!(
+        unheld.notes.first(),
+        Some(&format!("{NOT_FULL}{UNEVICTED}; {UNINVALIDATED}"))
+    );
+    assert_eq!(unheld.lines, whole.lines);
+
+    let sealed = sealed(&files.composed, &files.samples);
+    let mut phases = Composed::read(sealed.as_bytes()).unwrap().phases;
+    let member = split(files.workload.as_bytes()).unwrap().member;
+    assert_eq!(short_of_full(&phases, &member), [UNEVICTED]);
+    phases[2].evicted = 1;
+    assert_eq!(short_of_full(&phases, &member), [""; 0]);
+    assert_eq!(phases[1].ended[3][ACKED], 4);
+    phases[1].ended[3][ACKED] = 0;
+    assert_eq!(short_of_full(&phases, &member), [UNREPLACED]);
+    let no_replaces = Member {
+        replace_share: (0, 1),
+        ..member
+    };
+    assert_eq!(short_of_full(&phases, &no_replaces), [""; 0]);
+    phases[1].absent = phases[1].ended[2][ACKED];
+    assert_eq!(
+        short_of_full(&phases, &member),
+        [UNREPLACED, UNINVALIDATED],
+        "the restart's acknowledged invalidation and its refused replaces meet neither part"
+    );
+    let no_invalidations = Member {
+        invalidate_share: (0, 1),
+        ..member
+    };
+    assert_eq!(short_of_full(&phases, &no_invalidations), [UNREPLACED]);
+    phases[2].evicted = 0;
+    assert_eq!(
+        short_of_full(&phases, &member),
+        [UNEVICTED, UNREPLACED, UNINVALIDATED]
+    );
 }
 
 #[test]

@@ -18,6 +18,7 @@ use super::tape::Taped;
 
 const TEXT: &str = "{\"form\":1}\n";
 const OTHER: &str = "another writer's\n";
+const STANDING: &str = "cell-composed was not published: an entry stands at its name";
 
 fn inode(at: &Path) -> u64 {
     std::fs::symlink_metadata(at).unwrap().ino()
@@ -41,7 +42,7 @@ fn publication_installs_at_a_vacant_name_and_leaves_each_entry_that_stands_or_ar
 
     std::fs::write(&at, OTHER).unwrap();
     let placed = inode(&at);
-    unpublished(dir);
+    assert_eq!(unpublished(dir), STANDING);
     assert_eq!(
         (inode(&at), std::fs::read_to_string(&at).unwrap().as_str()),
         (placed, OTHER)
@@ -50,7 +51,7 @@ fn publication_installs_at_a_vacant_name_and_leaves_each_entry_that_stands_or_ar
 
     std::os::unix::fs::symlink("elsewhere", &at).unwrap();
     let placed = inode(&at);
-    unpublished(dir);
+    assert_eq!(unpublished(dir), STANDING);
     let kept = std::fs::symlink_metadata(&at).unwrap();
     assert!(kept.file_type().is_symlink() && kept.ino() == placed);
     assert!(!dir.join("elsewhere").exists());
@@ -58,7 +59,7 @@ fn publication_installs_at_a_vacant_name_and_leaves_each_entry_that_stands_or_ar
 
     fifo(&at);
     let placed = inode(&at);
-    unpublished(dir);
+    assert_eq!(unpublished(dir), STANDING);
     let kept = std::fs::symlink_metadata(&at).unwrap();
     assert!(!kept.is_file() && !kept.is_dir() && kept.ino() == placed);
     std::fs::remove_file(&at).unwrap();
@@ -67,7 +68,7 @@ fn publication_installs_at_a_vacant_name_and_leaves_each_entry_that_stands_or_ar
     state::PLACING.set(Some(Box::new(move || {
         std::fs::write(&arriving, OTHER).unwrap()
     })));
-    unpublished(dir);
+    assert_eq!(unpublished(dir), STANDING);
     assert!(
         state::PLACING.take().is_none(),
         "the arrival ran ahead of the link"

@@ -70,9 +70,13 @@ The tape is the output of measure-composed tape for the file and KESTRIKE_CELL_S
 names a build that holds measure-composed with its words tape and judge; a build with measure-tape and
 measure-judge alone ends the run at its tape, behind the bind. The tape's open section may hold invalidate
 rows, at version 1, and replace rows, at version 2 or more, of loaded keys in their class, each only where the
-member's share of its word is above 0. The owner starts a replace as a fill at its version. The tape's text is
+member's share of its word is above 0, and a get of a loaded key only where the two shares sum to less than 1.
+The owner starts a replace as a fill at its version. The tape's text is
 held whole while it is read under the run's clock, and the rows of its open section are held twice for the
-five phases.
+five phases. Behind the tape, ahead of the first tenure, the command counts the tape's invalidate and replace
+rows, each once for the restart's replay and once more where steady replays it, and refuses a tape whose count
+passes the rows that cell-composed holds at 133 bytes a row beside 393216 bytes for its run line and its phase
+lines and the 171 bytes of its digest line.
 Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
 run's clock ahead of the next start or the next poll. Behind a phase's last settle the call is made only where
 the loop prepares one more row or polls once more: a restart or a saturation can prepare a row, make the call,
@@ -84,7 +88,8 @@ The run counts each refusal by its cause. For a refusal at a start the storage i
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
 fill or a replace, or unrepeated where the second call passes. A refused invalidation or publication counts as
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
-publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
+publication otherwise. A refused invalidation whose second lookup ends in another error than missing or expired
+counts as lookup with that error. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
 accepted where its start stays in flight or is acknowledged. One whose start ends in error counts as not
 accepted, whatever the storage did with it, so a fill that it revoked reads as an error.
@@ -101,7 +106,8 @@ refused by cause; history; absent, the acknowledged invalidations of keys the st
 restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
 poll of the phase's loop applied as failed, which counts no write refused at its submit and no failed
 publication; maintained, the calls and their microseconds by
-result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
+result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut or the samples
+did not take the phase's end. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
 refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
 poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
@@ -413,7 +419,9 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     let copy = Pinned::of(text.as_bytes()).map_err(unpublished)?;
     match state::lodged_held(held, COMPOSED, text.as_bytes()) {
         Ok(true) => Ok(copy),
-        Ok(false) => Err(unpublished(state::another(held, COMPOSED))),
+        Ok(false) => Err(format!(
+            "{COMPOSED} was not published: an entry stands at its name"
+        )),
         Err(error) => {
             let _ = state::remove_own(held, COMPOSED);
             Err(unpublished(error))

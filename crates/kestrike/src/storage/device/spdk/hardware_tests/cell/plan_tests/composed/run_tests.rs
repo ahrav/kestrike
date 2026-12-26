@@ -207,6 +207,13 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
+fn null_span(line: &Value) -> bool {
+    let members = line.as_object().expect("a phase line");
+    let span = members.get("elapsed_us");
+    span.unwrap_or_else(|| panic!("the line holds no elapsed_us: {line}"))
+        .is_null()
+}
+
 fn refused(phased: &Value) -> Vec<(String, u64)> {
     let causes = phased["refused"].as_object().expect("the causes");
     (causes.iter())
@@ -395,6 +402,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     assert_eq!(run["workload_sha256"], digest.as_str());
 
     let mut rows = 0;
+    let mut by_word = std::collections::BTreeMap::<(String, String), u64>::new();
     let mut phases = Vec::new();
     for line in &lines[1..] {
         if let Some(row) = line.as_array() {
@@ -402,6 +410,8 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             assert!(["replace", "invalidate"].contains(&word), "{line}");
             assert!(["acked", "refused", "error"].contains(&row[6].as_str().unwrap()));
             assert!(count(&row[1]) <= count(&row[2]), "{line}");
+            let ended = (word.to_owned(), row[6].as_str().unwrap().to_owned());
+            *by_word.entry(ended).or_default() += 1;
             rows += 1;
             continue;
         }
@@ -411,6 +421,17 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             .map(count)
             .sum();
         assert_eq!(mutated, rows, "{line}");
+        for word in ["replace", "invalidate"] {
+            for (outcome, times) in line["ended"][word].as_object().unwrap() {
+                let rows = by_word.remove(&(word.to_owned(), outcome.clone()));
+                assert_eq!(
+                    count(times),
+                    rows.unwrap_or(0),
+                    "the phase's rows of {word} that end {outcome}: {line}"
+                );
+            }
+        }
+        assert!(by_word.is_empty(), "{by_word:?}");
         rows = 0;
         phases.push(line.clone());
     }
@@ -423,8 +444,24 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     let opens: Vec<u64> = phases.iter().map(|line| count(&line["open"])).collect();
     assert_eq!(opens, [0, 0, 0, 1, 2]);
     assert_eq!(ran.cell.opens.len(), 3);
+    let marks: Vec<Value> = (ran.cell.samples.text().lines())
+        .filter(|line| line.starts_with("{\"phase\":"))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let marked = |phase: &str, member: &str| {
+        let mut of_the_phase = marks.iter().filter(|mark| mark["phase"] == phase);
+        of_the_phase.find_map(|mark| mark[member].as_u64())
+    };
     for line in &phases {
         let phase = line["phase"].as_str().unwrap();
+        let span = marked(phase, "end_us")
+            .zip(marked(phase, "begin_us"))
+            .map(|(end_us, begin_us)| end_us - begin_us);
+        assert_eq!(
+            line["elapsed_us"].as_u64(),
+            span,
+            "{phase}: the span between the phase's two markers in the samples"
+        );
         let members: Vec<&str> = (line.as_object().unwrap().keys())
             .map(String::as_str)
             .collect();
@@ -614,6 +651,71 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
     };
     assert_eq!(cut(Some(unshared)), at_the_tape);
     assert_eq!(cut(None), at_the_tape);
+    let whole = Member {
+        invalidate_share: (1, 2),
+        replace_share: (5, 10),
+        ..member
+    };
+    assert_eq!(
+        cut(Some(whole)),
+        at_the_tape,
+        "the tape gets loaded keys, and shares that sum to 1 leave the writer no such row"
+    );
+}
+
+#[test]
+fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
+    use super::file::{Figures, Lines, Phased};
+    use super::ops::Tally;
+    let tape = Taped::read(super::input_tests::TAPE, None).unwrap();
+    let figures = Figures {
+        retired_units: 1,
+        reserve_units: 1,
+        low_units: 1,
+        attach_budget: 1,
+    };
+    let mut tally = Tally {
+        issued: [1, 2, 3, 4],
+        history: 5,
+        absent: 6,
+        restarted: 7,
+        writes_failed: 8,
+        ..Tally::default()
+    };
+    tally.ended[1][2] = 9;
+    tally.ended[3][3] = 10;
+    tally.refused.insert("revoked".to_owned(), 11);
+    tally.maintained.insert("open", (12, 13));
+    let phased = Phased {
+        phase: "steady",
+        open: 14,
+        tally,
+        evicted: 15,
+        elapsed_us: Some(16),
+    };
+    let mut lines = Lines::begun(tape.header(), "run", &figures);
+    assert_eq!(lines.phase(&phased), Ok(()));
+    let text = lines.into_text();
+    let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let none = || serde_json::json!({"hit": 0, "miss": 0, "acked": 0, "refused": 0, "error": 0, "mismatched": 0});
+    let (mut fill, mut replace) = (none(), none());
+    (fill["acked"], replace["refused"]) = (9.into(), 10.into());
+    let stated = serde_json::json!({
+        "phase": "steady",
+        "open": 14,
+        "rows": 0,
+        "issued": {"get": 1, "fill": 2, "invalidate": 3, "replace": 4},
+        "ended": {"get": none(), "fill": fill, "invalidate": none(), "replace": replace},
+        "refused": {"revoked": 11},
+        "history": 5,
+        "absent": 6,
+        "restarted": 7,
+        "evicted": 15,
+        "writes_failed": 8,
+        "maintained": {"open": {"calls": 12, "us": 13}},
+        "elapsed_us": 16,
+    });
+    assert_eq!(line, stated);
 }
 
 #[test]
@@ -735,7 +837,7 @@ fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text
         );
         let lines = lines(&ran);
         let phases: Vec<(&str, bool)> = (lines.iter())
-            .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+            .filter_map(|line| Some((line["phase"].as_str()?, null_span(line))))
             .collect();
         assert_eq!(phases, [("load", false), ("steady", true)], "{fails_at}");
         let steady = lines.last().unwrap();
@@ -769,7 +871,7 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
     );
     let lines = lines(&ran);
     let phases: Vec<(&str, bool)> = (lines.iter())
-        .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+        .filter_map(|line| Some((line["phase"].as_str()?, null_span(line))))
         .collect();
     assert_eq!(phases, [("load", false), ("steady", true)]);
     let steady = lines.last().unwrap();

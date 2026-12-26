@@ -8,9 +8,9 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
-use super::member::{Split, split};
+use super::member::{Member, Split, split};
 use super::tape::{self, Refusal};
-use super::third::{ACKED, Composed, REFUSED, Row};
+use super::third::{ACKED, Composed, Phase, REFUSED, Row};
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
 use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples};
@@ -56,7 +56,10 @@ phases give a line for, or with --targets those of them that the file's rows nam
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
 acknowledged fill or replace of their key ended ahead of, the span's seconds where none is left, and names the
 count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
-revoked, it names both counts on standard error.
+revoked, it names both counts on standard error. A run is a run of a full volume where load, steady or
+saturation evicted an object and steady acknowledged a replace and an invalidation of a held key, each for a
+word whose share is above 0; for a run short of that, judge prints the lines all the same and names on
+standard error what the run is short of.
 A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
 of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
 lines once it has read its files.
@@ -115,6 +118,23 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
 pub struct Judged {
     pub lines: String,
     pub notes: Vec<String>,
+}
+
+fn short_of_full(phases: &[Phase], member: &Member) -> Vec<&'static str> {
+    let mut short = Vec::new();
+    if phases.iter().take(3).all(|phase| phase.evicted == 0) {
+        short.push("load, steady and saturation evicted nothing");
+    }
+    let steady = phases.get(1);
+    let acked = |word: usize| steady.map_or(0, |phase| phase.ended[word][ACKED]);
+    if member.replace_share.0 > 0 && acked(3) == 0 {
+        short.push("steady acknowledged no replace");
+    }
+    let absent = steady.map_or(0, |phase| phase.absent);
+    if member.invalidate_share.0 > 0 && acked(2).saturating_sub(absent) == 0 {
+        short.push("steady acknowledged no invalidation of a held key");
+    }
+    short
 }
 
 pub fn judged(
@@ -386,6 +406,14 @@ pub fn judged(
         None => verdict,
     };
     let mut notes = verdict.notes().to_vec();
+    let short = short_of_full(&third.phases, &member);
+    if !short.is_empty() {
+        let short = short.join("; ");
+        notes.insert(
+            0,
+            format!("the run is no run of a full volume and enters no row: {short}"),
+        );
+    }
     for phase in &third.phases {
         if phase.writes_failed > 0 && phase.revoked > 0 {
             notes.push(format!(

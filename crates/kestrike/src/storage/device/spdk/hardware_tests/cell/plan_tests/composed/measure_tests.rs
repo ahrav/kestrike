@@ -69,8 +69,20 @@ fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_an
     );
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
+    let vacant = state.join("vacant");
+    let unread = given(&whole, &[("WC_MANIFEST", vacant.to_str().unwrap())]);
+    let taken = on_low_cpus(|| checked(&|name| unread.get(name).cloned().map(Into::into)));
+    assert!(
+        taken.is_ok(),
+        "the control: the input check reads no manifest, so a vacant name passes it"
+    );
     for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
         let kept = state.join(name);
+        assert_eq!(
+            refusal(&whole, &[("WC_MANIFEST", kept.to_str().unwrap())]),
+            "KESTRIKE_CELL_WC_MANIFEST",
+            "a reserved name that holds no entry yet"
+        );
         std::fs::write(&kept, WORKLOAD).unwrap();
         let kept = kept.to_str().unwrap();
         assert_eq!(refusal(&whole, &[("TOP", kept)]), "KESTRIKE_CELL_TOP");
@@ -505,6 +517,82 @@ fn a_judge_that_prints_no_measure_line_fails_the_judgment_where_no_targets_file_
         judge(&targeted),
         Ok(Vec::new()),
         "a targets file that holds no row of the kind gives no line"
+    );
+}
+
+#[test]
+fn the_tape_s_capture_and_parse_take_the_workload_s_bounds_and_the_judge_s_capture_its_own() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    let printed = format!("cat {}", shell_word(&golden));
+    let bound = (8 + 18 + 8) * 64 + 4096;
+    let padded = |lines: usize| format!("{printed}; printf '%{lines}s' '' | tr ' ' '\\n'");
+    let tape = |inputs: &Inputs| taped((inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    stand_in(&inputs, &padded(bound - TAPE.len() + 1));
+    assert_eq!(
+        tape(&inputs),
+        Err("cell-tape: printed more than 6272 bytes".to_owned()),
+        "one byte past 64 bytes a row of the workload's three sections and 4096 for the head"
+    );
+    stand_in(&inputs, &padded(bound - TAPE.len()));
+    let parsed = tape(&inputs).unwrap_err();
+    assert!(
+        parsed.ends_with(": a line behind the last section"),
+        "a capture at the bound reaches the parse: {parsed}"
+    );
+
+    let shorter = TAPE
+        .replacen("[2833333,\"replace\",1,1,19]\n", "", 1)
+        .replacen("\"rows\":18", "\"rows\":17", 1);
+    assert_eq!(shorter.lines().count() + 1, TAPE.lines().count());
+    assert_eq!(
+        Taped::read(&shorter, None).map(drop),
+        Ok(()),
+        "the text is a tape of 17 open rows"
+    );
+    let other = scratch.path().join("shorter");
+    std::fs::write(&other, &shorter).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&other)));
+    let counted = tape(&inputs).unwrap_err();
+    assert!(
+        counted.contains("section open declares 17 rows"),
+        "the parse holds the tape to the workload's 18 open rows: {counted}"
+    );
+
+    stand_in(&inputs, &printed);
+    let late = taped((&inputs, &sh()), &composed, (&mut || Some(100), 100));
+    assert_eq!(
+        late,
+        Err("cell-tape: the limit passed ahead of its start".to_owned())
+    );
+
+    let [samples, lines] = ["samples", "lines"].map(|name| scratch.path().join(name));
+    let files = (samples.as_path(), lines.as_path());
+    stand_in(&inputs, "printf '%65537s' ''");
+    let over = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(
+        over,
+        Err("cell-measures: printed more than 65536 bytes".to_owned())
+    );
+    stand_in(&inputs, &format!("echo '{MEASURED}'"));
+    let late = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut || Some(100), 100),
+    );
+    assert_eq!(
+        late,
+        Err("cell-measures: the limit passed ahead of its start".to_owned())
     );
 }
 
