@@ -263,6 +263,11 @@ const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
 /// The mark's name in a state directory.
 const MARK: &str = "cell-unstopped";
+/// The bytes the plan's budgets admit to one owner: 268,435,456 for the storage's engine, 1,073,741,824 for
+/// the start and 1,073,741,824 for the capture's headroom.
+const BUDGETS: u64 = 2_415_919_104;
+/// A `meminfo` text whose `MemAvailable` is [`BUDGETS`]: 2,359,296 kB.
+const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
 
 /// Held across each run of this module: a run installs the process's one stop guard.
 static RUNS: Mutex<()> = Mutex::new(());
@@ -333,6 +338,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             identity: &identity,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
+            memory: &|| Ok(BUDGETS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -552,6 +558,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &|| sample.clone(),
+            memory: &|| Ok(BUDGETS),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -584,6 +591,137 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     );
     assert_eq!(behind, [highest]);
     assert_eq!(snapshot([&files, &state]), before);
+    removed([files, state]);
+}
+
+/// If the available-memory reading fails or falls below [`BUDGETS`], the run ends with status 1 and one line
+/// on `Start::err` before handoff. The run preserves its thread's CPUs and the entries of both directories.
+/// A reading of exactly [`BUDGETS`] lets the run continue to the assignment's read. The run reads available
+/// memory exactly once if its plan is accepted and zero times if its plan is refused.
+#[test]
+fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-memory");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let before = snapshot([&files, &state]);
+    let given = |config: &Path, reading: Result<u64, String>| {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        let run = || {
+            let cpus = || CpuSet::current().map(|set| set.cpus().collect::<Vec<usize>>());
+            let ahead = cpus().expect("the thread's affinity mask");
+            let (host, mut direct) = (Host::system(), Vec::new());
+            let (out, err) = (Kept::default(), Kept::default());
+            let (readings, made) = (Cell::new(0u32), Cell::new(0u32));
+            let memory = || {
+                readings.set(readings.get() + 1);
+                reading.clone()
+            };
+            let handoffs = || {
+                made.set(made.get() + 1);
+                patient(out.clone(), err.clone())
+            };
+            let start = Start {
+                host: &host,
+                identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+                metadata: &Unread,
+                cpus: &plan::recovery_cpus,
+                memory: &memory,
+                err: &mut direct,
+                lines: &handoffs,
+            };
+            let status = start.run(&words(&line(config, "1", "none")));
+            let kept = cpus().expect("the thread's affinity mask") == ahead;
+            let direct = String::from_utf8(direct).expect("the lines are text");
+            let counts = (readings.get(), made.get(), kept);
+            (status, direct, err.text(), counts)
+        };
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    let said = |what: &str| format!("kestrike-owner: run: {what}\n");
+    let short = |available: u64| {
+        said(&format!(
+            "the host reports {available} bytes of memory available, fewer than the 2415919104 bytes the \
+             plan's budgets admit to one owner"
+        ))
+    };
+    let unstarted = (1, 0, true);
+    assert_eq!(
+        given(&config, Ok(BUDGETS - 1)),
+        (1, short(2_415_919_103), String::new(), unstarted),
+        "a start that admits a host one byte under the budgets, or that takes no reading, goes on"
+    );
+    assert_eq!(
+        given(&config, Ok(1_342_177_280)),
+        (1, short(1_342_177_280), String::new(), unstarted),
+        "a start that holds the reading to the engine's budget and the start's alone admits this host"
+    );
+    let failed = "meminfo: Permission denied (os error 13)";
+    assert_eq!(
+        given(&config, Err(failed.to_owned())),
+        (
+            1,
+            said(&format!(
+                "the host's available memory does not read: {failed}"
+            )),
+            String::new(),
+            unstarted
+        ),
+        "a start that takes a failed reading for enough goes on, and one that takes it for zero names a count"
+    );
+    assert_eq!(snapshot([&files, &state]), before);
+    let (status, direct, lines, counts) = given(&config, Ok(BUDGETS));
+    assert!(
+        status == 1 && direct.is_empty() && lines.starts_with(UNSTARTED),
+        "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
+    );
+    assert_eq!(counts, (1, 1, false));
+    assert_eq!(snapshot([&files, &state]), before);
+    let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
+    let (status, direct, _, counts) = given(&unwired, Ok(0));
+    let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
+    assert!(
+        status == 2 && direct.starts_with(refused),
+        "a start that reads the host's memory ahead of its plan ends this run with status 1: {status}: {direct}"
+    );
+    assert_eq!(counts, (0, 0, true));
+    let own = |meminfo: Option<&str>| {
+        let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+        if let Some(meminfo) = meminfo {
+            std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
+        }
+        let run = || {
+            let mut direct = Vec::new();
+            let handoffs = || patient(Kept::default(), Kept::default());
+            let line = words(&line(&config, "1", "none"));
+            let status = on(&host, &line, &mut direct, &handoffs);
+            (
+                status,
+                String::from_utf8(direct).expect("the lines are text"),
+            )
+        };
+        let ended = {
+            let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+            std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+        };
+        std::fs::remove_dir_all(trees).expect("the host's trees");
+        ended
+    };
+    assert_eq!(
+        own(None),
+        (
+            1,
+            said(
+                "the host's available memory does not read: No such file or directory (os error 2)"
+            )
+        ),
+        "a process's own run that reads another host's meminfo, or none, goes on"
+    );
+    assert_eq!(
+        own(Some("MemAvailable:    2359295 kB\n")),
+        (1, short(2_415_918_080)),
+        "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
+         count for bytes names 2359295"
+    );
     removed([files, state]);
 }
 
@@ -665,6 +803,8 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         .expect("a mark of another boot than the host's file names");
     let before = snapshot([&files, &state]);
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    std::fs::write(host.proc.join("meminfo"), HELD_MEMINFO)
+        .expect("a meminfo that reports the plan's budgets exactly");
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
@@ -2113,6 +2253,7 @@ fn termed() {
         identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
+        memory: &|| Ok(BUDGETS),
         err: &mut direct,
         lines: &handoffs,
     };
