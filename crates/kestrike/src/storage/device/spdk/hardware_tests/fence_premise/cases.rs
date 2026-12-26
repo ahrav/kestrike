@@ -18,8 +18,8 @@
 //! [`recorded_pair`] and from nowhere else. Each takes its owner lock, runs that check under the lock and starts
 //! its environment only behind what the check admitted ([`start_behind`]): a record that the owner lock's
 //! restart admission does not pair with the host's present mappings ends the case there, with no environment
-//! started, ahead of its side's record and of any attach. The check hands the case what it admitted
-//! ([`Recorded`]), and the case attaches under the pair of that. The restart's case enrolls the admitted record
+//! started, ahead of its side's record and of any attach. The check hands the case the record it admitted,
+//! and the case attaches under the pair of that. The restart's case enrolls the admitted record
 //! in its successor's fixture inside the same check, so a pair that fixture cannot enroll ends the case there
 //! too, ahead of the earlier incarnation's first write.
 
@@ -37,7 +37,7 @@ use super::record::standard_output;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
-use crate::bind::{Host, NvmeBinding, OwnerLock};
+use crate::bind::{Host, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
@@ -108,36 +108,9 @@ pub(super) fn start_behind<A, E>(
     Ok((admitted, start()))
 }
 
-/// What the check of a case that attaches under the recorded pair admitted: the local record as the check read
-/// it, and the device entry of the locked mappings file that the owner lock's restart admission paired it
-/// with. The case attaches under [`Recorded::pair`], and the restart's case builds its successor's fixture from
-/// [`Recorded::record`], so neither the pair a case attaches under nor that fixture stands apart from the
-/// record the check admitted.
-pub(super) struct Recorded {
-    record: LocalRecord,
-    mapped: NvmeBinding,
-}
-
-impl Recorded {
-    /// The pair of the admitted record.
-    pub(super) fn pair(&self) -> Pair {
-        self.record.pair()
-    }
-
-    /// The admitted record.
-    pub(super) fn record(&self) -> &LocalRecord {
-        &self.record
-    }
-
-    /// The device entry the admission paired the record with.
-    pub(super) fn mapped(&self) -> &NvmeBinding {
-        &self.mapped
-    }
-}
-
 /// What a case attaches under where it attaches under the recorded pair: the local record that a production
 /// attach wrote, with its pair, taken only from the authority that the owner lock's restart admission gives for
-/// that record, and returned with the device entry of that authority. The admission holds the record, under the
+/// that record. The admission holds the record, under the
 /// same `lock`, against the instance and boot `host`
 /// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
@@ -149,16 +122,12 @@ impl Recorded {
 /// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
 /// a record the admission refuses, since the host shows no instance and boot, the file names another instance
 /// or boot, the record names another instance, or the file holds no device entry of the record's volume.
-pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<Recorded, String> {
+pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<LocalRecord, String> {
     let record = lock.local().map_err(|unread| {
         format!("the local record does not read: {unread:?}; nothing is attached")
     })?;
     match lock.restart_authority(host, record) {
-        Ok(Ok(authority)) => {
-            let mapped = authority.mapped().clone();
-            let record = authority.into_record();
-            Ok(Recorded { record, mapped })
-        }
+        Ok(Ok(authority)) => Ok(authority.into_record()),
         Ok(Err(refused)) => Err(format!(
             "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
         )),

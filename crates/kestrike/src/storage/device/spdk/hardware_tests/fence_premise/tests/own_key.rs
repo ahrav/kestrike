@@ -1787,19 +1787,14 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
 /// A local record that the host's mappings admit gives the pair the case attaches under. The state
 /// directory's local record names the instance the host double shows and the volume of the mappings file's
 /// device entry: the admission gives that record's pair, and the stand-in for the attach is called once,
-/// with that pair. What the admission hands the case holds that pair with what it was admitted on: the sample
-/// record whole, and the device entry of the sample mappings file.
+/// with that pair. The admission hands the case the record it admitted: the sample record whole.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
     let setup = Setup::new();
     let own = record().pair();
     assert_eq!(admitted(&setup), (Ok(own), vec![own]));
     let recorded = recorded_pair(&setup.lock, setup.host()).expect("an admitted record");
-    let entry = crate::bind::mappings_tests::sample(None).nvme;
-    assert_eq!(
-        (recorded.record(), Some(recorded.mapped())),
-        (&record(), entry.as_ref())
-    );
+    assert_eq!(recorded, record());
 }
 
 /// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
@@ -1860,7 +1855,7 @@ fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check
             "cases/restart_form.rs",
             include_str!("../cases/restart_form.rs"),
             "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
-             enrolled(recorded.record().clone(), limits) }, || started(&mappings))",
+             enrolled(recorded, limits) }, || started(&mappings))",
         ),
     ];
     // A text with its white space out, and with it the comma that rustfmt puts behind the last argument of a
