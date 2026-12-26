@@ -9,7 +9,7 @@ use super::tests::{
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
-use crate::failover::takeover::tests::{lineage_on, rewrite};
+use crate::failover::takeover::tests::{counting, lineage_on, rewrite};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store_tests::{client, shard, stored};
 
@@ -751,7 +751,9 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
 /// each with the check the row names.
 /// Each row runs the rerun twice over a restart of its own: through the client that restart ran through, and
 /// through a new client with an empty watermark log, so a refusal that rests on what one run or one client's
-/// memory holds fails the second.
+/// memory holds fails the second. The rerun runs over a local source that counts its reads, and the count stays
+/// at zero: step 1 refuses ahead of step 2's read of the host-local record, where a restart that made one of
+/// these checks behind that read would count one.
 #[test]
 fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_step_1() {
     let mut refused_in_step_1 = 0;
@@ -771,8 +773,9 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
             let mut rerun = if fresh { client(&store) } else { running };
             let mut device = Card::new();
             device.entries = card.entries.clone();
+            let (local, reads) = counting(sample());
             let held = restart()
-                .run(&mut rerun, &sample(), &mut device)
+                .run(&mut rerun, &local, &mut device)
                 .expect_err("the rerun refuses the replaced record");
             let expected = Refused {
                 check: check.clone(),
@@ -780,6 +783,11 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
                 recovery: None,
             };
             assert_eq!(held, expected, "row {at}, a new client: {fresh}");
+            assert_eq!(
+                reads.get(),
+                0,
+                "row {at}, a new client: {fresh}: no read of the host-local record"
+            );
             assert!(
                 device.log.is_empty(),
                 "row {at}, a new client: {fresh}: no device command: {:?}",

@@ -481,7 +481,7 @@ pub(crate) fn hooked(stored: Stored, hook: impl FnOnce() + 'static) -> Hooked {
 
 /// A local record source that adds one to a shared count at each read of the host-local record and hands the read
 /// on to the stored record.
-struct Counting(Stored, Rc<std::cell::Cell<usize>>);
+pub(crate) struct Counting(Stored, Rc<std::cell::Cell<usize>>);
 
 impl LocalSource for Counting {
     fn local(&self) -> Result<LocalRecord, Local> {
@@ -491,9 +491,9 @@ impl LocalSource for Counting {
 }
 
 /// `stored` behind a source that counts every read of the host-local record into the returned cell: the count
-/// stays at zero for a takeover that refuses in step 1, and reads one for a takeover whose step 2 read the record
-/// once and no other step read it.
-fn counting(stored: Stored) -> (Counting, Rc<std::cell::Cell<usize>>) {
+/// stays at zero for a takeover or a restart that refuses in step 1, and reads one for a takeover whose step 2
+/// read the record once and no other step read it.
+pub(crate) fn counting(stored: Stored) -> (Counting, Rc<std::cell::Cell<usize>>) {
     let reads = Rc::new(std::cell::Cell::new(0));
     (Counting(stored, reads.clone()), reads)
 }
@@ -4789,7 +4789,9 @@ fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed()
 /// of that step, each with the check the row names. Each row runs the restart that `Takeover::next` returns twice
 /// over a takeover of its own:
 /// through the client the takeover ran through, and through a new client with an empty watermark log, so a
-/// refusal that rests on what one run or one client's memory holds fails the second.
+/// refusal that rests on what one run or one client's memory holds fails the second. The restart runs over a
+/// local source that counts its reads, and the count stays at zero: step 1 refuses ahead of step 2's read of the
+/// host-local record, where a restart that made one of these checks behind that read would count one.
 #[test]
 fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1() {
     let mut refused_in_step_1 = 0;
@@ -4813,8 +4815,9 @@ fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1(
             let before = (stored(&store), restart_tests::writes(&store));
             let mut rerun = if fresh { client(&store) } else { taking };
             let mut device = Card::new(c_pair(), &card.reservation);
+            let (local, reads) = counting(stored_c());
             let held = restart
-                .run(&mut rerun, &stored_c(), &mut device)
+                .run(&mut rerun, &local, &mut device)
                 .expect_err("the restart refuses the replaced record");
             let expected = crate::failover::restart::Refused {
                 check: check.clone(),
@@ -4822,6 +4825,11 @@ fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1(
                 recovery: None,
             };
             assert_eq!(held, expected, "row {at}, a new client: {fresh}");
+            assert_eq!(
+                reads.get(),
+                0,
+                "row {at}, a new client: {fresh}: no read of the host-local record"
+            );
             assert!(
                 device.log.is_empty(),
                 "row {at}, a new client: {fresh}: no device command: {:?}",
