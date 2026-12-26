@@ -3,16 +3,13 @@
 //! with the frozen module's blob. The replay case's rows stand behind the script's: the family declares that
 //! case alone, and the tests hold it to the committed traces it binds.
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::super::DISPATCH;
 use super::super::forms_tests::{checkout_quint, probe_unbound_argv};
-use super::super::keyops::tests::damage;
+use super::super::keyops::tests::bound;
 use super::super::recorded_tests::{control, retired};
 use super::*;
-use crate::paths::tests::Scratch;
 
 const DOCUMENT: &str = include_str!("capture_recorded.json");
 
@@ -82,46 +79,7 @@ fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
 /// each with its declared recipe, its steps and the digest of the model beside it.
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    let replay = replay();
-    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
-    let top = checkout_quint().join("..");
-    let names = "capture_replay_fixtures: fixture names differ from the declaration";
-    let drifted = "reuse: fixture model, recipe or bounds drifted";
-    for (defect, refusal) in [
-        ("clean", None),
-        ("missing", Some(names)),
-        ("extra", Some(names)),
-        (
-            "short",
-            Some("reuse: fixture stopped before its final action"),
-        ),
-        ("recipe", Some(drifted)),
-        ("digest", Some(drifted)),
-    ] {
-        let scratch = Scratch::new("capture-traces");
-        let source = scratch.0.join("quint");
-        let directory = scratch.0.join(declared.directory());
-        fs::create_dir(&source).unwrap();
-        fs::create_dir_all(&directory).unwrap();
-        crate::quint_check::sweep_tests::staged(&checkout_quint(), MODEL, &source).unwrap();
-        for trace in declared.traces() {
-            let leaf = format!("{}.itf.json", trace.name());
-            let candidate = directory.join(&leaf);
-            crate::quint_check::sweep_tests::staged(
-                &top.join(declared.directory()),
-                &leaf,
-                &directory,
-            )
-            .unwrap();
-            fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        damage(&directory, ("reuse", FAMILY_NAME), defect);
-        let inputs = DISPATCH.inputs(&replay, &source);
-        match refusal {
-            None => assert_eq!(inputs.unwrap().len(), 2),
-            Some(sentence) => assert_eq!(inputs.unwrap_err().to_string(), sentence, "{defect}"),
-        }
-    }
+    bound(&replay(), ("reuse", FAMILY_NAME, MODEL));
 }
 
 #[test]
