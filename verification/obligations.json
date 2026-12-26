@@ -893,8 +893,8 @@
     {
       "id": "a-lab-cfg-without-its-setter-s-marker-fails-the-kernel-build",
       "property": "production-gate-closed; lab-only-qualification; LAB-GUARD",
-      "transition": "a change to the lab guard in crates/kestrike/src/host/gate.rs, or to a file that names the guard's marker KESTRIKE_LAB_SETTER or can set a variable of a build's environment: a source of a workspace crate, a test or build script of crates/kestrike or crates/kestrike-aws, the kernel crate's fuzz package, a manifest, a Cargo configuration file, a workflow, a hook, a script, a unit file or a source of crates/sim-host",
-      "invariant": "the lab guard stands once in host/gate.rs, byte for byte: one const item at the file's top level with the attribute #[cfg(kestrike_lab)] alone above it, which reads the marker KESTRIKE_LAB_SETTER through env! and asserts that its value is not empty, each with the guard's message, so a build that compiles the kernel crate's host module under the lab cfg, from an environment that names no setter in the marker, fails at that item; among the Rust sources the rule reads, the marker's name stands in host/gate.rs and in the rule's own file alone; beyond the one assignment of the lab step's marker in the lane script, no manifest, Cargo configuration file, workflow, hook, script, unit file, build script of the two packages or source or test of crates/sim-host holds the name, and a build script of the two packages spells the name of each variable it sets for the compiler's environment, so no file the rule reads sets the marker beside the lane's lab step",
+      "transition": "a change to the lab guard in crates/kestrike/src/host/gate.rs, or to a file that names the guard's marker KESTRIKE_LAB_SETTER or can set a variable of a build's environment: a source of a workspace crate, a test or build script of crates/kestrike or crates/kestrike-aws, the kernel crate's fuzz package, a manifest, a Cargo configuration file, a workflow, a hook, a script, a unit file, a source of crates/sim-host or a test of crates/kestrike-tools",
+      "invariant": "the lab guard stands once in host/gate.rs, byte for byte: one const item at the file's top level with the attribute #[cfg(kestrike_lab)] alone above it, which reads the marker KESTRIKE_LAB_SETTER through env! and asserts that its value is not empty, each with the guard's message, so a build that compiles the kernel crate's host module under the lab cfg, from an environment that names no setter in the marker, fails at that item; among the Rust sources the rule reads, the marker's name stands in host/gate.rs, in the rule's own file and in the one test of crates/kestrike-tools that holds it as text its cases compare, crates/kestrike-tools/tests/rust_lane_text.rs, alone; beyond the one assignment of the lab step's marker in the lane script, no manifest, Cargo configuration file, workflow, hook, script, unit file, build script of the two packages, source or test of crates/sim-host or other test of crates/kestrike-tools holds the name, and a build script of the two packages spells the name of each variable it sets for the compiler's environment, so no file the rule reads sets the marker beside the lane's lab step",
       "job": "workspace",
       "tests": [
         "gates_closed_tests::no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg"
@@ -907,6 +907,10 @@
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike-aws/src/bin/kestrike-owner/main.rs names KESTRIKE_LAB_SETTER, and MARKER_SOURCES does not list the file"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike-tools/tests/lane_probe.rs holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
@@ -929,7 +933,7 @@
           "violation": "scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
         }
       ],
-      "reference": "the lane case behind the lab step of the workspace lane, which builds the owner binary under the step's environment, requires exit status 2 and the lab line as the first line of its standard error, and requires Cargo's failure status and the build's own error line, which ends with the guard's message, as the first error the build states, of three builds of the owner binary's package: with the marker unset and the cfg in RUSTFLAGS, with the marker unset and the cfg in CARGO_ENCODED_RUSTFLAGS, and with the marker empty; the tools crate's cases of the lab step hold the step's text and the lane case's and run the lane case's runner over stand-in commands, and no record cites the lane case; the cited cases read source text and compile nothing, and a pass judges names by their letters in the files the rule reads: it leaves unjudged a setter outside those files, a build script that assembles the text of a directive, and an environment that carries both the cfg and the marker, which the guard passes"
+      "reference": "the lane case behind the lab step of the workspace lane, which builds the owner binary under the step's environment, requires exit status 2 and the lab line as the first line of its standard error, and requires Cargo's failure status and the build's own error line, which ends with the guard's message, as the first error the build states, of three builds of the owner binary's package: with the marker unset and the cfg in RUSTFLAGS, with the marker unset and the cfg in CARGO_ENCODED_RUSTFLAGS, and with the marker empty; the tools crate's cases of the lab step hold the step's text and the lane case's and run the lane case's runner over stand-in commands, and no record cites the lane case; the cited cases read source text and compile nothing, and a pass judges names by their letters in the files the rule reads: it leaves unjudged a setter outside those files, a setter in the listed test of crates/kestrike-tools, which the rule passes whole, a build script that assembles the text of a directive, and an environment that carries both the cfg and the marker, which the guard passes"
     },
     {
       "id": "a-lab-items-compile-under-the-lab-cfg-alone",
@@ -1059,8 +1063,8 @@
     {
       "id": "a-lab-qualification-admits-a-lab-host-alone",
       "property": "lab-only-qualification; HOST-GATE; STANDBY-GATE",
-      "transition": "a change to the lab constructors HostGate::lab and StandbyGate::lab, to the documentation that names them, or to a file that names the lab cfg kestrike_lab or can set a cfg for a build: a source of crates/kestrike or crates/kestrike-aws, their tests and build scripts, the kernel crate's fuzz package, a manifest, a Cargo configuration file, a workflow, a hook, a script, a unit file or a source of crates/sim-host",
-      "invariant": "each lab constructor is named as a path by one compile_fail block in its own module's documentation and by one in the library documentation of kestrike-aws, so a default build of either library fails to compile the name; each lab constructor stands under #[cfg(kestrike_lab)] alone; among the Rust sources the rule reads, the cfg's name stands only in the listed library files of crates/kestrike and in sources of the owner binary; beyond the one check-cfg declaration in each of the two manifests and the one assignment of the lab step's flags in the lane script, no manifest, Cargo configuration file, workflow, hook, script, unit file, build script of the two packages or source or test of crates/sim-host holds the name, a build script of the two packages spells the name of each cfg it emits, and neither manifest of the two packages holds a line the rule's line-by-line readers cannot follow, so no file the rule reads sets the cfg beside the lane's lab step",
+      "transition": "a change to the lab constructors HostGate::lab and StandbyGate::lab, to the documentation that names them, or to a file that names the lab cfg kestrike_lab or can set a cfg for a build: a source of crates/kestrike or crates/kestrike-aws, their tests and build scripts, the kernel crate's fuzz package, a manifest, a Cargo configuration file, a workflow, a hook, a script, a unit file, a source of crates/sim-host or a test of crates/kestrike-tools",
+      "invariant": "each lab constructor is named as a path by one compile_fail block in its own module's documentation and by one in the library documentation of kestrike-aws, so a default build of either library fails to compile the name; each lab constructor stands under #[cfg(kestrike_lab)] alone; among the Rust sources the rule reads, the cfg's name stands only in the listed library files of crates/kestrike, in sources of the owner binary and in the one test of crates/kestrike-tools that holds it as text its cases compare, crates/kestrike-tools/tests/rust_lane_text.rs; beyond the one check-cfg declaration in each of the two manifests and the one assignment of the lab step's flags in the lane script, no manifest, Cargo configuration file, workflow, hook, script, unit file, build script of the two packages, source or test of crates/sim-host or other test of crates/kestrike-tools holds the name, a build script of the two packages spells the name of each cfg it emits, and neither manifest of the two packages holds a line the rule's line-by-line readers cannot follow, so no file the rule reads sets the cfg beside the lane's lab step",
       "job": "workspace",
       "tests": [
         "gates_closed_tests::each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_compiles",
@@ -1093,6 +1097,10 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
+          "violation": "crates/kestrike-tools/tests/lane_probe.rs holds kestrike_lab, and the file can set a cfg"
+        },
+        {
+          "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike-aws/Cargo.toml holds kestrike_lab outside its one check-cfg declaration"
         },
         {
@@ -1116,7 +1124,7 @@
           "violation": "crates/kestrike/build.rs emits a cfg whose name its text does not spell"
         }
       ],
-      "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-aws, in which the four compile_fail blocks that name a lab constructor fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated code E0599; the lab step of the workspace lane, whose two commands and the commands of the lane case behind them alone carry the cfg, in the step's one flags variable: the rule holds the lane script to one occurrence of the name, the tools crate's cases of the lab step hold the step's text and the lane case's, and no record cites a lab case; a pass judges names in the files the rule reads and leaves a setter outside them unjudged; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
+      "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-aws, in which the four compile_fail blocks that name a lab constructor fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated code E0599; the lab step of the workspace lane, whose two commands and the commands of the lane case behind them alone carry the cfg, in the step's one flags variable: the rule holds the lane script to one occurrence of the name, the tools crate's cases of the lab step hold the step's text and the lane case's, and no record cites a lab case; a pass judges names in the files the rule reads and leaves a setter outside them, and one in the listed test of crates/kestrike-tools, which the rule passes whole, unjudged; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
     },
     {
       "id": "a-latched-coverage-withdrawal-issues-no-further-store-request",
