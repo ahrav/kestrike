@@ -3874,26 +3874,29 @@ fn reserved(outcomes: &[Outcome], number: u32) -> Option<Verdict> {
         .map(|outcome| outcome.verdict)
 }
 
-/// With one write per tick, shard 2 uses the write returned by an `end` that writes nothing, and shard 3 waits on
-/// `Reason::Budget`. During the actuation the event log records only the census write to `Key::Standbys(ZONE)`.
 #[test]
 fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
-    let one_write = |cell: &mut Cell, survey: &Survey, end: Step, verdict: Verdict| {
+    let one_write = |cell: &mut Cell,
+                     survey: &Survey,
+                     end: Step,
+                     verdict: Verdict,
+                     order: [u32; 2]| {
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(survey);
         assert_eq!(
             writes(cell, from),
             [Key::Standbys(ZONE)],
-            "{verdict:?}: {outcomes:?}"
+            "{verdict:?}: the actuation's write requests at one write per tick, the census write of the \
+             reservation that takes the write the end returned: {outcomes:?}"
         );
         let found = outcomes.iter().find(|outcome| outcome.step == end);
         let found = found.map(|outcome| (outcome.verdict, outcome.reclaim));
         assert_eq!(found, Some((verdict, None)), "{outcomes:?}");
-        let reservations = [2, 3].map(|number| reserved(&outcomes, number));
+        let reservations = order.map(|number| reserved(&outcomes, number));
         assert_eq!(
             reservations,
             [Some(Verdict::Advance), Some(Verdict::Wait(Reason::Budget))],
-            "{verdict:?}: {outcomes:?}"
+            "{verdict:?}: the reservations of the shards {order:?}, in the plan's order: {outcomes:?}"
         );
     };
     let (mut unlisted, _, end) = stuck_beside_unnamed_shards(3);
@@ -3902,7 +3905,13 @@ fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
     row.attachments.push(String::new());
     let survey = unlisted.survey();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    one_write(&mut unlisted, &survey, end, Verdict::Wait(Reason::Unlisted));
+    one_write(
+        &mut unlisted,
+        &survey,
+        end,
+        Verdict::Wait(Reason::Unlisted),
+        [2, 3],
+    );
 
     let (mut moved, candidate, end) = stuck_beside_unnamed_shards(3);
     let roles = |number: u32| [Some(moved.shard(number).owner), moved.shard(number).standby];
@@ -3926,7 +3935,52 @@ fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
     plant_volume(&moved, 1, |held| {
         held.events.last_mut().unwrap().kind = EventKind::Gone;
     });
-    one_write(&mut moved, &survey, end, Verdict::Alarm(Reason::Binding));
+    one_write(
+        &mut moved,
+        &survey,
+        end,
+        Verdict::Alarm(Reason::Binding),
+        [2, 3],
+    );
+
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap();
+    let (silent_us, tick_us) = (bounds.silent_us(), bounds.config().tick_us);
+    let mut late = Cell::with(8, 3, true, bounds);
+    late.fixture.waiting = true;
+    late.run_until(600, |cell| {
+        (1..=3).all(|number| {
+            let named = cell.shard(number).standby;
+            named.is_some_and(|named| cell.volume(number).enrolled(named).is_some())
+        })
+    });
+    let (owner, standby) = (late.shard(1).owner, late.shard(1).standby.unwrap());
+    let mut census = reconciler_client(late.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    for number in 2..=3 {
+        plant_shard(&late, number, |record| record.standby = None);
+    }
+    let entry = super::takeover_fence::nomination(&late, Some(silent_us - tick_us / 2));
+    let survey = late.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let end = Step::End {
+        shard: shard(1),
+        host: owner,
+        fenced: true,
+    };
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    late.stall_us = Some(tick_us);
+    one_write(
+        &mut late,
+        &survey,
+        end,
+        Verdict::Wait(Reason::Overrun),
+        [3, 2],
+    );
 }
 
 #[test]
