@@ -779,8 +779,8 @@ pub(super) fn discarded<'a, D: Disk, U>(unused: U, ended: Box<Ended<'a, D>>) -> 
 /// Drops `unused` inside an unwind boundary and returns whether that drop unwound: the first half of
 /// [`discarded`], for an end whose fencer is yet to be released. The clock drops ahead of that release, so no
 /// unwind of it passes a clock in the frame, and `released` drops a connector that was never called the same
-/// way.
-fn soured<U>(unused: U) -> bool {
+/// way. The incarnation's driver drops through it each closure that a role that waits left unused.
+pub(super) fn soured<U>(unused: U) -> bool {
     contain(move || drop(unused)).is_err()
 }
 
