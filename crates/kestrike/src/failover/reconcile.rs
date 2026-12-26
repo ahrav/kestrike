@@ -2741,6 +2741,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         held: hold,
                         released: false,
                         fence: None,
+                        judged: None,
                     }
                 }
             };
@@ -3847,6 +3848,10 @@ pub(crate) struct SpareJudged<'r> {
 }
 
 /// The writes of one case of [`Reconciler::retire_spare`], in the order [`Reconciler::retire_judged`] issues them.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a retirement step builds one plan and moves it once"
+)]
 enum SparePlan {
     /// Case 1: When the volume record is at or past retired, the step issues the settling shard write. A named
     /// spare takes this plan for every value of the volume record's shard field. A volume outside the spare slot

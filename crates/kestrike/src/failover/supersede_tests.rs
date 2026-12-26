@@ -408,6 +408,7 @@ fn receipt_of(ahead: u64, layout: Layout, phase: Phase) -> Receipt {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     }
 }
 

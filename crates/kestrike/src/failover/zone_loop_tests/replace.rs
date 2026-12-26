@@ -1195,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        judged: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3306,6 +3307,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3349,6 +3351,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
