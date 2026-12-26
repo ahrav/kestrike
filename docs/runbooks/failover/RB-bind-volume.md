@@ -2445,7 +2445,11 @@ What the read does not see:
   and its start time, and whether it attaches through the wrapper that holds custody, as the Action states;
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
-- **Action:** make the reads below from the print of the refusal, and one release only on their word; the reads of
+- **Action:** read the owner's lines at the print of the refusal. A custody notice in them ends the step at
+  once, by the Deviation's first clause, with what is in hand: no second read is waited for, and the record
+  reads `not taken, custody notice` in the place of each read that was not made. Behind a first read that
+  counted and holds no custody notice, make the timed reads below, and one release only on the word of all of
+  them; the reads of
   the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. A read that
   was not made is no read that found nothing. A read counts only where it completed within `{bind_wait}` of
   its first start, on the operator's clock, with an output that is whole and is this owner's: a read that was
@@ -2453,7 +2457,8 @@ What the read does not see:
   target is not shown to be the invocation the Target proof names, shows nothing, and the Deviation's clause on
   such a read holds. First, the
   owner's lines: its whole error stream from its start, or its unit's journal of the present boot, read at the
-  refusal and again once `{bind_wait}` has passed behind it. Lines that were not kept from the invocation's
+  refusal and, behind a first read that holds no custody notice, again once `{bind_wait}` has passed behind
+  it. Lines that were not kept from the invocation's
   start, as of an owner run in the foreground of a session that has closed or of a journal that does not hold
   the owner's lines, are a read that shows nothing. A custody notice is any line of the owner that ends
   `custody stays held until the host is contained`. The refused attach's own notice is one of three lines,
@@ -2526,7 +2531,8 @@ What the read does not see:
   no veto, and the release prints
   `released` and exits 0.
 - **Timeout:** `{bind_wait}`, on the operator's clock, each a wait of its own: from the print of the refusal
-  to the second read; from the first start of each read to its completion; from the print of the refusal to
+  to the second read, which is made only behind a first read that holds no custody notice; from the first
+  start of each read to its completion; from the print of the refusal to
   the owner's operator's confirmation and account; and from the start of the
   release's
   command to its return.
@@ -2540,8 +2546,10 @@ What the read does not see:
     failed. The third line names no cause and does not show the controller disabled, and neither does any
     other custody notice. Under each of them that process does not end by itself and keeps the controller.
     Leave the process and the bind as they are, send the process no signal, run no release, start no new bind,
-    and escalate to `{escalation_owner}` at once, whatever step 1's read had printed, with that read as
-    recorded, the owner's lines and the second read's output.
+    and escalate to `{escalation_owner}` at once, whatever step 1's read had printed, with what is in hand:
+    that read as recorded, the owner's lines, and the second read's output where that read was made. Behind a
+    notice at the first read no second read is waited for, and the record reads `not taken, custody notice`
+    in its place.
   - Neither a custody notice nor an owner process in what was read, and a read that shows nothing: a read of
     the lines or of the processes that was not made, did not complete within `{bind_wait}` of its first start,
     printed an error, a diagnostic or a part, or whose target is not shown, as where the owner's operator
@@ -2597,7 +2605,8 @@ What the read does not see:
 - **Rollback or roll-forward:** where no release was run, the step changed nothing. Behind a release that
   returned the controller to `nvme`, a new bind from step 1 returns it to `vfio-pci`; the release returns
   nothing that a process lost to a miss of the bind.
-- **Evidence:** the refusal's line; the owner's lines at both reads, with the time of each; the second read's
+- **Evidence:** the refusal's line; the owner's lines at each read that was made, with its time, and
+  `not taken, custody notice` for each read that a notice at the first made needless; the second read's
   commands as run, with their output, their exit statuses and their start and end times; the owner's
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
