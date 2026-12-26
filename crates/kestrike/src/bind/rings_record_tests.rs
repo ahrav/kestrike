@@ -763,6 +763,13 @@ const FILES: usize = 100;
 /// The bytes of a slot's name that stand ahead of the end of the reader's
 /// first piece in that case.
 const AHEAD: usize = 9;
+/// The reads that case makes again of the real ring's record while a read
+/// of it is no longer than one piece.
+const AGAIN: usize = 8;
+/// The pause ahead of each such read. Another reader of the record holds
+/// the ring's lock while the kernel prints the record for it, and a read
+/// made again at once falls inside the same hold.
+const PAUSE: Duration = Duration::from_millis(1);
 
 /// The name of file `file` of a real ring's table, of one length for each
 /// file but the first slot's.
@@ -774,8 +781,12 @@ fn registered_name(file: usize) -> String {
 /// of [`SLOTS`] slots over [`FILES`] files under `dir`: the first slot
 /// over a file whose name is `lead` bytes long, and each later slot over
 /// the next of the other files, in turn. Returns the name each slot was
-/// registered under and the ring's record as one read of this process's
-/// own `fdinfo` returns it.
+/// registered under and the ring's record as a read of this process's own
+/// `fdinfo` returns it. The kernel lists the table only where it takes
+/// the ring's lock without waiting, and it holds that lock while it
+/// prints the record, so a read that meets another reader of the record
+/// lists no slot and is no longer than one piece: such a read is made
+/// again behind [`PAUSE`], up to [`AGAIN`] times.
 fn real_table(ring: &OwnedFd, dir: &Path, lead: usize) -> (Vec<String>, Vec<u8>) {
     let names: Vec<String> = iter::once("l".repeat(lead))
         .chain((1..FILES).map(registered_name))
@@ -792,7 +803,15 @@ fn real_table(ring: &OwnedFd, dir: &Path, lead: usize) -> (Vec<String>, Vec<u8>)
     };
     let table: Vec<&File> = (0..SLOTS).map(|slot| &files[file_of(slot)]).collect();
     register(ring, &table);
-    let record = fs::read(format!("/proc/self/fdinfo/{}", ring.as_raw_fd())).unwrap();
+    let info = format!("/proc/self/fdinfo/{}", ring.as_raw_fd());
+    let mut record = fs::read(&info).unwrap();
+    for _ in 0..AGAIN {
+        if record.len() > CHUNK {
+            break;
+        }
+        thread::sleep(PAUSE);
+        record = fs::read(&info).unwrap();
+    }
     let registered = (0..SLOTS).map(|slot| names[file_of(slot)].clone());
     (registered.collect(), record)
 }
