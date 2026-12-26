@@ -157,6 +157,11 @@ pub trait Datagrams<'a> {
     /// pool even while the endpoint is closed or idle.
     fn reclaim(&mut self);
 
+    /// Whether the latest [`reclaim`](Self::reclaim) ran a recovery of the transport's device that left the transport open: true behind every such reclaim, whatever caused the recovery, and false from the head of the next reclaim. A recovery is the exception to the bounded budget of `reclaim`: it holds the caller for the device's stop and restart, and the restarted device receives before the call returns. A time the caller read ahead of that call is then older than what the transport receives next, so an endpoint that judges its turn's work at such a time ends the turn there. Behind a recovery that closed the transport the answer is false: the receive and the sends of that turn return [`DatagramError::Closed`], so the turn takes and sends nothing at the time read before the pause.
+    fn paused(&self) -> bool {
+        false
+    }
+
     /// The count of outbound datagrams the host's bandwidth allowance has queued or dropped so far, where the transport's device reports it; the endpoint reads it at a bounded interval to shape its egress below the allowance.
     fn egress_exceeded(&mut self) -> Option<u64> {
         None

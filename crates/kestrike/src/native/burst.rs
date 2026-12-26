@@ -466,6 +466,8 @@ pub struct Burst<'a, P: Port> {
     quarantine: Option<Quarantined>,
     /// The deadline and supervisor of the watchdog worker each recovery episode arms.
     watch: RecoveryWatch,
+    /// Whether the latest service, the reclaim's first half, ran a recovery that left the link up, which held its caller for the recovery's pause and restarted the device. A recovery that left the link down or lost leaves it false: that transport is closed.
+    paused: bool,
     report: BurstReport,
 }
 
@@ -613,6 +615,7 @@ impl<'a, P: Port> Burst<'a, P> {
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
             watch,
+            paused: false,
             report: BurstReport::default(),
         };
         *budget = staged;
@@ -721,11 +724,13 @@ impl<'a, P: Port> Burst<'a, P> {
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
     pub(crate) fn service(&mut self) -> bool {
+        self.paused = false;
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
             self.recover();
+            self.paused = self.link == Link::Up;
             return false;
         }
         true
@@ -1346,11 +1351,18 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// a reset is pending or a post was uncertain. Otherwise, while the device
     /// holds a transmit segment, a header buffer or a payload descriptor, asks
     /// it to return finished transmits within one turn's budget, whose returns
-    /// release their tokens through the ops.
+    /// release their tokens through the ops. A reclaim whose recovery left the
+    /// link up reads as [`paused`](Datagrams::paused) until the next reclaim;
+    /// one whose recovery left the link down or lost does not, since its
+    /// receive and its sends return the transport closed.
     fn reclaim(&mut self) {
         if self.service() {
             self.cleanup();
         }
+    }
+
+    fn paused(&self) -> bool {
+        self.paused
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
