@@ -116,6 +116,8 @@ mod reservation;
 mod reserved_completion_tests;
 mod shape;
 #[cfg(test)]
+mod shape_tests;
+#[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;

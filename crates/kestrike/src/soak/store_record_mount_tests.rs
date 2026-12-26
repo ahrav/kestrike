@@ -55,7 +55,7 @@ fn answers(store: &mut LocalStore, shard: u32) -> (String, Vec<SlotStep>) {
         value: b"next".to_vec(),
     };
     let wrote = store.write(&key, &exact);
-    let loaded = store.load(&store.path(&key)).map(held).map_err(told);
+    let loaded = store.load(&key).map(held).map_err(told);
     drop(SLOT_STEPS.take());
     (answered(&read, wrote, &loaded), heard.take())
 }
@@ -495,13 +495,21 @@ fn records_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
     let other = root.join("other");
     let mut held = over(&root.join("store"))?;
     covered(held.dir.0.as_raw_fd(), &other, &other.join("shard-1"))?;
-    let loaded = held.load(&held.path(&key(1)));
+    let loaded = held.load(&key(1));
+    let fresh = held.write(&key(9), &Write::Create(b"new".to_vec()));
+    let links = fs::metadata(other.join("shard-1"))
+        .map(|meta| meta.nlink())
+        .map_err(|_| NO_STORE)?;
+    let names = super::names(&root.join("store"));
     Ok(vec![
         format!(
             "the load's cause: {:?}",
             loaded.map(|_| "loaded").map_err(|error| cause(&error))
         ),
         refused("a record under the cover", &mut held, 1),
+        format!("a create under the cover of a record the store does not hold: {fresh:?}"),
+        format!("the link count of the other store's record behind the create: {links}"),
+        format!("the held store's names behind the create: {names:?}"),
     ])
 }
 
@@ -554,11 +562,19 @@ fn a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records
                         "a record under the cover: {}; slot steps []",
                         untaken(reached.to_owned())
                     ),
+                    "a create under the cover of a record the store does not hold: Unknown"
+                        .to_owned(),
+                    "the link count of the other store's record behind the create: 1".to_owned(),
+                    "the held store's names behind the create: [\"shard-1\", \"shard-2\", \"shard-3\"]"
+                        .to_owned(),
                 ],
                 "a store reads and writes the record of its held directory or refuses under a cover of \
                  the descriptor directory"
             );
-            assert!(before == after, "the other store keeps its entries");
+            assert!(
+                before == after,
+                "the other store keeps its entries and gains none: {after:?}"
+            );
         },
     );
 }
@@ -663,6 +679,156 @@ fn a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told
     );
 }
 
+/// Covers the descriptor directory so that the lock's descriptor leads to `/beside` and every other one to the store
+/// directory there, which passes each check of a store directory.
+fn covered_by_another_store(lock: &OwnerLock) -> Result<(), i32> {
+    let anchored = lock.directory().anchored();
+    let own = (anchored.file_name().and_then(|name| name.to_str()))
+        .and_then(|name| name.parse().ok())
+        .ok_or(NO_REPORT)?;
+    let beside = Path::new("/beside");
+    covered(own, beside, &beside.join(STORE_DIR))
+}
+
+fn told_of(dir: io::Result<Option<(u64, u64)>>) -> &'static str {
+    let at = |path: &str| {
+        let meta = fs::symlink_metadata(Path::new(path).join(STORE_DIR)).ok();
+        meta.map(|meta| (meta.dev(), meta.ino()))
+    };
+    match dir {
+        Err(_) => "refused",
+        Ok(None) => "absent",
+        Ok(dir) if dir == at("/state") => "the lock's own store directory",
+        Ok(dir) if dir == at("/beside") => "the other directory's store directory",
+        Ok(Some(_)) => "neither",
+    }
+}
+
+fn first_open_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
+    let lock = super::locked_under(root)?;
+    for parent in ["/state", "/beside"] {
+        let made = DirBuilder::new()
+            .mode(0o700)
+            .create(Path::new(parent).join(STORE_DIR));
+        made.map_err(|_| NO_STORE)?;
+    }
+    covered_by_another_store(&lock)?;
+    let held = Hold::take(&lock).metadata();
+    let held = held.map(|meta| meta.map(|meta| (meta.dev(), meta.ino())));
+    Ok(vec![format!("the first open: {}", told_of(held))])
+}
+
+fn create_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
+    let lock = Rc::new(super::locked_under(root)?);
+    (DirBuilder::new()
+        .mode(0o700)
+        .create(Path::new("/beside").join(STORE_DIR)))
+    .map_err(|_| NO_STORE)?;
+    let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
+    let (lands, own) = (Rc::clone(&landed), Rc::clone(&lock));
+    BEHIND.set(Some((
+        Admission::State,
+        Box::new(move || lands.set(covered_by_another_store(&own))),
+    )));
+    let dir = store_dir(&lock).map_err(io::Error::other);
+    drop(BEHIND.take());
+    landed.get()?;
+    let dir = dir.and_then(|(dir, _)| dir.0.metadata());
+    let dir = dir.map(|meta| Some((meta.dev(), meta.ino())));
+    let made = ["/state", "/beside"].map(|dir| Path::new(dir).join(STORE_DIR).exists());
+    Ok(vec![
+        format!("the create and its open: {}", told_of(dir)),
+        format!("a store directory stands in (the lock's, the other) directory: {made:?}"),
+    ])
+}
+
+#[test]
+fn a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_that_leads_to_another()
+ {
+    run_body(
+        "soak::store::tests::record_mount::a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_that_leads_to_another",
+        DEADLINE,
+        || {
+            let covers: [(&str, Rows); 2] = [
+                ("store-first-open", first_open_under_another_store),
+                ("store-create", create_under_another_store),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "the first open: refused",
+                    "the create and its open: refused",
+                    "a store directory stands in (the lock's, the other) directory: [true, true]",
+                ],
+                "a cover whose entries lead to a store directory of another parent"
+            );
+        },
+    );
+}
+
+/// A reset over a run's store with a file mounted at `covered` in the lock's directory, and the entries that go.
+fn reset_under_a_mount(root: &Path, covered: &str) -> Result<Vec<String>, i32> {
+    let mut lock = super::locked_under(root)?;
+    let state = Path::new("/state");
+    volume_open(&mut lock, "vol-0a", Reach::Shared).map_err(|_| NO_STORE)?;
+    super::staged(&state.join("authority"), b"a local record");
+    let source = Path::new("/beside/source");
+    super::staged(source, b"another file");
+    mount_code(source, &state.join(covered), c"", libc::MS_BIND)?;
+    let names = || [super::names(&state.join(STORE_DIR)), super::names(state)].concat();
+    let before = names();
+    let told = emptied(&mut lock, &[]).map_err(|line| line.contains(OTHER_MOUNT));
+    let after = names();
+    let gone: Vec<_> = before.iter().filter(|name| !after.contains(name)).collect();
+    Ok(vec![format!("{covered}: {told:?}, removed {gone:?}")])
+}
+
+#[test]
+fn a_reset_over_a_store_with_its_shard_record_refuses_a_mounted_entry_ahead_of_its_first_removal() {
+    run_body(
+        "soak::store::tests::record_mount::a_reset_over_a_store_with_its_shard_record_refuses_a_mounted_entry_ahead_of_its_first_removal",
+        DEADLINE,
+        || {
+            let covers: [(&str, Rows); 2] = [
+                ("reset-mounted-page", |root| {
+                    reset_under_a_mount(root, "soak-store/page-1-0")
+                }),
+                ("reset-mounted-authority", |root| {
+                    reset_under_a_mount(root, "authority")
+                }),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "soak-store/page-1-0: Err(true), removed []",
+                    "authority: Err(true), removed []",
+                ],
+                "a mount point takes no unlink: (whether the refusal names the mount; the entries the reset removed)"
+            );
+        },
+    );
+}
+
 fn log_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
     let [store, other] = ["store", "other"].map(|dir| root.join(dir));
@@ -728,6 +894,180 @@ fn a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or
     );
 }
 
+fn log_bound_over_its_replaced_name(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other] = ["store", "other"].map(|dir| root.join(dir));
+    let held = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let mut log = HeldLog::in_dir(&held).map_err(|_| NO_STORE)?;
+    let own = log.reload().map_err(|_| NO_STORE)?;
+    let aside = root.join("aside");
+    fs::rename(log_of(&store), &aside).map_err(|_| NO_STORE)?;
+    fs::copy(log_of(&other), log_of(&store)).map_err(|_| NO_STORE)?;
+    mount_code(&aside, &log_of(&store), c"", libc::MS_BIND)?;
+    let file = |path: &Path| fs::metadata(path).map(|file| (file.dev(), file.ino()));
+    let bound =
+        file(&log_of(&store)).map_err(|_| NO_STORE)? == file(&aside).map_err(|_| NO_STORE)?;
+    let raised = log.raise(&own, &[Key::Shard(Shard::new(SHARD).unwrap())]);
+    Ok(vec![
+        format!("premise: the log's name resolves to the file the log holds open: {bound}"),
+        format!(
+            "a raise into the log bound over its replaced name: {:?}",
+            raised.map_err(|error| cause(&error))
+        ),
+    ])
+}
+
+/// A look by device and inode passes the log's open file when a mount binds that file over its own name.
+/// Unmounting the bind exposes the replacement at the log's name. A raise written through the bind would remain
+/// in `aside`.
+#[test]
+fn a_raise_into_a_log_bound_over_its_replaced_name_is_refused() {
+    run_body(
+        "soak::store::tests::record_mount::a_raise_into_a_log_bound_over_its_replaced_name_is_refused",
+        DEADLINE,
+        || {
+            let root = logs("watermark-bound-over-name");
+            let seen = rows_of(&root, log_bound_over_its_replaced_name);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the log's name resolves to the file the log holds open: true",
+                    "a raise into the log bound over its replaced name: Err(\"OtherMount\")",
+                ],
+                "a raise's look at the log's name compares the mount as the open does"
+            );
+        },
+    );
+}
+
+fn stage_swept_under_a_mount_behind_the_log_s_open(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other] = ["store", "other"].map(|dir| root.join(dir));
+    let marks = fs::read(log_of(&other)).map_err(|_| NO_STORE)?;
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks);
+    let landed = Rc::new(std::cell::Cell::new(Ok(())));
+    let (lands, source, target) = (Rc::clone(&landed), log_of(&other), log_of(&store));
+    crate::storage::store::DECODED.set(Some(Box::new(move || {
+        lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
+    })));
+    let held = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let swept = HeldLog::in_dir(&held).map(|_| "swept");
+    let ran = crate::storage::store::DECODED.take().is_none();
+    landed.get()?;
+    Ok(vec![
+        format!("premise: the mount landed at the sweep's write-back: {ran}"),
+        format!(
+            "the sweep of a marked stage whose log a mount covers behind its open: {:?}",
+            swept.map_err(|error| error.to_string())
+        ),
+        format!("the stage stands: {}", stage.exists()),
+    ])
+}
+
+#[test]
+fn a_marked_stage_stands_where_a_mount_covers_its_log_behind_the_sweep_s_write_back() {
+    run_body(
+        "soak::store::tests::record_mount::a_marked_stage_stands_where_a_mount_covers_its_log_behind_the_sweep_s_write_back",
+        DEADLINE,
+        || {
+            let root = logs("watermark-sweep-cover");
+            let store = fs::canonicalize(root.join("store")).unwrap();
+            let seen = rows_of(&root, stage_swept_under_a_mount_behind_the_log_s_open);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the mount landed at the sweep's write-back: true".to_owned(),
+                    format!(
+                        "the sweep of a marked stage whose log a mount covers behind its open: Err({:?})",
+                        format!(
+                            "kept the staging entry \"watermark.tmp\" in {}: its read failed: the file \
+                             watermark {OTHER_MOUNT}; {UNPLACED}",
+                            store.display()
+                        )
+                    ),
+                    "the stage stands: true".to_owned(),
+                ],
+                "the sweep reads the log's name again behind its write-back and keeps the stage"
+            );
+        },
+    );
+}
+
+fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other, view] = ["store", "other", "view"].map(|dir| root.join(dir));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&view)
+        .map_err(|_| NO_STORE)?;
+    mount_code(&store, &view, c"", libc::MS_BIND)?;
+    let marks = fs::read(log_of(&other)).map_err(|_| NO_STORE)?;
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks);
+    let built = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let swept = HeldDir::open(&view).map_err(|_| NO_STORE)?;
+    let log = FileLog::in_dir(built.0.as_fd(), "watermark").map_err(|_| NO_STORE)?;
+    let landed = Rc::new(std::cell::Cell::new(Ok(())));
+    let (lands, source, target) = (Rc::clone(&landed), log_of(&other), log_of(&view));
+    crate::storage::store::DECODED.set(Some(Box::new(move || {
+        lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
+    })));
+    let kept = log.swept(swept.0.as_fd()).1;
+    let ran = crate::storage::store::DECODED.take().is_none();
+    landed.get()?;
+    let covered = |dir: &Path| {
+        let log = File::open(log_of(dir)).and_then(|log| Place::of(&log));
+        Ok::<_, i32>(mount_of(dir)? != log.map_err(|_| NO_PLACE)?.mount)
+    };
+    Ok(vec![
+        format!(
+            "premise: the mount landed at the write-back, over the swept view's log alone: {:?}",
+            (ran, covered(&view)?, covered(&store)?)
+        ),
+        format!(
+            "the sweep's kept entries, each with whether its cause is a placement: {:?}",
+            kept.iter().map(|kept| kept.misplaced()).collect::<Vec<_>>()
+        ),
+        format!("the stage stands: {}", stage.exists()),
+    ])
+}
+
+#[test]
+fn a_sweep_through_a_second_view_of_the_directory_looks_the_log_up_on_the_view_it_sweeps() {
+    run_body(
+        "soak::store::tests::record_mount::a_sweep_through_a_second_view_of_the_directory_looks_the_log_up_on_the_view_it_sweeps",
+        DEADLINE,
+        || {
+            let root = logs("watermark-sweep-view");
+            let seen = rows_of(&root, stage_swept_through_a_second_view_of_the_directory);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "premise: the mount landed at the write-back, over the swept view's log alone: \
+                     (true, true, false)",
+                    "the sweep's kept entries, each with whether its cause is a placement: [true]",
+                    "the stage stands: true",
+                ],
+                "the look behind the write-back reads the log's name on the directory view the sweep was \
+                 given"
+            );
+        },
+    );
+}
+
 type Look = Result<Result<(), String>, i32>;
 
 fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
@@ -763,6 +1103,19 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         mount_code(&source, &dir.join(name), c"", libc::MS_BIND)?;
     }
     mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
+    let blank = root.join("blank");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&blank)
+        .map_err(|_| NO_STORE)?;
+    super::staged(
+        &log_of(&blank),
+        &Watermark::default().encode().map_err(|_| NO_STORE)?,
+    );
+    super::staged(&blank.join("watermark.tmp"), b"");
+    super::staged(&root.join("empty"), b"");
+    let stage = blank.join("watermark.tmp");
+    mount_code(&root.join("empty"), &stage, c"", libc::MS_BIND)?;
     let cover = fs::metadata(&log).map_err(|_| NO_STORE)?;
     let cover = (cover.dev(), cover.ino());
     let record = [(std::ffi::OsString::from("authority"), cover)];
@@ -801,6 +1154,10 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         format!(
             "the reset's look, a covered first coverage page: {:?}",
             look(&covers[1].0, false, &[])?
+        ),
+        format!(
+            "the reset's look, an empty file bound at the watermark's staging name: {:?}",
+            look(&blank, true, &[])?
         ),
     ])
 }
@@ -846,6 +1203,10 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
                     format!(
                         "the reset's look, a covered first coverage page: {}",
                         unheld("page-1-0")
+                    ),
+                    format!(
+                        "the reset's look, an empty file bound at the watermark's staging name: {}",
+                        unheld("watermark.tmp")
                     ),
                 ],
                 "each look behind the first open answers a covered watermark with its placement"

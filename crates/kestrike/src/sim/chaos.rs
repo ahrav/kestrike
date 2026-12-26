@@ -464,9 +464,10 @@ pub(crate) const DECLINED: [Candidate; 52] = [
                   and `TimedOut` where the wait reaches its bound",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `RouteStepLock::acquire_within` calls it, and only `Binder::restore_net_at`, \
+             `RouteStepLock::acquire_within` calls it, and only `Binder::route_step`, \
              through `RouteStepLock::acquire`, and the crate's tests call that; the binder \
-             replays an ENI's network state in a release and in a failed bind's rollback, \
+             takes the lock there for a replay of an ENI's network state, in a release and \
+             in a failed bind's rollback, and for a bind's last capture and move of an ENI, \
              and no profile's plan runs them",
         ),
     },
@@ -505,7 +506,8 @@ pub(crate) const DECLINED: [Candidate; 52] = [
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only `supervise` of \
              `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
-             those cases call `supervise`, whose module compiles for tests and under the lab \
+             those cases and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab \
              cfg alone; the supervisor's shell is the loop of a parent process that starts each \
              incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),
