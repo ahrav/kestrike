@@ -95,22 +95,25 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Effect:** READ-ONLY
 - **Precondition:** step 1's row.
 - **Target proof:** the row's `shard`, `blocker` and `class`, from one document.
-- **Action:** take the first line of the table below that fits the row: the blocker first, then the state, then the
-  class. The attempts are the `attempts:` line of `kestrike-record 'shard#<shard>'`
-  ([reading a store record](README.md#reading-a-store-record)). A blocker that the table leaves out says why the shard
-  has no standby: take the class for what holds the owner, and
-  [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. Where such a blocker is `LossUnconfirmed` or
-  `ControlPlaneUnavailable`, decode the active volume's record first (`kestrike-record 'volume#<volume id>'`) and take
-  step 3 where its `shard:` line names another shard: the row keeps these two blockers ahead of `ForeignVolume`. For a
-  row of class `Served`, read the owner's entry of the shard first
-  ([reading a host report](README.md#reading-a-host-report)): the table takes its line from `entries.withheld`.
+- **Action:** read the active volume's record first, whatever the row's blocker reads: take the volume id from the
+  `active:` line of `kestrike-record 'shard#<shard>'` and decode `kestrike-record 'volume#<volume id>'`
+  ([reading a store record](README.md#reading-a-store-record)). Where its `shard:` line names another shard, go to
+  [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table: twelve blockers stand
+  ahead of `ForeignVolume` on such a row (`ShardPlan::name_foreign` in `failover/zone_loop/plan.rs`), and nine of them
+  have a line below. A record that cannot be read or decoded shows no name: record it and go on.
+  Then take the first line of the table below that fits the row: the blocker first, then the state, then the
+  class. The attempts are the `attempts:` line of the shard record. A blocker that the table leaves out says why the
+  shard has no standby: take the class for what holds the owner, and
+  [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. For a row of class `Served`, read the
+  owner's entry of the shard first ([reading a host report](README.md#reading-a-host-report)): the table takes its line
+  from `entries.withheld`.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked
   `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the row and the records read.
-- **Retry or reconcile:** read the row again where its blocker or class changed, and take the table from its top.
+- **Retry or reconcile:** read the row again where its blocker or class changed, and take this step from its first read.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the line taken and the runbook opened.
+- **Evidence:** the volume record's `shard:` line as read, the line taken and the runbook opened.
 
 | The row reads | What holds the shard | Open |
 | --- | --- | --- |
