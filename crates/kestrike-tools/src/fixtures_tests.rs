@@ -184,8 +184,7 @@ fn a_recipe_writer_refuses_a_seeded_trace_and_records_a_directed_one_s_recipe_an
     script(
         &quint,
         &format!(
-            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> '{}'\nprintf '%s' '{raw}' > \"$out\"\n",
-            calls.display()
+            "#!/bin/sh\nfor arg; do out=$arg; done\nprintf '%s\\n' \"$out\" >> \"${{0%/*}}/calls\"\nprintf '%s' '{raw}' > \"$out\"\n"
         ),
     );
     let output = scratch.0.join("directed");
