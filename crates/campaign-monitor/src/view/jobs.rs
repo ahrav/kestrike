@@ -251,12 +251,29 @@ pub(super) fn jobs(
     );
 }
 
-/// The shard directory that holds job `id` under `jobs/` and under
-/// `attempts/` of a state directory: the first two characters of the id, or
-/// the whole of a shorter name. The supervisor places each path by this
-/// rule, `shard` of `crates/campaign-supervisor/src/layout.rs`.
+/// The shard directory of job `id` under `jobs/` and under `attempts/` of
+/// a state directory: the first two characters of the id, or the whole of
+/// a shorter name. The supervisor places each path by this rule, `shard` of
+/// `crates/campaign-supervisor/src/layout.rs`.
 fn shard(id: &str) -> &str {
     id.get(..2).unwrap_or(id)
+}
+
+/// Where the entry of a held job row stands under the state directory, as
+/// far as the row's `id` says it. An `id` that holds a `/` is the entry's
+/// own path. A job id, 64 lowercase hexadecimal digits, names the job
+/// record `jobs/<xx>/<id>.json`, the record the held reason is about or
+/// finds absent. Any other name is an entry of a shard that its text does
+/// not give, and has no path.
+fn held_path(id: &str) -> Option<String> {
+    if id.contains('/') {
+        return Some(id.to_owned());
+    }
+    let job = id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    job.then(|| format!("jobs/{}/{id}.json", shard(id)))
 }
 
 /// The detail of `job` in `height` rows of `width` columns: its identity,
@@ -272,11 +289,9 @@ pub(super) fn job_detail<'a>(
 ) -> Vec<Line<'static>> {
     let id = &job.id;
     if let Some(held) = &job.held {
-        let lines = vec![
-            Line::from(format!("held: {held}")).style(t.error),
-            Line::from(format!("jobs/{}/{id}.json", shard(id))).style(t.muted),
-            Line::from(format!("job {id}")).style(t.heading),
-        ];
+        let mut lines = vec![Line::from(format!("held: {held}")).style(t.error)];
+        lines.extend(held_path(id).map(|path| Line::from(path).style(t.muted)));
+        lines.push(Line::from(format!("job {id}")).style(t.heading));
         return bound(lines, height, width, "enlarge the pane for the job id", t);
     }
     let mut lines = vec![

@@ -291,6 +291,33 @@ fn the_jobs_pane_names_a_job_s_paths_under_the_shard_of_its_id() {
     }
 }
 
+/// A held job row's `id` is the path of a root entry that is no shard, as
+/// `jobs/zz`, or the whole name of an entry that names no job, as `README`,
+/// which stands in a shard the name does not give. The pane shows the first
+/// as it is and no path for the second: `jobs/jo/jobs/zz.json` and
+/// `jobs/RE/README.json` name nothing.
+#[test]
+fn a_held_row_that_names_no_job_shows_its_own_path_or_none() {
+    for (id, path) in [("jobs/zz", Some("jobs/zz")), ("README", None)] {
+        let mut app = app(
+            vec![json!({"id": id, "held": "unknown job entry"})],
+            json!({}),
+        );
+        app.tab = Tab::Jobs;
+        let shown = screen(&app, 120, 40);
+        let rows = pane(&shown, " job · paths under");
+        assert!(rows[0].contains("held: unknown job entry"), "{shown}");
+        let rest: Vec<&str> = rows[1..]
+            .iter()
+            .map(|row| row.trim_matches(['│', ' ']))
+            .filter(|row| !row.is_empty())
+            .collect();
+        let mut expected: Vec<String> = path.iter().map(|path| (*path).to_owned()).collect();
+        expected.push(format!("job {id}"));
+        assert_eq!(rest, expected, "{shown}");
+    }
+}
+
 #[test]
 fn the_profile_header_labels_each_tenth_run_with_its_tens_digit() {
     let jobs = (8..23).map(|n| job(n, "get", "pass")).collect();
