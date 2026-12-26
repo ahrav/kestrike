@@ -208,23 +208,23 @@ the refusal ends with that reason and no form. Where `collected.json` stands, `r
 does and refuses any
 evidence the judge's `read_evidence` refuses of the directory as it stands, and a `package.json` other than the
 approval's: a seal that leaves out a collected file, `coverage.json` or a standing mark, one that names a file that is
-missing, a sealed file of other bytes, and a file outside the layout among them; from there it takes `stopped.json` and
-`abort.json`, and whether each stands, from the bytes that read held to the seal, and reads neither by name again; it
+missing, a sealed file of other bytes, and a file outside the layout among them; it
 refuses where that read holds other bytes for `stop.json` than the file `restore` read before its lock, or holds no
 `stop.json`, so the request it checks the two marks against is the sealed one; it refuses where that read holds a
-`restoration.json`, as it refuses one that a lookup by name finds; it
-then writes the restoration with its
-true time and exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the
-judge's `must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge
-refuses the
-evidence while the unsealed mark stands. It then requires the caller as `run` does and polls the target's status for up
+`restoration.json`, as it refuses one that a lookup by name finds; from there it takes `stopped.json` and
+`abort.json`, and whether each stands, from the bytes that read held to the seal, and reads neither by name again.
+It then requires the caller as `run` does and polls the target's status for up
 to `deadline_seconds` until a read dated at or after restore's start shows it running with the instance and system
 checks `ok` and the target's record, read after that read, dates its return. The record's `LaunchTime` L is the time of
 the instance's last launch on AWS's clock, so on this clock the launch lies within SKEW_SECONDS of L. `restore` writes
 `restoration.json` {instance, state, time, reviewed_sha256}: `time` the later of L - SKEW_SECONDS, the earliest time at
 which the target may have run again, and the latest time among the stop request, the stopped report and the abort mark,
 which the judge requires it to reach; `reviewed_sha256` the SHA-256 of the reviewed record's bytes after an abort and
-null otherwise. A record dates no return when it is unread, reads a state other than `running`, names no `LaunchTime` in
+null otherwise. Where `collected.json` stands, `restore` writes the restoration with its true time behind that poll
+and then exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the judge's
+`must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge refuses
+the evidence while the unsealed mark stands. A record dates no return when it is unread, reads a state other than
+`running`, names no `LaunchTime` in
 the form the calls paragraph states, dates the launch more than SKEW_SECONDS before the stopped report (it shows no
 start after the stop) or more than SKEW_SECONDS after the ready read. The poll then goes on, and at its bound `restore`
 exits 1 with no mark and says that the evidence is not to be judged as it stands, since the judge reads the whole run
@@ -248,7 +248,8 @@ the second `LaunchTime` leaves out, then run `restore` again. A stop call that e
 service for a
 missing permission among them, reads as a request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from them, and so takes no failed stop call as
-proof that the request had no effect. Where the call's child exited above 0, that run prints `the stop request's
+proof that the request had no effect. Where the call's child exited above 0, and neither a signal that stands when
+the call returns nor a deadline passed by then ends the run there, that run prints `the stop request's
 outcome is unknown: ec2 stop-instances exited <code>: <the end of standard error>; the polls decide` and goes on to
 its polls. Where they show no stop within the effect timeout, and no guardrail, signal or deadline ends the run
 first, the run aborts with cause `stop-not-shown`, and an abort mark written after such a call opens its detail
