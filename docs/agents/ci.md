@@ -26,7 +26,7 @@ Pull requests and pushes to `main` run, in dependency order:
    The workflow that holds the lane's job, `agent-checks`, is switched off
    in the repository's settings, so no runner runs the lane today and
    nobody reads a green run of it. The lane runs format, check, clippy, the build
-   of the test binaries in four steps, their two listings, the ordinary
+   of the test binaries in eight steps, their two listings, the ordinary
    test suite, the atomic-site census check
    `bash scripts/tool.sh classify-atomics check`, built ahead of `clippy`
    by a first call of the tool's help, which runs
