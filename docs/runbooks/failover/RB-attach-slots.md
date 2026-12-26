@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -119,6 +119,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 - **Action:** read `closed` of the row ([reading the reconciler status](README.md#reading-the-reconciler-status)),
   the volume record (`volume#<volume id>`, [reading a store record](README.md#reading-a-store-record)) and the
   volume's attachments: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
+  The row `attach-closed` fires once, at the first status outside warm-up whose `zones.blockers.attach-closed`
+  counts a shard, and fires no second time while each later status counts one, so one status is its whole
+  window; the row fires again once a status has ended the firing, as one outside warm-up that counts none and
+  reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
   `closed` reads null names no bound: go on to step 2, which routes it.
 - **Timeout:** none.

@@ -1069,7 +1069,7 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Revision"}],
-   "equals": "22"},
+   "equals": "23"},
   {"case": "a_committed_handoff_says_where_flipped_stands_with_no_later_tenure_in_the_shard_record",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
