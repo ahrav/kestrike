@@ -163,12 +163,13 @@ fn witness(store: &Shared) -> Result<Displacement, ReconcileError> {
 }
 
 fn judged(store: &Shared, sealing: Sealing) -> Displacement {
-    let sealed = match sealing {
-        Sealing::On => seal(store),
-        Sealing::Off => with_plant(Plant::SkipsSeal, || seal(store)),
+    let step = || (seal(store), witness(store));
+    let (sealed, witness) = match sealing {
+        Sealing::On => step(),
+        Sealing::Off => with_plant(Plant::SkipsSeal, step),
     };
     assert_eq!(sealed, Ok(PageZero::Sealed));
-    witness(store).unwrap()
+    witness.unwrap()
 }
 
 fn detach(plane: &mut Plane) {
@@ -870,3 +871,86 @@ fn the_seal_refuses_a_replacement_whose_receipt_states_a_volume_loss() {
 
 #[path = "unfenced_replay_tests.rs"]
 mod replay;
+
+fn plant_cause(store: &Shared, cause: Cause) {
+    use crate::storage::store::{Tracked, Write};
+    let key = Key::Replacement(shard());
+    let receipt = Receipt {
+        cause,
+        ..receipt_now(store).into_value()
+    };
+    let expect = store.0.borrow().current(&key).unwrap().version;
+    let value = receipt.encoded(&key).unwrap();
+    let written = store.clone().write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+}
+
+fn bar(store: &Shared) -> Result<PageZero, ReconcileError> {
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let target = Target::of(&shard_now(store));
+    reconciler(store).bar_seal(&gate, &release, shard(), target)
+}
+
+#[test]
+fn the_witness_of_an_exit_s_flip_is_refused_ahead_of_the_seal_and_behind_a_fence() {
+    let conflict = Some(ReconcileError::Conflict);
+    let (store, _raised) = replaced();
+    let before = versions(&store);
+    assert_eq!(witness(&store).err(), conflict);
+    assert_eq!(versions(&store), before);
+    let mut host = Host::new();
+    let owner = host.acquire(store.clone()).unwrap();
+    assert_eq!(owner.session().generation().get(), GENERATION);
+    let fenced = versions(&store);
+    assert_eq!(witness(&store).err(), conflict);
+    assert_eq!(versions(&store), fenced);
+    let (store, _raised) = replaced();
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+    assert!(witness(&store).is_ok());
+}
+
+#[test]
+fn the_seal_and_the_witness_refuse_a_cause_of_another_owner_or_of_a_later_attempt() {
+    let record = shard_record(0);
+    let cause = |owner, attempts| Cause::OwnerLostUnfenced {
+        owner,
+        attempts,
+        run: 1,
+    };
+    let other = super::records::Host::new(record.owner.get() + 1).unwrap();
+    for planted in [cause(other, 0), cause(record.owner, record.attempts + 1)] {
+        let (store, _raised) = replaced();
+        plant_cause(&store, planted);
+        let before = versions(&store);
+        assert_eq!(seal(&store), Err(ReconcileError::Conflict), "{planted:?}");
+        assert_eq!(versions(&store), before);
+        let (store, _raised) = replaced();
+        assert_eq!(seal(&store), Ok(PageZero::Sealed));
+        plant_cause(&store, planted);
+        let conflict = Some(ReconcileError::Conflict);
+        assert_eq!(witness(&store).err(), conflict, "{planted:?}");
+    }
+    let (store, _raised) = replaced();
+    let read = client(&store).read::<ShardRecord>(Key::Shard(shard()));
+    client(&store).bump(&read.unwrap()).unwrap();
+    assert_eq!(shard_now(&store).attempts, record.attempts + 1);
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+    assert!(witness(&store).is_ok());
+}
+
+#[test]
+fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
+    let (store, _raised) = replaced();
+    let unsealed = page_now(&store);
+    let inner = store.clone();
+    let hook = hooked(&store, page_key(), Point::BeforeWrite, move || {
+        assert_eq!(bar(&inner), Ok(PageZero::Unfenced));
+    });
+    let condition = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+    assert_eq!(seal_through(hook, &store), Err(condition));
+    assert_eq!(page_now(&store), unsealed);
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+    let sealed = versions(&store);
+    assert_eq!(bar(&store), Ok(PageZero::Sealed));
+    assert_eq!(versions(&store), sealed);
+}

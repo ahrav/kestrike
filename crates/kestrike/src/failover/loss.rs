@@ -153,6 +153,16 @@ impl Cause {
             Self::OwnerLostUnfenced { run, .. } => run,
         }
     }
+
+    pub(crate) fn names(self, record: &ShardRecord) -> bool {
+        let Self::OwnerLostUnfenced {
+            owner, attempts, ..
+        } = self
+        else {
+            return false;
+        };
+        owner == record.owner && attempts <= record.attempts
+    }
 }
 
 pub(crate) fn unserved(record: &ShardRecord) -> bool {
@@ -763,13 +773,13 @@ impl Record for Receipt {
             };
         let unmarked =
             self.attempt == prior.attempt && prior.fence.is_some() && self.fence != prior.fence;
-        if lowered
-            || regressed
-            || unmarked
-            || self.cause != prior.cause
-            || (prior.released && !self.released)
-            || unheld != releases
-        {
+        let ended = self.attempt > prior.attempt
+            && (prior.cause != Cause::Loss && self.cause == Cause::Loss)
+            && self.phase == Phase::Open
+            && !(prior.held || self.held || self.released);
+        let kept =
+            self.cause == prior.cause && (self.released || !prior.released) && unheld == releases;
+        if lowered || regressed || unmarked || !(kept || ended) {
             return Err(SuccessorRule::State);
         }
         Ok(())

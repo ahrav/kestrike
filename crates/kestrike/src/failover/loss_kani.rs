@@ -702,7 +702,15 @@ mod verification {
         let first_release = next.released && !prior.released;
         let unheld = prior.held && !next.held;
         let cause_kept = next.cause == prior.cause;
-        if attempt_kept && release_kept && cause_kept && unheld == first_release {
+        let kept = release_kept && cause_kept && unheld == first_release;
+        let ended = next.attempt > prior.attempt
+            && matches!(prior.cause, Cause::OwnerLostUnfenced { .. })
+            && next.cause == Cause::Loss
+            && next.phase == Phase::Open
+            && !prior.held
+            && !next.held
+            && !next.released;
+        if attempt_kept && (kept || ended) {
             Ok(())
         } else {
             Err(SuccessorRule::State)
@@ -777,7 +785,15 @@ mod verification {
             if prior.held && !next.held {
                 assert!(next.released && !prior.released);
             }
-            assert!(next.released || !prior.released);
+            let ended = prior.cause != Cause::Loss && next.cause == Cause::Loss;
+            if ended {
+                assert!(next.attempt > prior.attempt && next.phase == Phase::Open);
+                assert!(!prior.held && !next.held && !next.released);
+            } else {
+                assert!(next.released || !prior.released);
+                assert_eq!(next.cause, prior.cause);
+            }
+            kani::cover!(ended && prior.released);
             assert!(next.attempt >= prior.attempt);
             if let Phase::Created(made) = prior.phase
                 && next.attempt == prior.attempt
@@ -787,7 +803,6 @@ mod verification {
             if prior.fence.is_some() && next.attempt == prior.attempt {
                 assert_eq!(next.fence, prior.fence);
             }
-            assert_eq!(next.cause, prior.cause);
         }
         let later = next.request.generation > prior.request.generation;
         kani::cover!(admitted.is_ok() && later && run_of(next.cause) == 2);

@@ -1184,4 +1184,30 @@ fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above
         ..first_made.clone()
     };
     assert_eq!(raised.succeeds(&first_made), Ok(()));
+    let ended = Receipt {
+        cause: Cause::Loss,
+        ..raised.clone()
+    };
+    assert_eq!(ended.succeeds(&first_made), Ok(()));
+    let release = |receipt: &Receipt| Receipt {
+        released: true,
+        ..receipt.clone()
+    };
+    let held = |receipt: &Receipt| Receipt {
+        held: true,
+        ..receipt.clone()
+    };
+    let released = release(&first_made);
+    assert_eq!(released.succeeds(&held(&first_made)), Ok(()));
+    assert_eq!(ended.succeeds(&released), Ok(()));
+    assert_eq!(release(&raised).succeeds(&released), Ok(()));
+    assert_eq!(release(&ended).succeeds(&released), state);
+    assert_eq!(held(&ended).succeeds(&first_made), state);
+    assert_eq!(ended.succeeds(&held(&first_made)), state);
+    let issued = Receipt {
+        phase: Phase::Issued,
+        ..ended.clone()
+    };
+    assert_eq!(issued.succeeds(&first_made), state);
+    assert_eq!(raised.succeeds(&ended), state);
 }
