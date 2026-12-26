@@ -37,7 +37,11 @@ fn the_tool_prints_each_refusal_of_a_linked_image_with_its_digest_and_exits_1() 
 
 #[test]
 fn a_usage_or_a_read_that_yields_no_symbol_table_exits_2_with_one_line() {
-    let usage = "measure-symbols: usage: measure-symbols BINARY\n".to_owned();
+    let usage =
+        "measure-symbols: usage: measure-symbols BINARY; on the measurement road this tool \
+                 stands behind measure-composed and ahead of kestrike-measure: \
+                 docs/agents/tools.md, section The measurement road.\n"
+            .to_owned();
     assert_eq!(ran(&[]), (Some(2), String::new(), usage.clone()));
     assert_eq!(ran(&["a", "b"]), (Some(2), String::new(), usage));
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");

@@ -98,6 +98,8 @@ these variables, each UTF-8:
                           link, of at most 1 MiB, with the class candidate and no other. It
                           names one raw target of the workload's kind or more
 The two numbers take leading zeros.
+On the measurement road this tool stands behind measure-judge and ahead of measure-raw-pair:
+docs/agents/tools.md, section The measurement road.
 At its start the command clears the owner's three bits of its file mode creation mask and keeps
 the six others. Its steps inherit that mask, so the files fio-run makes at mode 0644 keep the
 owner's read and write bits, which fio's opens of them need, whatever mask the caller set. A

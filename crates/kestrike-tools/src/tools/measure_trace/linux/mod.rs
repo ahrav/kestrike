@@ -13,6 +13,9 @@ mod trace;
 use super::NAME;
 
 const MEASURE: &str = "measure";
+const USAGE: &str = "usage: measure-trace CHECKOUT MEASURE_EXE NEW_EVIDENCE_DIR SECONDS; on the \
+                     measurement road this tool stands behind kestrike-measure and ahead of \
+                     measure-judge: docs/agents/tools.md, section The measurement road.";
 type Fault = Box<dyn std::error::Error>;
 
 struct Run {
@@ -56,9 +59,7 @@ fn env_path(name: &str) -> Result<PathBuf, Fault> {
 impl Run {
     fn parse(args: &[OsString]) -> Result<Self, Fault> {
         let [checkout, exe, out, seconds] = args else {
-            return Err(
-                "usage: measure-trace CHECKOUT MEASURE_EXE NEW_EVIDENCE_DIR SECONDS".into(),
-            );
+            return Err(USAGE.into());
         };
         let seconds = seconds
             .to_str()

@@ -46,6 +46,8 @@ pub(crate) const SPARE: &str = "the workload file's restart_span_s is above its 
 
 const USAGE: &str = "usage: measure-drive plan --workload FILE --run RUN
        measure-drive dry --plan FILE --tape FILE --samples FILE
+On the measurement road this tool stands behind measure-raw-pair and ahead of measure-pair:
+docs/agents/tools.md, section The measurement road.
 plan prints the measuring driver's plan of a workload file: seven lines, each a name, a space and
 its values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s,
 saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64 lowercase

@@ -98,6 +98,8 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge --help
 --help prints this text on standard output and exits 0. A usage fault prints its cause and the
 usage lines of its subcommand on standard error.
+On the measurement road this tool stands behind measure-trace and ahead of measure-raw:
+docs/agents/tools.md, section The measurement road.
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,

@@ -45,6 +45,8 @@ const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
                            [--plan FILE] [--sustained-bits-per-second N] [--targets FILE]
                            [--record FILE] [--member NAME=NUMBER]...
+On the measurement road this tool stands last, behind measure-drive:
+docs/agents/tools.md, section The measurement road.
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,

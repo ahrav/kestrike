@@ -64,6 +64,8 @@ pub(super) const PENDING: &str = ".pending";
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
        measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
                               --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
+On the measurement road this tool stands behind measure-raw and ahead of measure-drive:
+docs/agents/tools.md, section The measurement road.
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.

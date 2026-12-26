@@ -3999,6 +3999,29 @@ configuration file alone in a scratch `CARGO_HOME`. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
 projection and to a refusal with none of Cargo's output.
 
+## The measurement road
+
+A measurement leads from a workload file to a judged run of one cell and to a judged pair. The
+table lists each tool that the launcher lists under `measure-` and the cell's binary
+`kestrike-measure`, in the order a run takes them, with what each reads and writes. Each tool's
+usage text names the tool before it and the tool behind it on this road.
+
+| Step | Tool | Reads | Writes |
+| --- | --- | --- | --- |
+| 1 | `measure-tape` | a workload file and a seed | the run's tape; `fio-job` and `fio-shape-job` write the fio job file of the raw mode |
+| 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run | the composed tape; `judge` writes that run's `MEASURE` lines |
+| 3 | `measure-symbols` | the built binary `kestrike-measure` | one line with the binary's SHA-256 and `passed`, or one line for each symbol it refuses |
+| 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
+| 5 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
+| 6 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
+| 7 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio` | the record and the `MEASURE` lines of one raw measure of a cell |
+| 8 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
+| 9 | `measure-drive` | `plan` reads a workload file; `dry` reads a plan and a tape | the measuring driver's plan; `dry` writes the samples file of a run on the stand-in |
+| 10 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
+
+Steps 1 to 6 give a judged run of one cell, step 7 its raw measure, and steps 8 to 10 a judged
+pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
+
 ## The raw measure tools
 
 `measure-tape`, `measure-judge` and `measure-raw` share the module

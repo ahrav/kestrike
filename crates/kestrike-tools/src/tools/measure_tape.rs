@@ -29,6 +29,8 @@ const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
        measure-tape --help
 --help prints this text on standard output and exits 0. A usage fault prints its cause and the
 usage lines of its subcommand on standard error.
+On the measurement road this tool stands first, ahead of measure-composed:
+docs/agents/tools.md, section The measurement road.
 A workload, shape or devices file is read up to 1 MiB; a larger file is refused with exit 1.
 Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
 outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
