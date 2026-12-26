@@ -2357,9 +2357,9 @@ loss the loop has not confirmed; the Deviation of step I1 tells the two apart.
   | --- | --- | --- |
   | `running`, `pending` | The host is cut off or its agent is silent. Its device may be whole, and it may still answer clients. | Repair the network or the agent. The shard stays where it is for as long as that takes. |
   | `stopping`, `shutting-down` | The end is not complete. | Read again. |
-  | `stopped` | A stopped instance can run again, so the shard stays where it is. A stop erases the instance's own disk and leaves an attached volume whole. | On `Instance`: end the instance, to let the shard move once the loop can move it. On `Attached`: start the instance again. |
-  | `terminated` | The instance never runs again. | On `Instance` the only copy is gone. No code of this tree replaces it yet: escalate to `{escalation_owner}` with the row and the record. On `Attached`: escalate the same way, since the volume can be whole and no code of this tree moves it to another host. |
-  | no row | The provider drops the row of an ended instance after about an hour, and a listing can miss a row. By itself this proves nothing. | Escalate to `{escalation_owner}` with the record and the last state that anyone read. |
+  | `stopped` | A stopped instance can run again, so the shard stays where it is. A stop erases the instance's own disk and leaves an attached volume whole. An instance with an EBS root volume whose host failed ends in this state too. | On `Instance`: terminate the instance that the shard record names, an ordinary call of the provider, to let the shard move once the loop can move it. On `Attached`: start the instance again. |
+  | `terminated` | The instance never runs again. | On `Instance` the only copy is gone, and no shipped build replaces it yet: escalate to `{escalation_owner}` with the row and the record. On `Attached`: escalate the same way, since the volume can be whole and no shipped build moves it to another host. |
+  | no row | The provider lists a terminated instance for an interval that is usually less than one hour, and a listing can miss a row. By itself this proves nothing, and no person's act exists today that lets the shard move. | Escalate to `{escalation_owner}` with the record and the last state that anyone read. |
 
 - **Expected invariant:** one line fits, and the shard record keeps naming the owner while the row stands.
 - **Timeout:** none.
