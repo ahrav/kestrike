@@ -408,8 +408,6 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
-// The record writer's create-only form has its callers in tests and in the lab build's provision.
-#[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
@@ -461,7 +459,8 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
-// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+// The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
+// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
@@ -523,14 +522,12 @@ pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use held_directory::reopened_regular;
 pub(crate) use held_directory::{
-    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin,
+    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
 };
 #[cfg(test)]
 pub(crate) use held_directory::{
-    CALLS, EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED,
+    CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
@@ -550,7 +547,6 @@ pub(crate) use lock::{
     DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
 };
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
@@ -562,9 +558,8 @@ pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unsynced};
+pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

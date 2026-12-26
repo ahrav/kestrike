@@ -3394,7 +3394,7 @@ fn a_claimed_success_without_publication_fails_the_oracle() {
 
 #[test]
 fn early_slot_reuse_fails_the_oracle() {
-    for release in [TxRelease::AtDelivery, TxRelease::Premature] {
+    for premature in [false, true] {
         scene(&PRINCIPALS, |mut scene| {
             let object = payload(6 * FRAGMENT, 81);
             let faults = Faults {
@@ -3403,7 +3403,10 @@ fn early_slot_reuse_fails_the_oracle() {
                 ..Faults::default()
             };
             scene.nets[0].borrow_mut().set_faults(1, faults);
-            scene.nets[0].borrow_mut().set_tx_release(release);
+            if premature {
+                // SAFETY: the returned sources are client 0's source slots. The one writer of a slot is `supply`, which copies initialized bytes through a slice that ends inside that call, on this thread, so every write is ordered with the link's reads and no mutable view spans one: this case calls neither `peek` nor `retain`, so the link reads a queued entry only inside a receive. A slot keeps its buffer's handle, taken under a borrow of the scene's source arena, which outlives the link, so the backing stays mapped and no device takes the buffer: no volume read acquires it and no receive posts it.
+                unsafe { scene.nets[0].borrow_mut().set_tx_release_premature() };
+            }
             let id = upload(&mut scene, 6, &object, 30_000_000);
             supply_all(&mut scene, id, &object, 3_000);
             assert_eq!(
@@ -3413,7 +3416,7 @@ fn early_slot_reuse_fails_the_oracle() {
             let mut oracle = Oracle::default();
             oracle.record(6, &object, scene.clients[0].put_outcome(id));
             let verdict = oracle.check(&mut scene);
-            if release == TxRelease::Premature {
+            if premature {
                 assert!(matches!(verdict, Err(Breach::Altered(_))), "{verdict:?}");
             } else {
                 assert_eq!(verdict, Ok(()));
