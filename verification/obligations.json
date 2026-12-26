@@ -10691,6 +10691,28 @@
       "reference": "the store double's version history through versions(key) and its per-key request counter, the activation rows the fleet records at each bring-up, the standby period's CAS-BEFORE-DEVICE assertion over the shard record its fencer's connect met and the period's own shard-record write replies, oracle::preserved and the ownership monitor per shard, and sim::choice's replay refusals; the host agent, detector, arbiter, takeover and report writer are the production modules run unchanged; retention across host loss stays conditional on END; untouched_shard_controls_fail_by_one_extra_read_and_one_duty_write judges the host loss's root-1 watch of s4 altered by one extra shard-record read and by one duty write, and the live ExtraRead and DutyRewrite plants run on root 1 under fleet-zone-repair-and-host-scenarios-pass-on-their-second-root; host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_reads_unrun judges the host loss's root-1 evidence altered as its four plants alter a run, and the live plants run on root 1 under fleet-zone-repair-and-host-scenarios-pass-on-their-second-root; host_loss_controls_fail_one_owner_by_a_twin_start_and_a_moved_activation judges the host loss's root-1 activations altered by a second host's activation of s0's takeover tenure, and the live TwinStart plant runs on root 1 under fleet-zone-repair-and-host-scenarios-pass-on-their-second-root"
     },
     {
+      "id": "fleet-owners-of-each-reach-restart-warm-and-single-host-devices-take-no-reservation-command",
+      "property": "fleet-owners-of-each-reach-restart-warm",
+      "transition": "Config::reaches, the six-host restart run of the takeover history world over one shard record of Instance reach (kind nvme on 1d0f:cd01), one of Attached reach (kind hdd on 1d0f:8061) and four of Shared reach: each owner boots over its seeded medium, crashes once with no quiesce in a drawn order and restarts on its host, each time through host::incarnation::begin with the mapped entry of the cell's reach, its admission and a connector that takes the admission, or with none of the three for a shared cell, then host::serve::start_up_with_nonce and one host::serve::turn_up a round, both with one renewal handle a single-reach tenure over a store client of its own, and the serving duties behind Live",
+      "invariant": "on roots 1 to 3 every shard recovers at its boot and behind its crash with no blocker and no owner change, at E = 5 and E = 6 from a seeded E = 4, and each of the twelve sweeps serves all eight objects; every version of a shard's record keeps the reach, the label and the checkpoint of the seeded one, the two single-reach records hold a committed label with the format ID of the seeded roots and no standby, the four shared ones hold no label and a standby, and the record of each boot tenure holds a suffix when the owner restarts; the reservation table of each single-reach shard logs no command over the run, which Fleet::report asserts, while each incarnation of a shared shard's owner issues one at least and its tenures log Reports; the run replays from its tape to an equal report; the settle verdict asks a standby of a shared shard alone, and a tenure whose window rests on the shard record counts as serving only while its read gate admits, so such a shard reads unserved behind eleven rounds with no renewal, one more than its window holds, while its authority still reads Serving; LIMITS: the devices, the store and the clock are doubles: the device double compares no volume and no serial, so a pass shows the reach of a mapped entry and no more; the crash drops the owner between two rounds, so no device write is cut, and host::duties_power_cut_tests holds the power cuts of each reach; no tenure publishes a checkpoint, no host is lost, no reconciler runs and no medium starts blank, so the run shows no cold open, no label write, no checkpoint of a single-reach tenure and no replacement; three roots on the fast tier and no scheduled run; the thread selects one device kind at a time, for the incarnation that runs",
+      "job": "workspace",
+      "tests": [
+        "net::takeover_history_tests::fleet::reaches_tests::owners_of_each_reach_restart_warm_and_no_single_host_device_takes_a_reservation_command",
+        "net::takeover_history_tests::fleet::reaches_tests::a_single_host_shard_is_served_only_inside_its_record_window"
+      ],
+      "controls": [
+        {
+          "test": "net::takeover_history_tests::fleet::reaches_tests::control_a_withheld_renewal_leaves_a_single_host_shard_down_with_a_blocker",
+          "violation": "a shard of a legal run did not complete its boot and its restart after the crash"
+        },
+        {
+          "test": "net::takeover_history_tests::fleet::reaches_tests::control_a_silent_single_host_shard_fails_the_settle_verdict",
+          "violation": "a shard neither serves with a standby nor reports a blocker"
+        }
+      ],
+      "reference": "the store double's shard-record histories, the reservation table each volume's device doubles share, each incarnation's count of reservation commands and the sweep of every recovered tenure against the oracle's content generator; the first control withholds the renewal handle from one single-reach shard at every start, whose bring-up then ends Held at the boot and behind the crash, and shows that the same plant at a shared shard changes nothing; the second leaves one single-reach shard down behind its crash with no blocker, which an oracle that reads such a shard as settled whatever it serves would pass"
+    },
+    {
       "id": "fleet-pinned-runs-report-one-digest-in-fresh-processes",
       "property": "r10-fp-fleet-07",
       "transition": "the worker's fleet report case in this process and alone in two fresh worker processes, one with an empty environment and one with an unrelated variable and the root directory as its working directory: the six-host and the two-zone fleet and the host-loss case on roots 1 and 2, and every one of the 30 enrollment crash-table cells on root 1 under one digest, of which the workspace job runs five to convergence and the search-nightly row fleet-scheduled-roots the other 25",
@@ -11139,7 +11161,7 @@
         "net::takeover_history_tests::fleet::tests::a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies",
         "net::takeover_history_tests::fleet::tests::a_recorded_decision_replayed_among_other_candidates_returns_no_value",
         "net::takeover_history_tests::fleet::tests::a_topology_past_a_limit_is_refused_before_any_draw_or_allocation",
-        "net::takeover_history_tests::fleet::tests::fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119",
+        "net::takeover_history_tests::fleet::tests::fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_and_118_to_120",
         "net::takeover_history_tests::fleet::tests::a_hostile_profile_whose_plant_changes_nothing_earns_no_credit",
         "net::takeover_history_tests::fleet::tests::a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share",
         "net::takeover_history_tests::fleet::tests::a_neighbour_get_counts_inside_the_window_only_while_it_is_open",

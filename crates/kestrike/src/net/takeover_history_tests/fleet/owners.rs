@@ -19,20 +19,23 @@
 use std::cell::{Cell as Slot, RefCell};
 use std::rc::Rc;
 
+use crate::bind::NvmeBinding;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::ControlPlane;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::{LocalRecords, Refusals};
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
-use crate::failover::records::{Host, Record, ShardRecord, VolumeRecord, VolumeState};
+use crate::failover::records::{Host, Reach, Record, ShardRecord, VolumeRecord, VolumeState};
 use crate::failover::report::{RecoveryCheck, RecoveryRefusal};
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::host::incarnation::Begun;
+use crate::host::fencer::{Admitted, Connect};
+use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
+use crate::host::recover_reach_tests::{admission_of, compared, mapped_at};
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -116,14 +119,12 @@ impl LocalRecords for OwnerLocal {
 
 impl HoldSource for OwnerLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
-        )
+        Ok(false)
     }
 
     fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
+            "no hold stands in an owner's local record, and a restart releases a standing hold alone"
         )
     }
 }
@@ -131,13 +132,13 @@ impl HoldSource for OwnerLocal {
 impl HoldRecords for OwnerLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
+            "an owner of single reach restarts, and only a single-reach fresh sequence writes the hold"
         )
     }
 
     fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
+            "an owner of single reach restarts, and only a single-reach fresh sequence releases the hold"
         )
     }
 }
@@ -187,10 +188,12 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     let cntlid = held.map_or(next, |entry| entry.cntlid);
     table.budget = (cell.device != super::volumes::Device::Up).then_some(0);
     drop(table);
-    (
-        reserving_as(disk, &world.reservation, pair, cntlid),
-        control,
-    )
+    let disk = reserving_as(disk, &world.reservation, pair, cntlid);
+    if cell.reach == Reach::Shared {
+        return (disk, control);
+    }
+    control.state_single_reach(pair, cell.reach);
+    (disk.unlimited(), control)
 }
 
 /// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit
@@ -264,7 +267,7 @@ pub(super) fn unread<S: Store, L: WatermarkLog>(
 /// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
 /// named for the host as owner ahead of a restart's bump: the tenure of the shard record the role read returned,
 /// as `begin` hands it to its vetting step, when the role is `Role::Restart`. A restart that ends ahead of the
-/// vetting step names none; the fleet's records are of shared reach, so none does. A fresh role names none,
+/// vetting step names none. A fresh role names none,
 /// since its record holds no attempt of the host for a restart to bump, and
 /// neither does a waiting or retired role or a role read that failed.
 ///
@@ -287,16 +290,57 @@ pub(super) fn unread<S: Store, L: WatermarkLog>(
 /// no publish try finds it held.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
-    (round, run, ended, wire): Started,
+    started: Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
-    (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
+    sources: (&mut R, &mut K, &mut Refusals),
 ) -> (Incarnation<'w>, Option<Role>, Option<Tenure>)
 where
     S: Store,
     L: WatermarkLog,
     R: HoldSource + HoldRecords,
     K: ControlPlane,
+{
+    let (disk, control) = device(cell, pair);
+    let gone = super::ended::absent(cell.placement.volume, of.host);
+    let connect = move || match gone {
+        true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
+        false => Ok((disk, pair)),
+    };
+    let of = (cell, of);
+    if cell.reach == Reach::Shared {
+        let device = (connect, None, control);
+        return incarnate_over(of, started, grounds, client, sources, device);
+    }
+    let mapped = NvmeBinding {
+        volume: cell.placement.volume.as_str().to_owned(),
+        ..mapped_at(cell.reach)
+    };
+    let _supplied = crate::storage::device::assume_supplies(mapped.kind);
+    let entry = mapped.clone();
+    let single = Single {
+        mapped,
+        admit: Box::new(move |_| Ok(admission_of(entry.clone()))),
+    };
+    let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
+    let device = (connect, Some(single), control);
+    incarnate_over(of, started, grounds, client, sources, device)
+}
+
+fn incarnate_over<'w, S, L, R, K, C>(
+    (cell, of): (&Cell, Member),
+    (round, run, ended, wire): Started,
+    grounds: &'w Grounds,
+    client: &mut Client<S, L>,
+    (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
+    (connect, single, control): (C, Option<Single<'w>>, SimControl),
+) -> (Incarnation<'w>, Option<Role>, Option<Tenure>)
+where
+    S: Store,
+    L: WatermarkLog,
+    R: HoldSource + HoldRecords,
+    K: ControlPlane,
+    C: Connect<Reserving>,
 {
     let volume = cell.placement.volume;
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
@@ -309,7 +353,6 @@ where
         strategy: cell.world.strategy,
         now: Rc::clone(&now),
     };
-    let (disk, control) = device(cell, pair);
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
@@ -321,15 +364,11 @@ where
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
-    let gone = super::ended::absent(cell.placement.volume, of.host);
     let device = host::incarnation::Device {
-        connect: move || match gone {
-            true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
-            false => Ok((disk, pair)),
-        },
+        connect,
         arena: &grounds.buffers,
         clock: &grounds.fencer,
-        single: None,
+        single,
     };
     let sources = host::Sources {
         client: &mut *client,
@@ -935,12 +974,19 @@ impl Fleet<'_> {
         });
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
+        let mut renewal = (cell.reach != Reach::Shared).then(|| {
+            let client = crate::storage::store_tests::client(&self.store);
+            host::Renewal::new(Box::leak(Box::new(client)))
+        });
+        if self.config.planted_at(super::Plant::RenewalWithheld, at) {
+            self.planted |= renewal.take().is_some();
+        }
         let started = host::serve::start_up_with_nonce(
             &gate,
             tenure,
             attachment,
             endpoint,
-            (&mut budget, None),
+            (&mut budget, renewal.as_mut()),
             nonce,
         );
         cell.blocked = false;
@@ -973,6 +1019,7 @@ impl Fleet<'_> {
             (client_end, net),
         );
         serving.rising = Some(target);
+        serving.renewal = renewal;
         serving.restores = restores;
         serving.journal = journal.unwrap_or_default();
         live[at] = Some(serving);

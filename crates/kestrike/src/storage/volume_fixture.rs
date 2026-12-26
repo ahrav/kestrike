@@ -875,6 +875,21 @@ pub(crate) fn root_formats(store: &Media, unit: u32) -> [Option<super::recovery:
         .map(|root| root.map(|(format, _)| format))
 }
 
+/// # Panics
+///
+/// Panics when either root of `store` does not decode or the two roots carry different format IDs.
+#[cfg(test)]
+pub(crate) fn committed_label(store: &Media) -> crate::failover::records::Label {
+    let [Some(id), Some(other)] = root_formats(store, IO_UNIT as u32) else {
+        panic!("the device holds two roots");
+    };
+    assert_eq!(id, other, "both roots carry one format ID");
+    crate::failover::records::Label {
+        state: crate::failover::records::LabelState::Committed,
+        id,
+    }
+}
+
 #[cfg(test)]
 pub(crate) use super::recovery::Undecodable as RootRefusal;
 

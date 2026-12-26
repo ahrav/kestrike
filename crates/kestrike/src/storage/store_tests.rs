@@ -99,7 +99,9 @@ pub(crate) fn seeded() -> Shared {
 
 pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
     if shard.names_own_session() {
-        client(store).create_shard(shard).unwrap();
+        let mut client = client(store);
+        client.admit_single_reach_creates();
+        client.create_shard(shard).unwrap();
         return;
     }
     let mut raw = store.clone();
