@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-return-witnesses-fail-their-live-controls",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of the obligation record fleet-zone-return-witnesses-fail-their-live-controls. The takeover fence ends the paused owner's attaches at its standbys' nominations, so the scenario's own run holds no leftover entry, and the leftover claims now run on a standby's loss where no fence runs: H5, the standby of s3 and s5 that owns no shard, is lost, its loss nominates no standby, and its attaches of s3 and s5 are the outage's leftover entries. The two live controls and the record's case play the standby-loss script: after the return H5's two ended pairs are dropped and both instances detached, with no control plane no pair is dropped, and with the detaches withheld both pairs are dropped and no instance detached, each stalled run reading unrun by its witness. No other member of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-return-witnesses-fail-their-live-controls",
+    "reason": "Its invariant states what net::takeover_history_tests::fleet::zone_tests::control_duties_with_no_listing_fail_the_pair_drop_witness and net::takeover_history_tests::fleet::zone_tests::control_a_loop_that_withholds_its_detaches_fails_the_detach_witness assert on the standby-loss run, with no nomination and no takeover and the counts (0, 0, 0) and (2, 0, 0) of drops, detaches and gone marks, and what net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries asserts of the unplanted standby-loss run's two drops and two detaches."
+  }
+}

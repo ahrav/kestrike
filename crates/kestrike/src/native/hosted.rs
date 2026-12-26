@@ -192,9 +192,12 @@
 //!   publication a start writes no line on the error stream, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
-//!   most `TOLD`. A line that did not go out whole in that time leaves
+//!   most `TOLD`. A line that did not go out whole in that time, by the
+//!   clock of the helper thread that wrote it, leaves
 //!   ready unreported: the start tells the service manager nothing, waits
-//!   for no stop and stops its runtime. The notify behind a line that went out
+//!   for no stop and stops its runtime. A line that went out in that time
+//!   and whose result the starter's wait did not take leaves ready
+//!   unreported the same way. The notify behind a line that went out
 //!   waits at most `TOLD` too, so the two waits keep the starter from
 //!   its service of the request words, or from the stop of its runtime, for at most twice
 //!   `TOLD` behind the ready record's publication. Behind the end
@@ -225,11 +228,27 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   a write and ends no start by a signal. The helper threads that write
+//!   the lines of a start behind its guard, its ready line and its last
+//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
+//!   their first write and for their lives, whatever dispositions the
+//!   process has: such a line to a pipe whose reader closed fails as a
+//!   write, and such a line of a background job goes to its terminal
+//!   under the terminal's `TOSTOP`, so the write of such a line stops or
+//!   ends no thread of the process. The line of a start that is refused
+//!   ahead of its guard is written on the thread that called
+//!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
+//!   A helper that could not block the three writes nothing, and its
+//!   line counts as one that did not go out: for the ready line, a ready
+//!   that went unreported. A `check`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
-//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   step ends at 1 or at 2. The usage of refused words is a best effort
+//!   as a start's last lines are: a helper thread, which starts with the
+//!   calling thread's mask, writes it through a duplicate of the error
+//!   stream, and the step waits on it for at most `SAID`, so a line no
+//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -277,11 +296,18 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use kept_threads::{Kept, forget_payload};
+
 use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
+use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use super::write_signals_blocked;
+use crate::bind::{
+    Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
+    OtherDirectory, OwnerLock, Trusted,
+};
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
@@ -309,19 +335,24 @@ mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
 
-pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
+pub use config::{Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, Slot};
 pub use handle::{
-    Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
+    Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Submitted, Taken,
+    Ticket,
 };
 pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, PORT_READ_INTERVAL_US, Runtime, Stage, StageRefusal,
     StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{client_inventory, outside_proc, owned, private, trust};
+#[cfg(test)]
+pub(crate) use trust::{UNFOLLOWED, WALKED};
+use trust::{
+    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
+};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -349,7 +380,7 @@ const RECORDS: [crate::bind::Family<'static>; 2] = [
         names: &|name| name == END.as_bytes(),
         bound: RECORD_BYTES,
         whole: &|_, file| {
-            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_ok()))
         },
     },
 ];
@@ -360,7 +391,7 @@ fn staged_pairs(
     let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
     Ok(String::from_utf8(bytes)
         .ok()
-        .and_then(|text| Record::pairs(&text)))
+        .and_then(|text| Record::pairs(&text).ok()))
 }
 /// How long a served start waits between two looks for a request word's
 /// connection, each behind a read of the stop request.
@@ -372,7 +403,8 @@ const TURN: Duration = Duration::from_millis(50);
 /// accept, to send its frame whole.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
-/// streams that take its last lines.
+/// streams that take its last lines, and how long a step whose words are
+/// refused waits on the error stream that takes its usage.
 const SAID: Duration = Duration::from_secs(2);
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
@@ -650,6 +682,8 @@ impl Start {
                 shard: self.shard,
                 endpoints: vec![0],
             }],
+            // The closed set's one member: the program has no word for it.
+            key_function: KeyFunction::KeyNumber,
             entries: words::ENTRIES.max(self.slots),
             metadata_cap: words::METADATA,
             body_cap: words::BODY_CAP,
@@ -683,9 +717,14 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
-    private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
-    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
-        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    let admitted =
+        private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let principals = [words.principal];
+    let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
+        (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
+        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+    };
+    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -770,8 +809,19 @@ impl Words {
     }
 }
 
+/// `number` parses `0` or a sequence of ASCII digits starting with `1` through `9`.
 fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
-    text.parse().ok()
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let canonical = digits && (text == "0" || !text.starts_with('0'));
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
+/// `deadline` accepts millisecond values from one second through one day, inclusive.
+const DEADLINE_MS: std::ops::RangeInclusive<u64> = 1_000..=86_400_000;
+
+fn deadline(text: &str) -> Option<Duration> {
+    let millis = number(text).filter(|millis| DEADLINE_MS.contains(millis))?;
+    Some(Duration::from_millis(millis))
 }
 
 /// A pool as `<kind>:<count>x<bytes>`.
@@ -789,7 +839,7 @@ fn pool(word: &str) -> Option<PoolSpec> {
 /// A peer as `<IPv4>:<port>`.
 fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
     let (address, port) = word.split_once(':')?;
-    Some((number(address)?, number(port)?))
+    Some((address.parse().ok()?, number(port)?))
 }
 
 /// The step a command line names.
@@ -813,7 +863,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 "--mappings names the `mappings` file of kestrike-bind's directory".to_owned(),
             );
         }
-        let millis = |text: &str| number(text).map(Duration::from_millis);
+        // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
+        let deadline = |text: &str| {
+            let ranged = deadline(text);
+            ranged.filter(|deadline| config::watchable(*deadline))
+        };
         let start = Start {
             state: words.path("--state")?,
             mappings,
@@ -838,8 +892,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             port: words.parsed("--port", number)?,
             hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
             budget: words.parsed("--engine-bytes", number)?,
-            recovery: words.parsed("--recovery-ms", millis)?,
-            teardown: words.parsed("--teardown-ms", millis)?,
+            recovery: words.parsed("--recovery-ms", deadline)?,
+            teardown: words.parsed("--teardown-ms", deadline)?,
             dma: words
                 .parsed("--no-iommu", |posture| match posture {
                     "allowed" => Some(true),
@@ -1049,37 +1103,130 @@ impl Record {
             .map_err(|error| format!("the {name} record: {error}"))
     }
 
-    /// The pairs of `state`'s record `name` and the key of its last pair;
-    /// `None` for an absent or unreadable record, for one whose owner
-    /// `trusted` does not admit or that another user can write, for one
-    /// that gives a key twice, for one of another format and for one that
-    /// does not end with the line feed its writer ends every pair with, as
-    /// a record cut inside its last pair.
+    /// `read` returns the pairs of `state`'s record `name` and the key of its last pair.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns [`Unread::Absent`] for a missing entry.
+    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a read failure, invalid UTF-8, or a [`pairs`](Self::pairs) error.
+    /// On an owner or mode violation, `read` reports the evaluated owner and mode and returns before reading file contents.
     fn read(
         state: &HeldDirectory,
         name: &str,
         trusted: Trusted,
-    ) -> Option<(BTreeMap<String, String>, String)> {
-        let name = OsStr::new(name);
-        let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
-        let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        Self::pairs(&String::from_utf8(bytes).ok()?)
+    ) -> Result<(BTreeMap<String, String>, String), Unread> {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        let mut ruled = None;
+        let admitted = |entry: &std::fs::Metadata| {
+            let admits = owned(entry, trusted);
+            ruled = Some((admits, entry.len(), held_by(entry)));
+            admits
+        };
+        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let bytes = bytes.map_err(|error| Self::unread(name, &error, ruled))?;
+        let text = String::from_utf8(bytes);
+        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
+        Self::pairs(&text).map_err(unmade)
     }
 
-    fn pairs(text: &str) -> Option<(BTreeMap<String, String>, String)> {
-        let mut pairs = BTreeMap::new();
-        let mut last = None;
-        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
-        for line in text.strip_suffix('\n')?.split('\n') {
-            let (key, value) = line.split_once('=')?;
-            if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
-                return None;
+    pub(crate) fn unread(
+        name: &str,
+        error: &std::io::Error,
+        ruled: Option<(bool, u64, String)>,
+    ) -> Unread {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        match (error.kind(), ruled) {
+            (std::io::ErrorKind::NotFound, None) => Unread::Absent,
+            (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
+                Some(cause) => unmade(format!("could not be read: {cause}")),
+                None => unmade("is no regular file".to_owned()),
+            },
+            (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
+                "is to be a file that root or this user owns and no other user can write: {held_by}"
+            )),
+            (std::io::ErrorKind::InvalidData, Some((true, len, _))) if len > RECORD_BYTES => {
+                unmade(format!(
+                    "holds {len} bytes, above the {RECORD_BYTES} a record holds at most"
+                ))
             }
-            last = Some(key);
+            (std::io::ErrorKind::InvalidData, Some((true, len, _))) => unmade(format!(
+                "held {len} bytes when it was opened, and the read took another count"
+            )),
+            _ => unmade(format!("could not be read: {error}")),
         }
-        let last = last?.to_owned();
-        (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some((pairs, last))
     }
+
+    /// `pairs` returns the pairs of a record's `text` and the key of its last pair.
+    fn pairs(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
+        if text.is_empty() {
+            return Err("is empty".to_owned());
+        }
+        let mut pairs = BTreeMap::new();
+        let mut last = "";
+        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
+        let lines = text
+            .strip_suffix('\n')
+            .ok_or("does not end with a line feed: it is cut inside its last pair")?;
+        for line in lines.split('\n') {
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| format!("holds the line {}, which is no pair", shown(line)))?;
+            if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(format!("gives {} twice", shown(key)));
+            }
+            last = key;
+        }
+        match pairs.get("format").map(String::as_str) {
+            Some(FORMAT) => Ok((pairs, last.to_owned())),
+            Some(other) => Err(format!(
+                "is of the format {}, where this program reads {FORMAT}",
+                shown(other)
+            )),
+            None => Err("holds no format".to_owned()),
+        }
+    }
+}
+
+/// `Unread` distinguishes a missing state-directory entry from a record that `read` rejects.
+#[derive(Debug)]
+pub(crate) enum Unread {
+    /// The named entry is missing from the state directory.
+    Absent,
+    /// The string states why `read` rejects the entry.
+    Unmade(String),
+}
+
+/// `SHOWN` bounds the characters of a record's text in one quotation.
+const SHOWN: usize = 48;
+
+/// `shown` returns the first [`SHOWN`] characters of `text`, quoted and escaped, and appends `...` where `text` holds more.
+fn shown(text: &str) -> String {
+    let (head, rest) = clipped(text, SHOWN);
+    format!("{head:?}{rest}")
+}
+
+const LINE: usize = 1024;
+
+fn clipped(text: &str, bound: usize) -> (&str, &'static str) {
+    match text.char_indices().nth(bound) {
+        Some((end, _)) => (&text[..end], "..."),
+        None => (text, ""),
+    }
+}
+
+fn bounded(line: String) -> String {
+    match clipped(&line, LINE) {
+        (_, "") => line,
+        (head, rest) => format!("{head}{rest}"),
+    }
+}
+
+fn kernel_run(run: &str) -> bool {
+    let spelled = |(at, byte): (usize, u8)| match at {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+    };
+    run.len() == 36 && run.bytes().enumerate().all(spelled)
 }
 
 /// The run `state`'s ready record names, where the record is one a `serve`
@@ -1090,14 +1237,14 @@ impl Record {
 /// at the end of any pair ahead of its last, and another record that
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
-    let (pairs, last) = Record::read(state, READY, trusted)?;
+    let (pairs, last) = Record::read(state, READY, trusted).ok()?;
     served(&pairs, &last)
 }
 
 fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
-    let run = text("run").filter(|run| !run.is_empty())?;
+    let run = text("run").filter(|run| kernel_run(run))?;
     let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
@@ -1147,6 +1294,10 @@ impl End {
     /// The third count must be at or above the level and the second count lower than the level.
     /// After process exit, `check` compares the host's count with the first count.
     fn unmet(&self) -> Option<&'static str> {
+        self.unmet_with(self.third.as_ref())
+    }
+
+    fn unmet_with(&self, third: Option<&Free>) -> Option<&'static str> {
         let came_up = self.failed == "none";
         let at_stations = self.failed == format!("{:?}", bringup::Stage::Stations);
         match self.kind {
@@ -1175,7 +1326,7 @@ impl End {
             &self.arena,
             &self.environment,
             &self.second,
-            &self.third,
+            third,
         )
         else {
             return Some("a count is unread");
@@ -1277,35 +1428,83 @@ impl End {
     /// backing pages, release or stage say otherwise, or the reverse, is
     /// none the writer made, and neither is one whose last pair is not its
     /// verdict, that names no run or that holds no page size or no backing.
-    fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
+    fn read(state: &HeldDirectory, trusted: Trusted) -> Result<Self, Unread> {
         let (pairs, last) = Record::read(state, END, trusted)?;
-        Self::of(&pairs, &last)
+        Self::of(&pairs, &last).map_err(|why| Unread::Unmade(format!("the {END} record {why}")))
     }
 
-    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Option<Self> {
-        let text = |key: &str| pairs.get(key).map(String::as_str);
-        let asked = |key: &str| match text(key)? {
-            "unasked" => Some(None),
-            count => count_of(count).map(Some),
+    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Result<Self, String> {
+        let text = |key: &str| {
+            let value = pairs.get(key).map(String::as_str);
+            value.ok_or_else(|| match key {
+                "ok" => format!("holds no verdict: its last pair is {}", shown(last)),
+                _ => format!("holds no {key}"),
+            })
         };
-        let page = page_of(text("page")?)?;
+        let spelled = |key: &str, value: &str| {
+            let value = shown(value);
+            format!("holds {key}={value}, a value the writer does not write")
+        };
+        let count = |key: &str| {
+            let value = text(key)?;
+            count_of(value).ok_or_else(|| spelled(key, value))
+        };
+        let asked = |key: &str| match text(key)? {
+            "unasked" => Ok(None),
+            value => count_of(value).map(Some).ok_or_else(|| spelled(key, value)),
+        };
+        let flag = |key: &str| {
+            let value = text(key)?;
+            value.parse::<bool>().map_err(|_| spelled(key, value))
+        };
+        let (size, word, run) = (text("page")?, text("word")?, text("run")?);
+        let page = page_of(size).ok_or_else(|| spelled("page", size))?;
+        if run.is_empty() {
+            return Err("names no run".to_owned());
+        }
+        if !kernel_run(run) {
+            return Err(spelled("run", run));
+        }
+        let backing = text("backing")?;
         let end = Self {
-            kind: Kind::of(text("word")?)?,
-            run: text("run").filter(|run| !run.is_empty())?.to_owned(),
-            ready: text("ready")?.parse().ok()?,
+            kind: Kind::of(word).ok_or_else(|| spelled("word", word))?,
+            run: run.to_owned(),
+            ready: flag("ready")?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
             page,
-            backing: backing_of(text("backing")?, page)?,
-            first: count_of(text("first")?)?,
+            backing: backing_of(backing, page).ok_or_else(|| spelled("backing", backing))?,
+            first: count("first")?,
             arena: asked("arena")?,
             environment: asked("environment")?,
             second: asked("second")?,
-            third: count_of(text("third")?)?,
+            third: count("third")?,
         };
-        let ok: bool = text("ok")?.parse().ok()?;
-        let derived = text("share")? == end.share() && text("stayed")? == end.stayed();
-        (last == "ok" && derived && ok == end.ok()).then_some(end)
+        let ok = flag("ok")?;
+        for (key, derived) in [("share", end.share()), ("stayed", end.stayed())] {
+            let value = text(key)?;
+            if value != derived {
+                let value = shown(value);
+                return Err(format!(
+                    "holds {key}={value}, where its counts give {derived}"
+                ));
+            }
+        }
+        if last != "ok" {
+            let last = shown(last);
+            return Err(format!(
+                "ends with the pair {last}, where the writer puts `ok` last"
+            ));
+        }
+        match end.unmet() {
+            Some(unmet) if ok => Err(format!(
+                "holds ok=true, where its other pairs give: {unmet}"
+            )),
+            None if !ok => {
+                Err("holds ok=false, where its other pairs meet the start's rule".to_owned())
+            }
+            _ => Ok(end),
+        }
     }
 }
 
@@ -1400,7 +1599,8 @@ impl Supervisor for Parked {
 /// Writes `line` on the error stream. A case's line goes through the print
 /// family, which the test harness captures with the case's own output, and
 /// first to the case's listener where it set one. A start under its guard
-/// writes no line this way: SIGNAL gives its lines to a helper thread.
+/// writes no line this way: SIGNAL gives its lines to a helper thread, as
+/// it gives the usage of refused words.
 fn complain(line: impl Display) {
     #[cfg(test)]
     {
@@ -1409,7 +1609,10 @@ fn complain(line: impl Display) {
         eprintln!("{PROGRAM}: {line}");
     }
     #[cfg(not(test))]
-    let _ = writeln!(std::io::stderr().lock(), "{PROGRAM}: {line}");
+    {
+        let line = format!("{PROGRAM}: {line}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
 }
 
 /// A case's listener on the error stream: it gets each line where the line
@@ -1430,6 +1633,25 @@ thread_local! {
     /// The witness of the case whose steps this thread runs.
     pub(crate) static JUDGED: std::cell::RefCell<Option<Witness>> =
         const { std::cell::RefCell::new(None) };
+    /// Whether the next lines' helper the calling thread starts finds its
+    /// block of the write signals refused: the seam through which a case
+    /// has a helper that cannot set its mask.
+    pub(crate) static UNBLOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a case runs once on the calling thread at that thread's next
+    /// step of a handoff of [`within`]: on a helper's thread ahead of its
+    /// send, where the helper's job set it, and on a waiting thread behind
+    /// the end of its wait and ahead of the drop of its end of the channel.
+    /// The seam through which a case puts a send between those two.
+    pub(crate) static HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs what a case set for the calling thread's next step of a handoff.
+#[cfg(test)]
+fn handoff_step() {
+    if let Some(step) = HANDOFF.take() {
+        step();
+    }
 }
 
 /// A step that ended otherwise than STATUS asks: its reason on the error stream, and status 1.
@@ -1468,37 +1690,122 @@ impl Streams {
     }
 }
 
-/// Runs `job` on a helper thread and waits at most `bound` for what it
-/// returns. A job that has not returned by then is left running and is
-/// never joined: it keeps what it was given, and the process's exit ends
-/// it. `None` for such a job, for one that unwound and for one whose
-/// thread could not start.
-fn within<T: Send + 'static>(
+/// The handles of the lines' helpers, each kept from its thread's start. A
+/// later call of [`within`] joins a handle here once its thread has
+/// finished, which waits for that thread's exit alone, and no handle here
+/// is dropped: no helper is detached while it may be exiting, and none is
+/// joined while it stands inside a write or a flush. A process that exits
+/// with the handle of an ended helper still here has detached nothing and
+/// joined nothing inside a write: that is the state this list keeps,
+/// though a thread sanitizer names such a thread leaked.
+pub(crate) static HELPERS: Kept<()> = Kept::new();
+
+/// The step of the lines' helper: runs `job` and sends what it returned on
+/// `done` only where the job returned no later than `until` by the clock
+/// of the thread that ran it, read once `job` has returned. What a job
+/// returned past `until` is dropped here and nothing is sent. A value the
+/// send gives back, as it does once the waiting thread's end of the
+/// channel is dropped, is dropped here as well: on the thread that ran
+/// the job.
+pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::SyncSender<T>) {
+    let returned = job();
+    if Instant::now() <= until {
+        #[cfg(test)]
+        handoff_step();
+        // The waiting thread may have gone on: its end of the channel is dropped then, and the send gives the value back to this thread.
+        let _ = done.send(returned);
+    }
+}
+
+/// Runs `job` on a helper thread and waits for what it returns, with one
+/// deadline for both threads: `bound` from where this is entered, so the
+/// helper thread's start counts against it. The helper sends what its job
+/// returned only where the job returned by that deadline on the helper's
+/// own clock ([`answered`]), and this thread waits for what is left of
+/// the bound where its wait begins. So a result counts only where the job
+/// returned inside `bound` by the clock of the thread that ran it,
+/// however late this thread comes to take it.
+///
+/// The helper blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of the
+/// job and for its life ([`write_signals_blocked`]): a write of the job
+/// that one of the three would answer fails as a write, or goes to the
+/// terminal, whatever the process's dispositions are, and stops or ends
+/// no thread of the process. A helper that could not block them runs no
+/// job and drops it.
+///
+/// The channel between the two threads has no buffered place: the
+/// helper's send returns once this thread has taken the value, and gives
+/// the value back to the helper once this thread's end of the channel is
+/// dropped. So this thread drops what a job returned only where its wait
+/// took it, and the helper drops it in every other ending, as it drops
+/// the job and what the job captured.
+///
+/// The helper's handle goes to [`HELPERS`] at its start and is never
+/// dropped. A job that has not returned by the deadline is left running
+/// and is not joined while it runs: it keeps what it was given, and the
+/// process's exit ends it. `None` for such a job, for one that returned
+/// past the deadline, for one whose result this thread's wait did not
+/// take, for one that unwound and for one whose helper could not block
+/// the three signals. `None` as well where the helper thread could not
+/// start and for a `bound` past the clock's range: no helper thread has
+/// the job then, so it is not run, and it is dropped here, on the calling
+/// thread, with what it captured.
+pub(crate) fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    let (done, returned) = mpsc::sync_channel(1);
-    let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
-    let job = move || {
-        // The waiting thread may have gone on: its end of the channel is closed then.
-        let _ = done.send(job());
+    let until = Instant::now().checked_add(bound)?;
+    // No place is buffered, so a send succeeds only where this thread takes the value.
+    let (done, returned) = mpsc::sync_channel(0);
+    let blocked = write_signals_blocked;
+    #[cfg(test)]
+    let blocked = {
+        let refused = UNBLOCKED.take();
+        move || !refused && blocked()
     };
-    // The thread's handle is dropped unjoined.
-    helper.spawn(job).ok()?;
-    returned.recv_timeout(bound).ok()
+    // The helpers of earlier calls that have finished are joined: each join waits for its thread's exit alone.
+    HELPERS.join_finished(forget_payload);
+    let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
+    let helper = helper.spawn(move || {
+        // SIGNAL: the job runs with the three write signals blocked on this thread, or not at all.
+        if blocked() {
+            answered(until, job, &done);
+        }
+    });
+    // The handle is kept from the thread's start, whatever the thread has done by now.
+    HELPERS.keep([helper.ok()?]);
+    let left = until.saturating_duration_since(Instant::now());
+    let taken = returned.recv_timeout(left).ok();
+    #[cfg(test)]
+    handoff_step();
+    taken
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
 /// holds and flushes it, on a helper thread that the caller waits on for
-/// at most `bound`. The stream is back in `slot` once the helper is done
-/// with it; `slot` stays empty while the helper still holds it.
+/// at most `bound`, with SIGXFSZ, SIGPIPE and SIGTTOU blocked on that
+/// thread ([`within`]). The stream is back in `slot` where [`within`]
+/// gave a result: the write and the flush returned inside `bound` by the
+/// helper thread's clock, and the caller's wait took what they returned,
+/// an error included. Otherwise `slot` stays empty and the stream does
+/// not come back. The helper thread drops it then: once its write or its
+/// flush has returned or unwound, a result the caller's wait did not take
+/// included, and with nothing written where the helper could not block
+/// the three signals. Only where no helper thread started does the
+/// calling thread drop it, at once and with nothing written.
 ///
 /// # Errors
 ///
 /// The error of a write or a flush the stream refused, `WriteZero` for a
-/// stream that took only part of the line, and `TimedOut` where the line
-/// and its flush did not return inside `bound` or `slot` held no stream.
-fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io::Result<()> {
+/// stream that took only part of the line, and `TimedOut` where [`within`]
+/// gave no result or `slot` held no stream. `TimedOut` does not show that
+/// the line is missing from the stream: a line can go out whole in time
+/// and its result still miss the caller's wait.
+pub(crate) fn printed(
+    slot: &mut Option<Stream>,
+    line: String,
+    bound: Duration,
+) -> std::io::Result<()> {
     let late = || {
         let late = "no helper thread wrote the whole line in time";
         std::io::Error::new(std::io::ErrorKind::TimedOut, late)
@@ -1587,6 +1894,63 @@ fn failed_at(refused: &StartError) -> String {
             (stage, _) => format!("{stage:?}"),
         },
     }
+}
+
+pub(crate) fn file_fault(error: &MappingsError) -> String {
+    match error {
+        MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            match Misplaced::of(error) {
+                Some(cause) => format!("the file cannot be read: {cause}"),
+                None => "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
+                    .to_owned(),
+            }
+        }
+        MappingsError::Io(error) => format!("the file cannot be read: {error}"),
+        MappingsError::Format(field) => {
+            format!("the file's `{field}` is missing, repeated, unknown or malformed")
+        }
+        MappingsError::Version => {
+            "the file holds no line of the format this build reads and writes".to_owned()
+        }
+        MappingsError::Instance => "the file was written on another instance".to_owned(),
+        MappingsError::Boot => {
+            "the boot identity the record names differs from the one this host reads now".to_owned()
+        }
+    }
+}
+
+fn stale(words: &Start, refused: &StartError) -> Option<String> {
+    let StartError::Config(ConfigError::Mappings(said)) = refused else {
+        return None;
+    };
+    let file = &words.mappings;
+    let told =
+        |tag: &'static str| *said == format!("{file:?}: {:?}", DataplaneError::Inventory(tag));
+    if told("instance") {
+        let written = file_fault(&MappingsError::Instance);
+        return Some(format!(
+            "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
+        ));
+    }
+    if told("boot") {
+        let differs = file_fault(&MappingsError::Boot);
+        return Some(format!(
+            "the mappings: {file:?}: {differs}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+        ));
+    }
+    told("host").then(|| {
+        format!(
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+        )
+    })
+}
+
+fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<String> {
+    let bringup::StartError::Arena(failure) = refused else {
+        return None;
+    };
+    let arena = words.config().arena.validate().ok()?;
+    Some(format!("the arena: {}: ", failure.refusal(&arena)))
 }
 
 /// One start of a hosted client over the stages `bench` builds on the
@@ -1747,13 +2111,19 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     match &refused {
         // The bring-up's own error, as it reads.
         Some(StartError::Stage(refusal)) => match &refusal.cause {
-            Failure::Dataplane(error) => unsaid.push(format!("the start failed: {error:?}")),
+            Failure::Dataplane(error) => {
+                let short = unmapped(words, error).unwrap_or_default();
+                unsaid.push(format!("the start failed: {short}{error:?}"));
+            }
             cause => unsaid.push(format!(
                 "the start failed at {:?}: {cause:?}",
                 refusal.stage
             )),
         },
-        Some(error) => unsaid.push(format!("the start failed: {error:?}")),
+        Some(error) => {
+            let stale = stale(words, error).unwrap_or_default();
+            unsaid.push(format!("the start failed: {stale}{error:?}"));
+        }
         None => {}
     }
     if let Err(held) = &release {
@@ -1837,8 +2207,9 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// writes none itself while that thread holds the port. The ready line
 /// and its flush run on a helper thread, which the starter waits on for
 /// at most [`TOLD`]; only the starter tells the service manager, and only
-/// behind a line that went out whole. A line that did not, and a socket
-/// of the request words that could not be bound ahead of it, is the error of
+/// behind a line that went out whole in that time. A line that did not, a
+/// line whose result the starter's wait did not take, and a socket
+/// of the request words that could not be bound ahead of it, each is the error of
 /// a ready that went unreported: no notify, no service and no wait for a stop, the
 /// runtime stopped and an end record that reads `ready=false`. A service
 /// whose listener fails behind a ready that was reported ends the start
@@ -1848,9 +2219,13 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// record published ahead of the line is no proof that the line went
 /// out. The last lines run on one helper thread
 /// behind the end record's publication, as a best effort the starter
-/// waits on for at most [`SAID`]: a stream the ready line's helper still
-/// holds gets no end line, a helper that has not returned is left behind
-/// unjoined, and a line no reader took changes no status. The
+/// waits on for at most [`SAID`]: a stream the ready line's helper did
+/// not give back gets no end line, a helper that has not returned is left
+/// running with its handle kept ([`HELPERS`]) and is not joined, and a
+/// line no reader took changes no status. Each helper writes with
+/// SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, and one that could not
+/// block them writes nothing: its line counts as one that did not go
+/// out. The
 /// environment's native log, which the polling thread's stages kept for
 /// this, goes out first among them, line by line.
 ///
@@ -1871,7 +2246,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         Err(error) => {
             // The refused start's locks are given back ahead of its line.
             drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
+            return failed(format_args!("the stop signals: {error}"));
         }
     };
     let Locked {
@@ -1893,7 +2268,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         mappings,
     };
     let Streams { out, err } = streams;
-    // The output stream, and `None` while the ready line's helper holds it.
+    // The output stream, and `None` behind a ready line whose helper did not give it back.
     let mut out = Some(out);
     // The requests of a loaded stop, with the connection that awaits their reply.
     let mut loaded = None;
@@ -1946,17 +2321,18 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     u8::from(!ok)
 }
 
-/// The state directory `state` names, admitted as [`private`] and held
-/// open, so each record of the step is reached through one descriptor,
-/// with the rule of trust it was admitted by.
+/// The state directory `state` names, admitted as [`private`], with the
+/// rule of trust it was admitted by. The step uses the descriptor checked
+/// by [`private`] to reach every record.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    private(&Host::system(), state, trusted)?;
-    let held = HeldDirectory::open(state).map_err(|error| error.to_string())?;
+    let admitted = private(&Host::system(), state, trusted)?;
+    let held = admitted.held.map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
 
-/// Takes the lock of `directory`, which a refusal names as `what`. Where
+/// Takes the lock of `held`, the directory the step's walk judged at
+/// `directory`, which a refusal names as `what`. Where
 /// another holder has it, the lock is tried again every [`LOCK_TURN`] until
 /// it is free or `wait` has passed. Each try comes back at once, so the
 /// wait ends at its bound, and a wait of zero is one try.
@@ -1965,18 +2341,30 @@ fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
 ///
 /// The line of a lock another holder kept for the whole of `wait`, and of
 /// a lock that cannot be taken, which is not tried again.
-fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, String> {
+fn taken(
+    held: &HeldDirectory,
+    directory: &Path,
+    what: &str,
+    wait: Duration,
+) -> Result<OwnerLock, String> {
     let began = Instant::now();
     loop {
-        let held = match OwnerLock::acquire(directory) {
+        let waited = match OwnerLock::acquire_held(held, directory) {
             Ok(lock) => return Ok(lock),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
-            Err(error) => return Err(format!("{what}: {error}")),
+            Err(error) => return Err(format!("{what}: {}", unlocked(directory, &error))),
         };
-        let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
+        let Some(left) = wait.checked_sub(waited).filter(|left| !left.is_zero()) else {
             return Err(format!("another holder has the lock of {what}"));
         };
         std::thread::sleep(left.min(LOCK_TURN));
+    }
+}
+
+fn unlocked(directory: &Path, error: &std::io::Error) -> String {
+    match OtherDirectory::of(error) {
+        Some(other) => elsewhere(directory, other),
+        None => format!("taking the lock `{LOCK_NAME}`: {error}"),
     }
 }
 
@@ -2039,34 +2427,52 @@ pub(crate) fn admitted_on(
     words: &Start,
     wait: Duration,
 ) -> Result<(Locks, Mappings, String), String> {
-    if !words.state.is_dir() {
+    let found = std::fs::metadata(&words.state);
+    if found.as_ref().is_ok_and(|entry| !entry.is_dir()) {
         return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
-    private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    let state =
+        private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    if let Err(error) = found {
+        return Err(format!("--state: {:?}: {error}", words.state));
+    }
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    let parent = private(host, directory, trusted)
+    let bound = private(host, directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
-    // WORDS: the mappings file's own entry is held to the proc rule here, ahead of both locks. The records are removed under the locks and ahead of the entry's open, so a refusal there would cost them.
-    outside_proc(host, &parent.join(MAPPINGS_NAME))
-        .map_err(|refused| format!("--mappings: {refused}"))?;
+    // `outside_proc` checks the mappings entry by name before either lock is acquired, so a refusal leaves the records intact.
+    let entry = bound.path.join(MAPPINGS_NAME);
+    outside_proc(host, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
-    let one = std::fs::metadata(&words.state)
-        .map_err(|error| format!("the state directory: {error}"))
-        .and_then(|state| {
-            let one = HeldDirectory::open(directory).and_then(|held| held.is(&state));
-            one.map_err(|error| format!("the mappings' directory: {error}"))
-        })?;
-    let patience = if one { wait } else { Duration::ZERO };
-    let lock = taken(directory, "the mappings' directory", patience)?;
-    // Where the state directory is the mappings' own, its lock is the one this start holds already: the lock's own directory decides it.
-    let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
-    let own = match shared {
-        Ok(true) => None,
-        Ok(false) => Some(taken(&words.state, "the state directory", wait)?),
-        Err(error) => return Err(format!("the state directory: {error}")),
+    let state = state.held;
+    let state = state.map_err(|error| format!("the state directory: {error}"))?;
+    let bound = bound
+        .held
+        .and_then(|held| Ok((held.alias_of(&state)?, held)));
+    let (alias, bound) = bound.map_err(|error| format!("the mappings' directory: {error}"))?;
+    let one = match alias {
+        Alias::Other => false,
+        Alias::Same => true,
+        Alias::Mounts(bound, state) => {
+            return Err(two_mounts(&words.state, state, directory, bound));
+        }
     };
+    let patience = if one { wait } else { Duration::ZERO };
+    let lock = taken(&bound, directory, "the mappings' directory", patience)?;
+    let own = match one {
+        false => Some(taken(&state, &words.state, "the state directory", wait)?),
+        true => {
+            // `taken` checked the mappings' path. Sharing its lock requires `words.state` to reach the same directory.
+            let reached = lock.is_at(&words.state);
+            reached.map_err(|error| match OtherDirectory::of(&error) {
+                Some(other) => format!("the state directory: {}", elsewhere(&words.state, other)),
+                None => format!("the state directory: {error}"),
+            })?;
+            None
+        }
+    };
+    let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
@@ -2093,26 +2499,37 @@ pub(crate) fn admitted_on(
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
-    let mut ruled = true;
-    let mappings = lock.mappings_where(|entry| {
+    let mut ruled = None;
+    let admit = |entry: &std::fs::Metadata| {
         #[cfg(test)]
         JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-        ruled = owned(entry, trusted);
-        ruled
-    });
-    if !ruled {
-        return Err(
-            "the mappings file is to be a regular file that root or this user owns and no other user can write"
-                .to_owned(),
-        );
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
+    let named = &words.mappings;
+    if let Some(held_by) = ruled {
+        return Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        ));
     }
-    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mappings =
+        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
-    client_inventory(&mappings).map_err(|refused| format!("the mappings: {refused}"))?;
+    client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
         return Err("the start's identity: the kernel gave none".to_owned());
+    }
+    if !kernel_run(run.trim()) {
+        let run = shown(run.trim());
+        return Err(format!(
+            "the start's identity: {run} is no identity as the kernel spells one"
+        ));
     }
     Ok(((lock, own), mappings, run))
 }
@@ -2238,14 +2655,20 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         );
     };
     match End::read(state, trusted) {
-        Some(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: {end:?}"
+        Ok(end) if end.run != run => failed(format_args!(
+            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={run}",
+            end.run
         )),
-        Some(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Some(end) => failed(format_args!(
-            "the end record reads no stop that freed: {end:?}"
-        )),
-        None => failed("the state directory holds no whole end record"),
+        Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
+        Ok(end) => failed(bounded(format!(
+            "the end record reads no stop that freed: {}: {}",
+            end.unmet().unwrap_or("it is the record of a start-fail"),
+            end.record(&[]).line("END").escape_debug()
+        ))),
+        Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
+        Err(Unread::Unmade(why)) => failed(bounded(format!(
+            "the state directory holds no whole end record: {why}"
+        ))),
     }
 }
 
@@ -2269,28 +2692,35 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// could not admit or lock, `check:running` where another holder has the
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
+///
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
-) -> String {
-    let end = state.map(|(state, trusted)| End::read(state, trusted));
+) -> (String, Option<String>) {
+    let end = state.map(|(state, trusted)| {
+        End::read(state, trusted).map_err(|unread| match unread {
+            Unread::Unmade(why) => why,
+            Unread::Absent => unended(state, trusted),
+        })
+    });
     let host = counts();
-    let reason = match (end, &host) {
-        (Err(refused), _) => Some(refused),
-        (_, None) => Some("check:count"),
-        (Ok(None), _) => Some("check:record"),
-        (Ok(Some(end)), Some(host)) => match &end.first {
-            None => Some("check:first"),
-            Some(first) if first != host => Some("check:unequal"),
-            Some(_) if end.held != "none" => Some("check:release"),
-            Some(_) => {
-                let third = Some(host.clone());
-                let met = End { third, ..end }.ok();
-                (!met).then_some("check:start")
-            }
-        },
+    let (code, cause) = match (&end, &host) {
+        (Err(refused), _) => (Some(*refused), None),
+        (Ok(end), None) => {
+            let read = end.as_ref().map_or_else(String::clone, judged);
+            let cause =
+                format!("the host's free hugepages under {HUGEPAGES} could not be read; {read}");
+            (Some("check:count"), Some(cause))
+        }
+        (Ok(Err(unread)), _) => (Some("check:record"), Some(unread.clone())),
+        (Ok(Ok(end)), Some(host)) => {
+            let (code, cause) = compared(end, host);
+            (code, Some(format!("{}: {cause}", judged(end))))
+        }
     };
-    result(reason)
+    let said = cause.map(|cause| bounded(format!("{}: {cause}", code.unwrap_or("check: ok"))));
+    (result(code), said)
 }
 
 /// The `RESULT` line of a check, with its line feed: `ok` true where
@@ -2304,6 +2734,61 @@ fn result(reason: Option<&str>) -> String {
     )
 }
 
+fn compared(end: &End, host: &Free) -> (Option<&'static str>, String) {
+    let counted_host = counted(Some(host));
+    match &end.first {
+        None => (
+            Some("check:first"),
+            "it holds first=unread, so the host's count has no first count to equal".to_owned(),
+        ),
+        Some(first) if first != host => (
+            Some("check:unequal"),
+            format!(
+                "the host's count reads {counted_host}, and the record holds first={}",
+                counted(Some(first))
+            ),
+        ),
+        Some(_) if end.held != "none" => {
+            let (held, rest) = clipped(&end.held, SHOWN);
+            let held = held.escape_debug();
+            (
+                Some("check:release"),
+                format!("the release held at {held}{rest}"),
+            )
+        }
+        Some(_) => match end.unmet_with(Some(host)) {
+            Some(unmet) => (
+                Some("check:start"),
+                format!("{unmet}, with the host's count, {counted_host}, as its third count"),
+            ),
+            None => (
+                None,
+                format!("the host's count, {counted_host}, equals its first count"),
+            ),
+        },
+    }
+}
+
+fn judged(end: &End) -> String {
+    let (run, word) = (&end.run, end.kind.word());
+    match end.unmet() {
+        None => format!("the end record names run={run} word={word} ok=true"),
+        Some(unmet) => format!("the end record names run={run} word={word} ok=false ({unmet})"),
+    }
+}
+
+fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
+    match Record::read(state, READY, trusted) {
+        Err(Unread::Absent) => "no end record and no ready record stand".to_owned(),
+        Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
+        Ok((pairs, last)) => match served(&pairs, &last) {
+            Some(run) => format!("no end record stands, and the ready record names run={run}"),
+            None => "no end record stands, and the ready record is none a `serve` published whole"
+                .to_owned(),
+        },
+    }
+}
+
 /// `check` for the state directory `state` names: the line [`check`]
 /// gives, rendered while the step holds the state directory's lock and
 /// written to `out` once it has dropped the lock, so a reader that takes
@@ -2311,31 +2796,43 @@ fn result(reason: Option<&str>) -> String {
 /// ahead of the refusal's line on the error stream. Returns the step's
 /// status: 0 once `out` took the line whole and flushed, 1 where it did
 /// not.
-fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
+pub(crate) fn checked(
+    state: &Path,
+    counts: &mut dyn FnMut() -> Option<Free>,
+    out: &mut dyn Write,
+) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
+        .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
         .map_err(|refused| (refused, "check:state"))
-        .and_then(|trusted| {
-            let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
+        .and_then(|(admitted, trusted)| {
+            let lock = admitted
+                .held
+                .and_then(|held| OwnerLock::acquire_held(&held, state));
+            let lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
                     "another holder has the lock: a start of this client has not exited, or another check runs"
                         .to_owned(),
                     "check:running",
                 ),
-                _ => (error.to_string(), "check:state"),
+                _ => (unlocked(state, &error), "check:state"),
             })?;
             Ok((lock, trusted))
         });
     let held = lock
         .as_ref()
         .map(|(lock, trusted)| (lock.directory(), *trusted));
-    let line = check(held.map_err(|(_, code)| *code), counts);
+    let (line, said) = check(held.map_err(|(_, code)| *code), counts);
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-    if let Some((refused, _)) = refused {
-        complain(format_args!("--state: {refused}"));
+    if let Some((refused, code)) = refused {
+        complain(format_args!(
+            "{code}: --state: {refused}; no record was read"
+        ));
+    }
+    if let Some(said) = said {
+        complain(said);
     }
     match written {
         Ok(()) => 0,
@@ -2345,7 +2842,8 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
-/// could not run or ended otherwise, 2 for words the program refuses. A
+/// could not run or ended otherwise, 2 for words the program refuses, whose
+/// usage is a best effort the call waits on for at most `SAID`. A
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
@@ -2359,9 +2857,13 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
-            if file_size_signal_blocked() {
-                complain(format_args!("{error}\n{USAGE}"));
+            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, whose mask the line's helper thread starts with, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
+            // STATUS: the line is a best effort, as a start's last lines are. A helper thread writes it through a duplicate of the error stream, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
+            if file_size_signal_blocked()
+                && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
+            {
+                let line = format!("{PROGRAM}: {error}\n{USAGE}\n");
+                let _ = within(SAID, move || File::from(err).write_all(line.as_bytes()));
             }
             return 2;
         }
@@ -2409,7 +2911,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return 1;
             }
             let reply = admitted_state(&state)
-                .and_then(|trusted| words::asked(&state, trusted, &line, ask.wait()))
+                .and_then(|(held, trusted)| words::asked(&held, &state, trusted, &line, ask.wait()))
                 .and_then(|reply| said(&format!("{reply}\n")).map(|()| reply));
             match reply {
                 // A word exits by its reply: 0 where the step passed, which a first word of `ok`, whole, says.
@@ -2429,7 +2931,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return 1;
             }
             let status = admitted_state(&state)
-                .and_then(|trusted| words::asked(&state, trusted, "status", TOLD));
+                .and_then(|(held, trusted)| words::asked(&held, &state, trusted, "status", TOLD));
             let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
             // The verdict's line goes out first; why no status was read follows on the error stream.
             let written = said(&result(reason));
@@ -2448,11 +2950,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// program's directories, and returns the rule of owner it was admitted
 /// by, which the word holds the socket to: the socket a word connects to
 /// is an entry of a directory no other user can change, and itself one of
-/// root's or of this user's.
-fn admitted_state(state: &Path) -> Result<Trusted, String> {
+/// root's or of this user's. `admitted_state` returns an open handle to
+/// the same directory it checked.
+fn admitted_state(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let admitted =
-        trust().and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted));
-    admitted.map_err(|refused| format!("--state: {refused}"))
+        trust().and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)));
+    let (admitted, trusted) = admitted.map_err(|refused| format!("--state: {refused}"))?;
+    let held = admitted
+        .held
+        .map_err(|error| format!("{state:?}: {error}"))?;
+    Ok((held, trusted))
 }
 
 /// Writes `line`, which ends with its line feed, through a duplicate of

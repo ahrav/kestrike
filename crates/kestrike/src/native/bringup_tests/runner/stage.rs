@@ -15,8 +15,11 @@ const HELD_UNSTOPPED: &str = "the device the hardware case's role attached besid
 /// How the hold starts what it writes to standard error, ahead of its notice. A notice of two sentences starts its second line so itself.
 const HELD_START: &str = "kestrike: ";
 
-/// How the hold ends what it writes to standard error, behind its notice.
+/// How the hold ends the last line of its notice on standard error.
 const HELD_END: &str = "; custody stays held until the host is contained";
+
+/// The line the hold writes to standard error behind its notice: what ends a custody, and that none of it proves the device contained.
+const HELD_CLOSE: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
 
 /// The scripted controller's native calls at a stop that proves its disable, worked from the driver's contract: the disconnect that starts the disable, an admin poll and a read of the registers that finds the controller enabled and ready, as the stage scripts its first read, a second poll and read that finds CC.EN and CSTS.RDY clear, and the free of the qpair behind that proof.
 const DISABLED: [Call; 6] = [
@@ -246,7 +249,7 @@ enum Ends {
     Parks(&'static [&'static str]),
 }
 
-/// The notice the rule has the hold given for `sentences`, and the lines the rule has on standard error for it: each sentence on a line of its own behind the hold's start, and the hold's ending behind the last.
+/// The notice the rule has the hold given for `sentences`, and the lines the rule has on standard error for it: each sentence on a line of its own behind the hold's start, the hold's ending behind the last, and the hold's closing line behind them.
 fn parked(sentences: &[&str]) -> (String, Vec<String>) {
     let notice = sentences.join(&format!("\n{HELD_START}"));
     let mut lines: Vec<String> = (sentences.iter())
@@ -255,6 +258,7 @@ fn parked(sentences: &[&str]) -> (String, Vec<String>) {
     if let Some(last) = lines.last_mut() {
         last.push_str(HELD_END);
     }
+    lines.push(HELD_CLOSE.to_owned());
     (notice, lines)
 }
 
@@ -275,7 +279,7 @@ const ENDS: &str = concat!(
 /// The case rejects a runner that reads the port alone, under which the first row leaves with no disconnect of its controller; one that asks the stage's stop behind an unwind and drops its refusal; one that reads a returned start by a refused stop alone and misses the kept lease; one that lets an unwinding stop out of its call; one that parks for one function with the other never asked; one whose park names one function where two are in reach, behind which an operator who reads the line takes the other for stopped; a stage's stop that takes its proof with no disable; and a lending that keeps the driver where the body unwinds.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {

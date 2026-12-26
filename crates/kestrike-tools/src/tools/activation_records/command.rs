@@ -6,6 +6,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 
 use super::check::{Mode, PATH, check};
+use super::operator::{self, Operator};
 use super::{NAME, record, runbook};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
 use crate::environ::set;
@@ -15,10 +16,10 @@ use crate::process::refuse_ignored_sigchld;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, newlines};
 use crate::tools::no_python::{SETS, STORED};
+use crate::tools::record_places::top::{Launch, level};
 
 const USAGE: &str = "usage: activation-records [-h] {check} ...";
-const CHECK_USAGE: &str =
-    "usage: activation-records check [-h] --record FILE [--commit REV] [--partial]";
+const CHECK_USAGE: &str = "usage: activation-records check [-h] --record FILE [--commit REV] [--operator FILE] [--partial]";
 
 /// The most bytes of a record the tool takes: it reads one byte more to tell a longer file.
 const RECORD_LIMIT: u64 = 1 << 24;
@@ -30,7 +31,7 @@ const fn option(names: &'static [&'static str], kind: Kind) -> Opt {
     Opt { names, kind }
 }
 
-const CHECK: [Opt; 4] = [
+const CHECK: [Opt; 5] = [
     option(&["-h", "--help"], Kind::Help),
     option(
         &["--record"],
@@ -41,6 +42,13 @@ const CHECK: [Opt; 4] = [
     ),
     option(
         &["--commit"],
+        Kind::Value {
+            required: false,
+            check: any,
+        },
+    ),
+    option(
+        &["--operator"],
         Kind::Value {
             required: false,
             check: any,
@@ -78,16 +86,21 @@ fn record_text(path: &OsStr) -> Result<String, String> {
 /// colon does, names no commit. The entry at [`PATH`] is a regular file whose object is a blob
 /// of at most [`RUNBOOK_LIMIT`] bytes, and its text is read by the object id the commit's tree
 /// lists.
-fn runbook_text(rev: &OsStr) -> Result<(String, String), String> {
+fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     refuse_ignored_sigchld()?;
     let rev = rev.to_str().ok_or("--commit names no commit in UTF-8")?;
     let mut environ = caller_environ();
     for (name, value) in SETS {
         set(&mut environ, name, value.into());
     }
+    let launch = Launch::new(top, environ)?;
+    if let Some(sentence) = launch.refused(level) {
+        return Err(sentence);
+    }
+    let environ = launch.environ();
     let stored = |args: &[&str]| {
         let args: Vec<&str> = STORED.iter().chain(args).copied().collect();
-        git(&environ, &args).map_err(|error| error.to_string())
+        git(environ, &args).map_err(|error| error.to_string())
     };
     let unnamed = || format!("--commit {rev:?} names no single commit");
     let named = stored(&["rev-parse", "--verify", "--end-of-options", rev])?;
@@ -135,7 +148,7 @@ fn runbook_text(rev: &OsStr) -> Result<(String, String), String> {
     }
     // A text that is no UTF-8 is no text file; any other failure of the read is Git's to name.
     let read = [STORED[0], STORED[1], "cat-file", "blob", object];
-    let text = git(&environ, &read).map_err(|error| match error {
+    let text = git(environ, &read).map_err(|error| match error {
         GitError::NotUtf8(_) => absent(),
         failed => failed.to_string(),
     })?;
@@ -161,7 +174,13 @@ fn brief(sentence: &str) -> String {
 /// text for standard output and the text for standard error: 0 with the pass's line, 1 with one
 /// line for each refusal, and 2 with one line where the record or the runbook gives no reading.
 /// Each line holds its sentence as [`brief`] cuts it.
-fn checked(file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
+fn checked(
+    top: &Path,
+    file: &OsStr,
+    rev: &OsStr,
+    operator: Option<&OsStr>,
+    mode: Mode,
+) -> (u8, String, String) {
     let line = |sentence: &str| format!("{NAME}: {}\n", escaped(&brief(sentence)));
     let unread = |what: String, reason: String| {
         (
@@ -175,7 +194,7 @@ fn checked(file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
         Ok(record) => record,
         Err(reason) => return unread(format!("the record {}", Path::new(file).display()), reason),
     };
-    let (commit, text) = match runbook_text(rev) {
+    let (commit, text) = match runbook_text(top, rev) {
         Ok(read) => read,
         Err(reason) => return unread("the runbook".to_owned(), reason),
     };
@@ -183,7 +202,21 @@ fn checked(file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
         Ok(runbook) => runbook,
         Err(reason) => return unread(format!("the runbook {PATH} at {commit}"), reason),
     };
-    match check(&record, &runbook, mode) {
+    let operator = match operator {
+        None => None,
+        Some(file) => {
+            let path = Path::new(file).display().to_string();
+            let slots = &runbook.slots;
+            let read = record_text(file)
+                .and_then(|text| Operator::read(path.clone(), &text, slots))
+                .map_err(|reason| format!("{reason}; {}", operator::form(slots)));
+            match read {
+                Ok(read) => Some(read),
+                Err(reason) => return unread(format!("the operator file {path}"), reason),
+            }
+        }
+    };
+    match check(&record, &runbook, operator.as_ref(), mode) {
         Ok(pass) => (0, format!("{pass}\n"), String::new()),
         Err(refusals) => (
             1,
@@ -205,7 +238,7 @@ fn checked(file: &OsStr, rev: &OsStr, mode: Mode) -> (u8, String, String) {
 /// `run` blocks it in the calling thread, writes one line and ends with status 2, or with 120
 /// where that line cannot be written or the signal cannot be blocked either; it then reads no
 /// argument and starts no child.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
@@ -236,7 +269,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             } else {
                 Mode::Strict
             };
-            checked(file, rev, mode)
+            checked(top, file, rev, values.get("--operator"), mode)
         }
         Parsed::Help(text) => (0, text, String::new()),
         Parsed::Refused { code, text } => (code, String::new(), text),

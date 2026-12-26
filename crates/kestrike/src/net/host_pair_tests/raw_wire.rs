@@ -63,8 +63,9 @@
 //! at the sender, and no window holds the DATA datagrams it has on the way to the responder, each exchange's
 //! whole run, `d * n` at the most. A transport
 //! that
-//! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
-//! port's drop stops the port on the unwind.
+//! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the port's drop attempts
+//! the port's stop on the unwind, and the case fails once the shared runner has the function's bus mastering
+//! shown off. Where that is not shown, the case's thread parks for good and the case ends with no verdict.
 //!
 //! The rules the cases keep:
 //!
@@ -2333,7 +2334,8 @@ fn closing(
 /// Behind the teardown it fails, as [`verdict`] decides, where its transport started a recovery of the port and
 /// where one of its lines did not reach standard error, having served no turn and written no further line where
 /// the readiness line did not. A transport that fails a send or a receive panics inside the turn, ahead of the
-/// ordered teardown, and the port's drop stops the port on the unwind.
+/// ordered teardown, and the port's drop attempts the port's stop on the unwind: the case then fails behind the
+/// function's bus mastering shown off, and its thread parks for good where that is not shown.
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {
@@ -2408,7 +2410,8 @@ fn the_owner_answers_prepared_datagrams() {
 /// counters and the pools' ops reports are read behind the last turn while the port still runs, and the
 /// teardown holds the pools' ops reports to [`PoolRule::Pressure`] at the transport's `exhausted` count. A
 /// transport that fails a send or a receive panics inside the turn, ahead of the ordered teardown, and the
-/// port's drop stops the port on the unwind.
+/// port's drop attempts the port's stop on the unwind: the case then fails behind the function's bus mastering
+/// shown off, and its thread parks for good where that is not shown.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {

@@ -150,7 +150,7 @@
     {"id": "reuse-from-count", "obligation": "mc-reserve-transcription", "kind": "call", "operands": ["word::refs(sighted)"], "orderings": [],
      "production": {"file": "crates/kestrike/src/storage/release.rs", "scope": ["fn visit"], "call": "released_to.unwrap_or", "after": ["release_anchor(pool, slot, sighted, self.certified)"], "before": ["if refs == 0 {"]},
      "kernel": {"file": "src/grace_kernel.rs", "scope": ["fn maintain"], "call": "released_to.unwrap_or", "after": ["release_anchor_word(&SLOT.record.ident, sighted)"], "before": ["if refs == 0 {"]}},
-    {"id": "reserve-return-clear", "obligation": "mc-reserve-transcription", "kind": "rmw", "operands": ["!(FLAGS | VISITED | STATE | POLICY | MARKER)"], "orderings": ["Relaxed"],
+    {"id": "reserve-return-clear", "obligation": "mc-reserve-transcription", "kind": "rmw", "operands": ["!(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS)"], "orderings": ["Relaxed"],
      "production": {"file": "crates/kestrike/src/storage/reserve.rs", "scope": ["fn return_extent"], "call": "pool.records()[slot].ident.fetch_and", "before": ["word::refs(previous) == 0"]},
      "kernel": {"file": "src/grace_kernel.rs", "scope": ["fn reuse_word"], "call": "slot_word.fetch_and", "before": ["reserve-next-claim"]}},
     {"id": "reserve-next-claim", "obligation": "mc-reserve-transcription", "kind": "cas", "operands": ["u64::from(incarnation - 1)", "u64::from(incarnation) | SlotState::Filling.bits()"], "orderings": ["Release", "Relaxed"],

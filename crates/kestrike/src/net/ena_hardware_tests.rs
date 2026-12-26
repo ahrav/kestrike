@@ -21,28 +21,34 @@
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
 //! the custody it ends. Three more single-host tests fail a start on the
-//! device and require what the failed start leaves. A start whose view
+//! device and require what the failed start leaves, and each test process
+//! must then exit with status 0. A start whose view
 //! refuses ends with its typed error and a complete release, which stops
 //! the port and closes it ahead of the case's pass line. A start whose
 //! port's attach refuses ends with its typed error and a complete release
-//! that holds no port's stop and no port's close, so nothing stops the
-//! function the environment probed: the driver's close, which runs at an
-//! exit through the C library's exit alone, frees the function's queues and
-//! neither resets the function nor clears its bus mastering. A start whose
-//! caller's check unwinds runs no release and leaves the port unclosed, and
-//! its function ends the same way. Neither of those two
-//! processes stops a port ahead of its exit, and the view case's release
-//! stops one only where the port attached: where the port's attach
-//! refuses there, against that case's design, the release holds no port
-//! and the process ends with the function probed and never stopped. In
+//! that holds no port's close: no port attached, so the release's stop
+//! stage clears the bus mastering of the function the environment probed,
+//! which the environment's port at its address shows the start to control,
+//! with its read-back. The driver's close, which runs at an exit through
+//! the C library's exit alone, frees the function's queues and neither
+//! resets the function nor clears its bus mastering. A start whose
+//! caller's check unwinds runs no release and leaves the port unclosed,
+//! and its function ends with that close alone. That process stops no
+//! function ahead of its exit. The release of each of the two others stops
+//! its function, the port where it attached and else the function the
+//! environment probed. A port's stop that gives no proof asks the case's
+//! supervisor, which fails the run, and a clear that gives no proof holds
+//! the release, which fails the case: either way its process exits with
+//! no proof that the function stopped. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
 //! stopped, so all three failed-start cases start only where the host
-//! shows the recorded function itself under an IOMMU: its kernel lists an
-//! IOMMU unit, and the function's own VFIO group is that kind's and no
-//! no-IOMMU group. Where the host shows the function under none, or the
+//! shows the recorded function itself under an IOMMU: the function stands
+//! on `vfio-pci`, its kernel lists an IOMMU unit, and the function's own
+//! VFIO group is that kind's and no no-IOMMU group. Where the host shows
+//! the function under none, or the
 //! reading cannot be made, each fails behind its record's read and ahead
-//! of the environment's start, with no function probed. Each test process
-//! must then exit with status 0. The recovery test resets the device and
+//! of the environment's start, with no function probed. The recovery
+//! test resets the device and
 //! runs only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 //!
 //! Every other case on a device starts through the shared runner, which
@@ -56,23 +62,25 @@
 //! returns. Where that is not shown, the case's thread parks for good in
 //! place of failing, behind its attempt at one line on standard error, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside. A device that the role's stage attached beside the port,
-//! as an owner's controller, is held to the same rule by that stage's own
-//! stop, which alone proves it: a start that returned shows that stop in
-//! its release, and behind an unwind the runner asks the stage's stop
-//! itself, ahead of the function's. Where no stop of that device is proven,
-//! by a stop that refused or unwound or with no driver left to ask, the
-//! case's thread parks as well, behind a line of its own, and behind both
-//! lines where neither stop is shown.
+//! from outside. The runner's claim is the network function's alone: it
+//! claims over its start's inventory with no controller recorded. A device
+//! that the role's stage attached beside the port, as an owner's
+//! controller, is held to the same rule by that stage's own stop, which
+//! alone proves it: a start that returned shows that stop in its release,
+//! and behind an unwind the runner asks the stage's stop itself, ahead of
+//! the function's. Where no stop of that device is proven, by a stop that
+//! refused or unwound or with no driver left to ask, the case's thread
+//! parks as well, behind a line of its own, and behind both lines where
+//! neither stop is shown.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
-//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
-//! is ignored, so the lane's request ends no owner that drains, tears
-//! down, reads its function's stop or holds.
+//! [`IgnoredTerm`] ahead of its start: from there to the end of its
+//! process the signal is ignored outside its serving loop, so the lane's
+//! request ends no owner that drains, tears down, reads its function's
+//! stop, holds, or has returned and not yet exited.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
-use std::mem::MaybeUninit;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -108,7 +116,7 @@ use crate::native::{
     DataplaneConfig, DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native,
     OpsReport, Port, PortError, RecoveryStage, RecoveryWatch, Release, ReleaseStage, Returned,
     Role, Stages, StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered,
-    Watchdog, Wire, bring_up, in_reach, probed, run, watched,
+    Watchdog, Wire, bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -594,6 +602,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
         self.0.stop()
     }
 
+    fn holds(&self, bdf: &str) -> bool {
+        self.0.holds(bdf)
+    }
+
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }
@@ -743,7 +755,11 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// THE DIRECT CALLER'S RULE: the runner calls the bring-up itself, and its
 /// roles' configuration admits a host with no IOMMU, so it keeps the rule
 /// by the function's stop. It claims the recorded function ahead of the
-/// bring-up, by the stages' own claim. Where the bring-up's call ends, it
+/// bring-up, by the stages' own claim, over a copy of the start's
+/// inventory that records no controller: that claim refuses an inventory
+/// that records a storage controller, and the runner's claim is the
+/// network function's alone. The bring-up runs over the whole inventory.
+/// Where the bring-up's call ends, it
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns ([`in_reach`]): nothing is asked for a
 /// start that ended ahead of its environment's native initialization or
@@ -756,9 +772,21 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// still write memory that an exit would hand back. Where it is shown, the
 /// start ends as its own outcome says.
 ///
+/// THE CASE'S OWN WRITE ENDS NOTHING: ahead of its claim the runner sets
+/// the write signals ignored for the process ([`ignore_write_signals`]).
+/// The hardware lane starts a case with its output in regular files and
+/// with `SIGXFSZ` at its default action, under which a write at the file
+/// size limit ends the process with no unwind: with the function live,
+/// ahead of the reading above and of the hold. Behind the call such a
+/// write fails, and the failure takes the error's or the unwind's path
+/// through that reading.
+///
 /// THE STAGE'S DEVICE STOPS AS THE FUNCTION DOES: a device that the role's
 /// stage attached beside the port, as a volume owner's controller, is held
-/// to the same rule by the stage's own stop, which alone proves it. A
+/// to the same rule by the stage's own stop, which alone proves it. Under
+/// the runner's claim the release makes no stop of the functions the
+/// environment was allowed, so the stage's stop is the one stop of that
+/// device a release shows. A
 /// start that returned shows that stop in its release ([`unstopped`]). An
 /// unwind returns no release, so the runner asks the stage's stop itself,
 /// once, ahead of the function's stop, as a release orders them: a proof,
@@ -775,7 +803,9 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 ///
 /// # Panics
 ///
-/// Where the claim refuses, ahead of every stage, with the claim's refusal.
+/// Where the kernel refuses a write signal's ignore action, ahead of the
+/// claim. Where the claim refuses, ahead of every stage, with the claim's
+/// refusal.
 /// Behind the two readings above: where a stage refused the start, with the
 /// start's error and the release's outcome; where the release held, with
 /// the held release; and where the bring-up unwound, with that unwind's
@@ -795,7 +825,13 @@ where
     C: CallerStage<P>,
     C::Error: std::fmt::Debug,
 {
-    if let Err(refused) = Stages::<P>::claim(stages, mappings) {
+    ignore_write_signals().expect("the write signals accept the ignore action");
+    // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded, and starts over the inventory whole.
+    let network = Mappings {
+        nvme: None,
+        ..mappings.clone()
+    };
+    if let Err(refused) = Stages::<P>::claim(stages, &network) {
         panic!("the claim of the network function refused: {refused:?}");
     }
     let mut budget = EngineBudget::unlimited();
@@ -840,8 +876,7 @@ where
 }
 
 /// An owner case's SIGTERM outside its serving loop: ignored, from where
-/// the case takes this ahead of its start until this drops, which puts
-/// back the action it found.
+/// the case takes this ahead of its start to the end of its process.
 ///
 /// The hardware lane asks an owner that printed its readiness to close by
 /// sending it SIGTERM. The body's serving guard ([`Serving`]) holds the
@@ -849,23 +884,28 @@ where
 /// the loop's end, ahead of the drain and the teardown. With the default
 /// action there, a SIGTERM that arrives behind the loop ends the process
 /// while its port may still run, or while the runner's thread is parked
-/// because the function's stop was not shown. Under this value the action
-/// the serving guard finds and puts back is ignore, so the drain, the
-/// teardown, the runner's reading of the function's stop and a hold all
-/// stand where the signal ends nothing. A runner that parks never returns
-/// to the case's frame, so the value is never dropped there. The lane then
-/// waits out the case's grace and contains the process's group itself.
+/// because the function's stop was not shown. Behind this value's making
+/// the action the serving guard finds and puts back is ignore, so the
+/// drain, the teardown, the runner's reading of the function's stop and a
+/// hold all stand where the signal ends nothing. The lane then waits out
+/// the case's grace, stops the process's group and asks its controller to
+/// contain the case; it kills the group only on that controller's word.
+///
+/// Nothing puts the earlier action back, and the value holds nothing. The
+/// lane may send its request for as long as the case's process runs, and
+/// the process still runs behind the case's frame, through its report to
+/// its exit: an action put back there would let the request end, by the
+/// signal, an owner that stopped its port and tore down in order. A second
+/// value sets the same action again, and no order of drops changes it.
 ///
 /// A client case takes none: its manifest entry declares no close by
 /// SIGTERM, and there the signal is an operator's act.
-pub(super) struct IgnoredTerm {
-    /// The action the value replaced, in the storage `sigaction` filled.
-    found: MaybeUninit<libc::sigaction>,
-}
+pub(super) struct IgnoredTerm(());
 
 impl IgnoredTerm {
-    /// Sets SIGTERM's action to ignore, under the serving module's claim,
-    /// which no serving guard holds ahead of the case's start.
+    /// Sets SIGTERM's action to ignore for the rest of the process's life,
+    /// under the serving module's claim, which no serving guard holds
+    /// ahead of the case's start.
     ///
     /// # Panics
     ///
@@ -873,28 +913,15 @@ impl IgnoredTerm {
     /// kernel refuses the action.
     pub(super) fn outside_serving() -> Self {
         let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
-        let mut found = MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and `found` is writable storage for the one `sigaction` the call replaces.
+        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and a null old action is valid.
         let set = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = libc::SIG_IGN;
             libc::sigemptyset(&mut action.sa_mask);
-            libc::sigaction(libc::SIGTERM, &action, found.as_mut_ptr())
+            libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut())
         };
         assert_eq!(set, 0, "SIGTERM accepts the ignore action");
-        Self { found }
-    }
-}
-
-impl Drop for IgnoredTerm {
-    /// Puts back the action the value found, under the serving module's
-    /// claim. Where a serving guard still holds the signal, the action is
-    /// that guard's to put back, and nothing is written.
-    fn drop(&mut self) {
-        if let Ok(_claim) = Serving::claimed() {
-            // SAFETY: `found` is the storage `sigaction` filled when the value was made, and a null old action is valid.
-            unsafe { libc::sigaction(libc::SIGTERM, self.found.as_ptr(), std::ptr::null_mut()) };
-        }
+        Self(())
     }
 }
 
@@ -916,46 +943,53 @@ const IGNORED_TERM: &str = concat!(
     "an_owner_s_sigterm_ends_nothing_outside_its_serving_loop",
 );
 
-/// An owner case that holds [`IgnoredTerm`] from ahead of its start has
-/// SIGTERM ignored on both sides of its serving loop and the close handler
-/// inside it: the action reads ignore ahead of the loop; inside the loop a
-/// raised SIGTERM sets the close request; behind the serving guard's drop
-/// the action reads ignore again, and a SIGTERM raised there leaves the
-/// process standing; behind the value's own drop the action is the one it
-/// found. The case runs in a process of its own, where it first plants
-/// the default action, the one that ends a process.
+/// An owner case that takes [`IgnoredTerm`] ahead of its start has SIGTERM
+/// ignored on both sides of its serving loop, behind its own frame, and
+/// the close handler inside the loop: the action reads ignore ahead of the
+/// loop; inside the loop a raised SIGTERM sets the close request; behind
+/// the serving guard's drop the action reads ignore again, and a SIGTERM
+/// raised there leaves the process standing; behind the frame that took
+/// the value the action still reads ignore, and a SIGTERM raised there
+/// leaves the process standing too. The case runs in a process of its own,
+/// where it first plants the default action, the one that ends a process.
 ///
 /// The case rejects an owner whose SIGTERM action is the default behind
 /// its serving loop, as it is with no such value: the signal raised there
 /// ends the case's process, and the hardware lane's close request ends an
-/// owner that drains, tears down or holds its function.
+/// owner that drains, tears down or holds its function. Its last reading
+/// rejects a value that puts the action it found back where the owner's
+/// frame ends: the lane's request then ends, by the signal, a process
+/// whose case has returned and that has not yet exited.
 #[test]
 fn an_owner_s_sigterm_ends_nothing_outside_its_serving_loop() {
     crate::exact_child::run(IGNORED_TERM, Duration::from_secs(30), || {
         // SAFETY: `SIG_DFL` selects the kernel's default action for SIGTERM alone.
         let planted = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
         assert_ne!(planted, libc::SIG_ERR, "SIGTERM accepts the default action");
-        let owner = IgnoredTerm::outside_serving();
-        assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
-        let mut serving = Serving::start(Duration::from_secs(600));
-        let inside = sigterm_handler();
-        assert!(
-            inside != libc::SIG_IGN && inside != libc::SIG_DFL,
-            "inside the loop the action is the close handler"
-        );
-        // SAFETY: raises SIGTERM on this thread, which the close handler takes.
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        assert!(!serving.keep(), "the loop ends on the request");
-        drop(serving);
-        assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
-        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        drop(owner);
+        {
+            let _term = IgnoredTerm::outside_serving();
+            assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
+            let mut serving = Serving::start(Duration::from_secs(600));
+            let inside = sigterm_handler();
+            assert!(
+                inside != libc::SIG_IGN && inside != libc::SIG_DFL,
+                "inside the loop the action is the close handler"
+            );
+            // SAFETY: raises SIGTERM on this thread, which the close handler takes.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            assert!(!serving.keep(), "the loop ends on the request");
+            drop(serving);
+            assert_eq!(sigterm_handler(), libc::SIG_IGN, "behind the loop");
+            // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        }
         assert_eq!(
             sigterm_handler(),
-            libc::SIG_DFL,
-            "behind the value's drop the action is the one it found"
+            libc::SIG_IGN,
+            "behind the owner's frame the action is still ignore"
         );
+        // SAFETY: raises SIGTERM on this thread, where the action is ignore; the default action would end the process here.
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
     });
 }
 
@@ -1094,14 +1128,19 @@ fn started<C: CallerStage<TestPlatform>>(
 /// never set up, which the pinned driver's two queue-release functions read
 /// without a null test: on a native install without the patch that guards
 /// them, this case faults inside the close. The release's report names the
-/// port's close as a stage that ran. The port's close hands on no status of
-/// the driver's own close, so the case shows that this close neither
-/// faulted nor held the release, and not what the driver returned.
-/// The release stops the port only where the port attached. Where the
-/// port's attach refuses, against this case's design, the release holds
-/// no port to stop: the function stays as the environment's probe left it,
-/// bus mastering on, to the process's end, since the driver's close at an
-/// exit through the C library's exit stops nothing, and in no-IOMMU mode a
+/// port's close as a stage that ran. The port's close returns the failure
+/// of the driver's own close, which holds the release at the port's close,
+/// so a report that names that stage as ran shows that the driver's close
+/// returned zero.
+/// The release stops the port where the port attached. Where the port's
+/// attach refuses, against this case's design, no port attached, and the
+/// release's stop stage clears the bus mastering of the function the
+/// environment probed, which the environment's port at its address shows
+/// the start to control, with its read-back; the driver's close at an exit
+/// through the C library's exit stops nothing. A port's stop that gives no
+/// proof asks the case's supervisor, which fails the run; a clear that
+/// gives no proof holds the release, and the case fails. Either way its
+/// process exits with no proof that the function stopped, and in no-IOMMU mode a
 /// process's exit is no proof that a function's DMA stopped. The case
 /// therefore starts through [`view_start`], and so only where the host
 /// shows the recorded function under an IOMMU. Where the host shows it
@@ -1197,13 +1236,17 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
 /// the driver's null guards and without them.
-/// The release stops no port, since none attached, and the port's stop is
-/// the one step of a release that clears the function's bus mastering: the
-/// function stays as the environment's probe left it, bus mastering on, to
-/// the process's end, since the driver's close at an exit through the C
-/// library's exit frees its queues and stops nothing, and in no-IOMMU mode
-/// a process's exit is no proof that a function's DMA stopped. The case
-/// therefore starts through
+/// No port attached, so the release stops no port. Its stop stage clears
+/// the bus mastering of the function the environment probed, with its
+/// read-back, and the release names that stage: the environment's ENA
+/// port at the recorded address shows the start to control the function,
+/// whatever MAC the altered record states of it. The driver's close at an
+/// exit through the C library's exit frees the function's queues and stops
+/// nothing. A clear that gives no proof holds the
+/// release, and this case then fails with no proof that the function
+/// stopped: its
+/// process exits, and in no-IOMMU mode a process's exit is no
+/// proof that a function's DMA stopped. The case therefore starts through
 /// [`port_attach_start`], and so only where the host shows the recorded
 /// function under an IOMMU. Where the host shows it under none, or the
 /// reading cannot be made, the case fails behind the read of the host's
@@ -1244,6 +1287,7 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
         let stages = [
             ReleaseStage::CallerStop,
+            ReleaseStage::PortStop,
             ReleaseStage::Undo,
             ReleaseStage::CallerDetach,
             ReleaseStage::EnvironmentFinish,
@@ -1295,17 +1339,18 @@ impl CallerStage<TestPlatform> for Unwinds {
 }
 
 /// The start of the three failed-start cases, none of whose processes is
-/// certain to stop a port ahead of its exit: the case whose caller's check
-/// unwinds runs no release, the release of the case whose port's attach
-/// refuses holds no port to stop, and the release of the case whose view
-/// refuses stops its port only where the port attached, so a port's
-/// attach that refuses there, against that case's design, leaves it none.
+/// certain to stop its function ahead of its exit: the case whose caller's
+/// check unwinds runs no release, and the release of each of the two
+/// others stops the port where it attached and else the function the
+/// environment probed, and the case fails where that stop gives no proof:
+/// a port's unproven stop asks the case's supervisor, which fails the run,
+/// and a clear that gives no proof holds the release.
 /// `start` runs with every role's configuration under which a host with no
 /// IOMMU is refused, and only where `protected`, the host's reading of the
 /// recorded function ([`protected`]), shows it under an IOMMU. The first
 /// case's process ends with its
-/// function configured and never stopped, and the second's, as the third's
-/// behind such an attach, with its function probed and never stopped, and
+/// function configured and never stopped, and each of the two others',
+/// behind such a failure, with no proof that its function stopped, and
 /// in no-IOMMU mode a process's exit is no proof that the function's DMA
 /// stopped. So where the host shows the function under none, or the
 /// reading cannot be made, nothing
@@ -1329,14 +1374,19 @@ fn under_an_iommu<R>(
 
 /// Whether the host shows the recorded network function of `mappings`
 /// under an IOMMU, read ahead of the environment's start: the argument of
-/// [`under_an_iommu`]. The rule is the registration's, which admits the
-/// IOMMU posture only where the kernel lists an IOMMU unit and VFIO runs
-/// outside its no-IOMMU mode ([`crate::native::DmaMode`]). That check reads
-/// the environment's I/O address mode and so stands behind the probe, so
-/// the gate reads the same two facts of the function itself, by the bind
-/// module's reading of its group ([`crate::bind::Host::under_iommu`]): a
-/// unit that stands for another device shows nothing of a function in a
-/// no-IOMMU group.
+/// [`under_an_iommu`]. The registration admits the IOMMU posture only
+/// where the kernel lists an IOMMU unit, VFIO runs outside its host-wide
+/// no-IOMMU mode and the environment's I/O addresses are virtual
+/// ([`crate::native::DmaMode`]). That check reads the environment and so
+/// stands behind the probe. The gate stands ahead of the probe and reads
+/// what makes an exit safe for this one function, by the bind module's
+/// reading ([`crate::bind::Host::under_iommu`]): the function stands on
+/// `vfio-pci`, the kernel lists an IOMMU unit, and the function's own VFIO
+/// group is an IOMMU's. A unit that stands for another device shows
+/// nothing of a function in a no-IOMMU group. The gate reads none of the
+/// registration's other facts, so a start it admits can still be refused
+/// at its registration, behind the probe, as on a host whose VFIO runs in
+/// no-IOMMU mode beside this function's IOMMU group.
 ///
 /// # Panics
 ///
@@ -1355,7 +1405,7 @@ fn protected(mappings: &Mappings) -> Option<bool> {
 /// start's runs. The port-attach case and the view case start through the
 /// same gate, so all three failed-start cases start only where the host
 /// shows the recorded function under an IOMMU: none of their processes
-/// is certain to stop a port ahead of its exit, and in no-IOMMU mode an
+/// is certain to stop its function ahead of its exit, and in no-IOMMU mode an
 /// exit is no proof that a function's DMA stopped. The refusal is the
 /// gate's own: every role's configuration, which the file's other cases
 /// start from, admits a host with no IOMMU.
@@ -1930,8 +1980,9 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
         control.tick(64);
         owner.poll(now_us(start));
     }
-    // A SIGTERM closes the owner at once, before the clients' rounds finished. The loop's end returns the
-    // inherited SIGTERM action, so a signal during the drain or the teardown takes its ordinary course.
+    // A SIGTERM closes the owner at once, before the clients' rounds finished. The loop's end puts back the
+    // action the serving guard found, which is ignore under the case's `IgnoredTerm`, so a signal during the
+    // drain or the teardown ends nothing.
     let signalled = serving.signalled();
     drop(serving);
     let closing = Instant::now();
@@ -2048,6 +2099,10 @@ impl Datagrams<'_> for Slow {
     }
 
     fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
         0
     }
 

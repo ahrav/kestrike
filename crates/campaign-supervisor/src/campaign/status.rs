@@ -91,8 +91,10 @@
 //!   retained evidence bytes as well as the job count. Embedded records
 //!   keep their own encoding, which omits some absent or false keys.
 //! - `failure_groups`: verified findings grouped by failure `kind` and full
-//!   failure `identity`, so findings of one failure under other seeds, runs
-//!   or profiles read as one group; [`Group`] defines its keys.
+//!   failure `identity` across seeds, runs and profiles. For findings
+//!   without an `identity`, `panic` groups use build and `place`, and
+//!   `watchdog` groups use build and profile. Each remaining finding forms
+//!   its own group. [`Group`] defines the joins and the keys.
 //!
 //! Readers keep an unknown branch for every label set. They treat an
 //! unknown `state`, finish `class`, `binding`, finding `kind` or
@@ -123,7 +125,9 @@ use crate::store::{Dir, Name, View};
 /// The snapshot format. A reader refuses a snapshot with another value and
 /// ignores fields it does not read. A field added under one format keeps
 /// the format, as does a new label in a label set; a removed field or a
-/// changed field meaning takes a new format.
+/// changed field meaning takes a new format. A change to the
+/// `failure_groups` joins preserves `FORMAT` if every field retains its
+/// meaning.
 const FORMAT: u64 = 1;
 
 /// Reads the snapshot of the state directory at `path`.
@@ -1132,6 +1136,8 @@ pub(super) struct Member<'a> {
     pub(super) kind: FindingKind,
     pub(super) identity: Option<&'a Text>,
     pub(super) cause: Option<&'a Text>,
+    pub(super) reason: Option<&'a Text>,
+    pub(super) build: Option<Digest>,
     pub(super) failure_virtual_us: Option<u64>,
     pub(super) profile: &'a Text,
     pub(super) run: u64,
@@ -1151,6 +1157,11 @@ impl<'a> Member<'a> {
             kind: finding.kind,
             identity: summary.and_then(|s| s.identity.as_ref()),
             cause: summary.and_then(|s| s.cause.as_ref()),
+            reason: finding.artifact.as_ref().map(|artifact| &artifact.reason),
+            build: finding
+                .artifact
+                .as_ref()
+                .and_then(|artifact| artifact.archive),
             failure_virtual_us: summary
                 .and_then(|s| s.first_failure.as_ref())
                 .and_then(|event| event.virtual_us),
@@ -1161,46 +1172,99 @@ impl<'a> Member<'a> {
     }
 }
 
-/// One failure group: findings of one `kind` and full `identity`, or one
+const PLACE: usize = 256;
+
+fn place(reason: &Text) -> Option<&str> {
+    let claim = reason.as_str().strip_prefix("the run panicked at ")?;
+    let place = claim.split_once(": ").map_or(claim, |(place, _)| place);
+    let (rest, column) = place.rsplit_once(':')?;
+    let (file, line) = rest.rsplit_once(':')?;
+    let number = |digits: &str| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    (place.len() <= PLACE && !file.is_empty() && number(line) && number(column)).then_some(place)
+}
+
+/// One failure group: findings of one `kind` and full `identity`; `panic`
+/// findings without an identity of one build at one `place`; `watchdog`
+/// findings without an identity of one build and profile; or one other
 /// finding without an identity. `cause` and `failure_virtual_us` come from
 /// the first finding in id order. `profiles` and `runs` list the members'
 /// distinct values independently in first-seen order, so their positions
 /// do not pair up. `unresolved` counts members whose latest disposition is
 /// not `resolved`.
+///
+/// A group joined by its build carries `build`, the archive digest of its
+/// members' artifact records, and `reason`, its first member's artifact
+/// reason. A `panic` group keyed by build and `place` also carries `place`.
+/// All three keys are null in every other group.
 #[derive(Serialize)]
 pub(super) struct Group {
+    build: Option<Digest>,
     cause: Option<Text>,
     failure_virtual_us: Option<u64>,
     findings: Vec<String>,
     identity: Option<Text>,
     kind: FindingKind,
+    place: Option<String>,
     profiles: Vec<Text>,
+    reason: Option<Text>,
     runs: Vec<u64>,
     unresolved: u64,
 }
 
-/// Groups `members` by failure kind and full failure identity, in
-/// first-seen order. A member without an identity forms its own group.
+/// The value a member shares with the other members of its group, beside its kind.
+#[derive(PartialEq, Eq, Hash)]
+enum Joined<'a> {
+    Identity(&'a Text),
+    Place(Digest, &'a str),
+    Profile(Digest, &'a Text),
+}
+
+impl<'a> Joined<'a> {
+    fn of(member: &Member<'a>) -> Option<Self> {
+        if let Some(identity) = member.identity {
+            return Some(Self::Identity(identity));
+        }
+        let build = member.build?;
+        match member.kind {
+            FindingKind::Panic => {
+                let at = member.reason.and_then(place)?;
+                Some(Self::Place(build, at))
+            }
+            FindingKind::Watchdog => Some(Self::Profile(build, member.profile)),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn failure_groups<'a>(members: impl IntoIterator<Item = Member<'a>>) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut index = HashMap::new();
     let mut profiles = HashSet::new();
     let mut runs = HashSet::new();
     for member in members {
-        let slot = match member.identity {
-            Some(identity) => *index
-                .entry((member.kind.name(), identity))
+        let joined = Joined::of(&member);
+        let (build, at) = match joined {
+            Some(Joined::Place(build, at)) => (Some(build), Some(at)),
+            Some(Joined::Profile(build, _)) => (Some(build), None),
+            Some(Joined::Identity(_)) | None => (None, None),
+        };
+        let slot = match joined {
+            Some(joined) => *index
+                .entry((member.kind.name(), joined))
                 .or_insert(groups.len()),
             None => groups.len(),
         };
         if slot == groups.len() {
             groups.push(Group {
+                build,
                 kind: member.kind,
                 identity: member.identity.cloned(),
                 cause: member.cause.cloned(),
                 failure_virtual_us: member.failure_virtual_us,
                 findings: Vec::new(),
+                place: at.map(str::to_owned),
                 profiles: Vec::new(),
+                reason: member.reason.filter(|_| build.is_some()).cloned(),
                 runs: Vec::new(),
                 unresolved: 0,
             });

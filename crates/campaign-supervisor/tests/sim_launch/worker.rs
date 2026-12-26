@@ -406,6 +406,9 @@ pub(crate) fn worker(dir: &Path) -> ExitCode {
     });
     print!("{out}");
     std::io::stdout().flush().expect("stdout flushes");
+    if let Ok(bytes) = fs::read(dir.join(format!("{form}.err"))) {
+        std::io::stderr().write_all(&bytes).expect("stderr writes");
+    }
     if let Some(action) = plan("action") {
         act(action.trim(), dir);
     }

@@ -17,7 +17,7 @@ pub(super) const STEP: u64 = 30_000_000_000;
 
 /// A pair as every line of a record names it: its key as sixteen hex digits behind `0x`, and its host identifier
 /// in hex.
-pub(super) fn named(pair: Pair) -> (String, String) {
+pub(in super::super) fn named(pair: Pair) -> (String, String) {
     let key = format!("{:#018x}", pair.key.encode());
     (key, hex(&pair.exhid.bytes()))
 }
@@ -27,7 +27,7 @@ pub(super) fn named(pair: Pair) -> (String, String) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in super::super) struct Table {
     pub(super) raw: Vec<u8>,
-    pub(super) registrants: Vec<Registrant>,
+    pub(in super::super) registrants: Vec<Registrant>,
     rtype: ReservationType,
 }
 

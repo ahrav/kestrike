@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use crate::storage::page_coverage::{
     Cover, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len, page_of,
 };
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Read, Store, Unavailable, Write};
+use crate::storage::store::{Client, Item, Key, Outcome, Read, Refusal, Store, Unavailable, Write};
 use crate::storage::store_tests::{client as store_client, page as stored, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CacheVersion, WorkBudget};
@@ -39,6 +39,7 @@ pub(super) struct Paged {
     inner: Shared,
     log: Rc<RefCell<Vec<(bool, u16)>>>,
     faults: Rc<RefCell<VecDeque<(On, Arm)>>>,
+    rejected: Rc<Cell<Option<u16>>>,
 }
 
 impl Paged {
@@ -48,6 +49,7 @@ impl Paged {
             inner: inner.clone(),
             log: Rc::default(),
             faults: Rc::default(),
+            rejected: Rc::default(),
         }
     }
 
@@ -75,6 +77,10 @@ impl Paged {
     pub(super) fn fault(&self, on: On, arm: Arm) {
         self.faults.borrow_mut().push_back((on, arm));
     }
+
+    fn reject(&self, page: u16) {
+        self.rejected.set(Some(page));
+    }
 }
 
 impl Store for Paged {
@@ -89,6 +95,9 @@ impl Store for Paged {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         if let Key::Page(_, page) = key {
             self.log.borrow_mut().push((true, *page));
+            if self.rejected.get() == Some(*page) {
+                return Outcome::NotCommitted(Refusal::Rejected);
+            }
             self.arm(On::PageWrite);
         }
         self.inner.write(key, write)
@@ -326,7 +335,7 @@ fn a_size_rejection_saturates_and_a_failed_condition_rereads_before_any_acknowle
                 };
                 if phase == 0 && probe.on(0) == [true, false] && !duties.paging {
                     assert!(
-                        duties.page_next.is_some(),
+                        !duties.page_next.is_empty(),
                         "the saturated write waits a turn"
                     );
                     assert!(
@@ -465,7 +474,7 @@ fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
                     withdrew = true;
                 }
                 let exit = duties.turn(owner, now);
-                if planted && !armed && duties.page_next.is_some() {
+                if planted && !armed && !duties.page_next.is_empty() {
                     duties.lane.inline_mut().hold();
                     armed = true;
                 } else if armed && !withdrew && probe.on(0).len() < 2 {
@@ -620,7 +629,7 @@ fn a_withdrawal_drops_a_waiting_follow_up_request() {
                 assert!(duties.acknowledged().is_empty());
                 if held
                     && withdrawn_at.is_none()
-                    && duties.page_next.is_some()
+                    && !duties.page_next.is_empty()
                     && probe.on(0).len() == 2
                 {
                     owner.authority_event(Event::Withdraw(Cause::Unheld), now);
@@ -629,7 +638,7 @@ fn a_withdrawal_drops_a_waiting_follow_up_request() {
                 if let Some(at) = withdrawn_at {
                     assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
                     if now > at + 30 * ROUND_US {
-                        assert!(duties.page_next.is_none());
+                        assert!(duties.page_next.is_empty());
                         return Some(Exit::Stopped);
                     }
                 }
@@ -663,7 +672,7 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
                     let exit = duties.turn(owner, now);
                     if held
                         && waiting_at.is_none()
-                        && duties.page_next.is_some()
+                        && !duties.page_next.is_empty()
                         && probe.on(0).len() == 2
                     {
                         store.0.borrow_mut().limit = usize::MAX;
@@ -682,7 +691,7 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
                     assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
                     assert!(duties.acknowledged().is_empty());
                     if now > at + 30 * ROUND_US {
-                        assert!(duties.page_next.is_none());
+                        assert!(duties.page_next.is_empty());
                         assert_eq!(commits(&store, 0), before, "no page commit");
                         assert!(!stored(&store, 0).saturated);
                         return Some(Exit::Stopped);
@@ -696,6 +705,128 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
                 assert_eq!(probe.on(0), [true, false, true], "the saturated write");
                 assert!(stored(&store, 0).saturated);
             }
+        });
+    }
+}
+
+#[test]
+fn a_newer_fence_in_a_re_read_behind_the_first_error_of_its_job_deposes_the_tenure() {
+    crate::storage::store_tests::PAGES.with(|count| count.set(3));
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties(&stage);
+        let store = stage.store.clone();
+        let (mut phase, mut planted, mut observed) = (0, 0, false);
+        let mut committed = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let pages = pages(owner);
+                if duties.open == Open::Opened && phase == 0 {
+                    let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+                    store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
+                    probe.reject(0);
+                    hold(owner, entry(key_on(0, pages, 0)));
+                    hold(owner, entry(key_on(1, pages, 0)));
+                    phase = 1;
+                }
+                if phase == 1 && duties.page_next.len() == 2 && probe.on(1) == [true] {
+                    hold(owner, entry(key_on(2, pages, 0)));
+                    phase = 2;
+                }
+                if phase == 2 && duties.page_next.len() == 3 && probe.on(2) == [true] {
+                    let limit = store.0.borrow().limit;
+                    store.0.borrow_mut().limit = usize::MAX;
+                    let mut client = store_client(&store);
+                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 2)).unwrap();
+                    planted = read.value().fence + (1 << 33);
+                    let newer = CoveragePage {
+                        fence: planted,
+                        ..read.value().clone()
+                    };
+                    client.replace(&read, newer).unwrap();
+                    store.0.borrow_mut().limit = limit;
+                    committed = commits(&store, 1);
+                    phase = 3;
+                }
+                let exit = duties.turn(owner, now);
+                assert!(duties.acknowledged().is_empty(), "nothing is acknowledged");
+                if let Some(exit) = &exit {
+                    assert_eq!(phase, 3, "the job of two saturated writes and the re-read");
+                    assert_eq!(exit, &Exit::Deposed);
+                    let cause = Cause::NewerFence {
+                        page: 2,
+                        fence: planted,
+                    };
+                    assert_eq!(owner.authority_report().withdrawal, Some(cause));
+                    observed = true;
+                }
+                exit
+            },
+        );
+        assert!(observed, "the turn returned the exit");
+        assert_eq!(served.exit, Exit::Deposed);
+        assert_eq!(probe.on(0), [true, false, true], "page 0's rejected writes");
+        assert_eq!(
+            probe.on(1),
+            [true, false, true],
+            "page 1's rejected write, its re-read and its saturated write"
+        );
+        assert_eq!(
+            (commits(&store, 1), stored(&store, 1).saturated),
+            (committed + 1, true),
+            "page 1's saturated write committed at the store behind page 0's rejection"
+        );
+        assert_eq!(probe.on(2), [true, false], "page 2's write and its re-read");
+    });
+}
+
+#[test]
+fn a_loss_read_while_a_page_job_is_gathered_submits_no_request() {
+    use crate::net::owner_drain_tests::{gate_reads_to_loss, lose_at_gate_read};
+    for at in [2, 3] {
+        staged(|mut stage| {
+            let (mut duties, probe) = page_duties(&stage);
+            let store = stage.store.clone();
+            let (mut held, mut armed, mut gathered) = (false, false, false);
+            let (_, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if duties.open == Open::Opened && !held {
+                        let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+                        store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
+                        let entry = entry(key_on(0, pages(owner), 0));
+                        hold(owner, entry);
+                        held = true;
+                    }
+                    if held && !armed && !duties.page_next.is_empty() && probe.on(0).len() == 2 {
+                        store.0.borrow_mut().limit = usize::MAX;
+                        lose_at_gate_read(at);
+                        armed = true;
+                    }
+                    let before = commits(&store, 0);
+                    let exit = duties.turn(owner, now);
+                    if armed && gate_reads_to_loss().is_none() {
+                        assert_eq!(
+                            probe.on(0),
+                            [true, false],
+                            "gate read {at}: the saturated write is dropped"
+                        );
+                        assert!(
+                            !duties.paging && duties.page_next.is_empty(),
+                            "gate read {at}"
+                        );
+                        assert_eq!(commits(&store, 0), before, "gate read {at}: no page commit");
+                        assert!(!stored(&store, 0).saturated, "gate read {at}");
+                        gathered = true;
+                        return Some(Exit::Stopped);
+                    }
+                    exit
+                },
+            );
+            assert!(
+                gathered,
+                "gate read {at}: the gate read the loss while the job was gathered"
+            );
         });
     }
 }
@@ -739,6 +870,63 @@ fn a_rejected_saturated_write_ends_the_tenure() {
     });
 }
 
+/// A store regression in a page job withdraws the authority under `Cause::Regression`, whichever reply of the job
+/// precedes the regression: the saved re-read of page 0 or page 0's write of unknown outcome.
+#[test]
+fn a_regression_behind_another_reply_of_its_job_withdraws_the_authority_under_its_cause() {
+    for reread_first in [true, false] {
+        staged(|mut stage| {
+            let (mut duties, probe) = page_duties(&stage);
+            let store = stage.store.clone();
+            let (mut phase, mut observed) = (0, false);
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let pages = pages(owner);
+                    let regressing = |owner: &mut TestOwner<'_>| {
+                        bump_page(&store, 1);
+                        hold(owner, entry(key_on(1, pages, 0)));
+                        probe.fault(On::PageWrite, Arm::DoubleWin);
+                    };
+                    if duties.open == Open::Opened && phase == 0 {
+                        if reread_first {
+                            bump_page(&store, 0);
+                        } else {
+                            probe.fault(On::PageWrite, Arm::Timeout { commit: false });
+                        }
+                        hold(owner, entry(key_on(0, pages, 0)));
+                        if !reread_first {
+                            regressing(owner);
+                        }
+                        phase = 1;
+                    }
+                    if reread_first && phase == 1 && !duties.page_next.is_empty() {
+                        regressing(owner);
+                        phase = 2;
+                    }
+                    let exit = duties.turn(owner, now);
+                    assert!(duties.acknowledged().is_empty(), "nothing is acknowledged");
+                    if exit.is_some() {
+                        assert_eq!(
+                            owner.authority_report().withdrawal,
+                            Some(Cause::Regression),
+                            "{reread_first}"
+                        );
+                        assert_eq!(duties.page_single, !reread_first, "{reread_first}");
+                        assert!(owner.coverage_mut().unwrap().coverage().is_none());
+                        observed = true;
+                    }
+                    exit
+                },
+            );
+            assert!(observed, "{reread_first}: the turn returned the exit");
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn), "{reread_first}");
+            assert_eq!(probe.on(0), [true], "{reread_first}: page 0's one write");
+            assert_eq!(probe.on(1), [true], "{reread_first}: page 1's one write");
+        });
+    }
+}
+
 /// A coverage step that fails after the authority withdrew takes the authority's exit: on a flip the adopting turn
 /// itself returns `Deposed`, and under `Unheld`, which names no exit, the turn returns none and the post-withdrawal
 /// view keeps running with no further page request.
@@ -769,7 +957,7 @@ fn a_failed_page_step_takes_the_withdrawn_authoritys_exit() {
                     }
                     let viewing = duties.viewing.is_some();
                     let exit = duties.turn(owner, now);
-                    if held && probe.on(0) == [true, false] && duties.page_next.is_some() {
+                    if held && probe.on(0) == [true, false] && !duties.page_next.is_empty() {
                         duties.lane.inline_mut().hold();
                     }
                     if let Some(at) = adopted {
@@ -795,9 +983,9 @@ fn a_failed_page_step_takes_the_withdrawn_authoritys_exit() {
     }
 }
 
-/// An unavailable re-read after a failed condition carries no value of the page: nothing is acknowledged, every
-/// held entry stays held and refused for FILL, and no page request of either held page goes out until one view period
-/// after the re-read; then each page is acknowledged after its own commit.
+/// After an unavailable re-read following a failed condition, the page's entry stays held and refuses FILL, and the
+/// next request for either held page waits at least one view period after the re-read. Both writes share an issue
+/// timestamp.
 #[test]
 fn an_unavailable_reread_waits_one_view_period_for_every_page() {
     staged(|mut stage| {
@@ -846,9 +1034,17 @@ fn an_unavailable_reread_waits_one_view_period_for_every_page() {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        let [(_, true, 0), (reread, false, 0), (resumed, _, _), ..] = issued[..] else {
-            panic!("a failed write, then its re-read: {issued:?}");
+        let [
+            (first, true, 0),
+            (second, true, _),
+            (reread, false, 0),
+            (resumed, _, _),
+            ..,
+        ] = issued[..]
+        else {
+            panic!("both pages' writes, then the failed write's re-read: {issued:?}");
         };
+        assert_eq!(first, second, "both writes leave in one turn");
         assert!(
             resumed - reread >= TEST_VIEW_US,
             "no page request during the wait"
@@ -1053,4 +1249,260 @@ fn a_page_write_waits_for_the_adoption_of_a_listing() {
         assert!(listing.is_some(), "the listing and the hold shared a turn");
         assert_eq!(probe.on(0), [true], "one write of the page");
     });
+}
+
+const CALL_US: u64 = 10_000;
+const SLOW_VIEW_US: u64 = 1_000_000;
+const SLOW_DEADLINE_US: u64 = SLOW_VIEW_US / 10;
+
+#[derive(Clone)]
+struct Timed {
+    inner: Shared,
+    owed: Rc<Cell<u64>>,
+    now: Rc<Cell<u64>>,
+    dark: Rc<Cell<bool>>,
+    calls: Rc<RefCell<Vec<(u64, usize)>>>,
+}
+
+impl Timed {
+    fn charge(&self, pages: usize) {
+        let dark = self.dark.get() && pages > 0;
+        let call = if dark { SLOW_DEADLINE_US } else { CALL_US };
+        self.owed.set(self.owed.get() + call);
+        if pages > 0 {
+            self.calls.borrow_mut().push((self.now.get(), pages));
+        }
+    }
+
+    fn written(&mut self, key: &Key, write: &Write) -> Outcome {
+        match (self.dark.get(), key) {
+            (true, Key::Page(..)) => Outcome::Unknown,
+            _ => self.inner.write(key, write),
+        }
+    }
+}
+
+impl Store for Timed {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.charge(0);
+        self.inner.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.charge(0);
+        keys.iter().map(|key| self.inner.read(key)).collect()
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.charge(usize::from(matches!(key, Key::Page(..))));
+        self.written(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let pages = writes
+            .iter()
+            .filter(|(key, _)| matches!(key, Key::Page(..)));
+        self.charge(pages.count());
+        let written = writes.iter().map(|(key, write)| self.written(key, write));
+        written.collect()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+fn numbered(n: u64) -> Entry {
+    let mut key = [0x5a; 32];
+    key[..8].copy_from_slice(&n.to_le_bytes());
+    entry(key)
+}
+
+struct Paced {
+    waits: Vec<u64>,
+    arrivals: u64,
+    calls: Vec<(u64, usize)>,
+    opened: u64,
+}
+
+fn paced(pages: u16, dark: bool, arrive_us: u64, most: u64, run_us: u64) -> Paced {
+    use crate::host::serve::loop_tests::ROUND_CAP;
+    use crate::storage::gate_fixture::{bounds_of, limits};
+    use crate::storage::store_tests::PAGES;
+    PAGES.with(|count| count.set(pages));
+    ROUND_CAP.with(|cap| cap.set((run_us + 5_000_000) / ROUND_US));
+    let periods = super::Periods::new(
+        &bounds_of(limits()),
+        SLOW_VIEW_US,
+        60 * SLOW_VIEW_US,
+        (SLOW_VIEW_US / 4, SLOW_DEADLINE_US),
+    )
+    .unwrap();
+    staged(|mut stage| {
+        let store = Timed {
+            inner: stage.store.clone(),
+            owed: Rc::default(),
+            now: Rc::default(),
+            dark: Rc::default(),
+            calls: Rc::default(),
+        };
+        let lane = Lane::inline(
+            Client::open(store.clone(), MemLog::default()).unwrap(),
+            stage.storage,
+        );
+        let gates = (
+            &HostGate::qualified(),
+            crate::failover::reconcile::StandbyGate::qualified(),
+        );
+        let mut duties = Duties::new(gates, lane, records(), None, bounds(), periods);
+        duties.lane.inline_mut().hold();
+        let mut due: VecDeque<u64> = VecDeque::new();
+        let (mut busy_until, mut opened, mut arrivals) = (0, None, 0);
+        let mut backlog: VecDeque<(Entry, u64)> = VecDeque::new();
+        let mut held: Vec<(Entry, u64)> = Vec::new();
+        let mut waits = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                while due.front().is_some_and(|at| *at <= now) {
+                    due.pop_front();
+                    duties.lane.inline_mut().release();
+                }
+                if duties.open == Open::Opened && opened.is_none() {
+                    opened = Some(now);
+                    store.dark.set(dark);
+                }
+                if let Some(from) = opened {
+                    while arrivals < most && arrivals * arrive_us <= now - from {
+                        backlog.push_back((numbered(arrivals), now));
+                        arrivals += 1;
+                    }
+                }
+                while let Some(&(entry, at)) = backlog.front() {
+                    let mut budget = WorkBudget::new(1024);
+                    if (owner.invalidate_interval(&entry.0, entry.1, 2, &mut budget)).is_err() {
+                        break;
+                    }
+                    held.push((entry, at));
+                    backlog.pop_front();
+                }
+                let before = duties.lane.inline_mut().held();
+                store.owed.set(0);
+                store.now.set(now);
+                let exit = duties.turn(owner, now);
+                let after = duties.lane.inline_mut().held();
+                if after > before {
+                    busy_until = busy_until.max(now) + store.owed.get();
+                    due.extend((before..after).map(|_| busy_until));
+                }
+                for entry in duties.acknowledged() {
+                    let at = held.iter().position(|(held, _)| held == entry).unwrap();
+                    waits.push(now - held.swap_remove(at).1);
+                }
+                let ended = opened.is_some_and(|from| now >= from + run_us);
+                let settled = arrivals == most && backlog.is_empty() && held.is_empty();
+                if ended || (!dark && settled) {
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        Paced {
+            waits,
+            arrivals,
+            calls: store.calls.borrow().clone(),
+            opened: opened.expect("the tenure opened"),
+        }
+    })
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_over_64_pages_wait_under_100_ms_at_the_median_at_a_store_of_10_ms()
+ {
+    let mut paced = paced(64, false, 10_000, 3_000, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let median = paced.waits[paced.waits.len() / 2];
+    assert!(
+        median < 100_000,
+        "the median wait is {median} us, and the largest {} us",
+        paced.waits[paced.waits.len() - 1]
+    );
+}
+
+#[test]
+fn a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view_period() {
+    let paced = paced(64, true, 0, 64, 5_000_000);
+    assert!(
+        paced.waits.is_empty(),
+        "an unknown write acknowledges nothing"
+    );
+    let sizes: Vec<usize> = paced.calls.iter().map(|&(_, pages)| pages).collect();
+    assert_eq!(sizes, [16, 1, 1, 1, 1], "the page writes of five seconds");
+    let times: Vec<u64> = paced.calls.iter().map(|&(at, _)| at).collect();
+    assert!(times[0] < paced.opened + 10 * ROUND_US, "{times:?}");
+    for pair in times.windows(2) {
+        assert!(pair[1] - pair[0] >= SLOW_VIEW_US, "{times:?}");
+    }
+}
+
+fn answered_to_one_peer() -> (usize, u64) {
+    use crate::host::serve::loop_tests::ROUND_CAP;
+    use crate::net::SessionState;
+    use crate::storage::store_tests::PAGES;
+    PAGES.with(|count| count.set(16));
+    ROUND_CAP.with(|cap| cap.set(20_000));
+    staged(|mut stage| {
+        let (mut duties, _) = page_duties(&stage);
+        duties.page_at = u64::MAX;
+        let (mut sent, mut answered) = (0_u64, 0_usize);
+        let dropped = Cell::new(0);
+        let (mut jobs, settled) = (0, Cell::new(None::<u64>));
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                while client.take_invalidated().is_some() {
+                    answered += 1;
+                }
+                for _ in 0..4 {
+                    if sent < 64 && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
+                        sent += 1;
+                    }
+                }
+                if settled.get().is_some_and(|at| turn > at + 200) {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if owner.held_invalidations() == 64 && duties.page_at == u64::MAX {
+                    duties.page_at = 0;
+                }
+                let before = duties.paging;
+                let exit = duties.turn(owner, now);
+                jobs += usize::from(!before && duties.paging);
+                dropped.set(owner.serve_report().dropped_replies);
+                if jobs > 0 && owner.held_invalidations() == 0 && settled.get().is_none() {
+                    settled.set(Some(now / ROUND_US));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(jobs, 1, "one page job carries the sixteen pages");
+        (answered, dropped.get())
+    })
+}
+
+#[test]
+fn sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair() {
+    use crate::net::owner_drain_tests::{Plant, with_plant};
+    assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
+    assert_eq!(answered_to_one_peer(), (64, 0));
+    let unkept = with_plant(Plant::RefusedAnswerDropped, answered_to_one_peer);
+    assert_eq!(unkept.0, 8, "the answers a ring of 8 takes in the turn");
 }

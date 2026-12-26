@@ -129,16 +129,25 @@ impl Host {
         Ok(guard)
     }
 
-    /// Whether an IOMMU stands between the function at `bdf`, which sits on
-    /// `vfio-pci`, and the host's memory: `Some(true)` where the kernel's
-    /// IOMMU class lists a unit and the group device sysfs names for the
-    /// function's own group is `<group>`. `Some(false)` where the class
-    /// lists no unit, or where that device is `noiommu-<group>`, the group
+    /// Whether an IOMMU stands between the function at `bdf` and the host's
+    /// memory: `Some(true)` where the function's own driver link reads
+    /// `vfio-pci`, the kernel's IOMMU class lists a unit and the group
+    /// device sysfs names for the function's own group is `<group>`.
+    /// `Some(false)` where the function stands on `vfio-pci` and the class
+    /// lists no unit, or that device is `noiommu-<group>`, the group
     /// VFIO makes in no-IOMMU mode for a function with no IOMMU behind it,
-    /// whatever unit stands for another device. `None` where the class, the
-    /// function's group or its one group device cannot be read.
+    /// whatever unit stands for another device. `None` where the function's
+    /// driver link reads another driver, reads none or cannot be read, and
+    /// where the class, the function's group or its one group device cannot
+    /// be read. The group device is the group's and not the function's:
+    /// another member on `vfio-pci` gives a group its device while this
+    /// function stands on a driver that does DMA outside VFIO's domain, so
+    /// the name tells nothing of a function that is not on `vfio-pci` itself.
     #[cfg(test)]
     pub(crate) fn under_iommu(&self, bdf: &str) -> Option<bool> {
+        if self.driver_link(bdf).flatten().as_deref() != Some(super::VFIO) {
+            return None;
+        }
         if !self.guest_iommu()? {
             return Some(false);
         }

@@ -63,7 +63,7 @@ fn seen(session: u64) -> Seen {
     let len = record.len() as u64;
     let window = Window::new(0, len, len).expect("the whole image");
     let mut findings = Vec::new();
-    let report = inspect(&record[..], window, crc, &config, |finding| {
+    let report = inspect(&record[..], window, crc, |finding| {
         findings.push((finding.offset, finding.verdict, finding.identity));
         Ok(())
     })
