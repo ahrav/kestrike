@@ -478,6 +478,58 @@ pub(super) fn texts_hold(
     Ok(())
 }
 
+/// The first field of each `added` row must match the corresponding case name in `names_tests::ADDED`
+/// after filtering by `family`. A row holds an added case, a recorded case with the same argv, and
+/// SHA-256 digests for the model's copy, `case.qnt` and the case's mutations (hashed as concatenated
+/// `old\0new\0` pairs).
+pub(super) fn added_hold(document: &str, family: &str, added: &[[&str; 5]], cases: &[Case]) {
+    let listed: Vec<&str> = names_tests::ADDED
+        .iter()
+        .filter(|case| case.family == family)
+        .map(|case| case.name.as_str())
+        .collect();
+    let named: Vec<&str> = added.iter().map(|row| row[0]).collect();
+    assert_eq!(listed, named);
+    let source = tree();
+    let file = format!("{family}.qnt");
+    let model = format!("quint/{file}");
+    let blobs = blobs(document).unwrap();
+    let (_, blob) = blobs.iter().find(|(path, _)| *path == model).unwrap();
+    let same = other_blob(&source.join(&file), blob).is_none();
+    let inputs = rows(document, "inputs").unwrap();
+    for &[name, recorded, copy, instance, mutations] in added {
+        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
+        let row = inputs.iter().find(named).expect(recorded);
+        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+            .iter()
+            .map(|word| text(word).into())
+            .collect();
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let f = case.fields();
+        let pairs = f.mutations.iter();
+        let pairs: String = pairs.map(|(old, new)| format!("{old}\0{new}\0")).collect();
+        assert_eq!(hexdigest(pairs.as_bytes()), mutations, "{name}");
+        let whole = Integer::from(f.recipe.len() + 1);
+        let violates = f.expected == Expected::Violation;
+        assert_eq!(f.trace, violates.then_some(whole), "{name}");
+        let texts = [(file.as_str(), copy), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        let got = DISPATCH.inputs(case, &source).expect(name);
+        assert_eq!(
+            texts_hold(name, &got, &texts, &file, same),
+            Ok(()),
+            "{name}"
+        );
+    }
+}
+
 /// Holds the input texts the dispatch reads for `case` under `source` to the `recorded` file names
 /// and digests. With `same` false the case is read without its mutations and the digest of the
 /// file `model` is passed over.

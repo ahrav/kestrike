@@ -5,6 +5,10 @@ use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
+use kestrike::failover::records::Host;
+
+use crate::check::{Prior, Words};
+
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, or `build` printed the build it runs.
 pub const EXIT_OK: u8 = 0;
@@ -27,7 +31,15 @@ pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       kestrike-reconciler build\n";
+pub const EXIT_LOCKED: u8 = 6;
+pub const EXIT_DIGEST: u8 = 7;
+pub const EXIT_UNPLACED: u8 = 9;
+pub const EXIT_UNCONFIRMED: u8 = 10;
+
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler build\n";
+
+/// `GUIDE` is relative to the repository root.
+pub const GUIDE: &str = "docs/agents/reconciler.md";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -38,45 +50,139 @@ pub fn report(message: fmt::Arguments<'_>) {
 pub enum Command {
     /// Validates the configuration and the files it names, creates the state directory when absent, and records
     /// the empty watermark once.
-    Init { config: PathBuf },
+    Init {
+        config: PathBuf,
+    },
     /// Surveys the zone and publishes its status each tick until a stop request, a withdrawn store client, or a
     /// state directory or store table that fails to open.
-    Run { config: PathBuf },
+    Run {
+        config: PathBuf,
+    },
     /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
     /// neither the state directory nor the store table.
-    Verdict { config: PathBuf },
+    Verdict {
+        config: PathBuf,
+    },
     Check {
         config: PathBuf,
         candidate: PathBuf,
-        prior: Option<PathBuf>,
+        words: Words,
     },
+    Install {
+        config: PathBuf,
+        candidate: PathBuf,
+        sha256: String,
+        lock: PathBuf,
+        directory: PathBuf,
+        words: Words,
+    },
+    Help,
     /// Prints the build this program runs: the SHA-256 of its executable and the format set it declares, as
     /// `kestrike::failover::rollout::print` states the text. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request.
     Build,
 }
 
-fn check(args: &[String]) -> Result<Command, String> {
-    let (config, candidate, prior) = match args {
-        [flag, config, second, candidate] if flag == "--config" && second == "--candidate" => {
-            (config, candidate, None)
-        }
-        [flag, config, second, candidate, third, prior]
-            if flag == "--config" && second == "--candidate" && third == "--prior" =>
-        {
-            (config, candidate, Some(prior))
-        }
-        _ => {
-            return Err(
-                "expected `--config <file> --candidate <file>` and an optional `--prior <file>` after check"
-                    .to_owned(),
-            );
-        }
+fn digest(text: &str) -> Option<String> {
+    crate::file::key(text).map(|_| text.to_owned())
+}
+
+fn words(mut args: &[String]) -> Option<Words> {
+    let mut words = Words::default();
+    let (mut prior, mut sha256) = (None, None);
+    loop {
+        args = match args {
+            [] => break,
+            [flag, path, rest @ ..] if flag == "--prior" && prior.is_none() => {
+                prior = Some(PathBuf::from(path));
+                rest
+            }
+            [flag, text, rest @ ..] if flag == "--prior-sha256" && sha256.is_none() => {
+                sha256 = Some(digest(text)?);
+                rest
+            }
+            [flag, host, rest @ ..] if flag == "--retire" => {
+                let digits = !host.is_empty() && host.bytes().all(|digit| digit.is_ascii_digit());
+                let host = digits.then(|| host.parse().ok().and_then(Host::new))??;
+                if words.retire.contains(&host) {
+                    return None;
+                }
+                words.retire.push(host);
+                rest
+            }
+            [flag, rest @ ..] if flag == "--uncompared" && !words.uncompared => {
+                words.uncompared = true;
+                rest
+            }
+            _ => return None,
+        };
+    }
+    words.prior = match (prior, sha256) {
+        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (None, None) => None,
+        _ => return None,
     };
+    Some(words)
+}
+
+const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
+                     retires, and `--uncompared`, which excludes `--prior`";
+
+fn check(args: &[String]) -> Result<Command, String> {
+    let parsed = match args {
+        [flag, config, second, candidate, rest @ ..]
+            if flag == "--config" && second == "--candidate" =>
+        {
+            words(rest).map(|words| (config, candidate, words))
+        }
+        _ => None,
+    };
+    let (config, candidate, words) = parsed.ok_or(format!(
+        "expected `--config <file> --candidate <file>` and then {WORDS} after check"
+    ))?;
     Ok(Command::Check {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
-        prior: prior.map(PathBuf::from),
+        words,
+    })
+}
+
+fn install(args: &[String]) -> Result<Command, String> {
+    let parsed = match args {
+        [
+            flag,
+            config,
+            second,
+            candidate,
+            third,
+            sha256,
+            fourth,
+            lock,
+            fifth,
+            directory,
+            rest @ ..,
+        ] if flag == "--config"
+            && second == "--candidate"
+            && third == "--sha256"
+            && fourth == "--lock"
+            && fifth == "--directory" =>
+        {
+            let named = digest(sha256).zip(words(rest));
+            named.map(|(sha256, words)| (config, candidate, sha256, lock, directory, words))
+        }
+        _ => None,
+    };
+    let (config, candidate, sha256, lock, directory, words) = parsed.ok_or(format!(
+        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
+         digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
+    ))?;
+    Ok(Command::Install {
+        config: PathBuf::from(config),
+        candidate: PathBuf::from(candidate),
+        sha256,
+        lock: PathBuf::from(lock),
+        directory: PathBuf::from(directory),
+        words,
     })
 }
 
@@ -84,8 +190,9 @@ fn check(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, stating what `check` expects after it, stating that `build` takes no
-/// argument, or stating the expected `--config <file>` for any other refused shape.
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `build` takes no
+/// argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
+/// `--config <file>`. It forwards errors from `check`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
@@ -95,6 +202,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
         "check" => return check(&args[1..]),
+        "install" => return install(&args[1..]),
+        "--help" | "-h" => {
+            return match &args[1..] {
+                [] => Ok(Command::Help),
+                _ => Err(format!("expected no argument after `{command}`")),
+            };
+        }
         "build" => {
             return match &args[1..] {
                 [] => Ok(Command::Build),
