@@ -19,7 +19,7 @@ use super::merge::{
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{PHASES, Plan, Ran, Step, gated};
-use super::phases_tests::{SAMPLES, TAPE, gate, plan};
+use super::phases_tests::{PipeLock, SAMPLES, TAPE, captured, gate, line_of as word_of, plan};
 use super::record::{IDENTITY, RECORD, ended, identity};
 use super::samples::{FILE_LIMIT, Samples, header_line};
 use super::sim::Sim;
@@ -778,7 +778,7 @@ fn unit_run(
     dir: &Path,
     serial: &str,
     mask: &[usize],
-    clock: &AtomicU64,
+    (clock, limit_us): (&AtomicU64, u64),
     step: Option<Step>,
 ) -> Value {
     CpuSet::from_cpus(mask).unwrap().apply_current().unwrap();
@@ -789,6 +789,7 @@ fn unit_run(
             cpus: Some(pair),
             ..base.shape.clone()
         },
+        limit_us,
         ..base
     };
     let tape = Tape::parse(TAPE).unwrap();
@@ -852,7 +853,7 @@ fn stepped_units(
         for (k, (dir, mask)) in dirs.into_iter().zip(masks).enumerate() {
             let ((release, word), step) = gate();
             ends.push((Some(release), BufReader::new(word)));
-            let clock = &clock;
+            let clock = (&clock, u64::MAX);
             let serial = format!("vol0e{k}");
             units.push(scope.spawn(move || unit_run(dir, &serial, mask, clock, Some(step))));
         }
@@ -1014,6 +1015,39 @@ fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no
 }
 
 #[test]
+fn a_unit_whose_gate_s_worker_a_peer_holds_in_the_pipe_lock_ends_with_step_held_in_its_record() {
+    let permitted = four_cpus();
+    let _quiet = super::binding::spawn_quiet();
+    let unit = Scratch::new();
+    let ((mut release, mut word), step) = gate();
+    release.write_all(b"lo").unwrap();
+    let lock = PipeLock::on_write(release.try_clone().unwrap());
+    let clock = AtomicU64::new(5_000_000);
+    let limit_us = 6_000_000_000;
+    let (done, ended) = std::sync::mpsc::channel();
+    let (heard, record, behind) = std::thread::scope(|scope| {
+        let (dir, mask, clock) = (unit.path(), &permitted[..2], &clock);
+        scope
+            .spawn(move || done.send(unit_run(dir, "vol0e0", mask, (clock, limit_us), Some(step))));
+        let heard = word_of(&mut word, std::time::Instant::now() + WALL);
+        clock.fetch_max(limit_us, Ordering::SeqCst);
+        let record = ended.recv_timeout(WALL);
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let behind = captured(&mut word, soon);
+        drop(lock);
+        (heard, record, behind)
+    });
+    assert_eq!(heard.as_deref(), Some("load\n"));
+    let record = record.expect("the unit's record ahead of the peer's end");
+    assert_eq!(
+        (&record["cut"], &record["exit"]),
+        (&json!("limit; stop step-held"), &json!(1)),
+        "{record}"
+    );
+    assert_eq!(behind, Some(Vec::new()), "ready ends with the gate");
+}
+
+#[test]
 fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let permitted = four_cpus();
     let _quiet = super::binding::spawn_quiet();
@@ -1021,7 +1055,7 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let dirs = [units[0].path(), units[1].path()];
     let clock = AtomicU64::new(5_000_000);
     for (k, mask) in [&permitted[..2], &permitted[2..4]].into_iter().enumerate() {
-        let (dir, clock) = (dirs[k], &clock);
+        let (dir, clock) = (dirs[k], (&clock, u64::MAX));
         let serial = format!("vol0e{k}");
         let record = std::thread::scope(|scope| {
             scope
