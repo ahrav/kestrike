@@ -553,7 +553,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         unproven: false,
     };
     let Concluded {
-        ran,
+        mut ran,
         released,
         teardown,
         unstopped,
@@ -617,7 +617,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     };
     drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     let lines = match (sealing.as_ref(), third.take(), &copy) {

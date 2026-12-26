@@ -2440,9 +2440,9 @@ pub(crate) fn published_pinned(
     state: &Path,
     claim: &Claim,
     custody: &mut Option<OwnerLock>,
-    samples: Option<&str>,
+    samples: Option<String>,
 ) -> (Option<OwnerLock>, Result<Pinned, String>) {
-    published_pinned_by(state, claim, custody, samples, Pinned::of)
+    published_pinned_by(state, claim, custody, samples, Pinned::moved)
 }
 
 /// `published_pinned_by` returns the copy `seal` made only where `published_admitted` returns a digest. A refusal
@@ -2452,14 +2452,18 @@ pub(crate) fn published_pinned_by(
     state: &Path,
     claim: &Claim,
     custody: &mut Option<OwnerLock>,
-    samples: Option<&str>,
-    seal: impl FnOnce(&[u8]) -> io::Result<Pinned>,
+    samples: Option<String>,
+    seal: impl FnOnce(String) -> io::Result<Pinned>,
 ) -> (Option<OwnerLock>, Result<Pinned, String>) {
-    let copy = samples.map(|text| seal(text.as_bytes())).transpose();
-    let text = samples.filter(|_| copy.is_ok());
+    let mapped = |copy: Pinned| copy.mapped().map(|bytes| (bytes, copy));
+    let copy = samples.map(|text| seal(text).and_then(mapped)).transpose();
+    let text = match &copy {
+        Ok(Some((bytes, _))) => std::str::from_utf8(bytes).ok(),
+        _ => None,
+    };
     let (sealing, digest) = published_admitted(state, claim, custody, text);
     let copy = match copy {
-        Ok(copy) => digest.and(copy).ok_or_else(|| UNPUBLISHED.to_owned()),
+        Ok(copy) => (digest.and(copy).map(|(_, copy)| copy)).ok_or_else(|| UNPUBLISHED.to_owned()),
         Err(error) => Err(format!(
             "{UNPUBLISHED}: its sealed copy: {:?}",
             error.kind()
@@ -3060,7 +3064,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         unproven: false,
     };
     let Concluded {
-        ran,
+        mut ran,
         released,
         teardown,
         unstopped,
@@ -3114,7 +3118,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     };
     drop(cycle);
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let text = ran.as_ref().ok().map(|ran| ran.samples.text());
+    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;

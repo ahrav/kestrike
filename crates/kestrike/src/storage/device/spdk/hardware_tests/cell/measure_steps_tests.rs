@@ -4407,7 +4407,7 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     );
     assert!(command.contains(read), "{command}");
     let sealed = concat!(
-        "    let text = ran.as_ref().ok().map(|ran| ran.samples.text());\n",
+        "    let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());\n",
         "    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);\n",
         "    let digest = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());\n",
         "    provenance.samples_sha256 = digest;\n",
@@ -6840,7 +6840,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     let claim = claimed_under(OwnerLock::acquire(&state).unwrap());
     let stored = |dir: &Path| state::read(dir, "cell-samples").unwrap();
 
-    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let copy = copy.expect("the published samples' copy");
     assert!(sealing.is_some(), "the lock taken again seals");
     assert_eq!(copy.sha256(), sha256_of(SAMPLES.as_bytes()));
@@ -6889,7 +6889,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(copy.err(), unpublished, "a cut run has no copy");
     drop(sealing);
     let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES));
+    let publish = || published_pinned(&state, &claim, &mut None, Some(SAMPLES.to_owned()));
     let ((sealing, copy), reached) =
         super::owner_tests::scripted(vec![failed], Box::new(|_| {}), publish);
     assert!(reached.contains(&(failed.0, Some(failed.1))), "{reached:?}");
@@ -6898,7 +6898,7 @@ fn the_judge_reads_the_sealed_copy_of_the_published_samples_whatever_stands_at_t
     assert_eq!(stored(&state), None, "and no samples file");
     drop(sealing);
     let absent = scratch.path().join("absent");
-    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&absent, &claim, &mut None, Some(SAMPLES.to_owned()));
     assert!(sealing.is_none(), "an unlocked seal");
     assert_eq!(copy.err(), unpublished, "an unlocked seal has no copy");
 }
@@ -6918,7 +6918,7 @@ fn the_stop_mark_behind_an_unproven_stop_is_written_in_the_directory_the_custody
     std::fs::rename(&path, &aside).unwrap();
     super::owner_tests::private(&path);
     let mut custody = Some(OwnerLock::acquire(&path).unwrap());
-    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES));
+    let (sealing, copy) = published_pinned(&path, &claim, &mut custody, Some(SAMPLES.to_owned()));
     assert!(
         sealing.is_none() && copy.is_err() && custody.is_some(),
         "the custody lock holds another directory than the admitted one"
@@ -7259,8 +7259,9 @@ fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
     let lock = OwnerLock::acquire(&path).unwrap();
     let claim = Claim::of(&lock).unwrap();
     drop(lock);
-    let refused = |_: &[u8]| Err(io::Error::from_raw_os_error(libc::ENOMEM));
-    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, Some(SAMPLES), refused);
+    let refused = |_: String| Err(io::Error::from_raw_os_error(libc::ENOMEM));
+    let samples = Some(SAMPLES.to_owned());
+    let (sealing, copy) = published_pinned_by(&path, &claim, &mut None, samples, refused);
     assert!(sealing.is_some(), "the record keeps its lock");
     let why = copy.err().expect("a refused copy");
     assert_eq!(

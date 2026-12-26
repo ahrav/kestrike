@@ -1961,7 +1961,10 @@ fn the_unit_runner_s_reap_names_a_child_that_still_runs_behind_its_kill_and_no_w
     assert_eq!(own.matches("fn wait(").count(), 1, "{own}");
     let count = "\nconst REAPS: u32 = 2_000;\n";
     assert_eq!(source.matches(count).count(), 1, "the count of exit checks");
-    assert_eq!(source.matches("\n    for check in 0..checks {\n").count(), 1);
+    assert_eq!(
+        source.matches("\n    for check in 0..checks {\n").count(),
+        1
+    );
     assert_eq!(source.matches("Child::wait(").count(), 0);
     assert_eq!(
         source.matches(".wait()").count(),
@@ -3410,4 +3413,48 @@ fn an_interrupted_or_short_positional_read_leaves_the_digest_of_the_whole_input(
     }
     let ended = sha256_read_at(|_, _| Ok(0), 1).map_err(|error| error.kind());
     assert_eq!(ended, Err(io::ErrorKind::UnexpectedEof));
+}
+
+#[test]
+fn a_text_moved_into_its_sealed_copy_holds_one_piece_beyond_its_own_bytes() {
+    const PIECE: usize = 1 << 20;
+    let text: Vec<u8> = (0..(9 * PIECE + 4097) as u32)
+        .map(|at| b'a' + (at % 23) as u8)
+        .collect();
+    let (length, digest) = (text.len(), sha256_of(&text));
+    let whole = text.clone();
+    let (mut pieces, mut most) = (0, 0);
+    let mut held = |copy: &File, capacity: usize| {
+        pieces += 1;
+        let copied = usize::try_from(copy.metadata().unwrap().blocks() * 512).unwrap();
+        most = most.max(capacity + copied);
+    };
+    let copy = memory_file(anonymous).unwrap();
+    let pinned = Pinned::moved_into(copy, text, PIECE, &mut held).unwrap();
+    assert_eq!(pieces, 10, "nine whole pieces and the text's head");
+    let page = 1 << 16;
+    assert!(
+        (length..=length + PIECE + page).contains(&most),
+        "the text's capacity and the copy's allocated bytes reached {most} of {length}"
+    );
+    assert_eq!(pinned.sha256(), digest);
+    let mapped = pinned.mapped().unwrap();
+    assert!(*mapped == *whole, "the mapping reads the moved bytes");
+    drop(mapped);
+    let read = File::open(pinned.path()).unwrap();
+    assert_eq!(sha256_through(&read).unwrap(), digest);
+
+    let empty = Pinned::moved(String::new()).unwrap();
+    assert_eq!(empty.sha256(), sha256_of(b""));
+    assert!(empty.mapped().unwrap().is_empty());
+
+    let shorter = memory_file(anonymous).unwrap();
+    shorter.write_all_at(&[b'x'; 8], 0).unwrap();
+    let longer = Pinned::moved_into(shorter, b"text".to_vec(), 2, &mut |_, _| ());
+    let refused = longer.map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(io::ErrorKind::InvalidData),
+        "a copy that held bytes"
+    );
 }

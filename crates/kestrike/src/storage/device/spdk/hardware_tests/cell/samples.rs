@@ -323,4 +323,8 @@ impl Samples {
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
+
+    pub(crate) fn taken_text(&mut self) -> String {
+        std::mem::take(&mut self.text)
+    }
 }

@@ -296,6 +296,62 @@ impl Pinned {
         Ok(Self { copy, sha256 })
     }
 
+    pub(crate) fn moved(text: String) -> io::Result<Self> {
+        let copy = memory_file(anonymous)?;
+        Self::moved_into(copy, text.into_bytes(), PIECE, &mut |_, _| ())
+    }
+
+    /// Writing the suffix at its original offset preserves byte order while `bytes` releases each copied suffix. After each `shrink_to_fit`, `moved` receives `copy` and the actual remaining capacity. Success guarantees that the sealed copy matches the input length and SHA-256.
+    pub(crate) fn moved_into(
+        copy: File,
+        mut bytes: Vec<u8>,
+        piece: usize,
+        moved: &mut dyn FnMut(&File, usize),
+    ) -> io::Result<Self> {
+        let (length, digest) = (bytes.len() as u64, sha256_of(&bytes));
+        while !bytes.is_empty() {
+            let at = bytes.len().saturating_sub(piece.max(1));
+            copy.write_all_at(&bytes[at..], at as u64)?;
+            bytes.truncate(at);
+            bytes.shrink_to_fit();
+            moved(&copy, bytes.capacity());
+        }
+        drop(bytes);
+        sealed(&copy)?;
+        let sha256 = sha256_at(&copy, length)?;
+        if copy.metadata()?.len() != length || sha256 != digest {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Self { copy, sha256 })
+    }
+
+    pub(crate) fn mapped(&self) -> io::Result<Mapped> {
+        let length = usize::try_from(self.copy.metadata()?.len())
+            .map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge))?;
+        if length == 0 {
+            let start = std::ptr::null();
+            return Ok(Mapped { start, length });
+        }
+        let (protection, flags) = (libc::PROT_READ, libc::MAP_PRIVATE);
+        let descriptor = self.copy.as_raw_fd();
+        // SAFETY: `self.copy` keeps `descriptor` open during `mmap`, and the null address lets the kernel choose the mapping address.
+        let start = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                protection,
+                flags,
+                descriptor,
+                0,
+            )
+        };
+        if start == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let start = start.cast_const().cast();
+        Ok(Mapped { start, length })
+    }
+
     /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
     pub(crate) fn path(&self) -> PathBuf {
         let (process, descriptor) = (std::process::id(), self.copy.as_raw_fd());
@@ -304,6 +360,35 @@ impl Pinned {
 
     pub(crate) fn sha256(&self) -> &str {
         &self.sha256
+    }
+}
+
+const PIECE: usize = 1 << 26;
+
+/// `start` addresses `length` readable bytes that [`Pinned::mapped`] mapped from a sealed copy, and is null where `length` is 0.
+pub(crate) struct Mapped {
+    start: *const u8,
+    length: usize,
+}
+
+impl std::ops::Deref for Mapped {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        if self.length == 0 {
+            return &[];
+        }
+        // SAFETY: `start` addresses a mapping of `length` readable bytes that stands until this value drops, and the mapped file is sealed against writes, growth and shrinking, so the bytes stay initialized and unchanged.
+        unsafe { std::slice::from_raw_parts(self.start, self.length) }
+    }
+}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        if self.length > 0 {
+            // SAFETY: the range is the mapping this value owns, and a borrow of its bytes ends before the drop.
+            unsafe { libc::munmap(self.start.cast_mut().cast(), self.length) };
+        }
     }
 }
 
