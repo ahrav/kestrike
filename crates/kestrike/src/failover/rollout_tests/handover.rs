@@ -1365,6 +1365,41 @@ fn logged_color_a(gate: &mut Gate, world: &mut World) -> Vec<Action> {
 }
 
 #[test]
+fn a_log_that_lets_a_restart_go_at_a_later_admission_of_its_shard_rebuilds_alone_behind_a_transfer_in_flight()
+ {
+    let mut world = solo();
+    let mut earlier = gate();
+    let restarts = logged_color_a(&mut earlier, &mut world);
+    assert_eq!(super::rules::pairs(&restarts), [(1, 1), (1, 5)]);
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    let transfer = moved.admitted[0];
+    let kept: Vec<Action> = restarts.iter().copied().chain([transfer]).collect();
+    let ruled: Vec<Action> = (kept.iter().copied())
+        .filter(|row| row.id == transfer.id || row.shard.0 != transfer.shard.0)
+        .collect();
+    assert_eq!(super::rules::pairs(&ruled), [(1, 5), (1, 1)]);
+    world.later(20);
+    let mut alone = Gate::new(bounds());
+    assert_eq!(
+        alone.rebuild(kept, [], None, world.now_us),
+        Err(RebuildError::Predecessor(shard(1))),
+        "a log that keeps shard 1's verified restart beside the handoff of that shard names the shard under \
+         the tenure ahead of the restart and under the one behind it"
+    );
+    let mut alone = Gate::new(bounds());
+    assert_eq!(alone.rebuild(ruled, [], None, world.now_us), Ok(()));
+    let unreleased: Vec<ExitOperation> = alone.unreleased().map(|action| action.id).collect();
+    assert_eq!(
+        unreleased,
+        [restarts[1].id, transfer.id],
+        "the log by the rule holds one tenure a shard: shard 5's restart and the handoff in flight"
+    );
+}
+
+#[test]
 fn a_successor_takes_a_logged_restart_whose_shard_a_released_handoff_moved_as_its_record_holds_it()
 {
     let mut world = solo();
@@ -1383,16 +1418,21 @@ fn a_successor_takes_a_logged_restart_whose_shard_a_released_handoff_moved_as_it
     assert_eq!(
         (record.owner, earlier.unreleased().count(), earlier.halt()),
         (host(3), 0, None),
-        "the handoff is released and leaves the controller's log; both restarts stay in it"
+        "shard 1's restart left the controller's log at the handoff's admission and the handoff at its \
+         release; shard 5's restart stays in it"
     );
+    let log: Vec<Action> = (log.into_iter())
+        .filter(|row| row.shard.0 != shard(1))
+        .collect();
+    assert_eq!(super::rules::pairs(&log), [(1, 5)]);
     world.later(60);
     let mut gate = Gate::new(bounds());
     let rebuilt = gate.rebuild(log, [], earlier.handover(), world.now_us);
     assert_eq!(
         (rebuilt, gate.unreleased().count()),
         (Ok(()), 0),
-        "each logged restart repeats a row that the record holds verified; a rebuild that adds it beside \
-         that row restores it unverified at host 1's tenure"
+        "the logged restart repeats a row that the record holds verified, and shard 1's restart stands as \
+         the record holds it; a rebuild that adds a logged row beside the held one restores it unverified"
     );
     for at in 1..=3 {
         world.later(20);

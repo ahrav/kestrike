@@ -1297,6 +1297,31 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
 }
 
 #[test]
+fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
+    use super::hosts::WaveCase;
+    let config = Config::wave_case(1, WaveCase::Retried);
+    let whole = lost_at(&config, &[]);
+    let restarted = admitted_in_zone_1(&whole);
+    assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 150]);
+    for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
+        let report = lost_at(&config, &[lost]);
+        assert_eq!(
+            report.waves.replayed,
+            [logged],
+            "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
+             70 and the next restart at round 150, and the restart leaves the log at the admission of its \
+             retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
+        );
+        assert_eq!(
+            (admitted_in_zone_1(&report), report.credit()),
+            (restarted.clone(), Verdict::Pass),
+            "the loop lost at round {lost}"
+        );
+    }
+}
+
+#[test]
 fn a_successor_loop_of_a_zone_no_controller_serves_surveys_with_no_phase() {
     let config = Config::settle(1);
     let mut draws = Draws::record(config.root);

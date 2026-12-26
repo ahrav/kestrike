@@ -724,6 +724,14 @@ impl<'c> Fleet<'c> {
             return;
         };
         let record = self.waves.records.entry(zone.0).or_default();
+        let later = |row: &crate::failover::rollout::Action| {
+            let admitted = outcome.admitted.iter();
+            row.release().is_some()
+                && admitted
+                    .into_iter()
+                    .any(|action| action.shard.0 == row.shard.0)
+        };
+        record.log.retain(|row| !later(row));
         record.log.extend(&outcome.admitted);
         if let Some(handed) = zone_loop.handover() {
             record.handed = Some(handed);
