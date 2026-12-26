@@ -90,6 +90,7 @@ thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
     static WALKS: Cell<usize> = const { Cell::new(0) };
+    static LISTINGS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn walked() {
@@ -98,6 +99,14 @@ pub(super) fn walked() {
 
 pub(crate) fn walks() -> usize {
     WALKS.with(|cell| cell.replace(0))
+}
+
+pub(super) fn listing_read() {
+    LISTINGS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn listing_reads() -> usize {
+    LISTINGS.with(|cell| cell.replace(0))
 }
 
 pub(super) fn planted(plant: Plant) -> bool {

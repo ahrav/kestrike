@@ -5,6 +5,7 @@ use super::handover::successor;
 use super::rules::handoff;
 use super::*;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
+use crate::net::ownership::ShardGeneration;
 
 fn id(n: usize) -> ExitOperation {
     let mut bytes = [0xB0; 16];
@@ -190,7 +191,8 @@ fn an_abandoned_canary_stays_until_another_release_is_installed() {
 }
 
 #[test]
-fn the_wave_restarts_the_shard_of_a_row_that_left_under_another_identity() {
+fn the_wave_restarts_an_abandoned_restart_s_shard_under_another_identity_and_its_row_leaves_with_its_release()
+ {
     let mut world = solo();
     let mut gate = gate();
     let canary = tick(&mut gate, &mut world, vec![only_color_a(1)]).admitted[0];
@@ -206,15 +208,26 @@ fn the_wave_restarts_the_shard_of_a_row_that_left_under_another_identity() {
     tick(&mut gate, &mut world, Vec::new());
     record_past_the_tenure(&mut world, &second);
     world.later(20);
-    let copies = tick(&mut gate, &mut world, vec![only_color_a(1), abandon]);
+    let copies = tick(
+        &mut gate,
+        &mut world,
+        vec![only_color_a(1), abandon.clone()],
+    );
     assert_eq!(
         copies.decisions,
-        [Decision::Accepted, Decision::Refused(Reason::Unknown)]
+        [Decision::Accepted, Decision::Accepted],
+        "the row holds its host's slot at its generation while its release is installed"
     );
     let again = copies.admitted[0];
     assert_eq!((again.host, again.shard.0), (second.host, second.shard.0));
     assert_eq!(again.shard.2, second.shard.2 + 1);
     assert_ne!(again.id, second.id);
+    world.later(20);
+    world.complete(&again);
+    tick(&mut gate, &mut world, Vec::new());
+    let other = answer(&mut gate, &mut world, only_color_a(2));
+    assert_eq!(other, (Decision::Accepted, None));
+    assert_eq!(answer(&mut gate, &mut world, abandon), UNKNOWN);
 }
 
 #[test]
@@ -272,7 +285,8 @@ fn a_replaced_row_leaves_with_the_abandoned_retry_that_stood_for_it() {
 }
 
 #[test]
-fn a_handover_leaves_out_an_ended_row_that_owes_no_spacing_and_keeps_one_that_owes() {
+fn a_successor_takes_an_ended_row_with_a_log_that_names_it_and_drops_it_one_spacing_behind_its_rebuild()
+ {
     let spacing = 500;
     let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, spacing, u64::MAX).unwrap();
     let mut world = World::new();
@@ -280,40 +294,149 @@ fn a_handover_leaves_out_an_ended_row_that_owes_no_spacing_and_keeps_one_that_ow
     gate.rebuild([], [], None, 0).unwrap();
     world.later(spacing);
     let command = handoff(&world, 1, 7);
-    let free = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     world.later(1);
-    let logged = super::rules::logged_transfer(&world, 9, 2);
-    gate.rebuild([logged], [], None, world.now_us).unwrap();
-    let owing = gate.unreleased().find(|row| row.id == logged.id).copied();
-    let owing = owing.expect("the rebuild restores the logged row");
-    world.later(1);
-    let abandons = [free, owing].map(|row| Command::Abandon { id: row.id });
-    let ended = tick(&mut gate, &mut world, abandons.to_vec());
-    assert_eq!(ended.decisions, [Decision::Accepted; 2]);
-    for row in [&free, &owing] {
-        cancel_resumed(&mut world, row);
-    }
+    let abandon = Command::Abandon { id: action.id };
+    tick(&mut gate, &mut world, vec![abandon]);
+    cancel_resumed(&mut world, &action);
     world.later(1);
     tick(&mut gate, &mut world, Vec::new());
-    for row in [&free, &owing] {
-        record_past_the_tenure(&mut world, row);
-    }
+    record_past_the_tenure(&mut world, &action);
     world.later(1);
     tick(&mut gate, &mut world, Vec::new());
     let ids = |gate: &Gate| -> Vec<ExitOperation> {
         let rows = gate.handover().abandoned();
         rows.iter().map(|row| row.id).collect()
     };
-    assert_eq!(ids(&gate), [free.id, owing.id], "inside the spacing");
+    assert_eq!(ids(&gate), [action.id], "inside the spacing");
 
     let mut heir = Gate::new(bounds);
-    heir.rebuild([], [], gate.handover(), world.now_us).unwrap();
-    assert_eq!(ids(&heir), [owing.id]);
+    let rebuilt = heir.rebuild([action], [], gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()), "the log repeats a row of the record");
+    assert_eq!(ids(&heir), [action.id]);
     let stamp = world.now_us;
     world.now_us = stamp + spacing - 1;
     tick(&mut heir, &mut world, Vec::new());
-    assert_eq!(ids(&heir), [owing.id]);
+    assert_eq!(ids(&heir), [action.id]);
     world.now_us = stamp + spacing;
     tick(&mut heir, &mut world, Vec::new());
     assert_eq!(ids(&heir), []);
+}
+
+#[test]
+fn a_replaced_row_under_a_later_stamp_keeps_its_pair_until_its_own_spacing_has_passed() {
+    let spacing = 500;
+    let bounds = Bounds::new(2, 2, 10, 10_000, 5_000, 100, spacing, u64::MAX).unwrap();
+    let mut world = World::new();
+    let parent = super::rules::logged_transfer(&world, 7, 1);
+    let retry = Action {
+        id: super::super::gate::retry_identity(parent.id, 1),
+        retry: 1,
+        ..parent
+    };
+    let mut gate = Gate::new(bounds);
+    let stamp = world.now_us;
+    gate.rebuild([retry], [], None, stamp).unwrap();
+    world.later(1);
+    let abandon = Command::Abandon { id: retry.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    record_past_the_tenure(&mut world, &retry);
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    let later = stamp + spacing - 10;
+    assert_eq!(gate.rebuild([parent], [], None, later), Ok(()));
+    assert_eq!(gate.handover().replaced().len(), 1);
+    world.now_us = stamp + spacing;
+    let fifth = handoff(&world, 5, 9);
+    let inside = tick(&mut gate, &mut world, vec![fifth.clone()]);
+    assert_eq!(inside.decisions, [Decision::Refused(Reason::Spacing)]);
+    assert_eq!(gate.handover().replaced().len(), 1);
+    world.now_us = later + spacing;
+    let behind = tick(&mut gate, &mut world, vec![fifth]);
+    assert_eq!(behind.admitted.len(), 1);
+    let rows = gate.handover();
+    assert_eq!((rows.replaced().len(), rows.abandoned().len()), (0, 0));
+}
+
+#[test]
+fn a_row_stays_while_a_held_report_shows_its_cancel_request_in_progress_at_its_tenure() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    let abandon = Command::Abandon { id: action.id };
+    let received = exit(cancel_identity(action.id), ExitStatus::Received);
+    world.entry(1).exit = received;
+    let left = world.entries[&shard(1)];
+    world.later(20);
+    tick(&mut gate, &mut world, Vec::new());
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.attempts += 1;
+    record.owner = host(3);
+    let record = *record;
+    world.entries.insert(shard(1), serving_entry(&record));
+    world.departed.push((host(1), left));
+    for _ in 0..2 {
+        let copy = answer(&mut gate, &mut world, abandon.clone());
+        assert_eq!(copy, (Decision::Accepted, None));
+        let flight = gate.flight(&world.observation());
+        assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 0));
+    }
+    world.departed.clear();
+    assert_eq!(answer(&mut gate, &mut world, abandon), UNKNOWN);
+    let flight = gate.flight(&world.observation());
+    assert_eq!((flight.hosts, flight.transfers), (vec![], 0));
+}
+
+#[test]
+fn an_abandoned_restart_keeps_its_finished_host_s_slot_until_the_record_leaves_its_generation() {
+    let mut world = World::new();
+    world.put(shard_record(6, 2, Some(3)));
+    let mut gate = super::rules::gate_with(2, 2);
+    let canary = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    world.later(20);
+    world.complete(&canary[0]);
+    let fifth = tick(&mut gate, &mut world, Vec::new()).admitted;
+    world.later(1);
+    let second = tick(&mut gate, &mut world, Vec::new()).admitted;
+    world.later(20);
+    world.complete(&fifth[0]);
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(20);
+    world.complete(&second[0]);
+    let mut gained = world.records[&shard(3)];
+    gained.owner = host(1);
+    gained.standby = Some(host(4));
+    gained.generation = ShardGeneration::new(gained.generation.get() + 1).unwrap();
+    gained.attempts = 1;
+    world.put(gained);
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    let third = tick(&mut gate, &mut world, vec![Command::Resume]).admitted[0];
+    assert_eq!((third.host.get(), third.shard.0.get()), (1, 3));
+    world.later(1);
+    let abandon = Command::Abandon { id: third.id };
+    tick(&mut gate, &mut world, vec![abandon.clone()]);
+    cancel_resumed(&mut world, &third);
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    let slotted = |gate: &Gate, world: &mut World| {
+        let observation = world.observation();
+        let owned = observation.shards.iter().filter_map(|fact| fact.record);
+        gate.slotted(host(1), A, owned.filter(|record| record.owner == host(1)))
+    };
+    assert!(
+        slotted(&gate, &mut world),
+        "the abandoned restart holds the slot"
+    );
+    record_past_the_tenure(&mut world, &third);
+    world.unenrolled.push(shard(3));
+    for _ in 0..2 {
+        let copy = answer(&mut gate, &mut world, abandon.clone());
+        assert_eq!(copy, (Decision::Accepted, None), "an attempt bump");
+        assert!(slotted(&gate, &mut world), "an attempt bump");
+    }
+    let record = world.records.get_mut(&shard(3)).unwrap();
+    record.generation = ShardGeneration::new(record.generation.get() + 1).unwrap();
+    let record = *record;
+    world.entries.insert(shard(3), serving_entry(&record));
+    assert_eq!(answer(&mut gate, &mut world, abandon), UNKNOWN);
 }

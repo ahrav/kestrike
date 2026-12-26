@@ -28,7 +28,7 @@
 //!   baseline holds no volume. A shard the view omits that no held report and no unreleased action makes known
 //!   stays outside the rule, and the gate reads no listing for its volume.
 //!   A tick takes its names once: its admission checks read [`Gate::named`] as the tick's [`Gate::name`] left it.
-//!   [`Gate::begin`] groups the listing's rows of the kept names once a tick, and each check reads that grouping.
+//!   Checks sharing a `OnceLock<Listed>` reuse the result of the first call to [`Names::listed`].
 //! - SUPERSEDED: a fresh reading of a `(shard, volume)` retired or deleted ends the naming of that pair by every
 //!   stale report and every retired host's report, on the tick of the reading and on each later tick until the
 //!   view lists the shard. A volume record's state only advances, so a role entry of the pair in a stale or a
@@ -158,6 +158,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
@@ -1411,7 +1412,7 @@ struct Began {
     watched: Vec<ExitOperation>,
     taken: Option<BTreeSet<Shard>>,
     ended: BTreeSet<[u8; 16]>,
-    listed: Listed,
+    listed: OnceLock<Listed>,
 }
 
 /// `Listed` maps a named volume to the attachments that `ListedVolume::attachments_of` returns for its listing rows.
@@ -1423,7 +1424,14 @@ type Listed = Option<BTreeMap<VolumeId, Vec<String>>>;
 #[derive(Clone, Copy)]
 struct Names<'a> {
     pairs: &'a BTreeSet<(Shard, VolumeId)>,
-    listed: &'a Listed,
+    volumes: Option<&'a [ListedVolume]>,
+    listed: &'a OnceLock<Listed>,
+}
+
+impl Names<'_> {
+    fn listed(&self) -> &Listed {
+        (self.listed).get_or_init(|| listed(self.volumes, self.pairs))
+    }
 }
 
 /// A `Move` represents a standing move outside the gate.
@@ -1732,17 +1740,10 @@ impl Gate {
 
     /// [`Gate::succeed`] uses `earlier.parted(now_us)` as the base for the successor gate.
     pub(super) fn parted(mut self, now_us: u64) -> Self {
-        let handed = |row: &Admitted| {
-            matches!(row.progress, Progress::Verified { .. }) && target(&row.action).is_some()
-        };
-        let over = |row: &Admitted| {
-            let (shard, generation, attempts) = row.action.shard;
-            let held = self.owners.get(&shard);
-            !row.owes && held.is_none_or(|&(_, g, e)| (g, e) > (generation, attempts))
-        };
-        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter().enumerate())
-            .filter(|&(at, row)| handed(row) || (self.idle(at) && over(row)))
-            .map(|(_, row)| (row.action.id.bytes(), row.action))
+        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter())
+            .filter(|row| matches!(row.progress, Progress::Verified { .. }))
+            .filter(|row| target(&row.action).is_some())
+            .map(|row| (row.action.id.bytes(), row.action))
             .collect();
         self.leave(&left);
         for admitted in &mut self.actions {
@@ -1785,35 +1786,66 @@ impl Gate {
         });
     }
 
-    fn idle(&self, at: usize) -> bool {
-        let row = &self.actions[at];
-        let id = row.action.id;
-        if !matches!(row.progress, Progress::Abandoned { spent: true, .. }) {
-            return false;
-        }
-        let pending = self.omitted.contains(&id.bytes()) || self.began.ended.contains(&id.bytes());
-        let release = row.action.release().filter(|&release| row.of(release));
-        let canary = release.and_then(|release| self.canary(release, None));
-        !pending && canary.is_none_or(|canary| canary.action.id != id)
+    fn slot(&self, row: &Admitted, record: &ShardRecord) -> bool {
+        let installed = self.wave.as_ref().map(|started| started.release.id);
+        let (_, generation, _) = row.action.shard;
+        let read =
+            (row.action.release()).is_some_and(|release| installed.is_none_or(|id| id == release));
+        read && record.owner == row.action.host && record.generation == generation
+    }
+
+    fn shown(&self, row: &Admitted, observation: &Observation<'_>) -> bool {
+        let (host, id) = (row.action.host, row.action.id);
+        let (shard, generation, attempts) = row.action.shard;
+        let report = observation.host(host).and_then(|fact| fact.report);
+        let own = |exit: Exit| exit.operation == id || exit.operation == cancel_identity(id);
+        report.is_some_and(|report| {
+            (report.entries.iter())
+                .filter(|entry| entry.shard == shard && at_tenure(entry, generation, attempts))
+                .filter_map(|entry| in_progress(entry, host, records(observation)))
+                .any(own)
+        })
+    }
+
+    fn parent_of(&self, retry: &Action) -> Option<&Admitted> {
+        (self.actions.iter()).find(|row| {
+            row.progress == Progress::Replaced
+                && replaces(&row.action, retry)
+                && retry_identity(row.action.id, 1) == retry.id
+        })
     }
 
     fn shed(&mut self, observation: &Observation<'_>) {
         let spacing_us = self.bounds.spacing_us;
+        let spaced = |row: &Admitted| {
+            row.action.admitted_us.saturating_add(spacing_us) <= observation.now_us
+        };
         let over = |row: &Admitted| {
             let (shard, generation, attempts) = row.action.shard;
             let past = |record: &ShardRecord| {
                 (record.generation, record.attempts) > (generation, attempts)
+                    && !self.slot(row, record)
             };
-            let spaced = row.action.admitted_us.saturating_add(spacing_us) <= observation.now_us;
-            spaced
-                && match observation.shard(shard) {
-                    Some(fact) => fact.record.is_some_and(past),
-                    None => !self.owners.contains_key(&shard),
-                }
+            match observation.shard(shard) {
+                Some(fact) => fact.record.is_some_and(past),
+                None => !self.owners.contains_key(&shard),
+            }
         };
-        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter().enumerate())
-            .filter(|&(at, row)| self.idle(at) && over(row))
-            .map(|(_, row)| (row.action.id.bytes(), row.action))
+        let pending = |row: &Admitted| {
+            let id = row.action.id.bytes();
+            self.omitted.contains(&id) || self.began.ended.contains(&id)
+        };
+        let canary = |row: &Admitted| {
+            let release = row.action.release().filter(|&release| row.of(release));
+            let held = release.and_then(|release| self.canary(release, None));
+            held.is_some_and(|held| held.action.id == row.action.id)
+        };
+        let left: BTreeMap<[u8; 16], Action> = (self.actions.iter())
+            .filter(|row| matches!(row.progress, Progress::Abandoned { spent: true, .. }))
+            .filter(|row| !pending(row) && spaced(row) && over(row))
+            .filter(|row| self.parent_of(&row.action).is_none_or(spaced))
+            .filter(|row| !self.shown(row, observation) && !canary(row))
+            .map(|row| (row.action.id.bytes(), row.action))
             .collect();
         if !left.is_empty() {
             self.leave(&left);
@@ -2228,6 +2260,7 @@ impl Gate {
         self.surveyed |= self.rebuilt;
         self.began.taken = None;
         self.began.ended.clear();
+        self.began.listed.take();
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,
@@ -2863,14 +2896,14 @@ impl Gate {
             watched,
             taken: None,
             ended,
-            listed: listed(observation.volumes, &self.named),
+            listed: OnceLock::new(),
         };
     }
 
-    /// `tick_names` pairs [`Gate::named`] with the [`Listed`] attachments that [`Gate::begin`] read from the tick's listing.
-    fn tick_names(&self) -> Names<'_> {
+    fn tick_names<'a>(&'a self, observation: &Observation<'a>) -> Names<'a> {
         Names {
             pairs: &self.named,
+            volumes: observation.volumes,
             listed: &self.began.listed,
         }
     }
@@ -3691,7 +3724,8 @@ impl Gate {
         };
         let flight = self.flight(observation);
         let pairs = observation.pairs();
-        match self.check(&action, observation, &flight, &pairs, self.tick_names()) {
+        let names = self.tick_names(observation);
+        match self.check(&action, observation, &flight, &pairs, names) {
             Ok(()) => Ok(action),
             Err(reason @ Reason::Busy) => {
                 let owner = observation.host(action.host);
@@ -3753,9 +3787,10 @@ impl Gate {
             return Err(reason);
         }
         let pairs = self.names(observation);
-        let listed = listed(observation.volumes, &pairs);
+        let listed = OnceLock::new();
         let names = Names {
             pairs: &pairs,
+            volumes: observation.volumes,
             listed: &listed,
         };
         self.delivers(&action, observation, names)
@@ -3967,7 +4002,8 @@ impl Gate {
         let barred = barred && !super::tests::planted(super::tests::Plant::NamesByCheck);
         let mut first = None;
         for action in self.candidates(observation) {
-            match self.check(&action, observation, &flight, &pairs, self.tick_names()) {
+            let names = self.tick_names(observation);
+            match self.check(&action, observation, &flight, &pairs, names) {
                 Ok(()) => {
                     self.admit(action, out);
                     return (State::Admitting, None);
@@ -4002,8 +4038,9 @@ impl Gate {
     fn withholds(&self, observation: &Observation<'_>) -> bool {
         let store = Err(Reason::Store);
         self.unpaired(observation)
-            && (self.unreleased())
-                .any(|action| self.delivers(action, observation, self.tick_names()) == store)
+            && (self.unreleased()).any(|action| {
+                self.delivers(action, observation, self.tick_names(observation)) == store
+            })
     }
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
@@ -4068,7 +4105,7 @@ impl Gate {
             Some(reason) => Err(reason),
             None => {
                 let pairs = observation.pairs();
-                let names = self.tick_names();
+                let names = self.tick_names(observation);
                 self.check_in_place(&retry, Some(at), observation, &flight, &pairs, names)
             }
         };
@@ -4557,16 +4594,21 @@ impl Gate {
         let anew = super::tests::planted(super::tests::Plant::NamesByCheck).then(|| {
             let pairs = self.names(observation);
             let read = |&(_, volume): &(Shard, VolumeId)| {
+                super::tests::listing_read();
                 let ids = ListedVolume::attachments_of(observation.volumes?, volume)?;
                 Some((volume, ids.to_vec()))
             };
             let listed = observation
                 .volumes
                 .map(|_| pairs.iter().filter_map(read).collect());
-            (pairs, listed)
+            (pairs, OnceLock::from(listed))
         });
         #[cfg(test)]
-        let names = (anew.as_ref()).map_or(names, |(pairs, listed)| Names { pairs, listed });
+        let names = (anew.as_ref()).map_or(names, |(pairs, listed)| Names {
+            pairs,
+            volumes: observation.volumes,
+            listed,
+        });
         let listed = || {
             (sides.iter().flatten()).any(|&(instance, report)| attached(names, instance, report))
         };
@@ -4855,12 +4897,14 @@ fn attached(names: Names<'_>, instance: InstanceId, report: &HostReport) -> bool
     };
     let open = (names.pairs.iter().map(|&(_, volume)| volume)).filter(|&volume| !settled(volume));
     open.into_iter().any(|volume| {
-        let ids = (names.listed.as_ref()).and_then(|listed| listed.get(&volume));
+        let ids = (names.listed().as_ref()).and_then(|listed| listed.get(&volume));
         ids.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
     })
 }
 
 fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>) -> Listed {
+    #[cfg(test)]
+    super::tests::listing_read();
     let named: BTreeSet<VolumeId> = names.iter().map(|&(_, volume)| volume).collect();
     let mut rows: BTreeMap<VolumeId, Vec<ListedVolume>> = BTreeMap::new();
     for row in volumes?.iter().filter(|row| named.contains(&row.volume)) {

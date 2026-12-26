@@ -68,6 +68,40 @@ fn a_tick_walks_the_reports_twice_for_its_names_whatever_the_number_of_its_candi
     );
 }
 
+fn listing_reads_of_three_ticks() -> [usize; 3] {
+    let mut world = named_by_hosts_1_and_2(World::new());
+    let mut gate = gate_with(2, 2);
+    let mut reads = [0; 3];
+    let wave = vec![start(A, release(1, NEW))];
+    for (at, commands) in [Vec::new(), wave, Vec::new()].into_iter().enumerate() {
+        if at == 2 {
+            world.departed.clear();
+        }
+        world.later(1);
+        let observation = world.observation();
+        listing_reads();
+        let outcome = gate.tick(&observation, commands);
+        reads[at] = listing_reads();
+        let held = (State::Held, Some(Reason::Inventory));
+        let idle = (State::Idle, Some(Reason::NoWave));
+        let expected = if at == 0 { idle } else { held };
+        assert_eq!((outcome.state, outcome.reason), expected, "tick {at}");
+        assert_eq!(outcome.admitted, []);
+    }
+    reads
+}
+
+#[test]
+fn a_tick_reads_the_listing_once_for_its_names_and_only_where_a_check_reaches_it() {
+    assert_eq!(listing_reads_of_three_ticks(), [0, 0, 1]);
+}
+
+#[test]
+fn control_names_by_check_fails_the_listing_read_count() {
+    let reads = with_plant(Plant::NamesByCheck, listing_reads_of_three_ticks);
+    assert_eq!(reads, [0, 4, 4]);
+}
+
 #[test]
 fn control_names_by_check_fails_the_walk_count() {
     let one = with_plant(Plant::NamesByCheck, || {
