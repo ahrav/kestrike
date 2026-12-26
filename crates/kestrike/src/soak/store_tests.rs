@@ -3972,6 +3972,58 @@ fn an_empty_store_directory_that_a_live_store_value_holds_is_not_made_again() {
 }
 
 #[test]
+fn a_watermark_that_takes_the_log_s_name_behind_a_first_run_s_look_stands_and_no_shard_is_created()
+{
+    let mut seen = Vec::new();
+    for shared in [false, true] {
+        let state = state(&format!("seed-taken-{shared}"));
+        let store = state.join(STORE_DIR);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let (log, restored) = (store.join("watermark"), state.join("restored"));
+        fs::rename(&log, &restored).unwrap();
+        for name in names(&store) {
+            fs::remove_file(store.join(name)).unwrap();
+        }
+        let live = shared.then(|| {
+            let (live, _) = gated_client(&lock).unwrap();
+            fs::remove_file(&log).unwrap();
+            live
+        });
+        let (marked, bytes) = (
+            fs::metadata(&restored).unwrap().ino(),
+            fs::read(&restored).unwrap(),
+        );
+        let (from, to, mut once) = (restored, log.clone(), true);
+        let observe = move |step| {
+            if step == RecordStep::Create && std::mem::take(&mut once) {
+                fs::rename(&from, &to).unwrap();
+            }
+        };
+        let (run, _) = scripted_run(&[], observe, || match shared {
+            true => gated_client(&lock).map(drop),
+            false => volume_session(&mut lock, "vol-0a").map(drop),
+        });
+        let stands =
+            fs::metadata(&log).unwrap().ino() == marked && fs::read(&log).unwrap() == bytes;
+        let left = names(&store);
+        drop(live);
+        drop(lock);
+        remove(&state);
+        seen.push((run, stands, left));
+    }
+    let taken =
+        "soak watermark: the record's name is taken, and the entry under it stands as it stood";
+    let refused = || (Err(taken.to_owned()), true, vec!["watermark".to_owned()]);
+    assert_eq!(
+        seen,
+        [refused(), refused()],
+        "a run of its own, and a join of a live store value whose marks are empty: (the open; whether the \
+         watermark that took the name keeps its inode and its bytes; the store's entries)"
+    );
+}
+
+#[test]
 fn a_store_that_publishes_a_record_again_leaves_a_file_that_took_its_name_and_no_file_of_its_own() {
     let state = state("renewal-taken");
     let key = |shard| Key::Shard(Shard::new(shard).unwrap());

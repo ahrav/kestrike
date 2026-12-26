@@ -1259,6 +1259,10 @@ impl HeldLog {
         Ok(Self { log, dir })
     }
 
+    fn seed(&mut self) -> io::Result<()> {
+        self.log.seed()
+    }
+
     fn located(&self, error: io::Error) -> io::Error {
         match UnreadFormat::of(&error) {
             Some(cause) => {
@@ -1490,11 +1494,15 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
-    let first = first_run(store, &mut log)?;
+    let first = first_run(store, &mut log, HeldLog::seed)?;
     Ok((log, first))
 }
 
-fn first_run(store: &LocalStore, log: &mut impl WatermarkLog) -> Result<bool, Unopened> {
+fn first_run<L: WatermarkLog>(
+    store: &LocalStore,
+    log: &mut L,
+    seed: fn(&mut L) -> io::Result<()>,
+) -> Result<bool, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
@@ -1509,9 +1517,9 @@ fn first_run(store: &LocalStore, log: &mut impl WatermarkLog) -> Result<bool, Un
     };
     if first {
         match log.load() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => log
-                .record(&Watermark::default())
-                .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                seed(log).map_err(|error| Unopened::other(format!("soak watermark: {error}")))?
+            }
             Ok(mark) if mark.shard_mark(shard).is_some() => {
                 return Err(Unopened::Records(format!(
                     "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
@@ -1655,6 +1663,13 @@ impl SharedLog {
         Ok(done)
     }
 
+    fn seed(&mut self) -> io::Result<()> {
+        self.written(|shared| {
+            shared.covered(&Watermark::default())?;
+            shared.log.seed()
+        })
+    }
+
     /// # Errors
     ///
     /// `covered` returns `Other` if any member of `mark` falls below its live watermark.
@@ -1727,7 +1742,8 @@ impl Shared {
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
             drop(values);
             let shared = Self(Some(value));
-            let first = shared.with(|held| first_run(&held.store, &mut held.log))?;
+            let first =
+                shared.with(|held| first_run(&held.store, &mut held.log, SharedLog::seed))?;
             return Ok((shared, first));
         }
         let store = LocalStore::over(dir, owner).map_err(failed)?;

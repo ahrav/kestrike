@@ -895,6 +895,14 @@ enum Staged {
 
 type Live = (File, Vec<u8>);
 
+/// `Published` selects how [`written`] publishes the new file: `Create` requires a vacant name, `Over` exchanges
+/// the new file with the file read, and `Replace` renames over any entry.
+enum Published<'a> {
+    Create,
+    Over(&'a File),
+    Replace,
+}
+
 impl Staged {
     fn of(bytes: &[u8]) -> Self {
         let Ok((staged, indices, slots, version)) = Watermark::decode_staged(bytes) else {
@@ -1128,6 +1136,20 @@ impl FileLog {
         })
     }
 
+    /// `seed` publishes the empty watermark only if the log's name is vacant. An existing entry stays unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
+    /// entry at the log's name.
+    pub(crate) fn seed(&mut self) -> io::Result<()> {
+        self.table = None;
+        let (owner, mark) = (owner()?, Watermark::default());
+        let (slots, create) = (mark.doubled(), Published::Create);
+        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
+        Ok(())
+    }
+
     pub(crate) fn pinned(&self) -> io::Result<File> {
         self.dir.placed(&self.name)
     }
@@ -1242,7 +1264,7 @@ impl WatermarkLog for FileLog {
             &self.name,
             mark,
             mark.doubled(),
-            None,
+            Published::Replace,
             owner,
         )?);
         Ok(())
@@ -1378,8 +1400,8 @@ impl WatermarkLog for FileLog {
                 // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
                 // the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.dir, &self.name, &mark, capacity, Some(&file), owner)
-                    .map_err(unconverted)?
+                let over = Published::Over(&file);
+                written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
         if !self.dir.links_placed(&self.name, &table.file)? {
@@ -1391,10 +1413,10 @@ impl WatermarkLog for FileLog {
 }
 
 /// Replaces the file at `path` whole with `mark` in a table of `slots` slots, as [`Watermark::encoded`] lays it
-/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With `read`,
+/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With [`Published::Over`],
 /// the file a converting reload read at `path`, the writer replaces that file and no other: it exchanges the new
-/// file with the entry at the path and unlinks the entry it displaced only where that is `read`
-/// (`Mappings::write_kept_over`); a record passes none and replaces whatever file the path names,
+/// file with the entry at the path and unlinks the entry it displaced only where that is the file read
+/// (`Mappings::write_kept_over`); a record passes [`Published::Replace`] and replaces whatever file the path names,
 /// since the marks it writes are the client's own.
 ///
 /// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
@@ -1409,13 +1431,13 @@ impl WatermarkLog for FileLog {
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
-/// with `read`, `NotFound`, with the path naming what it named, where the path names another file than `read`
+/// with [`Published::Over`], `NotFound`, with the path naming what it named, where the path names another file than the file read
 /// or none: nothing of the record is left where the error carries the writer's `Displaced`, and where it
 /// carries `DisplacedUncleared` the writer's cleanup failed and its file may stand, at the displaced name or
 /// at the staging name, where the sweep of the log's next open
 /// ([`FileLog::swept`]) keeps it while it holds marks and the log beside it does not load, and that open is
-/// refused; with `read`, `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
-/// own error on a file system that refuses it, each with `read` at the path and nothing of the record left;
+/// refused; with [`Published::Over`], `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
+/// own error on a file system that refuses it, each with the file read at the path and nothing of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
@@ -1426,16 +1448,20 @@ fn written(
     name: &std::ffi::OsStr,
     mark: &Watermark,
     slots: usize,
-    read: Option<&File>,
+    published: Published<'_>,
     owner: u32,
 ) -> io::Result<Table> {
+    use crate::bind::Mappings;
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = mark.encoded(slots);
-    let file = match read {
-        Some(read) => crate::bind::Mappings::write_kept_over(dir, name, &bytes, read)?,
-        None => crate::bind::Mappings::kept_in(dir, name, &bytes, true, None)?,
+    let file = match published {
+        Published::Over(read) => Mappings::write_kept_over(dir, name, &bytes, read)?,
+        Published::Replace => Mappings::kept_in(dir, name, &bytes, true, None)?,
+        Published::Create => {
+            Mappings::create_kept_in(dir, name, &bytes).map_err(|(error, _)| error)?
+        }
     };
     let meta = file.metadata()?;
     if !private(&meta, owner) || meta.nlink() > 1 {
