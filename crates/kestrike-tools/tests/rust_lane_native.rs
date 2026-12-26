@@ -441,14 +441,15 @@ fn rebuilt(lane: &Lane, archive: &Path) {
     ran("ar", &words, Some(&lane.path("tmp")));
 }
 
-/// The lane exports the digest of `measurement`'s `Archive: ` rows as `SPDK_SYS_ARCHIVES`.
-fn linked_digest(measurement: &str) -> String {
+/// The lane exports `measurement`'s `Archive: ` rows as `SPDK_SYS_ARCHIVE_ROWS` and their digest
+/// as `SPDK_SYS_ARCHIVES`.
+fn linked_rows(measurement: &str) -> String {
     let rows = measurement
         .lines()
         .filter(|line| line.starts_with("Archive: "));
     let rows: String = rows.map(|row| format!("{row}\n")).collect();
     assert!(!rows.is_empty(), "{measurement}");
-    hexdigest(rows.as_bytes())
+    rows
 }
 
 struct Measured {
@@ -586,29 +587,41 @@ fn preflight_binds_the_record_lineage_and_refuses_one_the_install_does_not_measu
 fn preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_among_them() {
     let set = measured_install(&[ARCHIVES[0], ARCHIVES[1], "libisal.a"]);
     let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
-    let exported = |row: &str, linked: &str| {
+    let exported = |row: &str, rows: &str| {
         let (step, _, evidence) = preflight_in(lane, machine, lineage, None);
         let failure = kept(&evidence.join("failure.txt"), &step, row);
         assert!(!failure.contains("lineage"), "{failure}{}", step.stderr);
         let started = read(&lane.path("cargo-env"));
+        let linked = hexdigest(rows.as_bytes());
         let exported = format!("SPDK_SYS_ARCHIVES={linked}\n");
         assert!(
             started.contains(&exported),
             "{row}: the lane's cargo starts without the digest {linked} of the measured Archive \
              rows: {started}"
         );
+        let exported = format!("SPDK_SYS_ARCHIVE_ROWS={rows}");
+        assert!(
+            started.contains(&exported),
+            "{row}: the lane's cargo starts without the measured Archive rows in \
+             SPDK_SYS_ARCHIVE_ROWS"
+        );
+        assert_eq!(
+            rows.as_bytes(),
+            bytes(&evidence.join("native-archive-rows.txt")),
+            "{row}: the exported rows are the bytes of native-archive-rows.txt"
+        );
         hexdigest(&bytes(&evidence.join("native-archives.txt")))
     };
-    let linked = linked_digest(&set.measure);
+    let linked = linked_rows(&set.measure);
     let archives = exported("as measured", &linked);
     let install = lane.path("install");
     rebuilt(lane, &install.join("lib/libisal.a"));
-    let bundled = linked_digest(&lineage_of(lane, &install, &top().join(INSTALL)));
+    let bundled = linked_rows(&lineage_of(lane, &install, &top().join(INSTALL)));
     assert_ne!(bundled, linked, "the rebuilt libisal.a hashes as the first");
     let listed = exported("a rebuilt bundled archive", &bundled);
     assert_eq!(listed, archives, "native-archives.txt lists libisal.a");
     rebuilt(lane, &install.join("lib/librte_eal.a"));
-    let relinked = linked_digest(&lineage_of(lane, &install, &top().join(INSTALL)));
+    let relinked = linked_rows(&lineage_of(lane, &install, &top().join(INSTALL)));
     assert_ne!(
         relinked, bundled,
         "the rebuilt librte_eal.a hashes as before"
@@ -811,7 +824,15 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
     );
     executable(&lane.bin().join("git"), &git);
     executable(&lane.bin().join("make"), make);
+    host_program_stand_ins(lane);
     (spdk, dpdk)
+}
+
+fn host_program_stand_ins(lane: &Lane) {
+    for program in ["meson", "ninja", "autoreconf", "nasm"] {
+        let version = format!("#!/bin/sh\necho 'stub {program} 1.0'\n");
+        executable(&lane.bin().join(program), &version);
+    }
 }
 
 /// The variables a Bash script sets for itself under an empty environment.
@@ -1281,6 +1302,7 @@ impl<'lane> Patched<'lane> {
         );
         executable(&lane.bin().join("git"), &stand_in);
         executable(&lane.bin().join("make"), MAKE);
+        host_program_stand_ins(lane);
         let scratch = lane.path("build-tmp");
         made(&scratch);
         Self {
@@ -2434,6 +2456,33 @@ fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
     assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
     let written = fs::metadata(record).expect("the record stands");
     assert_eq!(written.permissions().mode() & 0o7777, 0o640);
+}
+
+#[test]
+fn record_refuses_a_lineage_that_takes_a_record_of_one_mebibyte_past_the_readers_bound() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let line = "Note: n\n";
+    let room = (1 << 20) - recorder.head.len();
+    let notes = format!(
+        "{}{}",
+        "N".repeat(room % line.len()),
+        line.repeat(room / line.len())
+    );
+    let record = format!("{}{notes}", recorder.head);
+    assert_eq!(record.len(), 1 << 20, "the record holds one mebibyte");
+    written(&recorder.record, record);
+    recorder.refused_keeping("it holds more than 1048576 bytes");
+    let shorter = format!("{}{}", recorder.head, &notes[line.len() * 64..]);
+    written(&recorder.record, &shorter);
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let kept = read(&recorder.record);
+    let lineage = kept.strip_prefix(shorter.as_str());
+    assert!(
+        lineage.is_some_and(|lineage| lineage.starts_with(&recorder.source())),
+        "a record with room for its lineage did not take it"
+    );
 }
 
 #[test]
