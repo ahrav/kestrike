@@ -880,6 +880,17 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
 }
 
 #[test]
+fn an_interrupt_of_a_running_case_ends_it_with_130() {
+    let interrupt = Interrupt::new();
+    let case = typecheck("interrupted", None);
+    let quint = "#!/bin/sh\nexec sleep 3600\n";
+    let ran = own_behind(&case, quint, 3600, &interrupt, &|_| {
+        interrupt.record(libc::SIGINT);
+    });
+    assert_eq!(ran.end, End::Stopped(130));
+}
+
+#[test]
 fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
     let ran = own(
         &typecheck("plain", None),

@@ -656,9 +656,11 @@ fn a_summary_off_the_log_s_facts_is_a_mismatch_ahead_of_its_seconds() {
 
 #[test]
 fn seconds_other_than_a_finite_count_are_a_tool_failure_ahead_of_the_view_s_constants() {
+    let above = format!("1{}", "0".repeat(400));
     for (seconds, written) in [
         ("Infinity", "inf"),
         ("NaN", "nan"),
+        (&above, &above),
         ("-1.0", "-1.0"),
         (r#""1.0""#, "'1.0'"),
         ("true", "True"),
@@ -834,9 +836,11 @@ fn a_simulation_off_its_samples_or_its_witnesses_is_a_mismatch() {
 #[test]
 fn a_simulation_s_average_is_a_finite_number_at_or_above_zero() {
     let lengths = |average: &str| format!(r#"{{"max": 9, "average": {average}}}"#);
+    let above = format!("1{}", "0".repeat(400));
     for (average, written) in [
         ("Infinity", "inf"),
         ("NaN", "nan"),
+        (&above, &above),
         ("-1.0", "-1.0"),
         ("true", "True"),
         (r#""4.5""#, "'4.5'"),

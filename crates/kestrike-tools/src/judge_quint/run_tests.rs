@@ -205,12 +205,17 @@ fn a_record_s_run_members_are_written_for_a_run_and_read_from_a_record() {
     assert_eq!(read(ci), github_record);
     let ci = r#"{"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null}"#;
     let host = r#"{"QUINT_HOST_RUN": null}"#;
-    for (record, member, held) in [
-        (r#"{"host": 7}"#, host, "7"),
-        (r#"{"host": null}"#, host, "null"),
-        (r#"{"ci": null}"#, ci, "null"),
+    let job = r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_JOB": "quint"}"#;
+    let named = r#"{"QUINT_HOST_RUN": null, "GITHUB_JOB": "quint"}"#;
+    for (name, member, held) in [
+        ("host", host, "7"),
+        ("host", host, "null"),
+        ("host", host, named),
+        ("ci", ci, "null"),
+        ("ci", ci, job),
     ] {
-        assert_eq!(read(record), nothing.replace(member, held), "{record}");
+        let record = format!(r#"{{"{name}": {held}}}"#);
+        assert_eq!(read(&record), nothing.replace(member, held), "{record}");
     }
 }
 
