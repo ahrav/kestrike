@@ -23,8 +23,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 
 use kestrike::bind::HeldDirectory;
@@ -555,8 +555,14 @@ impl fmt::Display for Unstamped {
 /// # Errors
 ///
 /// [`Unstamped`] with the first condition that failed.
-pub fn sealed_stamp(directory: &File, writer: Host, key: StatusKey) -> Result<u64, Unstamped> {
-    let bytes = match file::read(&within(directory, SEALED), MAX_LEN as u64, Access::Private) {
+pub fn sealed_stamp(
+    directory: &HeldDirectory,
+    writer: Host,
+    key: StatusKey,
+) -> Result<u64, Unstamped> {
+    let held = directory.as_fd().as_raw_fd();
+    let path = PathBuf::from(format!("/proc/thread-self/fd/{held}")).join(SEALED);
+    let bytes = match file::read(&path, MAX_LEN as u64, Access::Private) {
         Ok(bytes) => bytes,
         Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Err(Unstamped::Absent);

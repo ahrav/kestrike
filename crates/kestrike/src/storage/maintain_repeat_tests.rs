@@ -1583,6 +1583,9 @@ fn sized_members(sizes: &[usize], leased: &[usize], allowance: u64, spare: usize
         low_units: spare as u64 + 6,
         min_free_slots: 1,
         retired_units: allowance,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let widest = sizes.iter().chain(leased).copied().max().unwrap();
     let held: usize = sizes.iter().chain(leased).sum();
