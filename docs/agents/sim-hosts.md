@@ -728,7 +728,11 @@ its own thread beside the sweep, one at a time:
 
 Any failed step removes the staging directory, giving its directories
 owner access first when a read-only one blocks the removal, and names the
-cause under `fetch_error`. A step that fails before the replacement
+cause under `fetch_error`. A fetch that downloads holds `builds/` to
+the private-directory check of the state directory ahead of its first
+store call and of every removal under `builds/`, and names a refusal
+by that path, a link in its
+place included. A step that fails before the replacement
 leaves an existing `builds/<build>/` as it was. The replacement removes
 the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
@@ -795,7 +799,9 @@ While it waits, `fetch_error` of the health record reads
 `the sweep`, `a confirm`, `the profile probe` and `the store pass`,
 joined by commas, then ` to end: ` and why the fetch is due: the
 build's failed check, or
-`builds/<build>/record.json names another campaign binary`. It stands
+`builds/<build>/record.json names another campaign binary`, or
+`names another commit` where the record differs in its commit id
+alone. It stands
 beside the error of an earlier failed fetch, the two joined by `; `,
 and is a warning of [`status`](#health-and-status). The fetch starts at
 the first poll at which none of them runs, which is a stint boundary
@@ -822,10 +828,14 @@ the probe finish within the stint that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
-names the commit's binary. A build whose record is missing or damaged
+equals the commit record, its commit id included. A build whose record
+is missing, damaged or under another commit id
 while its build record and binary still have the commit record's digests
 gets a new `record.json` and no download, so the archive a running sweep
-or `confirm` uses stays in place; any other build without a valid record
+or `confirm` uses stays in place. Where that file cannot be replaced,
+the build is fetched again, and the error of a download that then
+fails ends with `; the record alone was not replaced: ` and the cause.
+Any other build without a valid record
 is fetched again. The sweep's archive verification checks the other members before
 each use. Before each sweep, each `confirm` and each snapshot the runner
 checks the binary against `builds/<build>/record.json`; a binary whose
@@ -842,29 +852,43 @@ to the private-directory check of the state directory, each where it
 stands and ahead of every read of a file under it: a directory that
 another user can write, or a link in its place, is refused by its path,
 and a fetch of the build `current.json` names then replaces the entry
-itself and never writes through it. The refusal reads the path, the
-cause and
-`; chmod go-w cures a directory of this user; a link or another user's directory gives way to one`,
+itself and never writes through it. The refusal reads
+`chmod 00700 cures this user's directory, another entry gives way to one: `,
+the path and the cause,
 and a runner whose build in force fails this check names it as the
 reason of phase `blocked`. `status` and
-[`report`](#report) quote 256 bytes of a reason, which hold this line
-whole for the unit's state directory. For a build that `current.json` does
-not name, a person does what the line says: `chmod go-w` on a directory
+[`report`](#report) quote 256 bytes of a reason, and the cure stands
+at the front of the line, so those bytes hold it also behind the words
+of a fetch's wait or the root's name of an upload error, where that
+reason stands first in its field. The check refuses
+one of the two directories whose mode gives its owner no search
+permission in the same way, with the cure ahead of
+`<path> has mode <mode>, which gives its owner no search permission`. For a build that `current.json` does
+not name, a person does what the line says: `chmod 00700` on a directory
 of the runner's user, and in place of a link or of another user's
 directory a directory that the runner's user made, with the build's
-files in it. A directory takes a `chmod` in place, unlike a file: an
+files in it. GNU `chmod` clears the set-user-ID and set-group-ID bits
+of a directory for a mode of five digits and keeps them for `700`. A directory takes a `chmod` in place, unlike a file: an
 entry is made in it only by a call that its mode admits at that time,
 and the three files keep their own check. For the build that a stint
 sweeps or a fetch would reuse, `builds/<build>/archive/` also has mode
 0700, the mode a fetch leaves and the one `campaign` takes an archive
 directory with. Any other mode reads as a build that is not on disk,
-with
-`<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone; chmod 700 cures a directory of this user`:
+with the same cure ahead of
+`<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone`:
 the fetch of the build `current.json` names replaces the tree, and a
-fetch gives such a tree no `record.json` alone. `retire`, a `confirm`
+fetch gives such a tree no `record.json` alone. A stored archive whose
+directory unpacks to another mode fails its fetch with that line and
+no cure. For that build the
+binary's mode also gives its owner execute permission, as a fetch
+leaves it. A binary without it reads as a build that is not on disk in
+the same way, with
+`<path> has mode <mode>, which gives its owner no execute permission`.
+`retire`, a `confirm`
 and the snapshots of a root hold the archive directory to the
 private-directory check alone and to no exact mode: `campaign confirm`
-names an archive directory it does not take as its own failure.
+names an archive directory it does not take as its own failure, and a
+binary that its owner cannot execute fails their start.
 The same check refuses a
 `record.json`, an `archive/build` or a
 `campaign` that another user can change, for the runner and for
@@ -888,8 +912,11 @@ new one. A build that `current.json` does not name is not fetched: its
 roots' `confirm` fails and their snapshots are named under
 `upload_error`, with the path, until a person puts a fresh copy in
 place: a new file whose content that person has checked, made with a
-safe mode from its creation and renamed over the path, as `install -m`
-does. A `chmod` in place is not enough, for the reason above.
+safe mode from its creation beside the path and renamed over it, as
+`install -m 0755 CHECKED PATH.new` followed by `mv -T PATH.new PATH`
+does. GNU `install` alone unlinks the old file and writes the new one
+under the path itself, with no rename, so a reader can meet a part of
+it. A `chmod` in place is not enough, for the reason above.
 
 ## A stint
 
@@ -1033,10 +1060,17 @@ The runner starts `campaign confirm` for a root of this instance when its
 `suspects.jsonl` holds more complete lines than `confirm/confirmed`
 records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
-empty, or when its confirmation is `failed`. A list or cursor that cannot
-be read also starts one, so `campaign` names the fault. A symlink at the
-list's path starts none, since `campaign` reads it without a fault; the
-store pass names it under `upload_error` and keeps the root. Each poll made
+empty, or when its confirmation is `failed`. A list that cannot
+be read also starts one, so `campaign` names the fault, and so does a
+cursor that reads and holds no count, or more than 64 bytes. A cursor
+that the runner refuses or cannot read starts none, as
+[Snapshots and root deletion](#snapshots-and-root-deletion) states. A symlink at the
+list's path gives no count of unread lines, so that count starts none:
+the store pass names it under `upload_error` and keeps the root. A root
+whose queued jobs or failed `confirm` call for one over such a link
+records `confirmation` `failed` with `<path> is a symbolic link`, or
+stays `held` with that reason, and tries again after one stint. Each
+poll made
 while no `confirm` runs
 considers the current root and one earlier root of this instance in
 order, and starts a `confirm` for the first that needs one. It counts the
@@ -1181,6 +1215,9 @@ removed, which is then fetched again. It leaves an entry under `builds/` whose n
 SHA-256. A removal that fails, or a listing of `assignments/` or `builds/`
 that fails, is named under `cleanup_error` and tried again at the next
 pass; a failed listing removes nothing from that directory in that pass.
+A `builds/` that fails the private-directory check, a link in its
+place included, is named there the same way, and the pass removes
+nothing under it.
 The sweep continues. The bucket keeps every object.
 
 Leave the `builds/<build>/` directory of every root in `state.json` on
@@ -1267,14 +1304,21 @@ place.
    `a stop was requested, so no command of the build was started`, for
    each root whose listing `retire` reached after it had seen a SIGTERM
    or SIGINT. A signal that comes behind that look meets a started
-   command, which `retire` then ends: a cut listing is an error of its
-   row, and a cut `dispose` is exit 10. The listings of one document
+   command. `retire` ends a command that still runs at its next look:
+   a cut listing is an error of its
+   row, and a cut `dispose` is exit 10. A command that has ended by
+   then keeps its outcome. The listings of one document
    hold at most 268,435,456 bytes together, the bound of one listing.
+   A listing that `retire` rejects, such as one without its two
+   arrays, counts no byte toward the total.
    The root whose listing takes the total past that figure, and each
    root behind it, carries an `error` that names the bytes held and the
-   figure, no command starts for a root behind it, and the exit is 1:
-   resolve the roots listed ahead of it, and list again once the runner
-   has deleted them. Each row
+   figure, no command starts for a root behind it, and the exit is 1.
+   The `error` ends with the command that lists that root by itself,
+   the build's own `campaign findings` on the root's `confirm/state`.
+   Run it as `sim` only behind a call of step 1 that printed its
+   document, since the command makes none of the checks of step 1;
+   step 2 takes such a root as it takes any other. Each row
    under `findings` of a listing holds the finding's `id`, `resolved`,
    true or false, `blocker`, true while the finding counts against a
    release, which an unresolved violation, panic or abort does by
@@ -1298,14 +1342,20 @@ place.
    The command makes the checks of step 1 again, refuses a root that
    step 1 does not list, and refuses a root whose `confirm/state` is no
    private directory reached through no link, a missing one included.
-   It then runs the build's `campaign findings` on that root's
+   It refuses a root whose `confirm/confirmed` step 1 refuses, by the
+   same check and with the same line. It then runs the build's
+   `campaign findings` on that root's
    `confirm/state` once more, directly ahead of the write, and compares
    the number of the finding's `dispositions` in that listing with
-   `COUNT`. Where they differ, it starts no `dispose` and exits 15: an
+   `COUNT`. Where they differ, it starts no `dispose` and exits 15. A
+   listing that holds more entries than `COUNT` shows that an
    entry was added since your listing, a `harness` or a
    `release-blocker` that another person recorded, which a `resolved`
    would clear, or the `resolved` of an earlier call of yours that
-   landed. A repeat behind an exit 10, 12, 13 or 14 names the same
+   landed. A listing that holds fewer shows that the call named a
+   count this finding's history never held, such as the count of
+   another finding's or another root's row, since a history only
+   grows. A repeat behind an exit 10, 12, 13 or 14 names the same
    `COUNT` as the first call, so a call that landed is not written
    twice. The comparison narrows the time in which another person's
    decision goes unseen and does not close it. What is left is the time
@@ -1337,14 +1387,14 @@ place.
 
    | Exit | What to do |
    | --- | --- |
-   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold `COUNT` and one entries, the last a `resolved` with the call's evidence. Where they hold more, an entry was written between the read of `retire` and the write of `dispose`. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where the `resolved` of this call stands behind such an entry, it has cleared that decision: append the decision again at once with the build's own `campaign dispose`, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says |
-   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `builds/<build>/archive/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, the listing ahead of the write failed or holds no one row of the finding with its `dispositions`, `retire` had seen a SIGTERM or SIGINT at its last look ahead of a command of the build, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
-   | 15 | the listing that `retire` read ahead of the write holds another number of `dispositions` for the finding than `COUNT`; no `dispose` started and no disposition was written. The line on standard error reads `sim-host retire: finding <ID> of root <CAMPAIGN> holds <N> dispositions and the call names <COUNT>; no disposition was written`. Run step 1 again and read every entry of the finding's `dispositions` behind the first `COUNT`: a `resolved` with this procedure's evidence is an earlier call that landed, and the finding needs no further call; a `harness` or a `release-blocker` is a decision a person reads first. Call again with the new number only behind that reading |
+   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold `COUNT` and one entries, the last a `resolved` with the call's evidence. Where they hold more, an entry was written between the read of `retire` and the write of `dispose`, or behind that write. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where such an entry stands ahead of the `resolved` of this call and that `resolved` is the finding's last entry, this call has cleared that decision: append the decision again with the build's own `campaign dispose`, directly behind a listing that still shows this call's `resolved` last, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says. Where an entry stands behind the `resolved` of this call, a later decision is in force: append nothing, and a person reads the finding's whole history |
+   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `builds/<build>/archive/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, the root's `confirm/confirmed` is refused, the listing ahead of the write failed or holds no one row of the finding with its `dispositions`, `retire` had seen a SIGTERM or SIGINT at its last look ahead of a command of the build, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
+   | 15 | the listing that `retire` read ahead of the write holds another number of `dispositions` for the finding than `COUNT`; no `dispose` started and no disposition was written. The line on standard error reads `sim-host retire: finding <ID> of root <CAMPAIGN> holds <N> dispositions and the call names <COUNT>; no disposition was written`. Run step 1 again. Where `N` is above `COUNT`, read every entry of the finding's `dispositions` behind the first `COUNT`: a `resolved` with this procedure's evidence is an earlier call that landed, and the finding needs no further call; a `harness` or a `release-blocker` is a decision a person reads first. Where `N` is below `COUNT`, the call named a count that this finding never held: check `STATE`, `BUILD`, `CAMPAIGN` and `ID` against the listing and read the finding's whole row. Call again with the number of that row's `dispositions` only behind that reading |
    | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
-   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2, and behind that look exit 10 |
+   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2. Behind that look they meet a started `dispose`: `retire` ends one that still runs at its next look, which is exit 10, and a `dispose` that has ended by then keeps the exit this table gives its code |
    | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
 
    The first form exits 0 with every root listed, 1 where a root's
@@ -2501,7 +2551,8 @@ visible in `systemctl status`. The shell line itself fails with 1 or 2
 when a cgroup write fails; such an exit leaves no new `runs/N/`, and
 `journalctl -u campaign-fuzz` holds its message. After an exit 1 of the
 command, `alarm` stays set in that root: explain the miss first, then
-start a new root with the old corpus, as for a full key table below.
+start a new root with the old corpus, as for a root that counts the key
+`other` below.
 Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
@@ -2539,8 +2590,8 @@ largest pen peak over three one-hour runs was 718 MiB, so the unit
 keeps that count and the default limit. More workers add corpus files,
 and one worker with one CPU merges them within 1,800 seconds, so the
 first run at another count passes step 6's merge check before the
-count stays. A root keeps 16 run directories,
-and the command kills a worker or a merge whose output file it finds
+count stays. A root keeps 16 run directories, and more only where its
+`fuzz.json` was lost or is older than they are, and the command kills a worker or a merge whose output file it finds
 past 64 MiB. It reads the sizes every 100 ms, so a file can end larger
 than that. A run starts at most 15 replacement workers, each with an
 output file of its own, so budget `N + 16` GiB of run output for a root
@@ -2567,7 +2618,7 @@ other than true, and a unit that is not running each need a look. The
 newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
 `fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
 keys its workers failed under, so one read shows each run that ended
-since the last read and is among the 16 a root keeps: a key whose
+since the last read and is among the last 16 below `next`: a key whose
 `rerun` is set there is new in that run, and a run that reads
 `"record": "absent"` below the newest was killed or ended ahead of its
 record. A run in flight at a read is numbered one below that read's
@@ -2575,7 +2626,22 @@ record. A run in flight at a read is numbered one below that read's
 `next`, the run that was in flight at that read is no longer kept and
 its ending went unread. Where the oldest entry's `run` is above that
 `next`, the runs numbered from that `next` up to that entry went unread
-as well. For a merge
+as well.
+
+`runs_from_next` in the output, and a line with `unpruned` in
+`journalctl -u campaign-fuzz` from the start, tell that `runs/` holds
+directories numbered at or above `next`, as behind a lost or an older
+`fuzz.json`. A start can take `next` between the two reads of one
+command, so read again before you act on one. No start files what such a
+directory holds. Each start whose number one of them holds ends with exit
+4, which stops the unit. Once the number has passed them they take kept
+places, up to all 15 below a run, and the root's newest runs are pruned in
+their stead. So stop the unit, move those directories out of `runs/` and
+keep them as records of their own, and start the unit again. A run whose
+number `last.refused` names never ran: the entry of that number in `runs`
+is the older directory's.
+
+For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
@@ -2595,8 +2661,9 @@ no message of the command: `systemctl status` names the signal on its
 main process line, and the journal holds systemd's `Dependency failed`
 line. Save the status output before the next start replaces it.
 
-A root whose key table is full, or whose `alarm` is set, exits 4 at
-every start. As root, stop
+A root whose `fuzz.json` counts the key `other`, which the first failure
+past a full key table leaves, or whose `alarm` is set, exits 4 at every
+start. A root that holds 256 keys and no `other` still starts. As root, stop
 the unit with `systemctl disable --now campaign-fuzz.service`, so that
 a boot starts no run on a root without its corpus. After the move,
 start it with `systemctl start campaign-fuzz.service`, and enable it
@@ -2716,9 +2783,10 @@ archive until it is triaged. Triage each input from step 2 of
 in place of a failure directory: the input file for `input`,
 `first-failure.claim` and `first-failure.bundle` for the first input's
 `claim` and `bundle`, `log` for `stderr.tail`, and the digest alone,
-`BUILD=$(cut -d' ' -f1 "$M/build")`, for the one step 2 reads from
-`record.json`: `build` holds the digest followed by two spaces and `-`,
-as `sha256sum` prints it. A kept input has no key and no stored
+`BUILD=$(cut -d' ' -f1 "$M/build")`, and an empty `INPUT=` for the two
+values step 2 reads from `record.json`: `build` holds the digest followed
+by two spaces and `-`, as `sha256sum` prints it, and no record holds a
+digest of the input, so its copy is rerun unverified. A kept input has no key and no stored
 rerun result. Remove `$M` once `corpus-before` is done with and
 `artifacts` is empty or triaged.
 
