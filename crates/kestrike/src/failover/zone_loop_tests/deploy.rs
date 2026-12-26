@@ -64,7 +64,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
-use super::actuate::Cell as Actuated;
+use super::actuate::{Cell as Actuated, Stalled};
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
@@ -396,6 +396,31 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_delivers_nothing_and_keeps_its_action() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert!(zone.fixture.world.requests.is_empty());
+    assert_eq!(zone.unreleased(), 1);
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
 }
 
 fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
