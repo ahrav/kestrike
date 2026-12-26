@@ -191,7 +191,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   ahead of its first write of the shard record (`Reconciler::retire_spare`), so a third write still in flight then
   refuses its condition, and a planned transfer, which refuses beside a spare that awaits its flip, commits behind
   that write. A withdrawal counts toward the attempts' bound, behind which the shard waits for an operator. A shard
-  whose pending receipt has no named spare enrolls a standby over a volume that reads available. A host whose entry an
+  whose pending receipt is unheld and has no named spare enrolls a standby over a volume that reads available. A host whose entry an
   attempt ended serves again only under a new attach entry, which a reconciler writes behind two listings without the
   host's instance. The first of them stands a settle time and a tick behind the start of the survey that follows the
   one that found the attempt's receipt moved or its spare gone, or that first read the shard behind the attempt, so

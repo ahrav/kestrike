@@ -992,3 +992,49 @@ fn no_attach_entry_goes_out_on_the_survey_that_sees_an_attempt_s_end() {
         }
     }
 }
+
+#[test]
+fn an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end() {
+    use crate::failover::zone_loop::plan::Step;
+    let (mut cell, lost, standby, _) = owner_alone_detached(true);
+    let owner = lost.owner;
+    abandons(cell.store().clone())();
+    cell.fixture.world.volume(lost.active, in_use());
+    let mut out = Transfer::of(&cell, standby);
+    let read = out.reads();
+    assert_eq!(out.writes(read), Ok(()));
+    cell.fixture.owners_serve = true;
+    let hosts = (1..=cell.fixture.hosts).filter_map(Host::new);
+    let others = hosts.filter(|host| ![owner, standby].contains(host));
+    others.for_each(|host| cell.lose(host.get()));
+    let due = |survey: &crate::failover::zone_loop::plan::Survey| {
+        survey.plan().steps.iter().any(|step| {
+            matches!(*step, Step::Designate { shard: of, host, .. } if (of, host) == (shard(1), owner))
+        })
+    };
+    let mut ticks = 0;
+    loop {
+        let survey = cell.survey();
+        if due(&survey) {
+            break;
+        }
+        assert!(ticks < ROUNDS, "no designation of the owner is due");
+        cell.actuate(&survey);
+        cell.after_actuate();
+        ticks += 1;
+    }
+    receipt_moves(cell.store().clone())();
+    cell.now_us += TICK_US;
+    let end_us = cell.now_us;
+    let survey = cell.survey();
+    assert!(due(&survey), "the role is planned on the survey of the end");
+    cell.actuate(&survey);
+    assert_eq!(cell.shard(1).standby, None, "while the end is pending");
+    cell.after_actuate();
+    while cell.shard(1).standby != Some(owner) {
+        assert!(cell.now_us < end_us + 3 * SETTLE_US, "no role");
+        turn(&mut cell);
+    }
+    let named_us = cell.now_us - TICK_US;
+    assert!(named_us >= end_us + 2 * TICK_US + SETTLE_US, "{named_us}");
+}

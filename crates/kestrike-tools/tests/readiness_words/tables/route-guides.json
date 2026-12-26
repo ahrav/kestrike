@@ -2294,7 +2294,7 @@
           "No loop step writes such a receipt.",
           "Exit B's flip reads no generation of the receipt (`unheld` in `failover/reconcile.rs`) and raises the record by one",
           "so the receipt would stay above the flipped record and pending",
-          "would read `Replacing` or `ReplacementHeld` ahead of that volume's health (`pending` and `assess` in `failover/zone_loop/plan.rs`)",
+          "would read `ReplacementHeld` where the receipt is held, and `Replacing` where it is not and that volume reads any health but available (`pending`, `resumes` and `assess` in `failover/zone_loop/plan.rs`)",
           "For every other receipt the phase decides.",
           "So take exit B only with no receipt, with one at `Open`"]},
   {"case": "the_committed_retirement_procedure_takes_no_exit_over_a_receipt_more_than_one_above_its_record",
