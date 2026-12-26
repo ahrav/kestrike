@@ -45,6 +45,14 @@ pub(super) fn document_in(root: &Path, path: &str) -> Result<String, String> {
     reading(path, source_in(root, path)?)
 }
 
+pub(crate) fn flat(path: &str) -> Result<Reading, String> {
+    flat_in(&top(), path)
+}
+
+pub(super) fn flat_in(root: &Path, path: &str) -> Result<Reading, String> {
+    Ok(read_as(path, source_in(root, path)?)?.joined())
+}
+
 /// `read_as` returns the reading of the document at `path` with its mask. `text` holds the line
 /// endings of its file. A Rust file is read as [`source::code`] gives it, with each literal's
 /// content veiled. Every other text has `\r\n` and `\r` read as `\n`: a Markdown document that
@@ -57,7 +65,7 @@ pub(super) fn read_as(path: &str, text: String) -> Result<Reading, String> {
     let text = text::newlines(text);
     if path.ends_with(".md") {
         let veils = markdown::shown(&text)?;
-        Ok(Reading::veiled(text, &veils))
+        Ok(Reading::veiled(text, &veils).page())
     } else {
         Ok(Reading::plain(text))
     }
@@ -163,8 +171,11 @@ impl<'a> Documents<'a> {
     /// mark holds. Every other region reads the document's reading.
     fn region(&mut self, path: &str, region: &[Cut]) -> Result<Found, String> {
         let read = self.get(path);
-        if let Some((Cut::Written, rest)) = region.split_first() {
+        if let Some((first @ Cut::Written, rest)) = region.split_first() {
             let source = read.source.as_ref().map_err(Clone::clone)?;
+            if source.is_empty() {
+                return Err(format!("{first}: the cut leaves an empty text"));
+            }
             return cut_reading(&Reading::plain(source.clone()), rest);
         }
         let text = read.text.as_ref().map_err(Clone::clone)?;
@@ -298,6 +309,8 @@ fn words(region: Result<Found, String>, keys: &Keys) -> Vec<String> {
                 json::line(asked),
                 shortened(&json::line(&found))
             ));
+        } else if text.is_some_and(|reading| !reading.shown()) {
+            failures.push(format!("key equals {}: {VEILED_WHOLE}", json::line(asked)));
         }
     }
     let mut last: Option<(usize, &str)> = None;
@@ -347,6 +360,9 @@ fn shortened(text: &str) -> String {
 /// literal's content, a link's destination or a fence's info string.
 const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
                       fence's info string";
+
+const VEILED_WHOLE: &str = "the region stands inside a literal's content, a link's destination or a fence's \
+                            info string alone";
 
 /// `contains` is `true` where a place of `mark` in a text region holds, and where a list holds an
 /// element equal to `mark` or an object holds it as a key.
