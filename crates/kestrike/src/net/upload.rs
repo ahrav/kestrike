@@ -1048,9 +1048,7 @@ impl<'a> UploadCore<'a> {
                     || header.allocation == upload.serial
             })
         else {
-            if matches!(header.kind, Kind::PutResult | Kind::PutError) {
-                requests.settle(session, header);
-            }
+            Self::ended(requests, session, header);
             return false;
         };
         let retry_us = self.config.retry_us;
@@ -1058,6 +1056,7 @@ impl<'a> UploadCore<'a> {
         let mut follows = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
+                Self::ended(requests, session, header);
                 return false;
             }
             (Kind::PutAuthority, Phase::Begin) => {
@@ -1166,6 +1165,17 @@ impl<'a> UploadCore<'a> {
             Self::follow(requests, session, header);
         }
         true
+    }
+
+    #[cold]
+    fn ended(requests: &mut ClientRequests<'_>, session: Admitted, header: &Header) {
+        match header.kind {
+            Kind::PutResult | Kind::PutError => requests.settle(session, header),
+            Kind::PutAuthority | Kind::PutReady | Kind::PutAck => {
+                requests.answer_upload(session, header);
+            }
+            _ => {}
+        }
     }
 
     #[cold]

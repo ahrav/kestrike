@@ -72,7 +72,7 @@ fn data_for(get: &Header, index: u32, total: u64) -> (Header, Vec<u8>) {
 }
 
 #[test]
-fn each_start_or_data_frame_of_a_cancelled_get_draws_one_cancel() {
+fn the_start_and_data_frames_of_a_cancelled_get_draw_at_most_one_cancel_a_poll() {
     let pool = test_pool(4, 2).unwrap();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 2, 4, 8);
@@ -216,7 +216,7 @@ fn a_late_start_of_a_cancelled_get_names_that_get_and_the_next_get_of_its_wire_s
 }
 
 #[test]
-fn a_cancel_the_transport_did_not_take_stays_due_and_a_get_s_cancel_leaves_behind_the_poll_s_gets()
+fn a_cancel_the_transport_did_not_take_stays_due_and_a_due_cancel_leaves_ahead_of_the_poll_s_gets()
 {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut client = client(&releases, 4, 4, 16);
@@ -241,16 +241,16 @@ fn a_cancel_the_transport_did_not_take_stays_due_and_a_get_s_cancel_leaves_behin
             .unwrap()
     });
     let wires = gets.map(|id| client.wire(id).expect("a live GET"));
-    let mut first = None;
-    client.poll(0, 3, |ask| {
-        first = first.or(Some(Asked::from(&ask)));
-        true
-    });
-    client.unsend(first.expect("the GET of the lowest table slot"));
+    assert_eq!(
+        polled(&mut client, 3),
+        [cancel, (Kind::Get, wires[1], 0), (Kind::Get, wires[2], 0)],
+        "the due CANCEL leaves ahead of the poll's first GET"
+    );
+    client.start(SESSION, &start, 0);
     assert_eq!(
         polled(&mut client, 8),
-        [(Kind::Get, wires[3], 0), (Kind::Get, wires[0], 0), cancel],
-        "the CANCEL waits behind every GET of its poll"
+        [cancel, (Kind::Get, wires[3], 0), (Kind::Get, wires[0], 0)],
+        "a CANCEL due behind the scan's cursor leaves ahead of the GETs as well"
     );
     assert!(!client.due());
     client.start(SESSION, &start, 0);
@@ -426,5 +426,107 @@ fn the_owner_s_answer_to_the_client_s_put_cancel_settles_a_retained_upload_and_i
         requests.take_left(),
         None,
         "the owner's answer settled the identity"
+    );
+}
+
+#[test]
+fn the_owner_s_frame_of_an_upload_its_spent_resends_ended_draws_one_put_cancel() {
+    for retired in [false, true] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let (mut requests, mut core) = uploads(&releases);
+        let (id, left) = begun(&mut core, &mut requests, 6);
+        core.prepare(&mut requests, id, 0, 0, 60_000).unwrap();
+        let ended_us = silent(&mut core, &mut requests, id);
+        assert!(
+            !retired || core.abandon(&mut requests, id) && core.close(&mut requests, id),
+            "the upload retires"
+        );
+        for kind in [Kind::PutReady, Kind::PutAck, Kind::PutAuthority] {
+            let frame = Header {
+                allocation: left.serial,
+                ..header(kind, left.wire, left.key)
+            };
+            assert!(!core.receive(&mut requests, FOREIGN, &frame, ended_us));
+            assert_eq!(
+                requests.take_left(),
+                None,
+                "{kind:?} of another session, retired: {retired}"
+            );
+            assert!(
+                !core.receive(&mut requests, SESSION, &frame, ended_us),
+                "the ended upload takes no frame"
+            );
+            assert_eq!(
+                requests.take_left(),
+                Some(left),
+                "{kind:?} of the ended upload, retired: {retired}"
+            );
+            assert_eq!(requests.take_left(), None, "one frame, one PUT CANCEL");
+        }
+        core.tick(&mut requests, ended_us + 1, &1);
+        assert_eq!(
+            requests.take_left(),
+            None,
+            "the upload's own frame stood for the first accepted datagram, retired: {retired}"
+        );
+        refused_put(&mut core, &mut requests, 7);
+        assert_eq!(requests.take_left(), Some(left), "a refused PUT");
+    }
+}
+
+#[test]
+fn three_due_cancels_leave_one_a_poll_under_a_budget_of_one_over_a_board_of_64_slots() {
+    let releases = Releases::new(64, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 64, 4, 16);
+    let gets = [7, 8, 9].map(|n| fetched(&mut client, [n; 32]));
+    for (id, _) in &gets {
+        client.cancel(*id);
+    }
+    let cancels = gets.map(|(_, get)| (Kind::Cancel, get.request, Status::Cancelled as u16));
+    assert_eq!(polled(&mut client, 8), cancels, "each cancel, one CANCEL");
+    for (id, get) in &gets {
+        assert!(client.close(*id), "the cancelled GET retires");
+        client.start(SESSION, &start_for(get, FRAGMENT), 0);
+    }
+    for cancel in cancels {
+        assert!(client.due(), "a CANCEL the budget left is due");
+        assert_eq!(
+            polled(&mut client, 1),
+            [cancel],
+            "a budget of one sends one CANCEL"
+        );
+    }
+    assert!(!client.due());
+    assert_eq!(polled(&mut client, 8), [], "each wire ID left once");
+}
+
+#[test]
+fn an_accepted_datagram_and_a_refused_put_each_draw_one_put_cancel_for_each_ended_upload() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (mut requests, mut core) = uploads(&releases);
+    let ended = [6, 7].map(|n| begun(&mut core, &mut requests, n));
+    for (id, _) in &ended {
+        core.prepare(&mut requests, *id, 0, 0, 60_000).unwrap();
+    }
+    let ended_us = silent(&mut core, &mut requests, ended[0].0);
+    let unknown = Some(UploadOutcome::Unknown);
+    assert_eq!(core.outcome(&requests, ended[1].0), unknown);
+    let both = ended.map(|(_, left)| Some(left));
+    let taken = |requests: &mut ClientRequests<'_>| {
+        let due = [requests.take_left(), requests.take_left()];
+        assert_eq!(requests.take_left(), None, "one PUT CANCEL an upload");
+        due
+    };
+    core.tick(&mut requests, ended_us + 1, &1);
+    assert_eq!(taken(&mut requests), both, "the first accepted datagram");
+    refused_put(&mut core, &mut requests, 8);
+    assert_eq!(taken(&mut requests), both, "one refused PUT");
+    let (session, answer) = answer_to(&ended[0].1, SESSION);
+    assert!(core.receive(&mut requests, session, &answer, ended_us + 2));
+    refused_put(&mut core, &mut requests, 9);
+    assert_eq!(
+        taken(&mut requests),
+        [both[1], None],
+        "the owner's answer settled the first upload alone"
     );
 }

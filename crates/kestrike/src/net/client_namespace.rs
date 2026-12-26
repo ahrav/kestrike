@@ -181,7 +181,15 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     #[cold]
     #[inline(never)]
     pub(super) fn answer(&mut self, session: Admitted, header: &Header) {
-        if self.wires.answer(session, header) {
+        if self.wires.answer(session, header, Operation::Get) {
+            self.releases.mark_left(self.table.slots());
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn answer_upload(&mut self, session: Admitted, header: &Header) {
+        if self.wires.answer(session, header, Operation::Put) {
             self.releases.mark_left(self.table.slots());
         }
     }
@@ -505,9 +513,12 @@ impl Wires {
         }
     }
 
-    fn answer(&mut self, session: Admitted, header: &Header) -> bool {
-        match self.named(session, header, Operation::Get) {
-            Some((_, word, bit)) => self.raise(word, bit),
+    fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {
+        match self.named(session, header, operation) {
+            Some((_, word, bit)) => {
+                self.armed[word] &= !bit;
+                self.raise(word, bit)
+            }
             None => false,
         }
     }

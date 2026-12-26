@@ -1230,7 +1230,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         // Only a refusal during this close stops the drain; an earlier poll's refusal has no bearing on it.
         self.refused_retry_us = None;
         let mut report = PollReport::default();
-        // Each turn sends or drops at least one due CANCEL unless the transport refuses, so the loop ends within one turn per live request.
         while self.fetch.due(&self.requests) && self.refused_retry_us.is_none() {
             self.send_batch(now_us, &mut report);
         }

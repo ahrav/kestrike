@@ -20,9 +20,9 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CAuthority",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAuthority, Phase::Begin) =>", "digest": "1a9b585a67e0799f31aa33e6fbedebd0f9e5f993d0fb8a30579846b18335a86e"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"}
       ],
-      "note": "The arm of `UploadCore::receive` for PUT AUTHORITY in `Begin` records the fill serial and moves the upload to `Authority`. It also sets `handed`, since an answer shows a send reached the owner. `receive` drops AUTHORITY for an upload already decided; the model's `CAuthority` has no such guard."
+      "note": "The arm of `UploadCore::receive` for PUT AUTHORITY in `Begin` records the fill serial and moves the upload to `Authority`. It also sets `handed`, since an answer shows a send reached the owner. `receive` drops AUTHORITY for an upload already decided; the model's `CAuthority` has no such guard. An AUTHORITY that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due (`ClientNamespace::answer_upload`), a frame the model's ended upload does not send."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CPrepare",
@@ -36,9 +36,9 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutReady, Phase::Prepared) if upload.fits(header) =>", "digest": "c5af3b51836fb3781964d978e698035b4cfabdd2e76a857a136b08439efb352b"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64)", "digest": "ac312aa9d4ff4904827592e9e669395d2e11ff6a050649958237f97c3362fcb2"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"}
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"}
       ],
-      "note": "The arm for PUT READY in `Prepared` moves the upload to `Ready` with the READY's grant and applies `receipt` with the READY's index, so an upload of no fragment moves on to `Received` in the same step, where the model's `CReady` leaves it ready. `receive` drops READY for an upload already decided, which the model's `CReady` does not guard. The arm for `Ready`, which raises the grant on a later READY, lies outside the model, whose every READY carries `Grant(0)`."
+      "note": "The arm for PUT READY in `Prepared` moves the upload to `Ready` with the READY's grant and applies `receipt` with the READY's index, so an upload of no fragment moves on to `Received` in the same step, where the model's `CReady` leaves it ready. `receive` drops READY for an upload already decided, which the model's `CReady` does not guard; a READY that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does. The arm for `Ready`, which raises the grant on a later READY, lies outside the model, whose every READY carries `Grant(0)`."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CSupply",
@@ -79,16 +79,16 @@
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) =>", "digest": "739475c6670941b065bf35ab2130f61a3fbfa1e3682d9d7d1e606574de47a37e"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64)", "digest": "ac312aa9d4ff4904827592e9e669395d2e11ff6a050649958237f97c3362fcb2"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn release(slots: &mut [SourceSlot<'_>], free: &mut Option<u32>, upload: &mut Upload) -> bool", "digest": "5d644a506ab9dab076b188f7c53bde5d9fe955c5a40149f6d560f3a65cddf5ef"}
       ],
-      "note": "The arm for PUT ACK raises the grant, `receipt` raises the base and moves the upload to `Received` once the base covers every fragment, and `receive` then releases the passed slots. The arm also marks the holes its mask names for resend, which the model's message redelivery covers."
+      "note": "The arm for PUT ACK raises the grant, `receipt` raises the base and moves the upload to `Received` once the base covers every fragment, and `receive` then releases the passed slots. The arm also marks the holes its mask names for resend, which the model's message redelivery covers. An ACK that names the kept identity of an upload its resends ended makes that upload's PUT CANCEL due, as an AUTHORITY does."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CResult",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutResult, Phase::Prepared | Phase::Ready | Phase::Received)", "digest": "cc0671842b6da6722c8ff37940e758ae0ea6ad2c97b003d9698e2eca649f46fc"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn decide(&mut self, outcome: UploadOutcome)", "digest": "07a1aac3990ea1227ff12b03b13ce589486b347744df0d26c8f1df58efa2b81c"}
       ],
       "note": "The arm for PUT RESULT decides `Published`. `receive` routes a reply only to an undecided or `Unknown` upload and `decide` replaces only an absent or `Unknown` outcome, the model's `c.outcome \\in {\"none\", \"Unknown\"}`. `close` removes the upload from the request table, so a later RESULT finds no upload to route to, the model's `~c.closed`."
@@ -97,7 +97,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CError",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "(Kind::PutError, phase) => match Status::from_wire(header.status)", "digest": "417489bff5a5ec50cc09d616b57f4f537b3319f982a2513990b9f15312d8bca1"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn decide(&mut self, outcome: UploadOutcome)", "digest": "07a1aac3990ea1227ff12b03b13ce589486b347744df0d26c8f1df58efa2b81c"}
       ],
       "note": "`receive` routes a reply only to an undecided or `Unknown` upload, and the arm for PUT ERROR decides `Unknown` on `UnknownOutcome` and `Failed` on another status, through `decide`, which keeps a known outcome. The code also drops an ERROR other than `UnknownOutcome` without a fill serial after `Begin`, a field the model's messages do not carry. An ERROR of status `RequestPressure` also marks the upload's wire slot in the client namespace (`ClientNamespace::mark_refused`), which orders the slots a later admission chooses among; the model's `UBegin` takes any slot. That ERROR also makes a PUT CANCEL due for each identity the namespace keeps of the peer's uploads whose resends ran out (`ClientNamespace::refused`), and a reply that names such an identity removes it (`ClientNamespace::settle`); the model keeps no identity of an ended upload."
@@ -117,7 +117,7 @@
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "2008b9f1c4bb868eda42adb22b532ddc3b2c03e76887fd360209673d3ebd86a4"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
-      "note": "`scan` decides an upload whose deadline passed or whose resends ran out; `end` decides one whose control frame the staging callback refused in `send_marked`, because its session ended or its send sequence ran out, or whose session ended (`end_session`) or whose client closed (`close_all`), and `stage` decides inline when the staging callback refuses a DATA frame for the same causes. `uncertain` names `Unknown` once a send reached the transport and `NotStarted` before, the model's outcome. An upload whose resends ran out behind a send also leaves its wire identity in the client namespace (`ClientNamespace::leave`), and a PUT CANCEL of that identity leaves once the client accepts a datagram and for each later PUT the owner refuses `RequestPressure`; the model's ended upload sends no frame, and its `CANCEL` sent ahead of the end and delivered behind it gives the owner the same history."
+      "note": "`scan` decides an upload whose deadline passed or whose resends ran out; `end` decides one whose control frame the staging callback refused in `send_marked`, because its session ended or its send sequence ran out, or whose session ended (`end_session`) or whose client closed (`close_all`), and `stage` decides inline when the staging callback refuses a DATA frame for the same causes. `uncertain` names `Unknown` once a send reached the transport and `NotStarted` before, the model's outcome. An upload whose resends ran out behind a send also leaves its wire identity in the client namespace (`ClientNamespace::leave`), and a PUT CANCEL of that identity leaves once the client accepts a datagram or takes a PUT AUTHORITY, PUT READY or PUT ACK that names it, and for each later PUT the owner refuses `RequestPressure`; the model's ended upload sends no frame, and its `CANCEL` sent ahead of the end and delivered behind it gives the owner the same history."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CAbandon",
@@ -497,7 +497,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UReply",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "5c802963cf406f2e36b2cd0ed35c132b6a132ae4c6f3d9af64dbfa60ea59dd38"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn receive(", "digest": "68e53e51bd6c25da159f8d2a4b9d502abfa6774f292d0b638319a54ea23c7d84"},
         {"path": "crates/kestrike/src/net/client_namespace.rs", "quote": "pub(super) fn route_upload_mut(", "digest": "1515616209aed25010724ee35eb9af33c00f87bf644a1647a824974fe3b1c373"}
       ],
       "note": "`route_upload_mut` finds the upload of the reply's peer and wire identity, and `UploadCore::receive` acts only under the upload's epoch and key and while it is undecided or `Unknown`; PUT RESULT decides `Published` and an `UnknownOutcome` ERROR `Unknown`, the model's RESULT and UNKNOWN. The model's RESULT also stands for a PUT ERROR and always decides `Published`; the code decides `Failed` on an ERROR of another known status, and ignores an ERROR whose status it cannot read and, past the BEGIN phase, one that names serial zero. `Upload::decide`, which keeps a known outcome, is cited on Lifecycle's `CResult`."

@@ -583,3 +583,20 @@ fn the_namespace_charges_an_identity_of_64_bytes_for_each_wire_slot() {
         Some(2 * (4 * wire_slot + words))
     );
 }
+
+#[test]
+fn due_identities_past_one_word_of_wire_slots_are_taken_lowest_first_for_each_peer() {
+    let releases = Releases::new(130, &mut EngineBudget::new(1 << 22)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(130, 2, 130));
+    let kept = [(0, 70), (1, 3), (1, 64), (1, 129)]
+        .map(|(peer, slot)| left(peer, slot << 48 | 1, Operation::Put));
+    for identity in kept.iter().rev() {
+        requests.leave(*identity);
+    }
+    requests.heard();
+    let taken: Vec<_> = std::iter::from_fn(|| requests.take_left()).collect();
+    assert_eq!(taken, kept);
+    requests.refused(PeerId(1));
+    let taken: Vec<_> = std::iter::from_fn(|| requests.take_left()).collect();
+    assert_eq!(taken, kept[1..], "the refused peer's identities alone");
+}

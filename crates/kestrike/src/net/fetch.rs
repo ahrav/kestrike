@@ -748,8 +748,8 @@ pub struct FetchCore<'p> {
     promised: u32,
     timers: Timers,
     cursor: u32,
-    /// The slots whose ACK or CANCEL the running `poll` selected after a GET reached its `send`, in selection order; empty between polls, with a capacity of one entry per slot and one more for the CANCELs of left identities.
-    behind: Vec<u32>,
+    /// The slots whose ACK or CANCEL the running `poll` selected after a GET reached its `send`, in selection order; empty between polls, with a capacity of one entry per slot.
+    behind: Vec<u16>,
     /// The time of the client's latest turn or admission, the timing point of the outcomes it decides.
     now_us: u64,
     report: FetchReport,
@@ -765,7 +765,7 @@ impl<'p> FetchCore<'p> {
             .checked_mul(size_of::<Option<Held<'p>>>())?
             .checked_add(Marks::charge(slots.saturating_add(1)))?
             .checked_add(Timers::charge(slots))?
-            .checked_add((slots as usize + 1) * size_of::<u32>())
+            .checked_add(slots as usize * size_of::<u16>())
     }
 
     /// Each [`ClientRequests`] supports at most one fetch core.
@@ -805,7 +805,7 @@ impl<'p> FetchCore<'p> {
             promised: 0,
             timers: Timers::new(slots),
             cursor: 0,
-            behind: Vec::with_capacity(slots as usize + 1),
+            behind: Vec::with_capacity(slots as usize),
             now_us: 0,
             report: FetchReport::default(),
             decided: 0,
@@ -1536,6 +1536,7 @@ impl<'p> FetchCore<'p> {
     }
 
     /// Sends up to `budget` frames at `now_us` through `send`, which returns false once the transport takes no more: each request's CANCEL, GET or ACK, after folding in the grant its released leases add.
+    /// The CANCELs due for requests the client ended reach `send` ahead of the scan, so each leaves ahead of a GET the same poll sends on its wire slot.
     /// The scan selects frames in request-table slot order from the cursor, wrapping. A frame reaches `send` when the scan selects it, except an ACK or CANCEL selected after a GET reached `send`: its slot waits in `behind`, and its frame is built and reaches `send` once the scan has ended, in selection order. The GET frames of one poll therefore reach `send` with no other frame between them. A lease that `send` releases for a request whose frame waits marks the slot on the release board. A scan that reaches the slot again folds the release and keeps the slot's one entry in `behind`, so a waiting ACK carries the raised grant and each waiting frame counts once in `budget`.
     /// Returns how many were sent.
     pub fn poll(
@@ -1548,6 +1549,14 @@ impl<'p> FetchCore<'p> {
         self.check_pair(requests);
         let slots = requests.table().slots();
         let span = slots + 1;
+        let mut sent = 0;
+        if requests.left_due() {
+            let (left, open) = send_left(requests, budget, &mut send);
+            if !open {
+                return left;
+            }
+            sent = left;
+        }
         let Self {
             config,
             held,
@@ -1560,7 +1569,7 @@ impl<'p> FetchCore<'p> {
         } = self;
         let marked = &*marked;
         debug_assert!(behind.is_empty());
-        let (mut sent, mut idle, mut slot) = (0, 0, *cursor);
+        let (mut idle, mut slot) = (0, *cursor);
         let mut get_sent = false;
         // While `scanning`, each turn of the loop takes the next frame the scan selects; afterwards, the frame of the slot at `behind[waiting]`.
         let (mut scanning, mut waiting) = (true, 0);
@@ -1590,21 +1599,6 @@ impl<'p> FetchCore<'p> {
                 // Only a release sets the board's mark, so an unmarked slot has no release to fold.
                 let folds = releases.marks.remove_at(next);
                 let Some((id, fetch)) = requests.live_fetch_mut(next) else {
-                    if next != slots || !requests.left_due() {
-                        continue;
-                    }
-                    if get_sent {
-                        behind.push(next);
-                        continue;
-                    }
-                    let (left, open) = send_left(requests, budget - sent - behind.len(), &mut send);
-                    sent += left;
-                    if !open {
-                        break;
-                    }
-                    if left > 0 {
-                        (*cursor, idle) = (slot, 0);
-                    }
                     continue;
                 };
                 let grant = if folds {
@@ -1631,9 +1625,9 @@ impl<'p> FetchCore<'p> {
                 if get_sent && !matches!(due, Due::Get) {
                     let waits =
                         folds && !was_marked && (was_ack_due || matches!(due, Due::Cancel(_)));
-                    debug_assert_eq!(waits, behind.contains(&u32::from(id.slot())));
+                    debug_assert_eq!(waits, behind.contains(&id.slot()));
                     if !waits {
-                        behind.push(u32::from(id.slot()));
+                        behind.push(id.slot());
                     }
                     continue;
                 }
@@ -1645,15 +1639,7 @@ impl<'p> FetchCore<'p> {
                 };
                 waiting += 1;
                 // The scan changed no due state of a waiting request after selecting its frame, so `Due::of` returns that frame again.
-                let Some((id, fetch)) = requests.live_fetch_mut(slot) else {
-                    if slot == slots {
-                        let room = budget - sent - (behind.len() - waiting);
-                        let (left, open) = send_left(requests, room, &mut send);
-                        sent += left;
-                        if !open {
-                            break;
-                        }
-                    }
+                let Some((id, fetch)) = requests.live_fetch_mut(u32::from(slot)) else {
                     continue;
                 };
                 let Some(due) = Due::of(fetch) else {
@@ -1692,7 +1678,7 @@ impl<'p> FetchCore<'p> {
         }
         // Each slot from `behind[waiting]` on holds a frame that never reached `send`, which stays due for the next poll.
         for slot in &behind[waiting..] {
-            marked.set_at(*slot);
+            marked.set(*slot);
         }
         behind.clear();
         sent
