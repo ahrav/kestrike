@@ -412,7 +412,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   whose Entry points row names a state that only a report entry shows. Five such states exist today, and a row of
   the alarm catalog reads each, at ticket severity. `retirement-parked-fresh` reads a fresh acquisition that
   parked at `E = 0` with a retirement request: its entry reads `entries.ended` `retire`, kind `fresh`, `next`
-  `flip`, `entries.flip` false and class `fresh`, so neither `retirement-requested` nor `shard-blocked` fires on
+  `flip` and `entries.flip` false, names no tenure and so joins no shard and sets no class, and its shard reads class `fresh` by its record at `E = 0`, so neither `retirement-requested` nor `shard-blocked` fires on
   it ([RB-retirement](RB-retirement.md)). The row reads `next` `flip` so that it stays silent on the successor of
   the parked incarnation, which carries the label `retire` on its own entry and requests nothing once it acquires
   its tenure. `fresh-refused` reads a fresh acquisition that refuses with no retirement request and reruns at
@@ -444,19 +444,19 @@ blocked for a host that lacks one of the three conditions of its Pass.
   ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold)).
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
   another setup fault, and `metadata-unsupported` reads an entry that reads `entries.metadata` `unsupported` in
-  phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn` unless a hold or a
+  phase `recovering` or `withdrawn`. The row reads the host's entry, and the shard's class is apart from it: an entry at the shard record's tenure classes the shard `recovering` or `withdrawn` unless a hold or a
   survey state of the shard classes it `blocked`
-  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
-  `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads it. The host code builds one in phase `closing`,
-  under a closed authority, and hands it over as its incarnation ends; it builds none in phase `starting` or `standby`. It is none of the five: a change whose build can publish
+  ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), and an entry that names no tenure, as the one the host code builds for a hold over a root of an unsupported version, joins no shard and sets no class. An entry that reads
+  `unsupported` in phase `starting`, `standby` or `closing` at the record's tenure would class the shard the same way, and no row reads it. The host code builds one in phase `closing`,
+  under a closed authority, with no tenure, and hands it over as its incarnation ends; it builds none in phase `starting` or `standby`. It is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, two read an entry that code of
   this tree publishes. `owner-stalled` reads a serving owner's entry: the serving duties publish it, and the host
   agent seals it. `retirement-parked-fresh` reads the entry of a fresh acquisition's retirement request: its park
   offers the status that carries it ahead of each of its waits, and a report carries the entry only while the host agent's last receipt of that status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128 entries; a report without the entry does not show that the park ended. Two rows, `fresh-refused` and
   `metadata-unsupported`, read the entry of a final status the host code hands over as its incarnation ends, unless
-  that end unwound: a fresh refusal that reruns, and a hold over a root of an unsupported version. The supervisor that
+  that end unwound ahead of the hand-over: a fresh refusal that reruns, and a hold over a root of an unsupported version. An unwind behind the hand-over, of the cold fallback or of the custody's release, leaves the status the cell accepted. The supervisor that
   hands such a status to a host agent ships on no tree. Neither of the two fires in a deployment until a build seals
-  its entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
+  its entry. The fifth row's entry has two sources. A bring-up that ends on a setup fault leaves a final entry of its own under the label `fault`: the host code hands it over as the bring-up ends, unless that end unwound ahead of the hand-over, and no supervisor hands it to a host agent on this tree. A serving successor's entry carries its predecessor's label, and only that source shows that a rerun served: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a
   successor that serves behind a faulted incarnation. The row reads no tenure: it fires once on a run of

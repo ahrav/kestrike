@@ -209,11 +209,15 @@ the volume without formatting it. The shard counts in `shard-blocked` while the 
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
 `RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to
 [the section on a refused stored format](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses). An
-entry that reads `unsupported` in phase `recovering` or `withdrawn` classes the shard `recovering` or `withdrawn`
-where the owner's entry decides the class, and `shard-blocked` does not count it there; `metadata-unsupported`
+entry that reads `unsupported` in phase `recovering` or `withdrawn` at the shard record's tenure classes the shard
+`recovering` or `withdrawn` where the owner's entry decides the class, and `shard-blocked` does not count it there.
+An entry that names no tenure, as the one the host code builds for a hold over a root of an unsupported version,
+joins no shard and sets no class: the shard's class is then what its record, its survey state and the entries that
+join it give. `metadata-unsupported`
 tickets the entry whatever class the shard reads, a class `blocked` that a hold or a survey state gives included;
 open RB-blocker at step 1 the same way. An entry that reads `unsupported` in phase `starting`, `standby` or
-`closing` classes the shard the same way and fires no row: read by hand on a host report, it opens RB-blocker at
+`closing` fires no row, and it classes the shard the same way only at the record's tenure: read by hand on a host
+report, it opens RB-blocker at
 step 1 as well.
 
 An entry that reads `entries.metadata` `foreign-format` holds a volume whose whole root another root encoding
