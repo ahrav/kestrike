@@ -764,10 +764,13 @@ lines:
   which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
+  `<option> needs a path` for an empty value of `--wc-manifest` or of
+  `--state-dir`,
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
-  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
-  or `--wc-manifest is required`.
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--wc-manifest is required`
+  or `--earlier-boot takes no --help and no --version`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.
@@ -955,15 +958,20 @@ A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one
 licence: the bind runs only where the record names this instance, a boot
 ID other than this boot's, and the devices of the command, which are the
-volume under its `--kind`, with the `--serial` where the command gives
-one, and the ENI, each by its ID, with no volume and no ENI on one side
+volume under its `--kind`, with the serial the bind looks up, which is
+the `--serial` or, where the command gives none, the volume ID's `vol`
+form, and the ENI, each by its ID, with no volume and no ENI on one side
 alone. Ahead of every lock of a device and with the record kept, it
 refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
 holds no record, as ahead of a first bind and behind a release, with
 `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
 with `EarlierRecord(Devices)` where the record names other devices. It
 refuses with `Mappings(Boot)`, as a release does, where the record's
-boot ID or the host's is not of the kernel's form. It reads no device at
+boot ID or the host's is not of the kernel's form. It reads the record as
+a file that root or the state directory's owner owns and that neither
+group nor others can write, judged on the descriptor whose bytes it
+decodes, and refuses any other file with `Mappings(Io(..))` of kind
+`InvalidData` and the record kept. It reads no device at
 the addresses the record names. Under one hold of the state directory's
 lock it binds as a bind without the option does, with every check, and
 that bind finds each device by its identity: a controller that came back
@@ -998,7 +1006,10 @@ for a power cut. The cases behind these sentences end a run by an unwind
 in the test's process on a running host, and no run cut a host's power.
 A bind that completes prints
 `cleared the record of the earlier boot <boot>` and then its `bound`
-line on standard output.
+line on standard output. A command line whose first word is
+`--earlier-boot` takes no `--help`, `-h`, `--version` and `-V`, at any
+place: it exits 2 with the usage line ahead of every answer, so behind
+that first word exit 0 is a bind that completed.
 
 Beside the bind's record the state directory holds three files that
 `kestrike-bind` neither reads nor writes. An owner's fresh attach of the

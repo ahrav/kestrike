@@ -132,7 +132,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
         "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
-        "The record is the bind's one licence: the bind runs only where the record names this instance, a boot ID other than this boot's, and the devices of the command, which are the volume under its `--kind`, with the `--serial` where the command gives one, and the ENI, each by its ID, with no volume and no ENI on one side alone.",
+        "The record is the bind's one licence: the bind runs only where the record names this instance, a boot ID other than this boot's, and the devices of the command, which are the volume under its `--kind`, with the serial the bind looks up, which is the `--serial` or, where the command gives none, the volume ID's `vol` form, and the ENI, each by its ID, with no volume and no ENI on one side alone.",
         "Ahead of every lock of a device and with the record kept, it refuses with `Mappings(Io(..))` of kind `NotFound` where the directory holds no record, as ahead of a first bind and behind a release, with `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and with `EarlierRecord(Devices)` where the record names other devices.",
         "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
         "Each record write of a bind with the option replaces the entry at the record's name by one rename, under the state directory's lock, so the directory holds a record at every moment of the run.",
@@ -1294,30 +1294,90 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let dir = scratch("unit-exit");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
-    let words = |volume: &'static str| -> Vec<&OsStr> {
+    let full: [&OsStr; 4] = [
+        manifest.as_os_str(),
+        state.as_os_str(),
+        "vol-0123456789abcdef0".as_ref(),
+        "ebs".as_ref(),
+    ];
+    let words = |unset: Option<usize>| -> Vec<&OsStr> {
+        let value = |at: usize| match unset == Some(at) {
+            true => OsStr::new(""),
+            false => full[at],
+        };
         vec![
+            "--earlier-boot".as_ref(),
+            "--wc-manifest".as_ref(),
+            value(0),
+            "--state-dir".as_ref(),
+            value(1),
+            "--volume".as_ref(),
+            value(2),
+            "--kind".as_ref(),
+            value(3),
+        ]
+    };
+    let slips = [
+        "--wc-manifest needs a path",
+        "--state-dir needs a path",
+        "--volume needs a volume ID",
+        "--kind needs ebs, nvme or hdd",
+    ];
+    for (at, slip) in slips.into_iter().enumerate() {
+        let unset = bind(&words(Some(at)));
+        let stderr = String::from_utf8_lossy(&unset.stderr);
+        assert_eq!(unset.status.code(), Some(kept), "{slip}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!("kestrike-bind: {slip}; give --wc-manifest")),
+            "{slip}: {stderr}"
+        );
+        assert!(
+            !state.exists(),
+            "{slip}: the refused command line had an effect"
+        );
+    }
+    let refused = bind(&words(None));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert_ne!(kept, 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_and_no_effect() {
+    let dir = scratch("unit-answers");
+    let state = dir.join("state");
+    let manifest = dir.join("absent-manifest");
+    for answer in ["--help", "-h", "--version", "-V"] {
+        let words: Vec<&OsStr> = vec![
             "--earlier-boot".as_ref(),
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
             "--state-dir".as_ref(),
             state.as_os_str(),
             "--volume".as_ref(),
-            volume.as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
             "--kind".as_ref(),
             "ebs".as_ref(),
-        ]
-    };
-    let unset = bind(&words(""));
-    let stderr = String::from_utf8_lossy(&unset.stderr);
-    assert_eq!(unset.status.code(), Some(kept), "{stderr}");
-    assert!(
-        stderr.starts_with("kestrike-bind: --volume needs a volume ID; give --wc-manifest"),
-        "{stderr}"
-    );
-    assert!(!state.exists(), "the refused command line had an effect");
-    let refused = bind(&words("vol-0123456789abcdef0"));
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert_ne!(kept, 1);
+            answer.as_ref(),
+        ];
+        let output = bind(&words);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{answer}: {stderr}");
+        assert!(output.stdout.is_empty(), "{answer} printed an answer");
+        assert!(
+            stderr.starts_with(
+                "kestrike-bind: --earlier-boot takes no --help and no --version; give --wc-manifest"
+            ),
+            "{answer}: {stderr}"
+        );
+        assert!(!state.exists(), "{answer} created the state directory");
+        let behind: Vec<&OsStr> = words[1..].to_vec();
+        let answered = bind(&behind);
+        assert!(
+            !answered.stdout.is_empty(),
+            "{answer}: premise: the same words with no leading --earlier-boot answer"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }

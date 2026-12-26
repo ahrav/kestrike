@@ -42,7 +42,7 @@ use super::eni::{
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
-use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
+use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::local_fs;
@@ -1186,8 +1186,13 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: &OwnerLock,
     ) -> Result<Mappings, BindError> {
-        let record =
-            checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
+        let unread = |error| BindError::Mappings(MappingsError::Io(error));
+        let owner = lock.directory().metadata().map_err(unread)?.uid();
+        let trusted = Trusted::read(owner).map_err(unread)?;
+        let record = checkpoint::step("readRecord", "", || {
+            lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        })
+        .map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
             Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
@@ -2279,15 +2284,14 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
     processes.into_iter().map(batch).collect()
 }
 
-/// `names` returns `true` when `record` and `request` identify the same devices. For a volume, the
-/// volume ID and kind must match. A requested serial must also match. For an ENI, the ENI ID must match.
 fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
     let volume = match (&record.nvme, request.device) {
         (None, None) => true,
         (Some(nvme), Some(device)) => {
+            let looked_up = (device.serial.map(str::to_owned)).or_else(|| serial_of(device.volume));
             volume_id_of(device.volume).as_deref() == Some(nvme.volume.as_str())
                 && device.kind == nvme.kind
-                && device.serial.is_none_or(|serial| serial == nvme.serial)
+                && looked_up.as_deref() == Some(nvme.serial.as_str())
         }
         _ => false,
     };

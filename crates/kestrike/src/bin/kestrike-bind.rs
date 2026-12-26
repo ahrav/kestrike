@@ -1004,12 +1004,14 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
         EarlierRecord::Devices => Slip::of(
             format!(
                 "the record {record} is of an earlier boot and names other devices than this \
-                 command: another volume, kind or stated serial, another ENI, or a volume or an \
-                 ENI that only one of the two names"
+                 command: another volume or kind, another serial than the one this bind looks up, \
+                 which is the --serial or, with none, the volume ID's vol form, another ENI, or a \
+                 volume or an ENI that only one of the two names"
             ),
             format!(
                 "where this command gave another --volume, --kind, --serial or --eni than the \
-                 binding of this directory by mistake, give that binding's; otherwise escalate \
+                 binding of this directory by mistake, or left that binding's --serial out, give \
+                 that binding's; otherwise escalate \
                  with this output to the owner of the host's bindings, and leave the record \
                  {record} in place"
             ),
@@ -1543,10 +1545,12 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             }),
             "--wc-manifest" => once(manifest.is_some())
                 .and_then(|()| value())
-                .map(|v| manifest = Some(v.into())),
+                .and_then(|v| stated_path(name, v))
+                .map(|v| manifest = Some(v)),
             "--state-dir" => once(state_dir.is_some())
                 .and_then(|()| value())
-                .map(|v| state_dir = Some(v.into())),
+                .and_then(|v| stated_path(name, v))
+                .map(|v| state_dir = Some(v)),
             "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
                 release = true;
@@ -1611,8 +1615,27 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     })
 }
 
+fn stated_path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
+    match value.is_empty() {
+        true => Err(usage(&format!("{name} needs a path"))),
+        false => Ok(value.into()),
+    }
+}
+
+fn answers_alone(words: &[OsString]) -> bool {
+    let asked = |word: &OsString| {
+        ["--help", "-h", "--version", "-V"]
+            .iter()
+            .any(|answer| word == *answer)
+    };
+    words.first().is_some_and(|first| first == "--earlier-boot") && words.iter().any(asked)
+}
+
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if answers_alone(&words) {
+        return usage("--earlier-boot takes no --help and no --version");
+    }
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
@@ -1971,11 +1994,14 @@ mod tests {
             );
             assert_eq!(got, expected, "{kind}");
         }
-        let unset = unit_environment("ebs", "", "", "").map(|(name, value)| match name {
-            "KESTRIKE_BIND_VOLUME" => (name, ""),
-            _ => (name, value),
-        });
-        assert!(unit_request(UNIT, &unset).is_err());
+        for braced in &UNIT_VARIABLES[..4] {
+            let unset =
+                unit_environment("ebs", "", "", "").map(|(name, value)| match name == *braced {
+                    true => (name, ""),
+                    false => (name, value),
+                });
+            assert!(unit_request(UNIT, &unset).is_err(), "{braced}");
+        }
         let split = UNIT.replace("${KESTRIKE_BIND_STATE_DIR}", "$KESTRIKE_BIND_STATE_DIR");
         let environment = unit_environment("ebs", "", "", "");
         assert!(unit_request(&split, &environment).is_err());
@@ -4455,7 +4481,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 26] = [
+    const OWN: [(&str, &str); 28] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4481,6 +4507,10 @@ mod tests {
             "usage(&format!(\"{name} needs {what}\"))",
         ),
         (
+            "`<option> needs a path`",
+            "usage(&format!(\"{name} needs a path\"))",
+        ),
+        (
             "`<option> given twice`",
             "usage(&format!(\"{name} given twice\"))",
         ),
@@ -4496,6 +4526,10 @@ mod tests {
         (
             "`--wc-manifest is required`",
             "usage(\"--wc-manifest is required\")",
+        ),
+        (
+            "`--earlier-boot takes no --help and no --version`",
+            "usage(\"--earlier-boot takes no --help and no --version\")",
         ),
         (
             "`the help text: <error>`",
@@ -4573,7 +4607,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 14, 1),
+            (10, 16, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

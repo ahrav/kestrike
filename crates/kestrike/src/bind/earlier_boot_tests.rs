@@ -697,3 +697,80 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
         (BOOT, Some(BDF), Some(VFIO))
     );
 }
+
+#[test]
+fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
+    let mut stated = 0;
+    for (case, fixture, device, _, serial) in admitted() {
+        if device.serial.is_none() {
+            continue;
+        }
+        stated += 1;
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        binder.bind(&volume(device, &manifest)).expect(case);
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        boot_id(&fixture, LATER_BOOT);
+        let logs = kernel_logs(&binder);
+        let unstated = DeviceRequest {
+            serial: None,
+            ..device
+        };
+        let refused = earlier(&binder, &volume(unstated, &manifest));
+        assert!(
+            matches!(
+                refused,
+                Err(BindError::EarlierRecord(EarlierRecord::Devices))
+            ),
+            "{case}, recorded serial {serial}: {refused:?}"
+        );
+        assert_eq!(
+            (
+                record(&binder),
+                kernel_logs(&binder),
+                observed(&fixture, BDF).0.as_deref()
+            ),
+            (Some(stale), logs, Some("nvme")),
+            "{case}"
+        );
+    }
+    assert_eq!(stated, 2, "premise: the rows of a stated serial");
+}
+
+#[test]
+fn a_record_that_group_or_others_can_write_binds_nothing_and_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o620, 0o602, 0o666] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let stale = rebooted(&fixture, &binder, (true, false));
+        let path = mappings_path(&binder.state_dir);
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        let manifest = Fixture::manifest_of(&binder.host);
+        let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+        let logs = kernel_logs(&binder);
+        let refused = earlier(&binder, &request);
+        assert!(
+            matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
+                if error.kind() == io::ErrorKind::InvalidData),
+            "{mode:o}: {refused:?}"
+        );
+        let standing = fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(
+            (
+                record(&binder),
+                standing,
+                kernel_logs(&binder),
+                drivers(&fixture)
+            ),
+            (Some(stale), mode, logs, kernel_drivers()),
+            "{mode:o}: the record, its mode, the kernel's logs and the drivers"
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let (cleared, _) =
+            earlier(&binder, &request).expect("a record that its owner alone writes");
+        assert_eq!(cleared, BOOT, "{mode:o}");
+    }
+}
