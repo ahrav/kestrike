@@ -1128,6 +1128,8 @@ fn exit_judged(exit: crate::host::Exit, ended_first: bool, moved: bool) -> Optio
 
 #[test]
 fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_attach_ended() {
+    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, unscripted);
     let holder = crate::host::Exit::Rerun(crate::host::Rerun::RecordedHolder);
     assert_eq!(exit_judged(holder.clone(), true, false), None);
     assert_eq!(
@@ -1144,6 +1146,8 @@ fn a_recorded_holder_exit_is_the_fence_s_only_where_its_turn_met_the_owner_s_att
 
 #[test]
 fn a_withdrawn_exit_is_the_fence_s_where_its_turn_met_the_owner_s_attach_ended() {
+    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
+    assert_eq!(hosts::DUTY_EXIT, unscripted);
     use crate::host::{Exit, Rerun};
     let withdrawn = || Exit::Rerun(Rerun::Withdrawn);
     assert_eq!(exit_judged(withdrawn(), true, false), None);
