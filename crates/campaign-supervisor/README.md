@@ -1688,8 +1688,8 @@ A failed worker is filed under one key, the first of these that applies:
 
 | Key | The worker left |
 | --- | --- |
-| the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
-| `worker: input without a claim` | `first-failure.input` and no claim |
+| the claim's text, cut at 256 bytes of its JSON form; a panic's claim, `the run panicked at <file>:<line>:<column>: <message>`, ends behind its column; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept; or, with that file missing or empty, the worker's line `fuzz: audited and tore down <target>: <claim>; <count> teardowns; retained <kept>` for the failure |
+| `worker: input without a claim: <SHA-256 of the input>` | `first-failure.input`, no claim in `first-failure.claim` and no such line for the input |
 | `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
 | `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
 | `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
@@ -1697,6 +1697,34 @@ A failed worker is filed under one key, the first of these that applies:
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
+
+The claim of a violation is the scenario, the terminal and the run's
+failure identity, as in
+`faulted: complete violation fired=03 required=03, identity <88 hexadecimal digits>`.
+The identity is the one the worker's summary prints under `identity`: it
+holds the obligation or the audit class, the site and the digest of the
+rule, so two rules that one scenario breaks are two keys. The claim of an infrastructure
+defect names the run's stop ahead of the identity, and has no identity
+where the run recorded no violation. A violation that its feed's end cut
+names the identity behind its obligation.
+
+A panic's message can hold values of its input, so one panic site is one
+key whatever its message says, and `failures/ID/claim` keeps the whole
+text of the first. A panic at `an unknown location` keeps its message in
+its key.
+
+The worker prints its `fuzz: audited and tore down` line, then its
+counts line, and aborts, so libFuzzer's report follows the two lines
+directly. Where the worker's claim file is missing or empty, the key is
+the claim of that line: for a `crash-` file, the line ahead of the
+report that names the file, and for a kept input, the line ahead of the
+report that names a file with the input's bytes. `failures/ID/claim` then
+holds that claim. The inner processes of a merge share one artifact
+directory, in which the first judged failure alone keeps its claim file,
+so each later one is keyed this way. A kept input with no claim from
+either source is keyed by its own bytes: another such input is another
+key, and its rerun's claim, where the rerun keeps one, stands in
+`failures/ID/rerun/first-failure.claim` beside the result `diverged`.
 
 The place and the error type come from the report that names the filed
 file. A report is a line that opens with `ERROR: `, or with the
@@ -1737,9 +1765,16 @@ stack, and a `crash-` or `timeout-` file that no report in the bytes
 read names, whichever file of its directory it is. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
-it.
+it. Such a root keeps each key of an earlier form in the same way: a
+violation's claim with no identity, a panic's claim with its message,
+`worker: input without a claim` with no digest, the empty key of an
+empty claim file, and the place key of a merge's judged failures. A
+later failure files under the key this section gives it, beside them.
 
-A worker that the run's stop signal ended is no failure. One memory cause
+A worker that the run's stop signal ended is no failure. One exception:
+once the root stores a failure past its keys, a stopped worker whose
+directory holds a failure's file is filed, since every later start is
+held ahead of the intake of what a run left. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The
 workers' `-rss_limit_mb` lies a quarter below the cgroup limit, so
 libFuzzer reports most such inputs first. The kernel kills the cgroup
@@ -1801,7 +1836,17 @@ stored under the key `other` and ends the run, and every later run of the
 root exits 4 before it takes a run number, as every run of a root whose
 `alarm` is set does. To go on, start a new root and
 move the old root's `corpus/` into it. Keep the old root as the record:
-it holds every finding and the missed control's `control/`.
+it holds every finding that has a line and the missed control's
+`control/`. A failure with a new key behind that first one is counted
+under `other`, gets no line, and its files stay in its worker's
+directory under `runs/N/`. A worker that the stop ended while its
+directory held a failure's file is filed in the same run, as a failed
+worker is: under a stored key its count rises and its files leave, and
+under a new key it is counted under `other` and its files stay. The
+refusal of each later start names each directory under `runs/` that
+still holds a failure's file, behind the words
+`failure files that have no line stand in`. A held start prunes no run
+directory, so those files stay.
 
 `campaign fuzz` exits by this table:
 

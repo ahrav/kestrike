@@ -1010,9 +1010,14 @@ and two error types are two findings. The report stands in
 the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
 `record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
-The key `worker: input without a claim` is the exception: the worker
-kept the input as a failure and its claim file is missing, and
-`stderr.tail` can hold the worker's line for it.
+A key `worker: input without a claim: <SHA-256 of the input>` is the
+exception: the worker kept the input as a failure, its claim file is
+missing or empty, and the output that intake read holds no
+`fuzz: audited and tore down` line for the input. Where intake's rerun
+kept a claim, read it in `rerun/first-failure.claim` of the finding's
+directory. A root that an earlier `campaign` wrote can hold the key
+`worker: input without a claim` with no digest, under which that build
+counted every such input.
 
 1. Read `record.json`: the key, the run, the build digest, the revision,
    `dirty` and `untracked`, and the rerun's result. A revision from a
