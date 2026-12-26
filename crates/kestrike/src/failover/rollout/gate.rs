@@ -1196,7 +1196,7 @@ struct Marks {
 impl Marks {
     fn of(&self, release: u64, color: Color) -> Option<u64> {
         let listed = (self.listed.iter()).find(|(pair, _)| *pair == (release, color));
-        listed.map(|&(_, mark)| mark).or(self.floor)
+        listed.map(|&(_, mark)| mark)
     }
 
     fn raise(&mut self, release: u64, color: Color, until_us: u64) {
@@ -3379,8 +3379,9 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        let mark = self.marks.of(release.id, wave.color);
-        let below = rollback && mark.is_some_and(|mark| authorization.until_us <= mark);
+        let under = |mark: Option<u64>| mark.is_some_and(|mark| authorization.until_us <= mark);
+        let decided = rollback && under(self.marks.of(release.id, wave.color));
+        let below = decided || (rollback && under(self.marks.floor));
         // `Start` checks for a copy against the held `until_us` only while the wave stays live.
         let copied = (self.wave.as_ref()).is_some_and(|started| {
             let live = !started.lapsed && authorization.until_us <= started.authorization.until_us;
@@ -3388,7 +3389,7 @@ impl Gate {
                 started.release == *release && started.authorization.wave == authorization.wave;
             named
                 && match rollback {
-                    true => below,
+                    true => decided,
                     false => live,
                 }
         });

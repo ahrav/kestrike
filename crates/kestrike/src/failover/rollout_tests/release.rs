@@ -797,6 +797,65 @@ fn a_rollback_at_or_below_its_mark_installs_nothing_behind_the_install_of_anothe
 }
 
 #[test]
+fn a_rollback_between_the_end_its_pair_held_and_the_floor_is_refused_and_one_at_that_end_is_a_copy()
+{
+    let halted = Some(Reason::StoreRegression);
+    let pairs = [
+        ("a pair the gate never installed", 10),
+        ("the pair whose mark left the list", 1),
+    ];
+    for (pair, id) in pairs {
+        let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+        world.inputs.operator = true;
+        let base = world.now_us + HOUR_US;
+        for id in 1..=9 {
+            let command = back(release(id, NEW), granted(A, NEW, base + id));
+            let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+            assert_eq!(shown.decisions, [Decision::Accepted], "release {id}");
+        }
+        let started = under(release(id, NEW), granted(A, NEW, base));
+        let shown = run(&mut gate, &mut world, vec![started], 1, World::complete);
+        assert_eq!(shown.decisions, [Decision::Accepted], "{pair}");
+        assert_eq!(installed_of(&gate), Some((id, base)), "{pair}");
+        world.inputs.store_alarm = true;
+        let alarmed = run(&mut gate, &mut world, vec![], 1, World::complete);
+        assert_eq!(alarmed.last(), (State::Halted, halted), "{pair}");
+        world.inputs.store_alarm = false;
+        let rows = [
+            (
+                "between the pair's own end and the floor",
+                base + 1,
+                Decision::Refused(Reason::Authorization),
+                halted,
+                base,
+            ),
+            (
+                "at the pair's own end",
+                base,
+                Decision::Accepted,
+                halted,
+                base,
+            ),
+            (
+                "above the floor",
+                base + 2,
+                Decision::Accepted,
+                None,
+                base + 2,
+            ),
+        ];
+        for (name, until_us, answer, halt, end) in rows {
+            let (mut gate, mut world) = (gate.clone(), world.clone());
+            let command = back(release(id, NEW), granted(A, NEW, until_us));
+            let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+            let read = (shown.decisions, gate.halt(), installed_of(&gate));
+            let expected = (vec![answer], halt, Some((id, end)));
+            assert_eq!(read, expected, "{pair}: {name}");
+        }
+    }
+}
+
+#[test]
 fn the_install_of_a_ninth_pair_leaves_the_lowest_mark_as_a_floor_for_every_pair_the_list_lacks() {
     let (mut gate, mut world) = (bounded(LIFE_US), World::new());
     world.inputs.operator = true;
