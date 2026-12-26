@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -277,17 +277,19 @@
   attempts for that key and interval among them, the caller sends a new `invalidate` call: a call that returns
   `Ok` returns a new request field, or for the hosted client a new ticket, and a call that returns an error
   gives none. Neither client sends a copy by itself, so a poll alone sends none, and the caller sends one call
-  at a time: the next goes only once the earlier call's own deadline has passed, which the caller sets. A new
-  call is a new removal where the owner no longer holds a row of that key and interval: a newly held
-  invalidate removes the key's current object whatever its version and ends the key's fill in flight, so a
-  resend behind a pair that committed can end a version that was filled since, while one that matches a pair
-  still held removes nothing anew
+  at a time: the next goes only once the earlier call's own deadline has passed, which the caller sets.
+  A new call is a new removal where the owner no longer holds a row of that key and interval: a newly held
+  invalidate removes the key's object and ends the key's fill in flight where that object's or that fill's
+  version is 0 or lies at or below the interval's high end, and leaves one at a nonzero version above it where
+  the key's coverage behind the invalidate still admits that version, so a resend behind a pair that committed
+  leaves a version above the interval that was filled since, while one that matches a pair still held removes
+  nothing anew
   ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
   A resend that the owner answers when it takes its frame, with no pair held, removes as a newly held one does.
-  The caller therefore puts no newer version of that key that it wants kept until the last invalidate it sent
-  for that key and interval ends acknowledged, and it bounds its resends: the acknowledgment of an earlier call
-  shows the interval covered and settles no later call already sent, whose removal can still end the newer
-  version.
+  The caller therefore reads an acknowledgment as the fence of its interval and not as an empty key, puts a
+  version of that key that it wants kept only above the high end of every invalidate it has sent for the key,
+  and bounds its resends: the acknowledgment of an earlier call shows the interval covered and settles no later
+  call already sent, whose removal can still end a version at or below its high end.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
