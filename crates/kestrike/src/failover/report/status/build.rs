@@ -247,7 +247,7 @@ fn entry_class(entry: &VolumeEntry) -> Class {
 }
 
 pub(crate) fn serves(entry: &VolumeEntry) -> bool {
-    entry_class(entry) == Class::Served
+    !entry.withheld && entry_class(entry) == Class::Served
 }
 
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or

@@ -166,11 +166,11 @@ impl Events {
         count_one(&mut self.reclaims[at(RECLAIMS, outcome)]);
     }
 
-    pub fn alarmed(&mut self, reason: Alarmed) {
+    pub(super) fn alarmed(&mut self, reason: Alarmed) {
         count_one(&mut self.alarms[at(ALARMS, reason)]);
     }
 
-    pub fn began(&mut self, reason: Alarmed) {
+    pub(super) fn began(&mut self, reason: Alarmed) {
         count_one(&mut self.begun[at(ALARMS, reason)]);
     }
 }

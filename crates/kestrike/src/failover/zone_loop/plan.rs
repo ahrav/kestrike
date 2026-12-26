@@ -326,7 +326,6 @@ use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
-use crate::failover::report::status::Class;
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
     RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal, held_tenure,
@@ -458,9 +457,36 @@ impl ShardPlan {
 
 impl ShardPlan {
     fn name_foreign(&mut self, records: &ShardRecords) {
-        let named = matches!(self.state.class(), None | Some(Class::Fresh));
+        let named = match self.blocker {
+            None
+            | Some(
+                Blocker::CensusFull
+                | Blocker::NoEligibleHost
+                | Blocker::AttachClosed
+                | Blocker::Headroom
+                | Blocker::OwnerNotReady
+                | Blocker::Placement
+                | Blocker::PerHostCap,
+            ) => true,
+            Some(
+                Blocker::ControlPlaneUnavailable
+                | Blocker::StoreUnavailable
+                | Blocker::SelfSuspect
+                | Blocker::RecordedHolderHold
+                | Blocker::DeviceFailureHold
+                | Blocker::VolumeImpaired
+                | Blocker::CorrelatedHold
+                | Blocker::RetirementRequested
+                | Blocker::LossUnconfirmed
+                | Blocker::ReplacementExhausted
+                | Blocker::QuorumUnreachable
+                | Blocker::RestartHeld
+                | Blocker::StandbySilent
+                | Blocker::ForeignVolume,
+            ) => false,
+        };
         if named && foreign(&records.active, records.record.shard) {
-            self.blocker = Some(Blocker::ForeignVolume);
+            (self.blocker, self.closed) = (Some(Blocker::ForeignVolume), None);
         }
     }
 }
@@ -3973,7 +3999,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 closed: shard.closed,
                 exposure_us,
                 overdue: exposure_us.is_some_and(|exposure| exposure > config.standby_target_us),
-                unserved: (memory.unserved).of(shard.shard, self.bounds.unserved_us()),
+                unserved: (memory.unserved).of(shard.shard, self.bounds.unserved_us(), now_us),
             });
         }
         let (verdicts, census) = match &observation.zone {

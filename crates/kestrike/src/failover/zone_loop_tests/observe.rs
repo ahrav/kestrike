@@ -76,7 +76,7 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
-fn period() -> NonZeroU64 {
+pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
 

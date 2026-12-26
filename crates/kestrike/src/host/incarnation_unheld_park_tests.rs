@@ -768,12 +768,15 @@ struct Zoned {
 }
 
 fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
+    use crate::failover::records::Record;
+    use crate::failover::report::Writer;
     use crate::failover::zone_loop::ZoneLoop;
     use crate::failover::zone_loop::directory::{DerivedKey, Directory, HostEntry, ShardEntry};
     use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
     use crate::failover::zone_loop::tests::directory::{entry, listing, report_keys, shard_entry};
-    use crate::failover::zone_loop::tests::observe::{ZONE, in_use};
+    use crate::failover::zone_loop::tests::observe::{ZONE, host_state, in_use, period};
     use crate::failover::zone_loop::tests::world::World as Zone;
+    use crate::host::agent::tests::host_key;
     let holder = *inputs().holder();
     let hosts = [holder.host, c_host(), host(21), host(22)];
     let instance = |of: Host| match of == holder.host {
@@ -812,12 +815,34 @@ fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
     }));
     world.volume(holder.volume, in_use());
     world.attach(holder.volume, holder.instance);
+    let standby = Holder {
+        volume: holder.volume,
+        host: c_host(),
+        instance: instance(c_host()),
+    };
+    world.attach(standby.volume, standby.instance);
+    let mut writer = Writer::new(standby.host, &host_key(standby.host), period()).unwrap();
     let client = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
     let tick_us = bounds.config().tick_us;
     let mut zone = ZoneLoop::new(Reconciler::new(client), bounds);
     let (mut parts, mut rows) = (Vec::new(), Vec::new());
     for (at, turn) in turns.borrow().iter().enumerate() {
         world.reports.insert(holder.host, turn.report.clone());
+        let item = store
+            .0
+            .borrow()
+            .current(&Key::Volume(holder.volume))
+            .cloned();
+        let volume = VolumeRecord::decode(&item.unwrap().value).unwrap();
+        let waiting = (&standby, inputs().shard(), run(1));
+        let status = crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None);
+        let entry = VolumeEntry {
+            phase: Some(status.phase),
+            ..status.entry.unwrap()
+        };
+        let sent_us = period().get() * (at as u64 + 1);
+        let report = writer.seal(&host_state(), &[entry], sent_us, sent_us);
+        world.reports.insert(standby.host, report.unwrap());
         let directory = Ok(Directory::new(listed.clone(), keys.clone()).unwrap());
         let tick = zone.tick(directory, &mut world, 1_000 * tick_us + at as u64 * tick_us);
         assert_eq!(tick.survey.plan().steps, [], "no step over the volume");
@@ -876,9 +901,14 @@ fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_nam
             assert_eq!(fires(zone.parts.len()), 1, "{exit}");
             let row = crate::failover::report::alarm_tests::row(&catalog(), "shard-unserved");
             assert_eq!(row["severity"], "page");
-            for row in &zone.rows[zone.warmed..] {
-                assert_eq!(row.blocker, Some(Blocker::ForeignVolume), "{exit}: {row:?}");
-            }
+            let behind = match shard_now(&world.store).standby {
+                Some(_) => Blocker::StandbySilent,
+                None => Blocker::ForeignVolume,
+            };
+            let blockers: Vec<_> = zone.rows[1..].iter().map(|row| row.blocker).collect();
+            let mut read = vec![Some(Blocker::ForeignVolume); 10];
+            read.resize(blockers.len(), Some(behind));
+            assert_eq!(blockers, read, "{exit}");
         }
     }
 }

@@ -112,7 +112,7 @@ fn status() -> ZoneStatus {
     enrolling.unserved = Some(Unserved {
         counted_us: 1_083_000_001,
         past: true,
-        judged: true,
+        judged: false,
     });
     ZoneStatus {
         shards: vec![

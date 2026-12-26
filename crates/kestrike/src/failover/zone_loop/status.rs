@@ -368,10 +368,13 @@ impl VerdictCounts {
     }
 }
 
+/// The clock of one shard's time without service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unserved {
     pub counted_us: u64,
+    /// Whether the shard is down and `counted_us` exceeds the unserved bound.
     pub past: bool,
+    /// Whether this survey read the shard.
     pub judged: bool,
 }
 
@@ -391,6 +394,7 @@ pub struct ShardStatus {
     pub exposure_us: Option<u64>,
     /// The open exposure is strictly past `standby_target_us`.
     pub overdue: bool,
+    /// `Some` means the loop holds a clock for the shard.
     pub unserved: Option<Unserved>,
 }
 

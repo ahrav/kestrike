@@ -1,6 +1,10 @@
-//! Each shard's clock accumulates the time between consecutive surveys that read the shard unserved.
+//! The time for which nobody has served each shard, on one clock a shard.
 //!
-//! A failed read leaves the shard's service status unknown, so its clock preserves `counted_us`.
+//! - A survey reads a shard where it reads the shard's record and the report of the record's owner. Every other survey
+//!   leaves the shard's clock as it stood.
+//! - A survey that reads the shard down adds the time since the last survey that read it, whatever that one read, and
+//!   at most one fresh window. A shard with no clock starts at zero.
+//! - [`CLEAR_TICKS`] surveys that read the shard served, with none between them that read it down, end the clock.
 
 use std::collections::BTreeMap;
 
@@ -11,11 +15,12 @@ use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
 use crate::net::ownership::Shard;
 
-/// A loop pause contributes at most one fresh window to `counted_us`.
+/// `read_us` is the time of the last survey that read the shard, and `served` counts the surveys that read it served
+/// behind the last one that read it down.
 #[derive(Debug, Clone, Copy)]
 struct Clock {
     counted_us: u64,
-    read_us: Option<u64>,
+    read_us: u64,
     served: u64,
 }
 
@@ -27,30 +32,31 @@ impl Clocks {
         self.0.retain(|&shard, _| listed(shard));
     }
 
-    pub(super) fn of(&self, shard: Shard, bound_us: u64) -> Option<Unserved> {
+    /// The clock of `shard` behind the survey of `now_us`.
+    pub(super) fn of(&self, shard: Shard, bound_us: u64, now_us: u64) -> Option<Unserved> {
         self.0.get(&shard).map(|clock| Unserved {
             counted_us: clock.counted_us,
             past: clock.served == 0 && clock.counted_us > bound_us,
-            judged: clock.read_us.is_some(),
+            judged: clock.read_us == now_us,
         })
     }
 
     fn run(&mut self, shard: Shard, fresh_us: u64, now_us: u64) {
         let clock = self.0.entry(shard).or_insert(Clock {
             counted_us: 0,
-            read_us: None,
+            read_us: now_us,
             served: 0,
         });
-        let since = clock.read_us.map_or(0, |read| now_us.saturating_sub(read));
+        let since = now_us.saturating_sub(clock.read_us);
         clock.counted_us = clock.counted_us.saturating_add(since.min(fresh_us));
-        (clock.read_us, clock.served) = (Some(now_us), 0);
+        (clock.read_us, clock.served) = (now_us, 0);
     }
 
-    fn serve(&mut self, shard: Shard) {
+    fn serve(&mut self, shard: Shard, now_us: u64) {
         let Some(clock) = self.0.get_mut(&shard) else {
             return;
         };
-        (clock.read_us, clock.served) = (None, clock.served + 1);
+        (clock.read_us, clock.served) = (now_us, clock.served + 1);
         if clock.served >= CLEAR_TICKS {
             self.0.remove(&shard);
         }
@@ -73,23 +79,18 @@ impl Clocks {
             !warming && reported
         });
         let Some(view) = judged else {
-            self.0.values_mut().for_each(|clock| clock.read_us = None);
             return;
         };
         for held in &view.shards {
-            let shard = held.shard;
-            let records = held.records.as_ref().ok().and_then(Option::as_ref);
-            let owner_read = records.is_some_and(|held| reports.read_at(held.record.owner, now_us));
-            let absent = matches!(held.records, Ok(None))
-                && (view.census.as_ref()).is_ok_and(|census| !held.unread(census));
-            if absent {
-                self.0.remove(&shard);
-            } else if records.is_some_and(|records| served(records, fresh)) {
-                self.serve(shard);
-            } else if owner_read {
-                self.run(shard, fresh_us, now_us);
-            } else if let Some(clock) = self.0.get_mut(&shard) {
-                clock.read_us = None;
+            let Ok(Some(records)) = &held.records else {
+                continue;
+            };
+            if !reports.read_at(records.record.owner, now_us) {
+                continue;
+            }
+            match served(records, fresh) {
+                true => self.serve(held.shard, now_us),
+                false => self.run(held.shard, fresh_us, now_us),
             }
         }
     }
