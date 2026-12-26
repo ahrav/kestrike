@@ -61,7 +61,21 @@ Pull requests and pushes to `main` run, in dependency order:
    handler does, or when the record holds no row of one of the five, and
    the message names that process's figures; credit refuses the same
    records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
-   is a gap of a completed workspace receipt. The two bounds sum to
+   is a gap of a completed workspace receipt. Credit also holds the
+   rows of the five patterns to the run by file name: a row whose
+   executable no `Running` line of the bound `run.txt` names, an
+   executable of those lines that one of the patterns matches and no
+   row names, a name whose rows and `Running` lines differ in number,
+   and a receipt that binds no `run.txt` are each such a gap. A record
+   of another run that holds the same names in the same numbers passes
+   this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
+   gap at credit. Credit reads the lane's four settings
+   for the workspace job alone, and a line of the script that holds a
+   second assignment of one, in the forms that `assigned` of the
+   verifier counts, is a fault of that job's credit. The script makes
+   the four settings and `MOUNT_CASE` read-only behind their
+   declarations, so a later write of one in any form ends the lane.
+   The two bounds sum to
    11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
    service ends a step, so a full test process and the largest process
    it starts fit a runner together. The tree's figure also holds each
@@ -73,12 +87,17 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
-   A test executable of the `kestrike` crate that the runner started
-   fixes glibc's trim threshold at 128 KiB at its start, behind which
+   A test executable of the `kestrike` crate fixes glibc's trim
+   threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
+   `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
+   is its parent and its C library is glibc, behind which
    the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
-   the whole executable and 2,517 MiB in one whole run of the lane on
-   2026-12-23, 1,579 MiB under the bound; the entry of the same date
-   under "Tests" holds that measurement.
+   the whole executable, which the entry of 2026-12-23 under "Tests"
+   holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
+   of the lane on the same day. That run of the lane used four Cargo
+   jobs at the commit that added the setting, its record's row of
+   `net_unit` holds 2,577,500 KiB as the process's own peak, and it
+   ended at exit 1 on two other suites.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
@@ -7010,7 +7029,7 @@ records with `"outcome": "timeout"`, without a class:
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent. Where a site's declaration states a count
   as `least`, the scan requires that many sufficient DMB words in the extent;
-  for every other site it counts no barriers. It checks no barrier's
+  for every other site it requires one. It checks no barrier's
   placement: the scan reads an extent's words in address order and the set of
   its call targets, and follows no branch. A count therefore passes where one
   arm of the compiled code holds that many barriers and another arm holds
