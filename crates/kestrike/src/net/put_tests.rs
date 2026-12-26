@@ -10,8 +10,8 @@ use crate::storage::owner_fixture::{
     storage, storage_leasing, storage_marked, storage_watched,
 };
 use crate::storage::{
-    BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition, RefusalReason,
-    Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
+    AttachShape, BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition,
+    RefusalReason, Storage, SubmitRefusal, VolumeWatermarks, WorkBudget,
 };
 
 use super::auth::{KeyEntry, KeyRing};
@@ -198,10 +198,20 @@ pub(super) struct Drawn<'d> {
     pub(super) links: [u16; 2],
 }
 
-/// Source slots client 0 of [`scene_drawn`], [`scenes_drawn`] and
-/// [`scene_unformatted`] holds, and its spare as well; client 1 holds none,
-/// except in a [`scene_relaunching`] scene that gives it a count.
+/// Source slots client 0 of [`scene_drawn`], [`scene_unformatted`] and a
+/// [`scenes_drawn`] scene on the fixture's geometry holds, and its spare as
+/// well; client 1 holds none, except in a [`scene_relaunching`] scene that
+/// gives it a count.
 pub(crate) const SOURCES: u32 = 4;
+
+/// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold:
+/// [`SOURCES`] on the fixture's geometry and, on an attach shape, one for
+/// each whole fragment of the shape's buffer: 32 on `ebs`, whose buffer
+/// holds a whole extent, so an upload of one extent holds a slot for each
+/// of its 31 fragments.
+pub(crate) fn sources_on(attach: Option<AttachShape>) -> u32 {
+    attach.map_or(SOURCES, |shape| shape.buffer_bytes / FRAGMENT_LEN)
+}
 
 /// [`scene_over`] whose owner and clients start from the drawn nonces and
 /// whose links draw from the run's chooser when `drawn` is given, else from
@@ -380,7 +390,7 @@ fn scene_incarnations(
         })
         .collect();
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
-    let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
+    let arenas = Arenas::new(&storage, &config, [sources, second_sources], None);
     let pools = Pools::over(&arenas, first);
     let controls = Controls::default();
     let scene = built(
@@ -446,21 +456,31 @@ fn scene_incarnations(
 /// attaches under the condition [`Scoped`] states for the thread's device
 /// unit.
 ///
+/// Each cell names what its scene stands on: `None` for the fixture's
+/// buffers, device and table depth, or an attach shape, whose buffer
+/// length, queue and table depth the scene's arena and device then hold
+/// and whose admission the scene asks ahead of its attach
+/// ([`Device::shaped`]). Client 0 and its spare each hold the source slots
+/// [`sources_on`] gives the cell's shape.
+///
 /// # Panics
 ///
 /// As `body` takes a scene whose [`Drawn`] holds a nonce its doc rules
-/// out. If `body` returns with a scene left untaken, or with a link still
-/// holding a draw the chooser refused. A body that reports the refusal as
-/// its run's defect takes it from the link first.
+/// out, or whose cell names an attach shape that its storage, arena or
+/// device departs from. If `body` returns with a scene left untaken, or
+/// with a link still holding a draw the chooser refused. A body that
+/// reports the refusal as its run's defect takes it from the link first.
 pub(super) fn scenes_drawn(
-    cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
+    cells: Vec<(Storage<TestPlatform>, Option<AttachShape>, Drawn<'_>)>,
     config: OwnerConfig,
     put: &[u32],
     body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
 ) {
     let arenas: Vec<_> = cells
         .iter()
-        .map(|(storage, _)| Arenas::new(storage, &config, [SOURCES, 0]))
+        .map(|(storage, attach, _)| {
+            Arenas::new(storage, &config, [sources_on(*attach), 0], *attach)
+        })
         .collect();
     let pools: Vec<_> = arenas
         .iter()
@@ -468,7 +488,7 @@ pub(super) fn scenes_drawn(
         .collect();
     let controls = Controls::default();
     let mut links = Vec::new();
-    let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
+    let mut scenes = (cells.iter().zip(&pools)).map(|((storage, _, drawn), pools)| {
         let scene = built(storage, pools, &controls, (config, true), put, Some(drawn));
         links.extend(scene.nets.iter().map(Rc::clone));
         scene
@@ -507,7 +527,7 @@ mod scope {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::warm_sim::{LoadClock, warm_device};
     use crate::storage::{
-        Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
+        AttachShape, Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
         ServingAuthority, Session, Storage, Volume,
     };
 
@@ -597,6 +617,15 @@ mod scope {
         /// [`Device::new`] over the arena, its control registered.
         pub(crate) fn device<'s>(self, storage: &'s Storage<TestPlatform>) -> Device<'s, 'm> {
             self.registered(Device::new(storage, self.arena))
+        }
+
+        /// [`Device::shaped`] over the arena on `shape`, its control registered.
+        pub(crate) fn device_shaped<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            shape: AttachShape,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::shaped(storage, self.arena, shape))
         }
 
         /// [`Device::over`] the arena, its control registered.
@@ -728,30 +757,43 @@ struct Arenas {
     second_sourcing: Option<BufferArena<TestPlatform>>,
     /// The source slots client 0 and its spare each hold, then client 1's.
     sources: [u32; 2],
+    /// The attach shape the owner's buffers hold and its device grants, or `None` for the fixture's.
+    attach: Option<AttachShape>,
 }
 
 impl Arenas {
-    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`.
+    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`. The owner's read-response and receive-write buffers hold `attach`'s buffer length, or the fixture's under `None`.
     fn new(
         storage: &Storage<TestPlatform>,
         config: &OwnerConfig,
         [sources, second_sources]: [u32; 2],
+        attach: Option<AttachShape>,
     ) -> Self {
         // Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device. A fill holds two lease credits, so the fills admitted at once are at most half the lease limit and the doubling fits a `usize`.
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
+        // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+        let (read, receive) = (
+            read_buffers(config),
+            staged.max(attach_floor(storage)).max(4),
+        );
         Self {
-            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
-            buffers: crate::storage::volume_fixture::arena_with(
-                read_buffers(config),
-                staged.max(attach_floor(storage)).max(4),
-            ),
+            buffers: match attach {
+                None => crate::storage::volume_fixture::arena_with(read, receive),
+                Some(shape) => crate::storage::volume_fixture::pools_on(
+                    TestPlatform::heap(4096),
+                    (read, shape.buffer_bytes),
+                    (receive, shape.buffer_bytes),
+                    crate::storage::volume_fixture::maintenance_len(),
+                ),
+            },
             packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
             second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
             sources: [sources, second_sources],
+            attach,
         }
     }
 }
@@ -817,6 +859,7 @@ fn built<'s, 'm, 'a>(
         sourcing,
         spare_sourcing,
         second_sourcing,
+        attach,
         ..
     } = arenas;
     let clean = [Faults::default(); 2];
@@ -829,10 +872,12 @@ fn built<'s, 'm, 'a>(
     };
     let ends = vec![owner0, owner1];
     let buffers = controls.scope(buffers);
-    let device = if formatted {
-        published(storage, buffers.device(storage))
-    } else {
-        buffers.device_unformatted(storage)
+    let device = match (formatted, attach) {
+        (true, None) => published(storage, buffers.device(storage)),
+        (true, Some(shape)) => published(storage, buffers.device_shaped(storage, *shape)),
+        (false, None) => buffers.device_unformatted(storage),
+        // `scenes_drawn` alone passes a shape, and it builds formatted scenes.
+        (false, Some(_)) => unreachable!("an unformatted scene stands on the fixture"),
     };
     let (owner, control) =
         start_on(device, storage, receive, ends, (config, put), nonce(0)).unwrap();
@@ -14004,7 +14049,9 @@ fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
 
 /// Two cells for [`scenes_drawn`] over the link actors 5 to 8, with fixed
 /// nonces. Their links are clean and draw at no site of `draws`.
-fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_>)> {
+fn two_cells(
+    draws: &super::link::Draws,
+) -> Vec<(Storage<TestPlatform>, Option<AttachShape>, Drawn<'_>)> {
     [([5, 6], 16), ([7, 8], 32)]
         .map(|(links, cell)| {
             let drawn = Drawn {
@@ -14012,7 +14059,7 @@ fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_
                 draws,
                 links,
             };
-            (storage(8), drawn)
+            (storage(8), None, drawn)
         })
         .into()
 }
@@ -14049,6 +14096,41 @@ fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
     }));
     assert!(unwound.is_err(), "the body unwound through its builder");
     dropped_unrun(&kept.unwrap());
+}
+
+/// A cell that names an attach shape over a storage that departs from it
+/// is refused as its scene is built: the shape's admission, asked ahead of
+/// the attach, names the fixture storage's four read operations against
+/// the shape's eight.
+#[test]
+#[should_panic(expected = "Departs { member: ReadOps, held: 4, shape: 8 }")]
+fn a_scene_whose_storage_departs_from_its_attach_shape_is_refused_ahead_of_its_attach() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_cells(&draws);
+    cells.truncate(1);
+    cells[0].1 = Some(AttachShape::EBS);
+    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| drop(scenes.next()));
+}
+
+/// A cell that names an attach shape over a storage on it builds, its
+/// scene passing the shape's admission, and its client 0 and spare each
+/// hold a source slot for each fragment of the shape's buffer; the cell
+/// beside it, on the fixture's geometry, holds [`SOURCES`].
+#[test]
+fn a_scene_on_an_attach_shape_holds_a_source_slot_for_each_fragment_of_its_buffer() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_cells(&draws);
+    cells[0].0 = crate::storage::owner_fixture::storage_of_extents(AttachShape::EBS);
+    cells[0].1 = Some(AttachShape::EBS);
+    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| {
+        let slots: Vec<_> = scenes
+            .map(|scene| {
+                let spare = scene.spare.as_ref().unwrap().sources().len();
+                (scene.clients[0].sources().len(), spare)
+            })
+            .collect();
+        assert_eq!(slots, [(32, 32), (SOURCES as usize, SOURCES as usize)]);
+    });
 }
 
 /// Runs `body` over the resources of one successor over `later`, built

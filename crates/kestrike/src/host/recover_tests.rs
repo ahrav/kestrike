@@ -1807,7 +1807,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             check: check.clone(),
             flip: None,
         };
-        assert_eq!(fresh_exit(&refused, volume), expected, "{check:?}");
+        assert_eq!(fresh_exit(&refused, shard(), volume), expected, "{check:?}");
     }
     // A retirement request comes first, before any wrapper is followed, including a retention that failed after an
     // unknown bump.
@@ -1832,7 +1832,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             check: check.clone(),
             flip: Some(own),
         };
-        assert_eq!(fresh_exit(&refused, volume), Exit::Retire(own), "{check:?}");
+        assert_eq!(
+            fresh_exit(&refused, shard(), volume),
+            Exit::Retire(own),
+            "{check:?}"
+        );
     }
     let fresh_parks = [
         fresh::Check::Fence(malformed),
@@ -1856,7 +1860,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             exit,
             Exit::Refused(Refusal::Fresh(check.clone())),
@@ -1970,7 +1974,7 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             next(RecoveryKind::Fresh, RecoveryRefusal::from(&refused)),
             Some(step),
