@@ -1051,9 +1051,8 @@ impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
                 let recoveries = Recoveries {
                     begun: report.resets,
                     left_up: report.recoveries,
-                    link: burst.link(),
                 };
-                board.look(recoveries, || burst.port().counts());
+                board.look(burst.link(), recoveries, || burst.port().counts());
             }),
             ..loan
         }
@@ -1071,7 +1070,7 @@ pub(crate) struct PortBoard<'s> {
     /// The instant of the last read, which is the clock's reading where a turn took that read's note: absent until a first read, and behind the end of the counts.
     read_us: Cell<Option<u64>>,
     /// The port's recoveries and its link as the last look that wrote handed them to the shell: absent until the first look.
-    recoveries: Cell<Option<Recoveries>>,
+    handed: Cell<Option<(Recoveries, Link)>>,
 }
 
 impl<'s> PortBoard<'s> {
@@ -1082,7 +1081,7 @@ impl<'s> PortBoard<'s> {
             asked: Cell::new(None),
             ended: Cell::new(false),
             read_us: Cell::new(None),
-            recoveries: Cell::new(None),
+            handed: Cell::new(None),
         }
     }
 
@@ -1096,26 +1095,32 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `recoveries` holds the port's recoveries as the look's one copy of the transport's report counts them, with the port's link as the same look read it, and `read` reads the port's counts. The port stands valid while its link is up and no recovery of it began. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's reading where that turn took the note, ahead of the read's first device call. THE LOOK THAT JUDGES THE PORT COUNTS ITS RECOVERIES: a look that writes the seven writes `recoveries` with them, and a look that writes no seven writes `recoveries` alone where the counts or the link differ from the ones the board last wrote, as they do at the first look; any other look writes nothing.
+    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `link` is the port's link as the transport gives it, `recoveries` holds the port's recoveries as the look's one copy of the transport's report counts them, and `read` reads the port's counts. The port stands valid while its link is up and no recovery of it began. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's reading where that turn took the note, ahead of the read's first device call. THE LOOK THAT JUDGES THE PORT COUNTS ITS RECOVERIES: a look that writes the seven writes `recoveries` and `link` with them, and a look that writes no seven writes the two alone where they differ from the pair the board last wrote, as they do at the first look; any other look writes nothing.
     #[inline]
-    fn look(&self, recoveries: Recoveries, read: impl FnOnce() -> PortCounts) {
-        let valid = recoveries.link == Link::Up && recoveries.begun == 0;
+    fn look(&self, link: Link, recoveries: Recoveries, read: impl FnOnce() -> PortCounts) {
+        let valid = link == Link::Up && recoveries.begun == 0;
         if !self.ended.get() && (!valid || self.asked.get().is_some()) {
-            self.write(valid, recoveries, read);
-        } else if self.recoveries.get() != Some(recoveries) {
+            self.write(valid, link, recoveries, read);
+        } else if self.handed.get() != Some((recoveries, link)) {
             // A control's planted defect: the look hands the recoveries on with the seven alone.
             #[cfg(test)]
             if planted(Plant::TwoWithTheSevenAlone) {
                 return;
             }
-            self.hand(None, recoveries);
+            self.hand(None, link, recoveries);
         }
     }
 
-    /// A look's write of the seven, with `recoveries`: the read of a valid port that a turn asked, dated by the reading that turn took with the note, or the end of the counts of a port that is not valid. The port is read with no lock held, and what the look found then goes to the shell in one write under the lock of the turn's report. `look` tests two words and calls this only for a look that writes the seven: once for each read a turn asked, and once to end the counts. The instants of two reads, each the clock's reading where its turn took the note, stand [`PORT_READ_INTERVAL_US`] or more apart; the port's reads themselves and their writes come later in their turns, and the write that ends the counts waits for no interval. It is marked cold and never inlined, which asks the compiler to keep the port's read and the shell's write out of `look`'s body.
+    /// A look's write of the seven, with `link` and `recoveries`: the read of a valid port that a turn asked, dated by the reading that turn took with the note, or the end of the counts of a port that is not valid. The port is read with no lock held, and what the look found then goes to the shell in one write under the lock of the turn's report. `look` tests two words and calls this only for a look that writes the seven: once for each read a turn asked, and once to end the counts. The instants of two reads, each the clock's reading where its turn took the note, stand [`PORT_READ_INTERVAL_US`] or more apart; the port's reads themselves and their writes come later in their turns, and the write that ends the counts waits for no interval. It is marked cold and never inlined, which asks the compiler to keep the port's read and the shell's write out of `look`'s body.
     #[cold]
     #[inline(never)]
-    fn write(&self, valid: bool, recoveries: Recoveries, read: impl FnOnce() -> PortCounts) {
+    fn write(
+        &self,
+        valid: bool,
+        link: Link,
+        recoveries: Recoveries,
+        read: impl FnOnce() -> PortCounts,
+    ) {
         let seen = if valid {
             let read_us = self.asked.take();
             let counts = read();
@@ -1125,15 +1130,15 @@ impl<'s> PortBoard<'s> {
             PortRead::default()
         };
         self.read_us.set(seen.read_us);
-        self.hand(Some(seen), recoveries);
+        self.hand(Some(seen), link, recoveries);
     }
 
-    /// Hands the shell what a look writes, in one write under the lock of the turn's report: `recoveries`, which the board keeps as the ones it last wrote, and with them `seven`, the port's seven members, where the look read the port or ended its counts. A look that writes no seven calls this where `recoveries` differ from the ones the board keeps: at the first look, and behind each recovery that a look which no longer writes the seven finds. It is marked cold and never inlined, as [`write`](Self::write) is.
+    /// Hands the shell what a look writes, in one write under the lock of the turn's report: `recoveries` and `link`, which the board keeps as the pair it last wrote, and with them `seven`, the port's seven members, where the look read the port or ended its counts. A look that writes no seven calls this where the pair differs from the one the board keeps: at the first look, and behind each recovery that a look which no longer writes the seven finds. It is marked cold and never inlined, as [`write`](Self::write) is.
     #[cold]
     #[inline(never)]
-    fn hand(&self, seven: Option<PortRead>, recoveries: Recoveries) {
-        self.recoveries.set(Some(recoveries));
-        self.shell.port(seven, recoveries);
+    fn hand(&self, seven: Option<PortRead>, link: Link, recoveries: Recoveries) {
+        self.handed.set(Some((recoveries, link)));
+        self.shell.port(seven, recoveries, link);
     }
 }
 

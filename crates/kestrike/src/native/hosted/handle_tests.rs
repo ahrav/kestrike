@@ -939,9 +939,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
     let none = Recoveries {
         begun: 0,
         left_up: 0,
-        link: Link::Up,
     };
-    shell.port(Some(read), none);
+    shell.port(Some(read), none, Link::Up);
     let written = [11, 22, 33, 44, 55, 66, 77].map(Some);
     assert_eq!(
         (four(), seven()),
@@ -951,9 +950,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
     let recoveries = Recoveries {
         begun: 2,
         left_up: 1,
-        link: Link::Lost,
     };
-    shell.port(None, recoveries);
+    shell.port(None, recoveries, Link::Lost);
     let both = (failed, (Some(2), Some(1)));
     assert_eq!(four(), both, "a look's write of the two alone");
     assert_eq!(seven(), written, "which leaves the seven as the read wrote");
@@ -994,9 +992,8 @@ fn the_link_a_look_wrote_reads_down_or_lost_through_later_turns() {
         let failed = Recoveries {
             begun: 1,
             left_up: 0,
-            link: left,
         };
-        shell.port(None, failed);
+        shell.port(None, failed, left);
         assert_eq!(read(), (Some(1), Some(0), left), "the look's write");
         shell.report(quiet(), None, 0);
         shell.refused(1);

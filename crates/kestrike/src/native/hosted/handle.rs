@@ -43,27 +43,25 @@ pub(crate) struct PortRead {
     pub(crate) read_us: Option<u64>,
 }
 
-/// What one look at the client's port found of the native transport, beside the port's counts: the recoveries as one copy of the transport's report counts them, over the runtime's life, and the transport's link as the same look read it. It is what the snapshot's `port_resets`, `port_recoveries` and `link` hold.
+/// The recoveries of the client's port as one copy of the native transport's report counts them, over the runtime's life: what the snapshot's `port_resets` and `port_recoveries` hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Recoveries {
     /// The recoveries begun.
     pub(crate) begun: u64,
     /// The recoveries that left the link up.
     pub(crate) left_up: u64,
-    /// The transport's own link as the look read it, behind the port's service, where a recovery runs.
-    pub(crate) link: Link,
 }
 
 /// What the polling thread's finished turns left.
 ///
-/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations: the members aligned to eight bytes first and, in the cases' build, the two narrower ones last, with no padding between two of them. The order fixes the offsets of the members a turn's report writes in every pass, `engine`, `peers` and `refused_reports`. Under the default representation the compiler may order a structure's members by their niches, and a member's niche can change with what the member holds, as the link's spare values serve the option of the look's record for its absent form. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
+/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations: the members aligned to eight bytes first and, in the cases' build, the two narrower ones last, with no padding between two of them. The order fixes the offsets of the members a turn's report writes in every pass, `engine`, `peers` and `refused_reports`. Under the default representation the compiler may order a structure's members by their niches, and a member's niche can change with what the member holds, as the link's spare values serve the option of the look's pair for its absent form. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
 #[derive(Default)]
 #[repr(C)]
 struct Turns {
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
-    /// The client port's recoveries and its link as the last look that wrote them found them; absent until a look has written them, and for the runtime's life over a transport with no port.
-    recoveries: Option<Recoveries>,
+    /// The client port's recoveries and its link as the last look that wrote them found them, one pair of one write; absent until a look has written them, and for the runtime's life over a transport with no port. The snapshot reads the link of an absent pair as up. The link stands in the pair and is no member of its own, which would make this structure eight bytes longer.
+    looked: Option<(Recoveries, Link)>,
     /// One row for each endpoint, in endpoint order, as the last finished turn left them: written with the counters of the last turn that could have changed one, and kept by every turn since; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
     peers: Vec<PeerRow>,
     /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
@@ -145,13 +143,13 @@ impl Shell {
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
-    /// Writes what a look at the client's port found: `recoveries`, the port's recoveries as the look's one copy of the transport's report counts them with the transport's own link as the same look read it, and `read`, the port's seven members where the look read the port or ended its counts: the six counts of one read with that read's instant, or all seven absent. ONE WRITE HOLDS ONE READ: the seven change together, and with them the recoveries and the link of the look that changes them, under one hold of the lock of the turn's report and nowhere else, so no snapshot holds counts of two reads, none holds the seven ended beside the recoveries of an earlier look, and none counts a recovery beside the link of the look before it. The polling side calls it behind a turn's publication, for a look that read the port, ended its counts or found its recoveries or its link changed, behind the port's read and with no lock held across that read.
-    pub(crate) fn port(&self, read: Option<PortRead>, recoveries: Recoveries) {
+    /// Writes what a look at the client's port found: `recoveries`, the port's recoveries as the look's one copy of the transport's report counts them, `link`, the transport's own link as the same look read it, and `read`, the port's seven members where the look read the port or ended its counts: the six counts of one read with that read's instant, or all seven absent. ONE WRITE HOLDS ONE READ: the seven change together, and with them the recoveries and the link of the look that changes them, under one hold of the lock of the turn's report and nowhere else, so no snapshot holds counts of two reads, none holds the seven ended beside the recoveries of an earlier look, and none counts a recovery beside the link of the look before it. The polling side calls it behind a turn's publication, for a look that read the port, ended its counts or found its recoveries or its link changed, behind the port's read and with no lock held across that read.
+    pub(crate) fn port(&self, read: Option<PortRead>, recoveries: Recoveries, link: Link) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(read) = read {
             turns.port = read;
         }
-        turns.recoveries = Some(recoveries);
+        turns.looked = Some((recoveries, link));
         #[cfg(test)]
         {
             turns.port_writes += 1;
@@ -438,7 +436,7 @@ impl Handle {
         let table = self.shell.lock.counters();
         // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. With the lock held, the build takes no other lock and waits for nothing.
         let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-        let (engine, port, recoveries) = (turns.engine.as_ref(), turns.port, turns.recoveries);
+        let (engine, port, looked) = (turns.engine.as_ref(), turns.port, turns.looked);
         let late = engine.map_or(0, |engine| engine.late_results);
         let [bw_in, bw_out, pps, conntrack, linklocal] = port.counts.allowances;
         Counters {
@@ -457,10 +455,10 @@ impl Handle {
             port_read_us: port.read_us,
             failed_polls: engine.map(|engine| engine.failed_polls),
             last_failure: engine.and_then(|engine| engine.last_failure),
-            port_resets: recoveries.map(|counted| counted.begun),
-            port_recoveries: recoveries.map(|counted| counted.left_up),
+            port_resets: looked.map(|(counted, _)| counted.begun),
+            port_recoveries: looked.map(|(counted, _)| counted.left_up),
             // No look has written: the bring-up lends a port whose link is up, and a transport with no port has no link to lose.
-            link: recoveries.map_or(Link::Up, |found| found.link),
+            link: looked.map_or(Link::Up, |(_, link)| link),
         }
     }
 
