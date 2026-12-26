@@ -35,7 +35,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(super) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +43,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(super) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 
@@ -3044,7 +3044,10 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
                 (&inputs(), &|_| None),
                 &mut client(&store),
                 &restart::tests::sample(),
-                |_| panic!("a wait whose first view period unwinds persists nothing"),
+                (
+                    |_| panic!("a wait whose first view period unwinds persists nothing"),
+                    &mut || panic!("a wait whose first view period unwinds asks for no device"),
+                ),
                 fencer,
                 serving,
                 Signals {

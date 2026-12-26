@@ -5,6 +5,7 @@ use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
 };
 use crate::failover::arbiter::{Clock, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, Header};
 use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
@@ -13,11 +14,14 @@ use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recorded};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    BuildIdentity, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader, RecordedRole,
-    Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer, held_tenure,
+    BuildIdentity, Detector, Gauge, Headroom, Health, HostReport, MAX_ENTRIES, Members, Reader,
+    RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer,
+    held_tenure,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
+use crate::failover::rollout::tests::{self as gate_tests, World};
+use crate::failover::rollout::{Command, Decision, MoveId, Reason};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::host::link::tests::{incarnation, run};
@@ -225,10 +229,13 @@ pub(crate) const BUILD: BuildIdentity = BuildIdentity {
 };
 
 /// A report writer of `own` sealing at most once per `period_us`, with the fixture build.
-pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity) {
+pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity, Option<InstanceId>) {
     let period = NonZeroU64::new(period_us).unwrap();
-    (Writer::new(own, &host_key(own), period).unwrap(), BUILD)
+    let writer = Writer::new(own, &host_key(own), period).unwrap();
+    (writer, BUILD, InstanceId::new(STATED))
 }
+
+const STATED: &str = "i-0123456789abcdef0";
 
 pub(crate) const REPORT_US: u64 = 3 * H;
 
@@ -2059,6 +2066,31 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         "each entry carries its status's volume, shard, phase and exit"
     );
     assert_eq!(report.host.build, BUILD);
+    let stated = InstanceId::new(STATED);
+    assert!(stated.is_some());
+    assert_eq!(
+        (early.host.instance, report.host.instance),
+        (stated, stated),
+        "each report states the agent's instance, with a host sample and with none"
+    );
+    let (writer, build, _) = reporting(host(OWN), REPORT_US);
+    let own = (host(OWN), BOOT, 500);
+    let unread = (writer, build, None);
+    let built = Agent::new(
+        &HostGate::qualified(),
+        own,
+        bounds(),
+        keys(host(OWN), &[]),
+        unread,
+    );
+    let first = Inputs {
+        clock: clock(0),
+        wall_us: 1_000,
+        ..Inputs::NONE
+    };
+    let out = built.unwrap().turn(0, first);
+    let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+    assert_eq!(sealed.unwrap().host.instance, None);
     assert_eq!(
         (
             report.host.headroom,
@@ -3334,6 +3366,72 @@ fn a_parked_owners_report_keeps_its_last_entry_with_the_flip_flag_and_exit_label
     assert_eq!(
         report.host.producer_missing,
         Members::Known { used: 0, limit: 1 }
+    );
+}
+
+/// The rollout gate's decision on a move of the host `record` names standby, over the rollout fixture's view of
+/// the record's two hosts and its shard, in which the owner's fresh report is `report`.
+fn standby_s_move(record: &ShardRecord, report: &HostReport) -> Decision {
+    let standby = record.standby.unwrap();
+    let mut world = World::new();
+    let hosted = world.hosts[&host(1)].clone();
+    world.hosts = [record.owner, standby]
+        .map(|at| (at, hosted.clone()))
+        .into();
+    world.records.clear();
+    world.entries.clear();
+    world.states.clear();
+    world.put(*record);
+    let mut view = world.observation();
+    let owner = (view.hosts.iter_mut()).find(|fact| fact.host == record.owner);
+    owner.unwrap().report = Some(report);
+    let id = MoveId::new([1; 16]);
+    let command = Command::HostMove { host: standby, id };
+    gate_tests::gate().tick(&view, vec![command]).decisions[0]
+}
+
+/// A park keeps the entry of the tenure that ended, and a tenure that ends while its authority still serves leaves
+/// that entry serving. The agent seals it with the phase `Parked`. The rollout gate, handed the report as its
+/// reader decodes it, refuses a move of the standby's host with the owner not serving: the parked owner has
+/// stopped its devices, and the move would take the shard's standby down beside it. The same status ahead of the
+/// park, with the phase `Serving`, is the control: on its report the gate accepts the move. Each decoded entry is
+/// the owner's entry ahead of the park whole, with the status's phase and end label alone laid over it, so the
+/// refused entry holds the role and the tenure the gate finds it by, and the refusal is of its service.
+#[test]
+fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
+    let records = [record(1, OWN, Some(11))];
+    let last = reporting_status(1);
+    let serving = Status {
+        entry: last.entry.map(|entry| VolumeEntry {
+            serving: Some(State::Serving),
+            ..entry
+        }),
+        ..last
+    };
+    let kept = serving
+        .entry
+        .expect("the serving status holds the owner's entry");
+    let parked = serving.parked(&Exit::Retired);
+    let decisions = [serving, parked].map(|status| {
+        let mut agent = synced(&records, &[status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..kept
+        };
+        assert_eq!(report.entries, [sealed]);
+        standby_s_move(&records[0], &report)
+    });
+    assert_eq!(
+        decisions,
+        [
+            Decision::Accepted,
+            Decision::Refused(Reason::OwnerNotServing)
+        ]
     );
 }
 

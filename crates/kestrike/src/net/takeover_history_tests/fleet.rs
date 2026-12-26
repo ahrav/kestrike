@@ -1027,6 +1027,10 @@ impl Config {
         Self::repair(root, Scenario::StandbySilent)
     }
 
+    pub(crate) fn held_ring(root: u64) -> Self {
+        Self::repair(root, Scenario::HeldRing)
+    }
+
     pub(crate) fn double_loss(root: u64) -> Self {
         Self::repair(root, Scenario::DoubleLoss)
     }
@@ -1639,6 +1643,8 @@ pub(crate) struct ShardReport {
     pub(crate) reports: usize,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     pub(crate) waits: Vec<(u64, u64)>,
+    /// The index in `waits` of each view period in which a process that started again owed its shard write-back.
+    pub(crate) starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     pub(crate) wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
@@ -2908,6 +2914,7 @@ struct Cell {
     waited: std::collections::BTreeMap<Key, u64>,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     waits: Vec<(u64, u64)>,
+    starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model, with its period's kind.
@@ -2961,7 +2968,7 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`) published a
     /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
@@ -3197,6 +3204,7 @@ impl Cell {
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
             waits: Vec::new(),
+            starts: Vec::new(),
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
@@ -3293,6 +3301,25 @@ impl Cell {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT,
             |kept| kept.1,
         )
+    }
+
+    /// Returns `true` while the cell retains a recovery status that [`Cell::mark`] recorded for `host`'s owner
+    /// process.
+    fn started(&self, host: Host) -> bool {
+        self.recovery.borrow().iter().any(|(of, _)| *of == host)
+    }
+
+    /// Each pair gives the read and write counts for one standby-wait view period, starting at `from`. A period
+    /// whose index appears in `starts` contributes one fewer read if its read count is positive and one fewer
+    /// write if its write count is positive.
+    fn judged_waits(&self, from: usize) -> Vec<(u64, u64)> {
+        let periods = self.waits.iter().enumerate().skip(from);
+        periods
+            .map(|(at, &(reads, writes))| match self.starts.contains(&at) {
+                true => (reads.saturating_sub(1), writes.saturating_sub(1)),
+                false => (reads, writes),
+            })
+            .collect()
     }
 
     /// Keeps `status` as the recovery status of `host`'s owner process: the value [`Cell::marked`] returned, after
@@ -3994,6 +4021,7 @@ struct Fleet<'c> {
         u64,
     )>,
     retries: std::collections::BTreeSet<(usize, usize)>,
+    roleless: std::collections::BTreeSet<(usize, usize)>,
     /// Per probe request, by requester, suspect and issue time, whether a reply read ALIVE and whether one read DEAD.
     readings: std::collections::BTreeMap<(u64, u64, u64), (bool, bool)>,
     /// Each host's prepared probe key, by host, which the fleet opens probe replies under.
@@ -4243,6 +4271,10 @@ struct Fleet<'c> {
     kept_owner: bool,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
+    /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
+    /// [`Fleet::rising_at`] lists zero bring-ups for [`waves::APART`]. A GET of the cell's recovery sweep can be in
+    /// flight on that tick.
+    restart_in_sweep: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
     /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
@@ -4410,6 +4442,7 @@ impl<'c> Fleet<'c> {
             takeover_blockers: Vec::new(),
             nominated: VecDeque::new(),
             retries: std::collections::BTreeSet::new(),
+            roleless: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),
             beat_keys: std::collections::BTreeMap::new(),
@@ -4491,6 +4524,7 @@ impl<'c> Fleet<'c> {
             witness_hold: None,
             kept_owner: false,
             park_unpublished: false,
+            restart_in_sweep: false,
             held_witness: None,
             held_read: None,
             actor_turns: 0,
@@ -6322,7 +6356,7 @@ impl<'c> Fleet<'c> {
                     splits,
                 },
                 waits: (!self.hosts.is_empty())
-                    .then(|| oracles::Waits::of(&cell.waits[neighbor.waits..])),
+                    .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
             });
         }
     }
@@ -6637,6 +6671,7 @@ impl<'c> Fleet<'c> {
                     unserved: cell.unserved.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
+                    starts: cell.starts.clone(),
                     wait_exits: cell.wait_exits.clone(),
                     unmodeled_waits: cell.unmodeled_waits.clone(),
                     supervised: cell.supervised.borrow().clone(),
