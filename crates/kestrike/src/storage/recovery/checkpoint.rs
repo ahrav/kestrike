@@ -1289,6 +1289,8 @@ pub struct SlotLoad {
     /// The slot's whole entries the decode found on its intact units, before the suffix.
     pub slot_found: u64,
     pub disputed_units: u32,
+    /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
+    pub second_reads: u32,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1310,6 +1312,7 @@ impl SlotLoad {
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
+            second_reads: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
     }
@@ -1387,6 +1390,9 @@ thread_local! {
     /// Counts the suffix replay passes that replay jobs ran on this thread.
     pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static KEEP_DISPUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `KEEP_DISPUTED_UNITS` is true, window jobs on this thread keep second-read units even when the two reads
+    /// disagree.
+    pub(crate) static KEEP_DISPUTED_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -2219,6 +2225,8 @@ impl Window {
                         context.unit(context.write, unit, bytes, tally, (&mut rows, keep.clone()));
                     let seen = |failed| (unit, (failed, context.crc.checksum(bytes)));
                     let first = self.confirms.as_deref().filter(|_| self.rest.is_none());
+                    #[cfg(test)]
+                    let first = first.filter(|_| !KEEP_DISPUTED_UNITS.with(std::cell::Cell::get));
                     let lacked = first.is_some_and(|first| {
                         first.contains(&(unit, (Some(UnitDamage::Unread { unit }), 0)))
                     });
@@ -2416,6 +2424,7 @@ pub struct SlotDecode {
     lost: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
+    reissued: u32,
     /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
     /// matches one by its kind and range, so a caller delivers each issued read's completion once.
     issued: Vec<Reread>,
@@ -2536,6 +2545,7 @@ impl SlotDecode {
             lost: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
+            reissued: 0,
             issued: Vec::new(),
             firsts: BTreeMap::new(),
             disputed: 0,
@@ -2799,31 +2809,31 @@ impl SlotDecode {
         let ours = |context: &Arc<Context>| Arc::ptr_eq(context, &self.context);
         match done {
             Done::Window(mut out) if out.first >= self.next && ours(&out.context) => {
-                let deferred = self.confirming.contains_key(&out.first);
-                let repeat = !out.confirms && (deferred || self.landed.contains_key(&out.first));
+                let waits_for_second_read = self.confirming.contains_key(&out.first);
+                let first_read = !out.confirms;
+                let repeat =
+                    first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
                 if out.rest.is_none() && self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
-                match (out.confirms, deferred) {
-                    (false, false) if failed && !self.landed.contains_key(&out.first) => {
-                        let (first, count) = (out.first, out.count);
-                        let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
-                            Some((damage, sum)) => (unit, (Some(damage), sum)),
-                            None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
-                        };
-                        let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
-                        let seen = out.damage.iter().map(failed).chain(opened);
-                        self.confirming.insert(first, seen.collect());
-                        self.rereads.push_back(Reread::Units { first, count });
-                    }
-                    (false, true) => {}
-                    _ => {
-                        self.confirming.remove(&out.first);
-                        self.disputed += out.disputed;
-                        self.landed.entry(out.first).or_insert(out);
-                    }
+                let defers = first_read && failed && !repeat;
+                let repeats_deferred_first_read = first_read && waits_for_second_read;
+                if defers {
+                    let (first, count) = (out.first, out.count);
+                    let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
+                        Some((damage, sum)) => (unit, (Some(damage), sum)),
+                        None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
+                    };
+                    let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
+                    let seen = out.damage.iter().map(failed).chain(opened);
+                    self.confirming.insert(first, seen.collect());
+                    self.rereads.push_back(Reread::Units { first, count });
+                } else if !repeats_deferred_first_read {
+                    self.confirming.remove(&out.first);
+                    self.disputed += out.disputed;
+                    self.landed.entry(out.first).or_insert(out);
                 }
             }
             Done::Dest(mut job) if ours(&job.context) => {
@@ -2956,6 +2966,7 @@ impl SlotDecode {
         };
         let at = self.rereads.iter().position(issuable)?;
         let reread = self.rereads.remove(at)?;
+        self.reissued = self.reissued.saturating_add(1);
         self.issued.push(reread);
         Some(reread)
     }
@@ -3351,6 +3362,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,
+            second_reads: self.reissued,
             patch,
         })
     }

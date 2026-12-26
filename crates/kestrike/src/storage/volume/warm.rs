@@ -137,7 +137,7 @@ use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
-use super::super::recovery::delta_replay::{SuffixReport, lsns};
+use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -337,6 +337,18 @@ pub(super) fn certified(
             (end > suffix.certified).then_some((suffix.session, end))
         })
         .collect()
+}
+
+pub(super) fn lowest_missed(
+    ancestry: &Ancestry,
+    cut: u64,
+    layout: &Layout,
+    report: &SuffixReport,
+) -> Option<u64> {
+    let read =
+        |lsn: &u64| replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn));
+    let missed = report.unread.iter().copied().filter(read).min();
+    missed.filter(|_| report.missed > 0)
 }
 
 /// The entries a lane installs, and the pairs a destination publishes, in one tick at most.
@@ -1514,6 +1526,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        let missed = lowest_missed(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        self.recovery.warm_missed(missed);
         self.stage_warm(load, source.coverage, certified);
     }
 

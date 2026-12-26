@@ -184,6 +184,11 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
         );
         assert_eq!(warm.first_damage, Some(UnitDamage::Unread { unit: 3 }));
         assert_eq!(
+            (warm.first_unread_unit, warm.second_reads),
+            (Some(3), 0),
+            "reads of {buffer_len} bytes: the loss record names the lost unit, and the reads of it alone are no second reads of the decode"
+        );
+        assert_eq!(
             ended.reads_of(at),
             windows + retries + 1,
             "reads of {buffer_len} bytes: the unit is read alone once and once for each retry"
@@ -345,6 +350,11 @@ fn a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that() {
             ),
             (0, false, units.len()),
             "{what}"
+        );
+        assert_eq!(
+            above.warm.first_unread_unit,
+            Some(units[0] as u32),
+            "{what}: the lowest unread unit is a lost one"
         );
     }
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
