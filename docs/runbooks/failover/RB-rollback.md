@@ -77,6 +77,22 @@ while it reads so (`Zone::assess`): it starts no replacement in the zone. The wa
 receipt format 2, which reads the receipt as it stands. Step 1 excludes the artifact that reads format 1 alone
 before it compares.
 
+The checkpoint unit's write range holds every version a build's captures give a slot, as the shard record's
+does (the same table). A slot of version 2 is one whose unit 0 states the index key pair of its writer. A build
+of this revision declares reads of checkpoint unit versions 0 to 2 and writes of versions 0 to 2: its capture
+states no pair that its storage drew, which is version 0, and a storage that opened warm from a slot that
+states a pair keeps that pair and states it again in each checkpoint it writes, which is version 2
+(`Storage::capture_key_pair` of the cache storage). The gate refuses an artifact that reads checkpoint unit
+versions 0 to 1 while a present build declares writes of version 2, a build of this revision among them, as
+the target and as the present build
+(`failover::rollout::tests::gate::the_gate_refuses_a_wave_and_a_rollback_between_this_build_and_a_build_that_reads_through_version_1_alone`),
+and that refusal rests on the declared ranges alone: the comparison reads no volume, so it stands also where no
+slot of the zone states a pair. So the floor of a rollback behind a build of this revision is an artifact whose
+declared row for the checkpoint unit reads version 2: an artifact that reads through version 1 alone refuses a
+slot that states a pair at unit 0's content check and loads nothing from it. The floor is a build of the last
+commit of the change that brought this row, or of a later commit: a build that reads version 2 under a row that
+declares writes of version 0 alone keeps a stated pair that its row leaves out.
+
 A build of this revision declares reads and writes of shard formats 2 to 7.
 Formats 5, 6 and 7 are the three wide formats, each the layout of one record length for a record whose cut or a
 suffix end lies past `2^32 - 1`: format 5 at the 259 bytes of format 2, format 6 at the 267 bytes of format 3

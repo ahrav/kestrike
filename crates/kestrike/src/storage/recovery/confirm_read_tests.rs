@@ -31,7 +31,10 @@ pub(super) fn decode_over(units: usize, prefix: Layout, ancestry: &[Suffix]) -> 
 pub(super) fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
     let job = decode.window(first as u32, units.len() as u32, bytes);
-    settle(decode, Some(job));
+    settle(decode, job);
+    while let Some(job) = decode.resume() {
+        settle(decode, Some(job));
+    }
 }
 
 pub(super) fn torn_at(unit: &Unit, at: usize) -> Unit {
@@ -68,7 +71,7 @@ fn unit_2_read_twice(units: &[Unit], first: Unit, second: &[Unit]) -> SlotLoad {
     assert_eq!(decode.take_reread(|_, _| true), Some(again));
     let bytes = second.iter().flat_map(|unit| unit.iter().copied());
     let job = decode.window(2, 1, bytes.collect());
-    settle(&mut decode, Some(job));
+    settle(&mut decode, job);
     assert_eq!(decode.pending_reread(), None, "one second read a window");
     assert!(decode.done());
     decode.finish().expect("no helper failed")

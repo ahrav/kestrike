@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (8, 8), (8, 8)),
-    ("Report", (7, 7), (7, 7)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -55,7 +55,7 @@ const TABLE: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("CheckpointUnit", (0, 2), (0, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 20] = [
+const BREAKS: [Break; 21] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -287,6 +287,21 @@ const BREAKS: [Break; 20] = [
         migration: Migration::Owed {
             before: Versions::one(7),
             after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CheckpointUnit",
+        change: "index-key-pair-in-the-checkpoint",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (0, 1),
+                writes: (0, 0),
+            },
+            after: Versions {
+                reads: (0, 2),
+                writes: (0, 2),
+            },
             work: "format-step-migrations",
         },
     },
@@ -488,6 +503,33 @@ fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
     assert_eq!(
         unrecorded(&with_rows("Mappings", (2, 3), (3, 3)), &BREAKS),
         ["Mappings 3 to 4 is refused with no break that holds its two rows"]
+    );
+}
+
+#[test]
+fn the_checkpoint_unit_s_break_holds_the_landed_row_and_this_build_s_row() {
+    let name = "CheckpointUnit";
+    let landed = (LANDED.iter()).find(|row| row.0 == name).map(versions);
+    let current = FormatSet::current().versions(Family::CheckpointUnit);
+    let rows: Vec<(Versions, Versions)> = (BREAKS.iter())
+        .filter(|each| each.family == name)
+        .filter_map(|each| match each.migration {
+            Migration::Owed { before, after, .. } => Some((before, after)),
+            Migration::Telemetry { .. } => None,
+        })
+        .collect();
+    assert_eq!(landed.map(|landed| vec![(landed, current)]), Some(rows));
+    assert_eq!((current.reads, current.writes), ((0, 2), (0, 2)));
+    let without: Vec<Break> = (BREAKS.into_iter())
+        .filter(|each| each.family != name)
+        .collect();
+    assert_eq!(
+        unrecorded(LANDED, &without),
+        ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+    );
+    assert_eq!(
+        unrecorded(&with_rows(name, (0, 0), (0, 0)), &BREAKS),
+        ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
     );
 }
 
