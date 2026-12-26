@@ -750,50 +750,69 @@ fn a_newer_fence_in_a_re_read_behind_the_first_error_of_its_job_deposes_the_tenu
         assert!(observed, "the turn returned the exit");
         assert_eq!(served.exit, Exit::Deposed);
         assert_eq!(probe.on(0), [true, false, true], "page 0's rejected writes");
-        assert_eq!(probe.on(1), [true, false], "page 1's write and its re-read");
+        assert_eq!(
+            probe.on(1),
+            [true, false, true],
+            "page 1's rejected write, its re-read and its saturated write"
+        );
+        assert_eq!(
+            (commits(&store, 1), stored(&store, 1).saturated),
+            (committed + 1, true),
+            "page 1's saturated write committed at the store behind page 0's rejection"
+        );
+        assert_eq!(probe.on(2), [true, false], "page 2's write and its re-read");
     });
 }
 
 #[test]
 fn a_loss_read_while_a_page_job_is_gathered_submits_no_request() {
     use crate::net::owner_drain_tests::{gate_reads_to_loss, lose_at_gate_read};
-    staged(|mut stage| {
-        let (mut duties, probe) = page_duties(&stage);
-        let store = stage.store.clone();
-        let (mut held, mut armed, mut gathered) = (false, false, false);
-        let (_, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                if duties.open == Open::Opened && !held {
-                    let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
-                    store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
-                    let entry = entry(key_on(0, pages(owner), 0));
-                    hold(owner, entry);
-                    held = true;
-                }
-                if held && !armed && !duties.page_next.is_empty() && probe.on(0).len() == 2 {
-                    store.0.borrow_mut().limit = usize::MAX;
-                    lose_at_gate_read(2);
-                    armed = true;
-                }
-                let before = commits(&store, 0);
-                let exit = duties.turn(owner, now);
-                if armed && gate_reads_to_loss().is_none() {
-                    assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
-                    assert!(!duties.paging && duties.page_next.is_empty());
-                    assert_eq!(commits(&store, 0), before, "no page commit");
-                    assert!(!stored(&store, 0).saturated);
-                    gathered = true;
-                    return Some(Exit::Stopped);
-                }
-                exit
-            },
-        );
-        assert!(
-            gathered,
-            "the gate read the loss while the job was gathered"
-        );
-    });
+    for at in [2, 3] {
+        staged(|mut stage| {
+            let (mut duties, probe) = page_duties(&stage);
+            let store = stage.store.clone();
+            let (mut held, mut armed, mut gathered) = (false, false, false);
+            let (_, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if duties.open == Open::Opened && !held {
+                        let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+                        store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
+                        let entry = entry(key_on(0, pages(owner), 0));
+                        hold(owner, entry);
+                        held = true;
+                    }
+                    if held && !armed && !duties.page_next.is_empty() && probe.on(0).len() == 2 {
+                        store.0.borrow_mut().limit = usize::MAX;
+                        lose_at_gate_read(at);
+                        armed = true;
+                    }
+                    let before = commits(&store, 0);
+                    let exit = duties.turn(owner, now);
+                    if armed && gate_reads_to_loss().is_none() {
+                        assert_eq!(
+                            probe.on(0),
+                            [true, false],
+                            "gate read {at}: the saturated write is dropped"
+                        );
+                        assert!(
+                            !duties.paging && duties.page_next.is_empty(),
+                            "gate read {at}"
+                        );
+                        assert_eq!(commits(&store, 0), before, "gate read {at}: no page commit");
+                        assert!(!stored(&store, 0).saturated, "gate read {at}");
+                        gathered = true;
+                        return Some(Exit::Stopped);
+                    }
+                    exit
+                },
+            );
+            assert!(
+                gathered,
+                "gate read {at}: the gate read the loss while the job was gathered"
+            );
+        });
+    }
 }
 
 /// A store rejection of the saturated write withdraws the fencing with no authority event: the turn that adopts it
