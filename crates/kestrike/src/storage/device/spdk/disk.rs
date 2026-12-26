@@ -45,7 +45,7 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
-    recorded_identity, recorded_namespace, refusal_for,
+    recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
@@ -190,10 +190,12 @@ pub enum SpdkAttachError {
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity,
-    /// or, for `Namespace`, a recorded namespace that was unavailable or changed on the second read.
+    /// or, for `Namespace`, a recorded namespace ID that names no individual namespace, which every attach entry
+    /// refuses ahead of its connect, or a recorded namespace that was unavailable or changed on the second read.
     Identity(IdentityPart),
     Limits(LimitsError),
-    /// The live geometry differs from the recorded geometry.
+    /// The recorded geometry is one that `recorded_geometry` refuses, which every attach entry refuses ahead of its
+    /// connect, or the live geometry differs from the recorded geometry.
     Geometry,
     /// SPDK returned no namespace Identify data to copy.
     Capture,
@@ -638,11 +640,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
-    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
-    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of 0 or 0xFFFFFFFF; then the
+    /// connect's checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
     /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
-    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
-    /// parse refuses, `AlreadyAttached`, and the native connect's.
+    /// `Identity(IdentityPart::Namespace)` for a recorded namespace ID that names no individual namespace, `Geometry`
+    /// for a recorded geometry that `recorded_geometry` refuses, `KernelBinding`), each ahead of the device lock; then
+    /// the lock's, `Connect` for an address the transport parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
@@ -824,6 +827,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
     /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
     /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
+    ///
+    /// Behind those checks of the file, [`connect_entry`](Self::connect_entry) refuses the entry's recorded identity,
+    /// its recorded namespace ID and its recorded geometry, in that order, ahead of the kernel-binding check, the
+    /// device lock it takes and the connect.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
@@ -907,6 +914,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// here: the bound soak, the acceptance step, and a caller's stage of the bring-up that claims. For a caller
     /// that claims nothing ahead of its environment, the lock taken here and the look under it stand ahead of the
     /// connect alone.
+    ///
+    /// Ahead of the kernel-binding check and of the device lock, `connect_entry` judges the record alone, in this
+    /// order: `Identity` for a recorded identity that `recorded_identity` refuses, `Identity(IdentityPart::Namespace)`
+    /// for a recorded namespace ID that names no individual namespace, and `Geometry` for a recorded geometry that
+    /// `recorded_geometry` refuses. Such an entry costs no device lock taken here, no attached address, no connect
+    /// and no lease. Where the caller hands its claim in, these refusals stand behind the claim that caller took and
+    /// ahead of the connect. The configure step's namespace lookup and its `Limits` and `Geometry` refusals judge the
+    /// live controller behind the connect, and stay.
     fn connect_entry(
         host: &Host,
         _lock: &'l OwnerLock,
@@ -920,6 +935,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         ),
     ) -> Result<Self, SpdkAttachError> {
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
+        recorded_namespace(binding).map_err(SpdkAttachError::Identity)?;
+        if !recorded_geometry(binding) {
+            return Err(SpdkAttachError::Geometry);
+        }
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
@@ -1038,7 +1057,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-    /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them
+    /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them, behind
+    /// `claim` and ahead of the connect, `Identity(IdentityPart::Namespace)` and `Geometry` for an entry whose
+    /// recorded namespace ID or recorded geometry the driver's rules refuse, and
     /// `Authority(AdmissionError::Binding)` for a claim of another address or of another lock directory.
     ///
     /// [`connect_locked`]: Self::connect_locked

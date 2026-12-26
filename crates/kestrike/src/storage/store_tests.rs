@@ -2803,7 +2803,14 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
     ) -> Result<(), StoreError> {
         let (spare, _) = read.value().spare.unwrap();
         let target = Target::of(read.value());
-        let request = Retirement::new(spare, Role::Spare, target, Trigger::Events).unwrap();
+        let request = Retirement::new(
+            read.value().shard,
+            spare,
+            Role::Spare,
+            target,
+            Trigger::Events,
+        )
+        .unwrap();
         client.retire(read, &request).map(drop)
     }
     let writes: [(&str, Write); 4] = [
@@ -4052,8 +4059,14 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
         ..target
     };
     let unnamed = Host::new(SPARE + 1).unwrap();
-    let retirement =
-        Retirement::new(read.value().active, Role::Active, earlier, Trigger::Events).unwrap();
+    let retirement = Retirement::new(
+        read.value().shard,
+        read.value().active,
+        Role::Active,
+        earlier,
+        Trigger::Events,
+    )
+    .unwrap();
     let calls = |writer: &mut Client<Shared, MemLog>| {
         [
             writer.bump(&read).map(drop),
