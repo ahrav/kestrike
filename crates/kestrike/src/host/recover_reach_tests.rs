@@ -3056,3 +3056,6 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         assert_eq!(medium(&control), 0, "{clock_unwinds}");
     }
 }
+
+#[path = "recover_reach_geometry_points.rs"]
+mod geometry_points;
