@@ -409,6 +409,40 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    /// The closures the caller lends the driver whose captures unwind as they drop.
+    bursts: Vec<Lent>,
+}
+
+/// A closure of the caller's that the driver holds beside the vetting step, and leaves unused for a role that
+/// waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lent {
+    /// The report of the open.
+    Report,
+    /// The store lane's start.
+    Lane,
+    /// The hook of a serving turn.
+    Hook,
+    /// The stop of the custody.
+    Stop,
+    /// The park, which is a standby's view period too.
+    Park,
+}
+
+/// What a closure the caller lends holds beside its own captures: its drop unwinds where `bursts`.
+struct Lending {
+    lent: Lent,
+    bursts: bool,
+}
+
+impl Drop for Lending {
+    fn drop(&mut self) {
+        assert!(
+            !self.bursts,
+            "the drop of the caller's {:?} unwinds",
+            self.lent
+        );
+    }
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -485,6 +519,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            bursts: Vec::new(),
         }
     }
 }
@@ -697,7 +732,9 @@ where
 /// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
 /// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
 /// held to [`paired`]; a role that waits has no end and is not. Every run, a role that waits among them, is
-/// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
+/// held to [`one_line`] unless its case planted a second write of the open's line, or lent a report whose
+/// capture unwinds as it drops, which is told of no open where it drops unused: the judgment by that rule is
+/// then the case's. The rule reads what the
 /// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
 /// to hold.
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
@@ -749,6 +786,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        bursts,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -977,12 +1015,38 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         }
     };
     let mut readings = 0_u32;
+    // Each closure the driver is lent holds a capture of its own, whose drop unwinds for those the case names.
+    let lending = |lent| Lending {
+        lent,
+        bursts: bursts.contains(&lent),
+    };
+    let (held, mut parking) = (lending(Lent::Park), parking);
+    let parking = move |bound_us: u64| {
+        let _held = &held;
+        parking(bound_us)
+    };
+    let held = lending(Lent::Lane);
+    let lane = move |client: &mut Option<Client<Recorder, MemLog>>| {
+        let _held = &held;
+        lane(client)
+    };
+    let held = lending(Lent::Report);
+    let told = move |open: &Opening| {
+        let _held = &held;
+        told(open)
+    };
+    let (held, mut stopped) = (lending(Lent::Stop), stopped);
+    let stopped = move |custody| {
+        let _held = &held;
+        stopped(custody)
+    };
+    let held = lending(Lent::Hook);
     let incarnated = inline(|| {
         let gates = (&gate, StandbyGate::qualified());
         let turned = Cell::new(0_u32);
         // The last serving turn sets `over`; the next clock read consumes it to invoke `closing` once.
         let over = Cell::new(false);
-        let hook = as_hook(|owner, duties, now| {
+        let mut hook = as_hook(|owner, duties, now| {
             note("turn");
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
@@ -1012,6 +1076,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 stop.store(true, Ordering::Release);
             }
             exit.clone()
+        });
+        let hook = as_hook(move |owner, duties, now| {
+            let _held = &held;
+            hook(owner, duties, now)
         });
         let mut ticks = turns(&control);
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
@@ -1094,7 +1162,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         duty_ends: duty_ends.take(),
         charged: budget.used(),
     };
-    if !twice {
+    if !twice && !bursts.contains(&Lent::Report) {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
     }
     ran
@@ -6124,16 +6192,30 @@ enum Uncalled {
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
     Periods,
+    /// A retired role behind another shard's name on the record of the volume that a restart-shaped shard
+    /// record still names this host owner of, as its active one. Its end parks, on a parked status.
+    NamedRestart,
+    /// The same name under a fresh-shaped shard record.
+    NamedFresh,
 }
 
 impl Uncalled {
-    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+    const ALL: [Self; 6] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Reach,
+        Self::Periods,
+        Self::NamedRestart,
+        Self::NamedFresh,
+    ];
 
     /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
     fn cause(self) -> Option<Cause> {
         use crate::failover::single_reach::SingleReachCheck;
         match self {
-            Self::Retired => Some(Cause::Exit(Exit::Retired)),
+            Self::Retired | Self::NamedRestart | Self::NamedFresh => {
+                Some(Cause::Exit(Exit::Retired))
+            }
             Self::Waits => None,
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
@@ -6153,12 +6235,18 @@ struct Dropped {
     commands: usize,
 }
 
-/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`. On the two
+/// paths behind another shard's name, the shard record names this host owner of the holder's volume as its
+/// active one, past `E = 0` over the warm volume and at `E = 0` over the fresh one, and the volume's record
+/// names another shard.
 fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Uncalled::Retired => World::retired(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+        Uncalled::NamedFresh => World::fresh(),
+        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
+            World::warm(false)
+        }
     };
     match path {
         Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
@@ -6167,6 +6255,17 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             ..record
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::NamedRestart | Uncalled::NamedFresh => {
+            let (shard, holder) = (inputs().shard(), *inputs().holder());
+            let owned = shard_now(&world.store);
+            assert_eq!(
+                (owned.owner, owned.active, owned.attempts > 0),
+                (holder.host, holder.volume, path == Uncalled::NamedRestart),
+                "{path:?}: premise"
+            );
+            let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+            name_lands(&world.store, holder.volume, another);
+        }
         Uncalled::Retired | Uncalled::Periods => {}
     }
     let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -6184,7 +6283,11 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             },
             ..drive
         },
-        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+        Uncalled::Retired
+        | Uncalled::Waits
+        | Uncalled::Reach
+        | Uncalled::NamedRestart
+        | Uncalled::NamedFresh => drive,
     };
     let ran = incarnation(&world, &Link::default(), drive);
     Dropped {
@@ -6196,8 +6299,9 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
 
 /// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
 /// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
-/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
-/// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
+/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, serving periods
+/// refused ahead of [`begin`], and a retired role behind another shard's name on the volume's record, under a
+/// restart-shaped and under a fresh-shaped shard record. No unwind leaves through [`incarnate`]; the caller is told of the refused open
 /// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
 /// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
 /// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
@@ -6243,7 +6347,10 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
 /// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
 /// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
 /// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
-/// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
+/// their fault with no stop; the step is not called and its capture drops once. A volume record that names
+/// another shard reads the retired role under a shard record that would else name a restart or a fresh role, so
+/// that role's step is not called either, no device command is issued, and its transport alone goes to the stop
+/// ahead of its park. A restart role and a fresh role
 /// call the step once, and its capture drops once, with that call.
 #[test]
 fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_calls_it_once() {
@@ -8606,6 +8713,185 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// One incarnation of a role that waits, lent the closures of `bursts` with captures that unwind as they drop,
+/// beside the vetting step `vet`, and the device commands its registry took. The records name another owner
+/// and no standby, so they name this host in no role.
+fn lent(bursts: &[Lent], vet: Vet) -> (Ran, usize) {
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    let drive = Drive {
+        vet,
+        bursts: bursts.to_vec(),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let commands = commands(&world.registry).len();
+    (ran, commands)
+}
+
+/// What an incarnation that ended unwound with no custody leaves: `Rerun(Unwound)` as a refused open whose
+/// cause is that exit, with no stop and no park, the transport and the store client returned, no status
+/// unpublished and no device command issued.
+fn ended_unwound(ran: &Ran, commands: usize) -> Result<(), &'static str> {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let Some(ending) = &ran.ending else {
+        return Err("the incarnation returned that its role waits");
+    };
+    if ending.exit != unwound || ending.open != Opening::Refused(Cause::Exit(unwound)) {
+        return Err("the end is another than a refused open of the unwind's exit");
+    }
+    if (ending.stopped, &ending.left, ran.custody) != (Stopped::Nothing(()), &None, None) {
+        return Err("a stop or a park ran, or the transport did not return");
+    }
+    if ending.client.is_none() || ending.unpublished.is_some() {
+        return Err("the store client did not return, or a status came back unpublished");
+    }
+    match commands {
+        0 => Ok(()),
+        _ => Err("a device command was issued"),
+    }
+}
+
+/// A role that waits calls none of the lane's start, the hook, the stop, the park and the report, and where
+/// `begin` returned that the role waits the driver drops each inside an unwind boundary of its own, the report
+/// last. Where the capture of one unwinds as it drops, no unwind leaves through `incarnate`: the incarnation
+/// ends `Rerun(Unwound)` as a refused open whose cause is that exit, the transport and the store client return,
+/// no stop and no park run, and no device command was issued. Where one of the first four unwound, the open's
+/// line is offered and the report told of the refused open once, which the harness holds ([`one_line`]). Where
+/// the report's own drop unwound it is gone: it is told of nothing, and no line is offered behind it. A closure
+/// left to the implicit drop of the driver's frame unwinds through `incarnate` in the place of that end.
+#[test]
+fn a_closure_a_role_that_waits_leaves_unused_ends_the_incarnation_unwound_where_its_drop_unwinds() {
+    let mut left = Vec::new();
+    for bursts in [Lent::Report, Lent::Lane, Lent::Hook, Lent::Stop, Lent::Park] {
+        let run = std::panic::AssertUnwindSafe(|| lent(&[bursts], Box::new(admitted)));
+        let Ok((ran, commands)) = std::panic::catch_unwind(run) else {
+            left.push(bursts);
+            continue;
+        };
+        assert_eq!(ended_unwound(&ran, commands), Ok(()), "{bursts:?}");
+        let refused = Opening::Refused(Cause::Exit(Exit::Rerun(Rerun::Unwound)));
+        let told = match bursts {
+            Lent::Report => (None, Vec::new(), 0),
+            Lent::Lane | Lent::Hook | Lent::Stop | Lent::Park => (Some(refused), vec!["told"], 1),
+        };
+        assert_eq!(
+            (ran.opened, ran.events, ran.offered.len()),
+            told,
+            "{bursts:?}: the report, the calls of the caller's closures and the offers of a line"
+        );
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// The five closures beside an uncalled vetting step, every one with a capture that unwinds as it drops, in a
+/// process of its own: a driver that drops two of them inside one boundary, or one of them while the unwind
+/// of another passes it, raises a second panic, which ends the process and with it every case of the run. The
+/// driver drops the step, the lane's start, the hook, the stop and the park each inside a boundary of its own,
+/// and tells the report of the refused open inside one more, where the report's capture drops as that call
+/// consumes it. So the incarnation ends as a row of the table does: `Rerun(Unwound)` as a refused open, its
+/// line offered and the report told once, with the transport and the client returned; the step was not called
+/// and its capture dropped once.
+#[test]
+fn every_closure_unwinding_as_it_drops_beside_such_a_vetting_step_ends_the_incarnation_unwound_in_a_process_of_its_own()
+ {
+    const CASE: &str = "host::incarnation::tests::every_closure_unwinding_as_it_drops_beside_such_a_vetting_step_ends_the_incarnation_unwound_in_a_process_of_its_own";
+    crate::exact_child::run(CASE, std::time::Duration::from_secs(120), || {
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let vet = capturing_step(&calls, &drops, true);
+        let every = [Lent::Lane, Lent::Hook, Lent::Stop, Lent::Park, Lent::Report];
+        let run = std::panic::AssertUnwindSafe(|| lent(&every, vet));
+        let (ran, commands) =
+            std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+        assert_eq!(ended_unwound(&ran, commands), Ok(()));
+        assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
+        assert_eq!(ran.events, ["told"], "one report alone");
+        assert_eq!((calls.get(), drops.get()), (0, 1), "no call, and one drop");
+    });
+}
+
+/// Where a called vetting step unwinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unwinds {
+    /// In its body.
+    Body,
+    /// In the drop of its capture, behind a body that admitted the records.
+    Capture,
+}
+
+/// Through the driver, a vetting step that a restart role or a fresh role calls and that unwinds, in its body
+/// or in the drop of its capture as the call consumes it, ends the incarnation `Rerun(Unwound)` inside the
+/// boundary of that call: no unwind leaves through `incarnate`. The step was called once, with the role of the
+/// role read, and its capture dropped once. The caller is told of the refused open once, with the exit as its
+/// cause; no custody was taken and the exit does not park, so no stop runs and the transport returns; the store
+/// client returns; the store took reads alone, so the sequence wrote nothing; and no device command was issued.
+#[test]
+fn a_called_vetting_step_that_unwinds_ends_the_incarnation_unwound_with_no_write_and_no_device_command()
+ {
+    let mut left = Vec::new();
+    for row in [
+        (Role::Restart, Unwinds::Body),
+        (Role::Restart, Unwinds::Capture),
+        (Role::Fresh, Unwinds::Body),
+        (Role::Fresh, Unwinds::Capture),
+    ] {
+        let (role, unwinds) = row;
+        let world = match role {
+            Role::Restart => World::warm(false),
+            _ => World::fresh(),
+        };
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (called, roles) = (Rc::clone(&calls), Rc::new(RefCell::new(Vec::new())));
+        let captured = Captured {
+            drops: Rc::clone(&drops),
+            bursts: unwinds == Unwinds::Capture,
+        };
+        let seen = Rc::clone(&roles);
+        let vet: Vet = Box::new(move |_, read, _, _| {
+            let _held = &captured;
+            called.set(called.get() + 1);
+            seen.borrow_mut().push(read);
+            if unwinds == Unwinds::Body {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Ok(())
+        });
+        let drive = Drive {
+            vet,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &Link::default(), drive));
+        let Ok(ran) = std::panic::catch_unwind(run) else {
+            left.push(row);
+            continue;
+        };
+        let commands = commands(&world.registry).len();
+        assert_eq!(ended_unwound(&ran, commands), Ok(()), "{row:?}");
+        assert_eq!(ran.events, ["told"], "{row:?}: one report alone");
+        assert_eq!(
+            (calls.get(), drops.get(), roles.take()),
+            (1, 1, vec![role]),
+            "{row:?}: one call, with the role of the role read, and one drop"
+        );
+        let requests = ran.recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{row:?}: {requests:?}");
     }
     assert!(
         left.is_empty(),

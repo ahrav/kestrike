@@ -55,7 +55,9 @@
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported. Behind an unwind
 //!   that leaves through [`begin`] the driver drops the uncalled step inside that boundary too and resumes
 //!   the unwind with its own payload. The serving clock that no authority took and the connect that no fencer
-//!   called drop inside boundaries of their own as well, in the phase that holds each at its end. LENT-DROPS
+//!   called drop inside boundaries of their own as well, in the phase that holds each at its end. So do the
+//!   lane's start, the hook, the stop, the park and the report, which a role that waits calls none of, where
+//!   [`begin`] returned that the role waits: [`incarnate`] drops each of the five. LENT-DROPS
 //!   in [`super`] lists the lent values whose drop the incarnation contains, with the paths, and holds every
 //!   other value its caller lends to a drop that does not unwind.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
@@ -103,8 +105,10 @@
 //!   `opened`, and no other code of the crate writes one. An incarnation that returns [`Incarnated::Waits`]
 //!   opened nothing, and its writer was offered no line. An unnamed role returns that result, except where
 //!   its uncalled vetting step unwinds as the driver drops it, or its unused serving clock or the connect that
-//!   was never called as [`recover`] drops it: the incarnation then ends [`Incarnated::Ended`]
-//!   on a refused open and offers that open's line, as [`incarnate`] states. A standby's wait that ends ahead
+//!   was never called as [`recover`] drops it, or one of those five closures as the driver drops it unused:
+//!   the incarnation then ends [`Incarnated::Ended`]
+//!   on a refused open and offers that open's line, as [`incarnate`] states, except where the closure that
+//!   unwound is the report, which is gone: no line is offered behind it. A standby's wait that ends ahead
 //!   of a tenure, at a stop request with no takeover begun among its ends, is a refused open, and the
 //!   incarnation offers that open's line.
 //!
@@ -136,7 +140,7 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    hand_over, held_status, recover, retried, soured, stand_by, survey, unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -1367,7 +1371,9 @@ pub enum Incarnated<S, L, Z, T> {
     /// run no recovery from it. No connect ran; the transport comes back unstopped, and its device, as a
     /// controller the caller's stage attached, is the
     /// caller's to stop. An unnamed role whose vetting step unwound as the driver dropped it uncalled, or whose
-    /// unused serving clock or whose connect, never called, unwound as [`recover`] dropped it, ends
+    /// unused serving clock or whose connect, never called, unwound as [`recover`] dropped it, or one of whose
+    /// unused closures (the lane's start, the hook, the stop, the park or the report) unwound as the driver
+    /// dropped it, ends
     /// [`Incarnated::Ended`] with [`Rerun::Unwound`] in this variant's place.
     Waits {
         role: Role,
@@ -1396,8 +1402,17 @@ pub enum Incarnated<S, L, Z, T> {
 /// ([`Composition::clock`]) that no authority took is dropped the same way by the phase that holds it at that
 /// end: ahead of [`begin`] for refused periods, in [`begin`] ahead of its sequence, and in [`recover`] and
 /// [`stand_by`] behind theirs. So is the connect of [`Composition::device`] that no fencer called, by the same
-/// phases at the same ends, behind the clock and inside a boundary of its own. LENT-DROPS in [`super`] lists
-/// these drops with their paths; every other value the caller lends drops outside those boundaries, and
+/// phases at the same ends, behind the clock and inside a boundary of its own. A role that waits calls none of
+/// `lane`, `hook`, `stop`, `park` and `opened`. Where [`begin`] returned that the role waits, the driver drops
+/// the first four the same way, each
+/// inside a boundary of its own, and then `opened`, where the step and those four dropped without unwinding.
+/// Where one of the four unwinds as it drops, the incarnation ends [`Rerun::Unwound`] as a refused open whose
+/// cause is that exit, and `opened` is told of it once, behind the open's line. Where the drop of `opened`
+/// unwinds, the incarnation ends the same way with no line offered and nothing told: that closure is gone.
+/// LENT-DROPS in [`super`] lists
+/// these drops with their paths; every other value the caller lends drops outside those boundaries, as each
+/// of these five closures does wherever another end left it unused, the end of a role that waits whose unused
+/// clock or connect unwound as [`recover`] dropped it among them, and
 /// without unwinding. An end that holds no custody runs no
 /// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table
 /// hands that custody to the caller's stop, and so does a standby's tenure, which such a drop ends ahead of
@@ -1672,17 +1687,41 @@ where
         // returned: a restart's and a fresh role's sequence called theirs, and a standby's is never called.
         let burst = unvetted(&mut vet);
         let (tenure, role) = match (begun, burst) {
-            // An unnamed role refused no open and carries no exit.
-            (Begun::Waits(role), None) => {
-                return Incarnated::Waits {
-                    role,
-                    client,
-                    transport: endpoint.transport,
-                };
-            }
-            // Where its step's drop unwound, the incarnation ends on that unwind's exit, as a refused open.
-            (Begun::Waits(_), Some(exit)) => {
-                break 'ended Unstopped::unvetted(exit, Err(endpoint.transport), client);
+            // A role that waits refused no open, carries no exit and called none of the lane's start, the hook,
+            // the stop, the park and the report. Each of the five drops here, inside an unwind boundary of its
+            // own: the first four, and then the report, where the step and those four dropped in
+            // quiet. Where one of them unwound as it dropped, or the uncalled step did, the incarnation ends
+            // on that unwind's exit as a refused open, with its transport and its client and no stop.
+            (Begun::Waits(role), burst) => {
+                let transport = endpoint.transport;
+                let closures = [soured(lane), soured(hook), soured(stop), soured(park)];
+                // The report is told of no open where the step and those four dropped in quiet, and drops
+                // unused. Where that drop unwinds the report is gone: the refused open's line is not
+                // offered, since no report stands behind it.
+                let quiet = burst.is_none() && !closures.contains(&true);
+                if quiet && !soured(opened.take()) {
+                    return Incarnated::Waits {
+                        role,
+                        client,
+                        transport,
+                    };
+                }
+                let exit = Exit::Rerun(Rerun::Unwound);
+                let open = Opening::Refused(Cause::Exit(exit.clone()));
+                if let Some(opened) = opened.take() {
+                    // A report of a refused open that unwinds is discarded, as at the common end.
+                    let _ = contain(|| opened(&open));
+                }
+                return Incarnated::Ended(Ending {
+                    exit,
+                    left: None,
+                    open,
+                    refusal: None,
+                    fallback: None,
+                    unpublished: None,
+                    stopped: Stopped::Nothing(transport),
+                    client: Some(client),
+                });
             }
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
             // A standby's takeover acquired this tenure with its step uncalled. Where the step's drop unwound,
