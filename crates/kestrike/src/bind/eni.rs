@@ -282,8 +282,8 @@ const READS: [Duration; 4] = [
 
 /// The `ip IP_SHOW` and `ip IP_SHOW6` programs a network read feeds and
 /// finishes, each a listing run ([`Kernel::start_listing`]): a listing
-/// `ip` flags as interrupted fails its run, and the read refuses as it
-/// refuses a failed run.
+/// beside which `ip` wrote to its standard error fails its run, and the
+/// read refuses as it refuses a failed run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
@@ -3255,11 +3255,11 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   listing and no route command printed it: the read takes no route and
 ///   no witness of the tables from it.
 ///
-/// A listing `ip` flags as interrupted, with a warning on its standard
-/// error ahead of an exit with success, fails the read's run
-/// ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)), and so do a
-/// listing whose dump `ip` reports as ended early beside an exit with
-/// success ([`DUMP_TERMINATED`](super::tool::DUMP_TERMINATED)) and a
+/// A listing beside which `ip` wrote to its standard error ahead of an
+/// exit with success fails the read's run, as it writes there for a
+/// listing the kernel flagged as interrupted, for a dump it reports as
+/// ended early and for a reply that reached it cut short
+/// ([`Running::listing`](super::tool::Running::listing)), and so does a
 /// listing whose bytes are no valid UTF-8: the replay that made the read
 /// fails at its `network` step ahead of every route command. The restore
 /// then looks the returned ENI up again, and replays from its first
@@ -3358,29 +3358,33 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   refuses the replace, so the release fails at its `network` step on
 ///   every run.
 ///
+/// The read runs under an `ip` of iproute2 6.1.0 or newer: the binder
+/// refuses an older one ahead of a bind's first other `ip` process and of
+/// a release's first driver write
+/// ([`listing::FLOOR`](super::listing::FLOOR)). That floor stands above the
+/// release that first printed a device's alternative names, so no release
+/// runs under an `ip` whose link listing leaves them out.
+///
 /// What the read needs of the host and of the deployment, and cannot hold
 /// for them, each with what a release does where it does not hold:
 ///
-/// - The binder needs iproute2 5.5 or newer as the host's `ip`. From that
-///   release a link listing prints each device's alternative names; under
-///   an older one a device that holds the word `if<index>` as an
-///   alternative name goes unseen, by the release's first listing as by
-///   this read's link lines. `ip` resolves the word to that device: the
-///   release has set the MTU, the link state and the addresses on it, the
-///   listing by device is of its routes, the route commands go to it, and
-///   the release removes the record where they succeed.
 /// - The deployment keeps the ENI's name and the word `if<index>` off
 ///   every other device's name and alternative names from the bind to the
 ///   release. The read finds such a device only by the link lines it is
-///   given. A link listing that was cut and carries no flag is read as
-///   whole, and a device it left out goes unseen, as under an older `ip`.
+///   given. A link listing that the kernel cut with no word of `ip` on its
+///   standard error is read as
+///   whole, and a device it left out goes unseen: `ip` resolves the word
+///   to that device where it holds it, the release has set the MTU, the
+///   link state and the addresses on it, the listing by device is of its
+///   routes, the route commands go to it, and the release removes the
+///   record where they succeed.
 /// - The ENI stays registered in its network namespace from the release's
 ///   read of its interface index to the release's last command, so the
 ///   index stays the ENI's. A rename keeps the index and fails no command.
 ///   Where the ENI leaves and another device takes the freed index, the
-///   restore holds the link line the index leads to the recorded MAC, in
-///   its first listing and in this read's link lines, and fails at its
-///   `network` step where the line names another; a device that takes the
+///   restore holds the device at the index to the recorded MAC, in the
+///   object of its first listing and in this read's link line, and fails at its
+///   `network` step where either names another; a device that takes the
 ///   index behind this read, or that was given the recorded MAC, takes the
 ///   commands that follow, and the release removes the record where they
 ///   succeed.
@@ -3390,26 +3394,30 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   release replays the record onto the device that holds the index
 ///   there, and removes the record where its commands succeed.
 /// - A link's alias that holds a newline. `ip` prints an alias as it
-///   stands, and the words behind the newline print on a line of their
-///   own, with the altnames of the alias's device. Where that line opens
-///   with anything but an index, the release's first
-///   listing counts it as holding the word, so
-///   the release fails at its `network` step before any command, with the
-///   record kept, while such an alias stands, whether or not its device
-///   holds the word. This read asks for its route listings ahead of the
+///   stands in its lines, and the words behind the newline print on a line
+///   of their
+///   own, with the altnames of the alias's device. The release's first
+///   listing is JSON, in which an alias is one string: it names the ENI
+///   at its index whatever an alias holds, and the commands ahead of this
+///   read go to the ENI. This read asks for its route listings ahead of the
 ///   link lines and reads no line behind the first link line as a route:
-///   where the alias came behind the first listing, such a line fails the
-///   read ahead of every route command, and no route and no witness of the
+///   such a line that opens with anything but an index fails the
+///   read ahead of every route command, with the record kept, while the
+///   alias stands, and no route and no witness of the
 ///   tables is taken from it. A line behind the newline that is blank, or
-///   that an index opens, is a line the link listing could print: both
-///   listings read the first as nothing and the second as a link line of
+///   that an index opens, is a line the link listing could print: this
+///   read takes the first as nothing and the second as a link line of
 ///   that index, with the altnames behind it, and neither stops a release
 ///   by itself.
 /// - Another device's alias that holds a backslash ahead of the words
-///   `altname if<index>` reads as that alternative name, since `ip` prints
+///   `altname if<index>` reads in this read's link lines as that
+///   alternative name, since `ip` prints
 ///   the alias's backslash as it prints its own separator: the device reads
-///   as holding the word, and a release fails at its `network` step with
-///   the record kept while the alias stands. The ENI's own link line is
+///   as holding the word, and a release fails at its `network` step behind
+///   its addresses with
+///   the record kept while the alias stands. The release's first listing
+///   takes a device's alternative names from its `altnames` alone. The
+///   ENI's own link line is
 ///   not read for the word, so its own alias fails no release.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
@@ -3473,10 +3481,9 @@ pub(crate) struct HostRoutes<'o> {
 impl<'o> HostRoutes<'o> {
     /// The most standard output the read's `ip` run captures: twice the
     /// bound of one tool run. The read prints the host's link lines beside
-    /// the two route listings, and each of the two parts fits one run's
-    /// bound on a host whose state a bind's capture and the restore's own
-    /// link listing read: the capture holds both route listings inside one
-    /// run, and the link listing holds the link lines inside another.
+    /// the two route listings. A bind's capture held both route listings
+    /// inside one run's bound, and the link lines take the other; link
+    /// lines past it fail the read.
     pub(crate) const STDOUT: usize = 2 * LIMITS.stdout;
 
     /// The input of the `ip IP_SHOW` run whose output [`read`](Self::read)
