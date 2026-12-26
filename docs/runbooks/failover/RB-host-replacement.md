@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -473,7 +473,9 @@ For the shard of each role, the named host:
    and the standby it names keep their roles. Or stop and read again;
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
-   `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every
+   `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. Beside a pending replacement receipt
+   `EntryCap` also stands for the rows of the volume's record that the receipt's flip owes, while the owner's
+   attach is live as well (`Zone::closed` in `failover/zone_loop/plan.rs`). A role whose volume closes every
    candidate keeps the retirement blocked: after the retirement no operator act on this tree frees a `KeyTaken`
    or a full entry space;
 8. where it has no live attach there, is one the planner opens an attach for: the provider's listing of the

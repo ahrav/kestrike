@@ -2673,7 +2673,7 @@ impl Fleet<'_> {
         };
         let mut effects = self.reconcilers[r].effects.borrow_mut();
         effects.hook = Some((Key::Standbys(zone), Box::new(then)));
-        effects.after = Some(Key::Shard(shard));
+        effects.after = Some(Key::Replacement(shard));
     }
 
     /// The standby-across-flip case, ahead of loop 0's actuation of a survey that plans the `RecordAttach` step of
