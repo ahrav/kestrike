@@ -305,9 +305,6 @@ pub enum ConfigRefusal {
     /// Validation requires [`Bounds::pair_cap`] of 3 or more, so the replacement can pair while the owner and a lost
     /// named standby still hold two recorded pairs.
     PairCap,
-    /// The replacement layout fails [`Layout::check_created`]: too few slots, a slot size other than its entry cap
-    /// requires, a prefix below the slots' floor, a prefix the checkpoint slots take whole, leaving zero delta
-    /// blocks for a mutation suffix, or a prefix wider than a validated volume holds.
     Layout(LayoutRefusal),
     /// `fresh_periods` is below 2, so one late report would read as not reporting.
     FreshPeriods,

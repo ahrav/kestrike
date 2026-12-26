@@ -29,7 +29,7 @@ use super::composed::{Composed, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, PREFIX, SHARDS, config_changed, driven, index_over, layout, storage, storage_changed,
+    FILLS, SHARDS, config_changed, driven, index_over, layout, prefix, storage, storage_changed,
     storage_over, tenure_a_with,
 };
 use super::{
@@ -494,7 +494,7 @@ const REFUSED: &[(&str, Change, &str)] = &[
     (
         "metadata units 40 to 41",
         |c| {
-            c.storage.volume.metadata_units = PREFIX + 1;
+            c.storage.volume.metadata_units = prefix() + 1;
             c.storage.volume.raw_bytes += super::super::IO_UNIT;
         },
         "attach",
@@ -667,7 +667,7 @@ fn the_planned_values_equal_the_values_of_the_storage_and_the_arena_they_initial
 }
 
 pub(crate) fn sized(composition: &mut Composition, payload: u64, slots: usize) {
-    let units = usize::try_from(payload + PREFIX).expect("the plan's units");
+    let units = usize::try_from(payload + prefix()).expect("the plan's units");
     composition.storage.volume.raw_bytes = units * super::super::IO_UNIT;
     composition.storage.volume.slot_count = slots;
     composition.storage.volume.alloc_search_words = super::super::work_bound(payload, slots, 1);
@@ -961,13 +961,13 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
     };
     assert_eq!(volume.admit_restart(&fixture.start(), &cold, None), Ok(()));
     let prefixed = Composition::fixture(POOLS, BUDGET).changed(|c| {
-        c.storage.volume.metadata_units = PREFIX + 1;
+        c.storage.volume.metadata_units = prefix() + 1;
         c.storage.volume.raw_bytes += super::super::IO_UNIT;
     });
     let named_slot = |refused: Result<(), StartRefusal>| {
         let slot = Err(StartRefusal::Attach(AttachError::NamedSlot {
-            units: PREFIX,
-            metadata_units: PREFIX + 1,
+            units: prefix(),
+            metadata_units: prefix() + 1,
         }));
         refused == slot
     };

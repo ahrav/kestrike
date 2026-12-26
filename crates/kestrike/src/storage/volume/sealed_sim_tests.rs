@@ -29,7 +29,7 @@ use super::metadata::scan_step;
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
 use super::warm::sim_tests::{
-    PREFIX, first_write, predecessor_session, storage as suffix_storage, tenure,
+    first_write, predecessor_session, prefix, storage as suffix_storage, tenure,
 };
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
@@ -342,7 +342,7 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     seen.count(&bytes, (&old, false), &new, whole)?;
     let roots = Layout {
         unit: 4096,
-        metadata_units: PREFIX,
+        metadata_units: prefix(),
     };
     let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
     if held != [Some(predecessor_session().get()); 2] {

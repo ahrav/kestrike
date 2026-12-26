@@ -2428,9 +2428,15 @@
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/observed.rs",
+     "symbol": "pub fn absent_pairs",
+     "sha256": null
     }
    ],
    "alarms": [
+    "absent-pair",
     "capture-side-list",
     "chain-at-cap",
     "first-hit-slow",

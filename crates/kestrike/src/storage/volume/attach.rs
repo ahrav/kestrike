@@ -1968,6 +1968,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &self.report
     }
 
+    pub(crate) fn absent_counts(&self) -> &super::super::portable::AbsentCounts {
+        &self.clock.report.absent
+    }
+
     /// Buffers of the arena's read-response and receive-write pools that are not free: held by reads, fills,
     /// leases or the device, quarantined, or retired.
     pub fn held_buffers(&self) -> u32 {
