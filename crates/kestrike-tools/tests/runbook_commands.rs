@@ -360,6 +360,23 @@ fn in_a_word_s_place(word: &str) -> bool {
     !word.starts_with(['-', '{', '<', '$']) && !word.contains(['/', '.'])
 }
 
+fn candidate(rest: &str) -> Option<&str> {
+    let written = rest.split_whitespace().next()?;
+    let Some(quote) = written
+        .chars()
+        .next()
+        .filter(|first| ['\'', '"'].contains(first))
+    else {
+        return in_a_word_s_place(written).then_some(written);
+    };
+    match rest[quote.len_utf8()..].split_once(quote) {
+        Some((held, joined)) if !joined.starts_with(|next: char| !next.is_whitespace()) => {
+            is_word(held).then_some(held)
+        }
+        _ => Some(written),
+    }
+}
+
 /// Reads the runbook `name`, whose text is `text`, against `programs`. A command stands in a code span of a
 /// line outside every block, or is a line of a fenced block; its step is the last `### Step` heading above it,
 /// which a heading of that level or above ends and a deeper one keeps. A text in a command word's place that
@@ -381,11 +398,12 @@ fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
             }
         };
         for command in texts {
-            let mut parts = command.split_whitespace();
-            let (Some(name_of), Some(word)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            let Some(program) = programs.get(name_of).filter(|_| in_a_word_s_place(word)) else {
+            let command = command.trim_start();
+            let (name_of, rest) = command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""));
+            let rest = rest.trim_start();
+            let Some((program, word)) = programs.get(name_of).zip(candidate(rest)) else {
                 continue;
             };
             found.commands.push((name_of.to_owned(), word.to_owned()));
@@ -502,11 +520,11 @@ const FIXTURE: &str = r"# RB-fixture
 
 ### Step 1: Read
 
-- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect images/golden` or `kestrike-inspect image.img`.
+- **Action:** run `kestrike-inspect clock-probe --wait-ms 0`, then `kestrike-inspect --image {image}`, `kestrike-inspect {image}`, `kestrike-inspect <image>`, `kestrike-inspect $IMAGE`, `kestrike-inspect images/golden`, `kestrike-inspect 'image#<n>'` or `kestrike-inspect image.img`.
 
 ### Step 2: Read again
 
-- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, `kestrike-inspect clock_probe` or `kestrike-inspect Clock-probe`, or `journalctl -u kestrike-inspect status`:
+- **Action:** run `kestrike-inspect clock-prob --wait-ms 0`, `kestrike-inspect clock_probe`, `kestrike-inspect Clock-probe` or `kestrike-inspect 'clock-prob'`, or `journalctl -u kestrike-inspect status`:
 
 #### In a shell
 
@@ -539,6 +557,7 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
         ("kestrike-inspect", "clock-prob"),
         ("kestrike-inspect", "clock_probe"),
         ("kestrike-inspect", "Clock-probe"),
+        ("kestrike-inspect", "clock-prob"),
         ("kestrike-inspect", "image-scan"),
         ("kestrike-inspect", "sweep-status"),
         ("campaign", "sweep-status"),
@@ -556,6 +575,7 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
             refusal(" step 2,", 9, "clock-prob"),
             refusal(" step 2,", 9, "clock_probe"),
             refusal(" step 2,", 9, "Clock-probe"),
+            refusal(" step 2,", 9, "clock-prob"),
             refusal(" step 2,", 14, "image-scan"),
             refusal(" step 3,", 19, "sweep-status"),
             refusal("", 23, "image-scan"),
@@ -569,6 +589,50 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
             unlisted: Vec::new(),
         }
     );
+}
+
+#[test]
+fn a_quoted_text_is_read_to_the_quote_that_closes_it() {
+    let programs = fixture_programs(&["clock-probe"]);
+    let inspector = "crates/kestrike/src/bin/kestrike-inspect.rs";
+    let cases: [(&str, Option<(&str, bool)>); 8] = [
+        ("'clock-probe' --wait-ms 0", Some(("clock-probe", true))),
+        ("\"clock-probe\"", Some(("clock-probe", true))),
+        ("'clock-prob'", Some(("clock-prob", false))),
+        ("'image#<n>'", None),
+        ("'image of host <n>'", None),
+        ("\"$IMAGE\"", None),
+        ("'image#7 --wait-ms 0", Some(("'image#7", false))),
+        ("'clock'-prob", Some(("'clock'-prob", false))),
+    ];
+    for (behind, named) in cases {
+        let found = read(
+            "RB-fixture.md",
+            &format!("`kestrike-inspect {behind}`\n"),
+            &programs,
+        );
+        let commands: Vec<_> = named
+            .iter()
+            .map(|&(word, _)| ("kestrike-inspect", word))
+            .collect();
+        let unlisted: Vec<String> = named
+            .iter()
+            .filter(|&&(_, listed)| !listed)
+            .map(|&(word, _)| {
+                format!(
+                    "RB-fixture.md line 1: `kestrike-inspect {word}` names a word that {inspector} does not list: no arm on `Some(..)` of that file holds \"{word}\""
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            Read {
+                commands: owned(&commands),
+                unlisted,
+            },
+            "{behind}"
+        );
+    }
 }
 
 /// A root source whose match holds each form of arm on `Some(..)` that lists a word, and the places a text

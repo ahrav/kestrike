@@ -82,7 +82,7 @@ pub(in crate::quint_check) fn recorded_from(
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
         assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
-        let tree = std::fs::read(source.join(name)).unwrap();
+        let tree = crate::quint_check::sweep_tests::read_bytes(source, name).unwrap();
         if hex(&tree) == digest {
             held.insert(name.to_owned());
             continue;
@@ -184,9 +184,11 @@ pub(in crate::quint_check) fn holds_recording(
         |case| (family.argv)(case, quint, evidence, Some(1), None),
     )
     .unwrap();
+    let mut listed = DISPATCH.cases(&source).unwrap();
+    listed.retain(|case| case.fields().family == direct[0].fields().family);
     let through = |rows: &[Value]| {
         compare(
-            &DISPATCH.family_cases(&direct[0], None).unwrap(),
+            &listed,
             rows,
             holds,
             |case| DISPATCH.inputs(case, &source),

@@ -18,7 +18,11 @@
 //! undetected over all 64 seeds and rests on the `sequence` module's
 //! argument, SC-fence weakening evidence belongs to the RC11 lanes, and the
 //! physical clock sample of the publication bracket lies outside these
-//! kernels.
+//! kernels. Three attach mutations fail
+//! `miri_weak_memory_attach_verdict_carries_the_bound_layout` under the
+//! sweep's flags: the verdict stored ahead of the layout on 24 of the 64
+//! seeds, the verdict stored ahead of the pair on 3, and a relaxed load of
+//! the verdict in the layout's reader on 5.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -165,8 +169,8 @@ fn miri_weak_memory_attachment_verdict_carries_the_pair() {
     thread::scope(|scope| {
         scope.spawn(|| {
             start.wait();
-            words.set_attached(pair);
-            words.set_block_write(BlockWrite::Sealed);
+            let publication = words.claim().expect("the words' first claim");
+            publication.publish(pair, None, BlockWrite::Sealed);
         });
         start.wait();
         if let Some(found) = words.attachment() {
@@ -203,10 +207,15 @@ fn miri_weak_memory_attach_verdict_carries_the_bound_layout() {
             publication.publish(pair, Some(bound), BlockWrite::Sealed);
         });
         start.wait();
-        if words.block_write().is_some() {
+        if words.verdict_stored_relaxed() {
             assert!(
                 words.admits(&bound, bound.units),
                 "a verdict read ahead of the layout stored before it"
+            );
+            assert_eq!(
+                words.attachment(),
+                Some((BlockWrite::Sealed, Some(pair))),
+                "a verdict read ahead of the pair stored before it"
             );
         }
     });

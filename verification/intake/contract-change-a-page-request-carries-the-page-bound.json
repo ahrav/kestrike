@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-page-request-carries-the-page-bound",
+  "kind": "contract-change",
+  "changed": "Two items of crates/kestrike/src/storage/cache/coverage.rs that verification/models/links.json cites for the action Exclude of tla/Recovery.tla. PageRequest::run compares the encoded length of a value that a re-read returned with the tenure's page bound ahead of building the page's key index, and builds no index of a re-read value above the bound; the index of a value that an acknowledged write returned is built as before, with no compare. The store call that run issues, the value a write commits and the reply's step are as before. Fencing::issue copies the tenure's page bound into the request it builds; the request's count, its step, its page, its operation and the index it carries are set as before. The Exclude row records both items' new digests. No invariant of verification/obligations.json, no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The pairing of the Exclude row stands. Its note states that Fencing::issue names the page's compare-and-swap as the one request the fencing awaits, and that PageRequest::run builds the value from the known value and the drafted edits and issues it on the store client, whose commit makes the held entry durable. The change touches neither statement: issue counts and names the request as before, and run issues the same store call with the same value. The key index is no state of the model, and a re-read value above the page bound is refused by Fencing::checked when its reply is applied, as a newer fence where the page's fence is above the tenure's session and otherwise by the length compare; both read the page and no index."
+  }
+}

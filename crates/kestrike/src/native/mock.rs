@@ -1,7 +1,9 @@
 //! A heap-backed arena with packet kinds, mock native pools served by the Rust ops, and a mock port, for the ops and burst tests.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +11,7 @@ use spdk_sys as sys;
 
 use std::num::NonZeroU32;
 
-use super::burst::{Health, Port, Prepared, Translation, TxBurst, Unproven};
+use super::burst::{Health, Port, PortCounts, Prepared, Translation, TxBurst, Unproven};
 use super::wire::{RxMeta, Station, Wire};
 use crate::net::FRAME_OVERHEAD;
 
@@ -40,6 +42,12 @@ impl Supervisor for NoContainment {
 /// A recovery watch with a one-minute deadline, longer than any mock recovery runs.
 pub(crate) fn watch() -> RecoveryWatch {
     RecoveryWatch::new(Duration::from_secs(60), Arc::new(NoContainment))
+}
+
+/// A recovery watch whose worker could not start: no episode arms it, so each recovery is refused ahead of its first stage and touches no device.
+pub(crate) fn unarmed_watch() -> RecoveryWatch {
+    let no_worker = |_, _| Err(std::io::Error::other("no watchdog thread"));
+    RecoveryWatch::with_start(Duration::from_secs(60), Arc::new(NoContainment), no_worker)
 }
 
 /// A leaked heap arena: read-response sources, packet receive buffers of 16 KiB and header buffers of 4 KiB.
@@ -525,6 +533,21 @@ pub(crate) struct MockPort {
     pub(crate) stall: Option<(RecoveryStage, Box<dyn FnMut() -> bool>)>,
     /// The next burst unwinds after the device took and kept its packets, as a post that panics past its ownership point.
     pub(crate) unwind_after_post: bool,
+    /// The script of the port's counts, which a case that keeps a clone writes and reads while a burst holds the port. A port with none answers each count absent.
+    pub(crate) counted: Option<Rc<Counted>>,
+}
+
+/// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
+#[derive(Default)]
+pub(crate) struct Counted {
+    /// What a read of the port's counts answers.
+    pub(crate) counts: Cell<PortCounts>,
+    /// What a read of the port's counts does ahead of its answer, inside the read: a case moves its scripted clock here, as a device call takes time.
+    pub(crate) held: Cell<Option<fn()>>,
+    /// Reads of the port's counts made.
+    pub(crate) reads: Cell<u32>,
+    /// A reset the case asks for: the next service reports it pending, once.
+    pub(crate) reset: Cell<bool>,
 }
 
 impl MockPort {
@@ -700,9 +723,21 @@ unsafe impl Port for MockPort {
         self.ring
     }
 
+    fn counts(&self) -> PortCounts {
+        let Some(counted) = &self.counted else {
+            return PortCounts::default();
+        };
+        counted.reads.set(counted.reads.get() + 1);
+        if let Some(held) = counted.held.get() {
+            held();
+        }
+        counted.counts.get()
+    }
+
     fn service(&mut self) -> Health {
         self.calls += 1;
-        if std::mem::take(&mut self.reset) {
+        let asked = (self.counted.as_ref()).is_some_and(|counted| counted.reset.take());
+        if std::mem::take(&mut self.reset) | asked {
             Health::Reset
         } else {
             Health::Running

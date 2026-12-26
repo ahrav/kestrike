@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-replay-names-the-blocks-that-a-failed-record-check-read",
+  "kind": "contract-change",
+  "changed": "One item that a row of verification/models/links.json cites. patch in crates/kestrike/src/storage/recovery/delta_replay.rs, the item the Recover row of tla/Recovery.tla cites, returns beside its live entries, its report and its patch the inclusive LSN range of each suffix whose first hole is a failed record check (Checked). The entries, the report and the patch it returns for the same blocks are unchanged, and so is its read closure. The warm load reads the blocks of those ranges once more, with the reads of the first holes, of the blocks of the other encoding and of the blocks behind a tail, and holds with its checkpoint named where a block's two reads differ.",
+  "property_action": {
+    "action": "none",
+    "reason": "Recover pairs the model's step with the entries, exclusions and refusals patch gives over the durable blocks, and those are unchanged. The second read and its comparison stand outside patch: they can turn an install into a hold and install nothing that the first reads do not give, and the model reads its durable state with no misread, so its Recover step has no counterpart of a differing pair. The row's note stands as written, and the digest of the anchor is recorded anew."
+  }
+}

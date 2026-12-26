@@ -9,12 +9,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::inputs;
 use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_readings, cited_sections, dated, filled, need_index, rested_digest, runbook_file,
-    runbook_slug, same_person, unresolved,
+    cited_readings, cited_sections, dated, filled, lines, marks, need_index, rested_digest,
+    runbook_file, runbook_slug, same_person, stated_status, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -24,6 +25,14 @@ use crate::python;
 use crate::recovery_packages;
 use crate::text::{Text, text};
 
+/// A step heading as the README's step contract writes it, `### Step N: <name>`: a heading of level
+/// three whose text opens with `Step` and a label of letters, digits and hyphens that holds a
+/// digit, as `1`, `G2`, `P-2` and the `4` of `4 (exit A)` are.
+static STEP: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
+static STEPLIKE: LazyLock<Regex> = LazyLock::new(|| {
+    classes::compiled(r"(?:#{3,}[^\p{L}\p{N}]*|#[^\p{L}\p{N}]+)(?i:step)(?:\P{L}|\z)")
+});
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -109,12 +118,7 @@ pub fn check_rehearsal(
         _ => None,
     };
     if rehearsal.is_none() && *held != Value::Null {
-        return Err(refused_index(text!(
-            "runbook ",
-            name,
-            " rehearsal is neither null nor ",
-            listed(REHEARSAL_KEYS)
-        )));
+        return Err(unrehearsed(name));
     }
     if let Some(members) = rehearsal {
         rehearsed(name, members)?;
@@ -142,6 +146,66 @@ pub fn check_rehearsal(
         rehearsal.map(|[.., result]| result),
         file,
     )
+}
+
+/// The refusal of a `rehearsal` of the runbook `name` that is neither null nor an object of exactly
+/// [`REHEARSAL_KEYS`].
+fn unrehearsed(name: &Text) -> Refusal {
+    refused_index(text!(
+        "runbook ",
+        name,
+        " rehearsal is neither null nor ",
+        listed(REHEARSAL_KEYS)
+    ))
+}
+
+/// The refusal of a `verified_revision` of the runbook `name` that [`revised`] refuses.
+fn unrevised(name: &Text) -> Refusal {
+    refused_index(text!(
+        "runbook ",
+        name,
+        " verified_revision is neither null nor a commit"
+    ))
+}
+
+/// Whether `revision` is null or a text that [`COMMIT`] matches whole.
+fn revised(revision: &Value) -> bool {
+    match revision {
+        Value::Null => true,
+        Value::String(revision) => COMMIT.fullmatch(revision),
+        _ => false,
+    }
+}
+
+/// `entry_place` names the member at fault behind `refusal` where it is the refusal of an entry's
+/// `verified_revision` or of the keys of its `rehearsal`: the member of the first such entry of
+/// `entries`, as a path from the index's top with the entries counted from 0, with what a
+/// `verified_revision` holds and takes or the key a `rehearsal` lacks or does not take. It returns
+/// `None` for every other refusal.
+pub fn entry_place(entries: &[Value], refusal: &Refusal) -> Option<Text> {
+    entries.iter().enumerate().find_map(|(index, entry)| {
+        let Value::Object(entry) = entry else {
+            return None;
+        };
+        let Some(Value::String(name)) = entry.get("id") else {
+            return None;
+        };
+        let revision = entry.get("verified_revision");
+        if let Some(held) = revision.filter(|held| !revised(held) && *refusal == unrevised(name)) {
+            let path = format!("entries[{index}].verified_revision");
+            let taken = "null or the commit the rehearsal ran at, 40 digits of 0-9 and a-f, which \
+                         the runbook's Revision row is not";
+            return Some(inputs::holds(&path, held, taken));
+        }
+        match entry.get("rehearsal") {
+            Some(Value::Object(held)) if *refusal == unrehearsed(name) => inputs::miskeyed(
+                &format!("entries[{index}].rehearsal"),
+                held,
+                &REHEARSAL_KEYS,
+            ),
+            _ => None,
+        }
+    })
 }
 
 /// `rehearsal_members` returns the members of `rehearsal` in the order of [`REHEARSAL_KEYS`] where
@@ -338,10 +402,13 @@ fn verified_status(
 /// # Errors
 ///
 /// `check_entry` returns [`Refusal::refused`] under the runbook index for the first rule broken: the
-/// entry's keys, its id, its file, its kind, its kind against the file's name, its status, its actions'
+/// entry's keys, its id, its file, its kind, its kind against the file's name, its status, the status
+/// its runbook's header states ([`stated_status`]) where that is another word of [`STATUSES`], its actions'
 /// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
-/// rows, its digest, its revision, its rungs, and its paths and limitations. It propagates each
+/// rows, its digest, its revision, its rungs, its paths and limitations, and, behind every other
+/// rule and for an entry with no stale reason alone, a line of a `VERIFIED` entry's page that looks
+/// like a step heading and is none, and the step headings its paths leave out. It propagates each
 /// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
 /// [`check_action`] for each action in the actions' order after their shape, [`cited_readings`] ahead of
 /// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
@@ -384,6 +451,17 @@ pub fn check_entry(
     need_index(among(status, &STATUSES), || {
         text!("runbook ", name, " status is none of ", listed(STATUSES))
     })?;
+    let differs = |cell: &&str| STATUSES.contains(cell) && !among(status, &[*cell]);
+    if let Some(cell) = stated_status(&content).into_iter().find(differs) {
+        return Err(refused_index(text!(
+            "runbook ",
+            name,
+            "'s page states the status ",
+            cell,
+            " and its index entry stores ",
+            python::str_of(status)
+        )));
+    }
     let mut stale = acted(name, entry, status, &content, path, seen, sources)?;
     alarmed(name, entry, linked)?;
     fields(name, entry)?;
@@ -448,8 +526,99 @@ pub fn check_entry(
             }
         }
     }
+    if stale.is_empty() {
+        unexercised(name, entry, status, &content, path)?;
+    }
     let why = (!stale.is_empty()).then(|| Text::join("; ", &stale));
     Ok((why, content))
+}
+
+/// `unexercised` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a
+/// step heading of `content`, the text of its runbook at `path`, as [`steps`] reads them. The
+/// refusal lists the anchors left out in the page's order. An entry of another status passes, so
+/// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
+/// [`check_entry`] checks step coverage when the recorded digests match the corresponding file
+/// digests, and marks the entry `STALE` if the page gained a step after the digest was recorded.
+///
+/// Ahead of that count, `unexercised` refuses a `VERIFIED` entry over a page that holds a line
+/// which looks like a step heading and is none the rule counts, with a sentence that names the
+/// first such line by its number, counted from 1, and its text and says nothing of the rehearsal.
+fn unexercised(
+    name: &Text,
+    entry: &Object,
+    status: &Value,
+    content: &str,
+    path: &Text,
+) -> Result<(), Refusal> {
+    if !among(status, &["VERIFIED"]) {
+        return Ok(());
+    }
+    let steps = steps(content).map_err(|(number, line)| {
+        refused_index(text!(
+            "runbook ",
+            name,
+            " reads VERIFIED, and line ",
+            number.to_string(),
+            " of ",
+            path,
+            " looks like a step heading that the check counts as none: ",
+            Text::from(line).repr(),
+            ". The check counts a line that opens with `### Step` and a label of letters, digits ",
+            "and hyphens that holds a digit, outside fenced blocks and comments: write a step so ",
+            "and reword any other line. An entry that reads VERIFIED WITH LIMITATIONS is taken ",
+            "over such a page"
+        ))
+    })?;
+    let paths = member(entry, "paths")?;
+    let left: Vec<Value> = steps
+        .into_iter()
+        .filter(|anchor| holds(paths, anchor) != Some(true))
+        .map(|anchor| Value::String(Text::from(anchor.as_str())))
+        .collect();
+    need_index(left.is_empty(), || {
+        text!(
+            "runbook ",
+            name,
+            " reads VERIFIED and its paths leave out the steps ",
+            python::repr(&Value::Array(left)),
+            " of ",
+            path,
+            ": a rehearsal that leaves a step unexercised records VERIFIED WITH LIMITATIONS"
+        )
+    })
+}
+
+/// `steps` returns the anchors of the step headings of `content` in the page's order: each
+/// heading of level three that [`marks`] reads on a line `STEP` matches, so a heading inside a
+/// fenced block or a comment block of that scan, or one that opens with another word, as
+/// `### Step-down of a host` does, is none.
+///
+/// # Errors
+///
+/// `steps` reads every line of `content` as raw text, inside a fence, a comment, a quote and a
+/// list as well, and returns the first line `STEPLIKE` matches that is no such heading, with its
+/// number counted from 1. So each line of a page that looks like a step heading is a step the
+/// caller counts, whatever the scan of the page hides or the page renders.
+fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
+    let page = lines(content);
+    let mut counted = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    let mut anchors = Vec::new();
+    for (line, anchor, level) in marks(content) {
+        if level == 3 && STEP.is_match(page[line]) {
+            counted.insert(line);
+            anchors.push(anchor);
+        } else if level > 0 && anchor.starts_with("step-") {
+            named.insert(line);
+        }
+    }
+    let stray = page.iter().enumerate().find(|(at, line)| {
+        !counted.contains(at) && (STEPLIKE.is_match(line) || named.contains(at))
+    });
+    match stray {
+        Some((at, line)) => Err((at + 1, line)),
+        None => Ok(anchors),
+    }
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'
@@ -660,15 +829,9 @@ fn fields(name: &Text, entry: &Object) -> Result<(), Refusal> {
     need_index(*recorded == Value::Null || digest(recorded), || {
         runbook(" verified_sha256 is neither null nor a SHA-256")
     })?;
-    let revision = member(entry, "verified_revision")?;
-    let committed = match revision {
-        Value::Null => true,
-        Value::String(revision) => COMMIT.fullmatch(revision),
-        _ => false,
-    };
-    need_index(committed, || {
-        runbook(" verified_revision is neither null nor a commit")
-    })?;
+    if !revised(member(entry, "verified_revision")?) {
+        return Err(unrevised(name));
+    }
     let rungs = match member(entry, "rungs")? {
         Value::Array(rungs) => rungs
             .iter()

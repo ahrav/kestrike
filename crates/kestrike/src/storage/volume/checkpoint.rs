@@ -12,7 +12,7 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
-//! `stage_delta` tests the log's pair once, ahead of every use of the log: it gives a block's result and its next stage to a log whose `tenure()` is the volume's `tenure_pair()`, or `None` with no record held, and whose `layout()` is `None` or a layout the volume admits. For a log opened under a different pair or over another layout, and for a log that holds a record and no pair, it ends the metadata `MetadataFailed` ahead of both and ahead of the cleanup of a poisoned capture mutex, which closes the log.
+//! `stage_delta` tests the log's pair once, ahead of every use of the log: it gives a block's result and its next stage to a log whose `tenure()` is the volume's `tenure_pair()`, or `None` for a log that never opened, and whose `layout()` is `None` or a layout the volume admits. For a log opened under a different pair or over another layout, and for a log that opened and holds no pair, it ends the metadata `MetadataFailed` ahead of both and ahead of the cleanup of a poisoned capture mutex, which closes the log.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`). A unit command and a
@@ -175,6 +175,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `checkpoint_run()`, `unit + count` overflows, or the run extends past `staged.units()`. It propagates errors
     /// from `stage_unit`: `Unadmitted`, `Busy`, `Layout`, `Range` and `Buffer`, in that order, as
     /// [`stage_unit_read`](Self::stage_unit_read) returns them.
+    /// Each error returns before `staged` records a unit as written.
     pub(crate) fn stage_unit_run(
         &mut self,
         possible: &PossiblyNamed,
@@ -363,6 +364,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The admission a capture's unit command and encode share: the volume is neither lost nor closed, its
     /// readiness admits metadata work, and its metadata is open.
+    /// `is_lost` applies `Event::Withdraw` to `storage.readiness` before returning `true`.
     fn metadata_admits(&self) -> bool {
         !self.is_lost()
             && !self.closed
@@ -444,6 +446,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(Some)
     }
 
+    /// On capture mutex contention, `stage_delta` returns after one nonblocking lock attempt.
     pub(super) fn stage_delta(&mut self) {
         let Some(woken_at) = self.delta_woken() else {
             return;
@@ -451,28 +454,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(pool) = self.storage.live_pool() else {
             return;
         };
-        let Ok((mut capture, poisoned)) = pool.capture_membership_lock() else {
+        let Ok(found) = pool.capture_membership_lock() else {
             return;
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
         // The one test of the log's pair, ahead of every use of the log, the cleanup of a poisoned mutex included.
-        // A log opened under another pair, or over a layout the volume does not admit, maps its blocks for another
-        // volume. A log with no pair never opened, so it holds no record; one that holds a record maps it for no
-        // tenure. The metadata ends before the log is closed, a block's result reaches it or a block is taken.
-        let of_another = match capture.suffix.tenure() {
-            Some(pair) => pair != self.tenure_pair(),
-            None => !capture.suffix.idle(),
-        };
-        let layout = capture.suffix.layout();
+        let of_another = found.suffix.of_another(self.tenure_pair());
+        let layout = found.suffix.layout();
         if of_another || layout.is_some_and(|layout| !self.admits_layout(&layout)) {
-            drop(capture);
+            drop(found);
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
             return;
         }
-        if poisoned {
-            capture.settle_poisoned();
-        }
+        let mut capture = found.settle();
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {

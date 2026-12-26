@@ -1,4 +1,665 @@
 {
  "kind": "nvme",
- "targets": []
+ "targets": [
+  {
+   "id": "nvme.hit-latency-p50",
+   "measure": "hit-latency-p50",
+   "unit": "ms",
+   "direction": "below",
+   "value": 0.3634,
+   "noise_floor": 0.0122,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.hit-latency-p90",
+   "measure": "hit-latency-p90",
+   "unit": "ms",
+   "direction": "below",
+   "value": 1,
+   "noise_floor": 0.0324,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.hit-latency-p99",
+   "measure": "hit-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 3,
+   "noise_floor": 0.133,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.hit-latency-large-p99",
+   "measure": "hit-latency-large-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 5,
+   "noise_floor": 0.173,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.fill-latency-p99",
+   "measure": "fill-latency-p99",
+   "unit": "ms",
+   "direction": "below",
+   "value": 2.913,
+   "noise_floor": 0.179,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-27"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-29"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-30"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-31"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-32"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-33"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-34"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-35"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-36"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-37"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.hit-throughput",
+   "measure": "hit-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 174700000,
+   "noise_floor": 1050000,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.fill-throughput",
+   "measure": "fill-throughput",
+   "unit": "bytes/s",
+   "direction": "above",
+   "value": 103100000,
+   "noise_floor": 64100,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "device",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.first-recovered-hit",
+   "measure": "first-recovered-hit",
+   "unit": "s",
+   "direction": "below",
+   "value": 1.574,
+   "noise_floor": 0.032,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "cache",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.origin-load",
+   "measure": "origin-load",
+   "unit": "requests",
+   "direction": "below",
+   "value": 1,
+   "noise_floor": 0.5,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "cache",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  },
+  {
+   "id": "nvme.refill-time",
+   "measure": "refill-time",
+   "unit": "s",
+   "direction": "below",
+   "value": 400.6,
+   "noise_floor": 1.44,
+   "runs": 5,
+   "rule": "median",
+   "controlled_by": "both",
+   "evidence": [
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-12"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-21"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-22"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-23"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-24"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-25"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-26"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-14"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-15"
+    },
+    {
+     "record": "runs.jsonl",
+     "id": "raw-char-c-nvme-2-16"
+    },
+    {
+     "copy": "evidence/cells/raw-char/noise-nvme-2/nvme-3-draft.json",
+     "sha256": "120bd5206b3593173a0ff6e1eece692b5e2f91acaaec37ac40deee40187e5adb"
+    },
+    {
+     "path": "verification/measurement/targets/value-rules-raw.md",
+     "anchor": "Inputs of a value",
+     "blob": "0cf2e61dd841a1a3494b1e312b657c95017aadc4"
+    }
+   ]
+  }
+ ]
 }

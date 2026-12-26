@@ -22,15 +22,13 @@
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
 //! read-backs, each its byte length as the volume submits it to the device, and suffix-block writes as the suffix log
 //! hands one out for writing. A command the bucket cannot hold stays staged with
-//! its buffer and is offered again at a later tick, and a command the device turns away returns its charge, so each
-//! charged metadata command the device accepts was charged at the tick it was accepted. The attach's two root probes
+//! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, so at most
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
-//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
-//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
-//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! During a sealed cold bootstrap or at a sealed warm bootstrap's gate under a label other than `Labeled::Shared`, `Volume::submit` charges the recovery I/O share the submitted byte length for each later piece of a longer slot A, each piece of slot B read at the offset a verified longer slot A names, and each piece of a slot B candidate.
+//! The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
 //! block and of slot B at its fixed block address included.
 //! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
@@ -190,8 +188,7 @@ impl IoShare {
         fits
     }
 
-    /// Returns `bytes` the volume charged at this tick for a command the device then turned away, so the bucket and
-    /// the window hold a metadata command's bytes only once the device accepted it.
+    /// Returns `bytes` the volume charged at this tick for a command the device then turned away.
     pub(crate) fn refund(&mut self, bytes: u64) {
         let charged = u128::from(bytes) * u128::from(self.interval);
         (self.used, self.held) = (self.used.checked_sub(bytes))
@@ -216,8 +213,7 @@ impl IoShare {
         self.part.saturating_add(capacity as u64)
     }
 
-    /// An empty bucket admits `capacity - RESERVE` as one bulk charge. Attach bounds a checkpoint run's charge by
-    /// the bucket's bulk room.
+    /// An empty bucket admits `capacity - RESERVE` as one bulk charge.
     pub(crate) fn bulk_room(&self) -> u64 {
         (self.bulk / u128::from(self.interval)) as u64
     }

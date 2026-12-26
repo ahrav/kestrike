@@ -103,11 +103,16 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
         let directory = scratch.0.join(declared.directory());
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        fs::copy(checkout_quint().join(MODEL), source.join(MODEL)).unwrap();
+        crate::quint_check::sweep_tests::staged(&checkout_quint(), MODEL, &source).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
             let candidate = directory.join(&leaf);
-            fs::copy(top.join(declared.directory()).join(leaf), &candidate).unwrap();
+            crate::quint_check::sweep_tests::staged(
+                &top.join(declared.directory()),
+                &leaf,
+                &directory,
+            )
+            .unwrap();
             fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
         }
         damage(&directory, ("reuse", FAMILY_NAME), defect);

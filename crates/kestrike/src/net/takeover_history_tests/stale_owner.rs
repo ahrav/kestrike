@@ -111,6 +111,7 @@ struct Case {
     strategy: Strategy,
     placement: Placement,
     pause: u64,
+    detached: bool,
 }
 
 /// The whole case product: five placements by three strategies, `so4` alone with a pause.
@@ -134,6 +135,7 @@ fn cases() -> Vec<Case> {
                 strategy,
                 placement,
                 pause,
+                detached: false,
             });
         }
     }
@@ -232,6 +234,7 @@ fn install(
     let record = designate_fresh_host(records);
     let mut card = Card::new(record.pair(), reservation);
     let local = restart_tests::Stored(Ok(record.clone()));
+    super::fence_ahead(records, shard(), d_host());
     let taken = takeover_of(records, d_host()).run(&mut store_client(records), &local, &mut card);
     Installed {
         record,
@@ -283,18 +286,21 @@ fn reached(c: &mut Serving<'_>, id: super::RequestId) -> bool {
 
 /// Collecting after each step preserves fragments the client received before a deadline or owner error ends GET
 /// `waiting`.
-fn run_to_observation(c: &mut Serving<'_>, waiting: Option<super::RequestId>) -> Vec<u8> {
-    let mut bytes = Vec::new();
+fn run_to_observation(
+    world: &mut World,
+    c: &mut Serving<'_>,
+    mut waiting: Option<&mut super::GetRecord>,
+) -> Vec<u8> {
     for _ in 0..400 {
         if state(c) == State::Withdrawn {
             break;
         }
         c.step();
-        if let Some(id) = waiting {
-            super::collect(&mut c.client, id, &mut bytes);
+        if let Some(get) = waiting.as_deref_mut() {
+            c.observe(world, get);
         }
     }
-    bytes
+    waiting.map_or(Vec::new(), |get| get.bytes.clone())
 }
 
 fn surfaced_none(bytes: &[u8]) -> Result<(), &'static str> {
@@ -411,7 +417,7 @@ fn run(case: Case) -> Ran {
             ),
         };
         let before = counts(&world.records, page);
-        let mut waiting: Option<super::RequestId> = None;
+        let mut waiting: Option<super::GetRecord> = None;
         // The reads C's device had accepted when `so4` emitted D's `Fenced` step.
         let mut reads_at_fence: Option<usize> = None;
         // The premises of D's takeover, then D's `Fenced` step. Each placement calls this before C's next turn, so
@@ -501,9 +507,12 @@ fn run(case: Case) -> Ran {
                 let mut client = counted(world.records.clone(), &requests);
                 assert!(publish(world, c, n, &mut client), "{name}: C acknowledges");
                 hold(c, n).expect("C holds a second INVALIDATE for the offered coverage call");
-                waiting = Some(c.send_within(object_key(3), GET_WAIT));
+                let sent = c.send_within(object_key(3), GET_WAIT);
+                let mut get = super::GetRecord::new(sent, (3, &[super::first(3)]), c);
                 // The client's next poll puts the GET on the link, where it waits across the pause.
                 c.poll_client();
+                assert_eq!(c.observe(world, &mut get), None, "{name}: the GET waits");
+                waiting = Some(get);
                 let turns = |c: &Serving<'_>, world: &World| {
                     let steps = world.steps.borrow();
                     let own = (steps.list.iter())
@@ -571,9 +580,10 @@ fn run(case: Case) -> Ran {
             // C runs until it observes its deposition: by a Report its clock brings or by the conflict its next
             // GET's device read meets.
             if state(c) != State::Withdrawn && waiting.is_none() {
-                waiting = Some(c.send_within(object_key(3), GET_WAIT));
+                let sent = c.send_within(object_key(3), GET_WAIT);
+                waiting = Some(super::GetRecord::new(sent, (3, &[super::first(3)]), c));
             }
-            let early = run_to_observation(c, waiting);
+            let early = run_to_observation(world, c, waiting.as_mut());
             surfaced_none(&early).unwrap_or_else(|violated| panic!("{name}: {violated}"));
         }
         periodic(c);
@@ -613,19 +623,28 @@ fn run(case: Case) -> Ran {
             first.requests > 0 && first.commits > commits_at_start,
             "{name}: the first snapshot counts a store request of C and a commit made since C began serving"
         );
-        let ended = |world: &mut World, c: &mut Serving<'_>, id, object: u8| {
-            let got = c.finish(id);
-            surfaced_none(&got.1).unwrap_or_else(|violated| panic!("{name}: {violated}"));
-            println!("{name}: C's GET of object {object} ended {:?}", got.0);
-            c.record(world, object, &[super::first(object)], got, None);
+        let ended = |world: &mut World, c: &mut Serving<'_>, mut get: super::GetRecord| {
+            let ended = c.finish(world, &mut get);
+            surfaced_none(&get.bytes).unwrap_or_else(|violated| panic!("{name}: {violated}"));
+            let object = get.n;
+            println!(
+                "{name}: C's GET of object {object} ended {:?}",
+                ended.outcome
+            );
         };
-        if let Some(id) = waiting {
-            ended(world, c, id, 3);
+        if let Some(get) = waiting {
+            ended(world, c, get);
         }
         // After the observation C is offered one client frame and one coverage call. A held entry meets the call
         // unless the withdrawal was a `NewerFence`, which clears the held entries.
         let offered = c.send_within(object_key(4), GET_WAIT);
-        assert!(reached(c, offered), "{name}: the offered GET reached C");
+        let mut offered = super::GetRecord::new(offered, (4, &[super::first(4)]), c);
+        assert!(reached(c, offered.id), "{name}: the offered GET reached C");
+        assert_eq!(
+            c.observe(world, &mut offered),
+            None,
+            "{name}: the GET waits"
+        );
         let newer = matches!(
             c.owner.authority_report().withdrawal,
             Some(Cause::NewerFence { .. })
@@ -642,7 +661,7 @@ fn run(case: Case) -> Ran {
             acknowledged, 0,
             "{name}: a withdrawn tenure acknowledges nothing"
         );
-        ended(world, c, offered, 4);
+        ended(world, c, offered);
         let (before_d, session) = (commits(&world.records), taken.session().get());
         let served = serve(world, taken, Source::Named, |world, d, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{name}: D's load opens");
@@ -651,6 +670,36 @@ fn run(case: Case) -> Ran {
                 missed_last(world, n, d.tenure),
                 "{name}: D answered the covered object's GET with a miss"
             );
+            if case.detached {
+                let held = restart_tests::shard_now(&world.records);
+                let kept = (1..=OBJECTS)
+                    .find(|&object| object != n)
+                    .expect("a kept object");
+                let labels = (world.objects.iter())
+                    .find(|object| object.n == kept)
+                    .expect("the kept object's record")
+                    .labels();
+                let standing = d.send_within(object_key(kept), GET_WAIT);
+                let mut standing = super::GetRecord::new(standing, (kept, &labels), d);
+                d.finish(world, &mut standing);
+                assert!(
+                    !standing.bytes.is_empty(),
+                    "{name}: D's GET surfaces the object while its device stands"
+                );
+                d.control.set_gone();
+                let behind = d.send_within(object_key(kept), GET_WAIT);
+                let mut behind = super::GetRecord::new(behind, (kept, &labels), d);
+                d.finish(world, &mut behind);
+                surfaced_none(&behind.bytes).unwrap_or_else(|violated| {
+                    panic!("{name}: D behind its device's loss: {violated}")
+                });
+                assert!(d.owner.lost(), "{name}: D's volume lost its device");
+                assert_eq!(
+                    restart_tests::shard_now(&world.records),
+                    held,
+                    "{name}: the shard record stands behind D's device's loss"
+                );
+            }
             served
         });
         let kept: Vec<u8> = (1..=OBJECTS).filter(|&object| object != n).collect();
@@ -694,7 +743,7 @@ fn refused_flip(
     name: &str,
 ) -> Result<(), &'static str> {
     let request = |volume| {
-        Retirement::new(volume, Role::Active, target, Trigger::Activation)
+        Retirement::new(own.shard, volume, Role::Active, target, Trigger::Activation)
             .expect("a retiring trigger")
     };
     if request(own.active).admit(own) != Ok(Admitted::Flip) {
@@ -799,8 +848,21 @@ fn one_case_replays_from_its_name_to_equal_events() {
         strategy: STRATEGIES[0],
         placement: Placement::So2,
         pause: 0,
+        detached: false,
     };
     assert_eq!(run(case), run(case));
+}
+
+#[test]
+fn a_successor_whose_device_a_loss_fence_detaches_behind_its_takeover_surfaces_no_byte() {
+    for strategy in STRATEGIES {
+        run(Case {
+            strategy,
+            placement: Placement::So1,
+            pause: 0,
+            detached: true,
+        });
+    }
 }
 
 /// Plant: the hook installs D before C's retry is forwarded and then schedules `Arm::DoubleWin`, a reply outside
@@ -937,26 +999,31 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
         world.set_moving_clock(STRATEGIES[0]);
         serve_taken(&mut world, super::c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), usize::from(OBJECTS));
-            let mut id = None;
+            let asked = |c: &mut Serving<'_>, wait: u64| {
+                let sent = c.send_within(object_key(1), wait);
+                super::GetRecord::new(sent, (1, &[super::first(1)]), c)
+            };
+            let mut held = None;
             if planted {
-                let wait = (HELD + 3) * super::ROUND_US;
-                id = Some(c.send_within(object_key(1), wait));
+                let mut get = asked(c, (HELD + 3) * super::ROUND_US);
                 c.step();
+                assert_eq!(c.observe(world, &mut get), None);
                 for _ in 0..HELD {
                     c.step_without_client();
                 }
+                held = Some(get);
             }
             world.designate_fresh();
             c.idle_device();
             let (taken, log) = world.takeover(d_host());
             assert!(taken.is_ok() && c.deposed(), "{log:?}");
-            let id = id.unwrap_or_else(|| c.send_within(object_key(1), GET_WAIT));
+            let mut get = held.unwrap_or_else(|| asked(c, GET_WAIT));
             let turn = c.turn;
-            let early = run_to_observation(c, Some(id));
+            let early = run_to_observation(world, c, Some(&mut get));
             assert_eq!(state(c), State::Withdrawn, "planted {planted}");
             let observed = c.turn;
-            let got = c.finish(id);
-            assert_eq!(surfaced_none(&got.1), Ok(()), "the GET's end holds no byte");
+            let ended = c.finish(world, &mut get);
+            assert_eq!(get.bytes, early, "no byte surfaced behind the observation");
             let judged = surfaced_none(&early);
             if planted {
                 assert_eq!(
@@ -969,14 +1036,14 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
                     observed + 1,
                     "the deadline ended the GET a round later"
                 );
-                assert_eq!(got.0, Fetched::Incomplete(Status::TimedOut));
+                assert_eq!(ended.outcome, Fetched::Incomplete(Status::TimedOut));
                 assert_eq!(early, super::content(1, super::first(1)));
                 let violated =
                     "a client surfaced a byte of a deposed tenure after its successor's takeover";
                 assert_eq!(judged, Err(violated));
             } else {
                 assert_eq!(judged, Ok(()));
-                assert_eq!(got.0, Fetched::Failed(Status::TimedOut));
+                assert_eq!(ended.outcome, Fetched::Failed(Status::TimedOut));
             }
         });
     }
@@ -992,21 +1059,26 @@ fn control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise() {
             assert_eq!(c.read_all(world).len(), usize::from(OBJECTS));
             let wait = if planted { 0 } else { GET_WAIT };
             let offered = c.send_within(object_key(4), wait);
+            let mut offered = super::GetRecord::new(offered, (4, &[super::first(4)]), c);
             let received = c.owner.report().received;
-            let reached = reached(c, offered);
+            let reached = reached(c, offered.id);
             assert_eq!(
                 c.owner.report().received,
                 received + 1,
                 "planted {planted}: C received one datagram"
             );
             assert_eq!(reached, !planted, "planted {planted}");
-            let got = c.finish(offered);
+            c.observe(world, &mut offered);
+            let ended = c.finish(world, &mut offered);
             if planted {
-                assert_eq!(got.0, Fetched::Failed(Status::TimedOut));
-                assert!(got.1.is_empty(), "no byte of a GET C never received");
+                assert_eq!(ended.outcome, Fetched::Failed(Status::TimedOut));
+                assert!(
+                    offered.bytes.is_empty(),
+                    "no byte of a GET C never received"
+                );
             } else {
-                assert_eq!(got.0, Fetched::Complete);
-                assert_eq!(got.1, super::content(4, super::first(4)));
+                assert_eq!(ended.outcome, Fetched::Complete);
+                assert_eq!(offered.bytes, super::content(4, super::first(4)));
             }
         });
     }

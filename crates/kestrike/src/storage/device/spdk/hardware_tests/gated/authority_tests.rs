@@ -229,11 +229,8 @@ fn a_failed_write_step_reads_as_unwritten_and_an_entry_behind_the_rename_stands(
     }
 }
 
-/// A control of the read-back. Under a creation mask that clears the owner's write bit the writer returns and
-/// leaves an entry of mode 0400, which the local source refuses. The lay reads `Unread`, where a lay that
-/// trusted the writer's return would read `Ok`, and the entry stands for the next lay to refuse.
 #[test]
-fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_unread_and_stands() {
+fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_back_at_mode_0600_and_stands() {
     in_own_working_directory(|| {
         let mut setup = unlaid();
         let path = setup.state.join("authority");
@@ -241,15 +238,15 @@ fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_unread_and_stands()
         // SAFETY: `umask` takes no pointer and cannot fail. `in_own_working_directory` gave this thread file
         // system attributes of its own, so the mask changes for this thread alone.
         let inherited = unsafe { libc::umask(0o277) };
-        let refused = laid(&mut setup.lock, &lay);
+        let first = laid(&mut setup.lock, &lay);
         // SAFETY: as above; the call puts the thread's first mask back.
         unsafe { libc::umask(inherited) };
-        let unreadable = format!("{:?}", Local::Unreadable);
-        assert_eq!(refused, Err(Unlaid::Unread(unreadable.clone())));
-        assert_eq!(entry(&path).2 & 0o7777, 0o400);
+        assert_eq!(first, Ok(()));
+        assert_eq!(entry(&path).2 & 0o7777, 0o600);
         let stood = entry(&path);
         let again = laid(&mut setup.lock, &lay);
-        assert_eq!(again, Err(Unlaid::Standing(unreadable)));
+        let standing = Unlaid::Standing("a record that reads".to_owned());
+        assert_eq!(again, Err(standing));
         assert_eq!(entry(&path), stood);
     });
 }
@@ -1042,4 +1039,43 @@ fn the_cell_s_state_rule_reads_no_member_of_its_base_but_the_state_path() {
         assert!(passed.contains("(base,owner"), "{passed}");
         assert!(!passed.contains("base."), "{passed}");
     }
+}
+
+#[test]
+fn the_successor_s_prepare_lays_the_record_under_the_key_of_the_second_attach_entry() {
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
+    }
+    let _live = Live::enter();
+    let mut cycle = Cycle::new();
+    let words = taken();
+    handed(&mut cycle, words.each_ref().map(String::as_str));
+    wiped(&mut cycle);
+    let mut out = Vec::new();
+    let root = (own_euid(), (0, &host));
+    let prepared = super::successor::prepared_by;
+    assert_eq!(prepared(&cycle.var(), root, &mut out, &placed), 0);
+    assert!(out.starts_with(b"\nAUTHORITY "), "{out:?}");
+    mapped(&cycle);
+    let lock = OwnerLock::acquire(&cycle.state).unwrap();
+    let laid = LocalSource::local(&lock.0).unwrap();
+    drop(lock);
+    assert_eq!(laid.pair().exhid.bytes(), [2; 16]);
+    assert_eq!(
+        Some(laid.pair().key),
+        crate::failover::records::attachment_key(1)
+    );
+    assert_eq!(laid.binding().instance, words[0]);
+    assert_eq!(
+        local(&cycle),
+        Err(Local::Binding),
+        "the gated owner's own source refuses the successor's key"
+    );
+    assert_eq!(
+        prepared(&cycle.var(), root, &mut out, &placed),
+        1,
+        "a second run"
+    );
 }

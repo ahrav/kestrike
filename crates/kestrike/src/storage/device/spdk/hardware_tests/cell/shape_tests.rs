@@ -450,7 +450,10 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         refusal(&whole, &[file, ("BYTES", "1099511627776")])
     };
     assert_eq!(unfiled(8), None);
-    assert_eq!(unfiled(600_000), named("Envelope"));
+    assert_eq!(unfiled(600_000), None);
+    let populous = unfiled(1_200_000).expect("a storage past the budget");
+    let storage = "KESTRIKE_CELL_WORKLOAD: storage: Envelope(";
+    assert!(populous.starts_with(storage), "{populous}");
     let large = member(&record(6000), "buffer_bytes", "2097152");
     let [backing, records] = with(&built, &large).cell_pools().unwrap().charges();
     assert!(records < 1 << 28 && backing > DRY_BACKING);
@@ -1105,5 +1108,111 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_a_warm_source_of_one_unit()
         assert!(slot > 1 && charges.is_sorted(), "{charges:?}");
         assert_eq!(charged(shape, Arena::Cell), Ok(charges[0]));
         assert!(charge_of(shape, None) < charges[0]);
+    }
+}
+
+/// The start and head configurations use the same `ebs` shape for the budget check.
+fn ebs_shape() -> Shape {
+    let classes = [(48, 8192), (48, 15_743), (48, 241_011), (0, 8076)];
+    let stated = Shape {
+        bytes: 64 << 30,
+        keys: 600_000,
+        classes: classes
+            .map(|(metadata, body)| super::ops::Class { metadata, body })
+            .to_vec(),
+        concurrency: 8,
+        record: None,
+        cpus: None,
+    };
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return stated;
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    let workload = Workload::parse(&std::fs::read(path).unwrap()).unwrap();
+    let planned = workload.plan("ebs", workload.volume_bytes(), 1).shape;
+    assert_eq!(planned, stated, "the workload file plans the stated shape");
+    planned
+}
+
+#[test]
+fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
+    let shape = ebs_shape();
+    let layout = shape.admitted().unwrap();
+    let population = shape.keys;
+    let units = crate::failover::records::slot_units(population);
+    let units = u32::try_from(units).unwrap();
+    assert!(units < layout.slot_units, "{layout:?}");
+    let charge = charge_of(&shape, Some(units));
+    assert!(
+        charge <= ENGINE_BUDGET,
+        "{charge} bytes charged for {population} objects"
+    );
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        assert_eq!(
+            charge, 249_382_188,
+            "the start commit's charge for {population} objects"
+        );
+        return;
+    }
+    // Charges from `main` at `ebe317850439` set the regression ceiling for each tested population on the default shape.
+    let shape = with(&shape, DEFAULT);
+    let base = [
+        (1, 179_571_278),
+        (256_000, 209_352_108),
+        (420_000, 228_433_108),
+        (600_000, 249_378_796),
+        (763_789, 268_431_495),
+    ];
+    let units = base.map(|(objects, _)| {
+        Some(u32::try_from(crate::failover::records::slot_units(objects)).unwrap())
+    });
+    for ((objects, base), charge) in base.into_iter().zip(charges_of(&shape, &units)) {
+        assert!(
+            charge <= base && charge <= ENGINE_BUDGET,
+            "{charge} bytes charged for {objects} objects beside {base} on main at ebe317850439"
+        );
+    }
+}
+
+#[test]
+fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figure() {
+    let shape = with(&ebs_shape(), DEFAULT);
+    let named: Vec<Option<u32>> = (3..=10).map(Some).collect();
+    let charges = charges_of(&shape, &named);
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        let start = [
+            179_574_136,
+            179_578_746,
+            179_583_996,
+            179_588_607,
+            179_593_217,
+            179_597_827,
+            179_603_077,
+            179_607_688,
+        ];
+        assert_eq!(
+            charges, start,
+            "the start commit's charges for 3 to 10 named units"
+        );
+        return;
+    }
+    let main = [
+        179_575_888,
+        179_580_498,
+        179_585_748,
+        179_590_359,
+        179_594_969,
+        179_599_579,
+        179_604_829,
+        179_609_440,
+    ];
+    for ((units, main), charge) in (3..).zip(main).zip(charges) {
+        assert!(
+            charge <= main,
+            "{charge} bytes charged for {units} named units beside {main} on main at ebe317850439"
+        );
     }
 }

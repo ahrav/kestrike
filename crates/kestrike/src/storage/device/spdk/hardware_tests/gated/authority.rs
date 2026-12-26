@@ -3,9 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - LAID-ONCE: The writer writes only where the local source of the locked state directory reports the record
-//!   absent. An `authority` entry that stands at that report, readable or not, stays byte for byte and the
-//!   command ends 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
+//! - LAID-ONCE: [`laid`] writes only where the local source of the locked state directory reports the record
+//!   absent. If the source reports an existing `authority` entry, [`laid`] preserves its bytes regardless of
+//!   readability, and the command exits with status 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
 //!   are two calls, and the rename replaces an entry that a writer outside the lock places between them. Run
 //!   once a cycle behind the wipe, as the gated guide orders, a later start of the cycle meets the record its
 //!   first start met.
@@ -75,10 +75,9 @@ pub(crate) enum Unlaid {
     Standing(String),
     /// The repository's writer returned an error. The entry may stand where the writer failed behind its rename.
     Unwritten(String),
-    /// The writer returned, and the local source then refused the entry or read another record than the one
-    /// written. A creation mask that clears an owner bit leaves a mode the source refuses, and a retained
-    /// refusal of the record's binding refuses the record. The entry stands, except where the source reports
-    /// it absent or cannot look: an entry removed behind the writer's return by a writer outside the lock.
+    /// After the writer succeeds, `Unread` means the local source refused the entry, read a different record,
+    /// reported the entry absent, or could not determine its presence. Refusal or a mismatched read confirms the
+    /// entry was present at readback.
     Unread(String),
 }
 
@@ -99,6 +98,14 @@ pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> R
         Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
         Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
     }
+    written(lock, record)
+}
+
+pub(crate) fn written(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
     (lock.persist_local(record)).map_err(|error| Unlaid::Unwritten(shown(&error)))?;
     match LocalSource::local(&*lock) {
         Ok(read) if &read == record => Ok(()),
@@ -404,7 +411,7 @@ pub(crate) fn prepared(
     prepared_by(var, caller, out, &placed)
 }
 
-pub(super) fn prepare_command(var: Var<'_>) -> i32 {
+pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     prepared(var, caller, &mut Printed)
 }

@@ -825,3 +825,280 @@ fn a_record_step_on_the_item_counts_as_two_arguments() {
     assert_eq!(shown(&run(&moved)), shown(&run(&row)));
     assert_eq!(differing(&moved, &control), ["item", "record"]);
 }
+
+/// `coverage_graded` grades `runbook-coverage` under the source `runbooks` with [`grade_item`]:
+/// over the alarm catalog of `rows`, each `<alarm>:<runbook>`, or no catalog for `None`; over
+/// the entries `RB-a`, rehearsed on 2026-11-20, and `RB-b`, on 2026-11-10, both `VERIFIED` with
+/// their records supplied, and the `DRAFT` entry `RB-draft`, in the order of `entries`, each with
+/// an `alarms` list of its own that names no row of the catalog; with the item's `max_age_days`
+/// `age` and the inputs' `date` `today`, each a JSON value.
+fn coverage_graded(rows: Option<&str>, entries: &str, age: &str, today: &str) -> Object {
+    coverage_supplied(rows, entries, age, today, &["a", "b"])
+}
+
+fn coverage_supplied(
+    rows: Option<&str>,
+    entries: &str,
+    age: &str,
+    today: &str,
+    records: &[&str],
+) -> Object {
+    let digest = |letter: &str| letter.repeat(64);
+    let records: Vec<String> = records
+        .iter()
+        .map(|letter| {
+            format!(
+                r#""RB-{letter}": {{"record_sha256": "{}"}}"#,
+                digest(letter)
+            )
+        })
+        .collect();
+    let supplied = format!(
+        r#"[["set", ["runbook_status"], {{"RB-a": "VERIFIED", "RB-b": "VERIFIED", "RB-draft": "DRAFT"}}],
+            ["set", ["runbooks"], {{{}}}]]"#,
+        records.join(", ")
+    );
+    let mut row = with_steps("a verified runbook", "ev", steps(&supplied));
+    row.insert("item", Value::String(Text::from("runbook-coverage")));
+    let sourced = format!(r#"[["set", ["source"], "runbooks"], ["set", ["max_age_days"], {age}]]"#);
+    row.insert("item_steps", steps(&sourced));
+    let (mut inputs, record, item) = argued(&row);
+    apply(
+        &mut inputs,
+        &steps(&format!(r#"[["set", ["date"], {today}]]"#)),
+    );
+    let entries: Vec<String> = entries
+        .split(' ')
+        .map(|id| match id {
+            "RB-draft" => r#"{"id": "RB-draft", "rehearsal": null, "limitations": [],
+                "alarms": ["t"]}"#
+                .to_owned(),
+            id => format!(
+                r#"{{"id": "{id}", "limitations": [], "alarms": ["t"],
+                    "rehearsal": {{"record_sha256": "{}", "date": "2026-11-{}"}}}}"#,
+                digest(&id[3..]),
+                if id == "RB-a" { 20 } else { 10 }
+            ),
+        })
+        .collect();
+    let entries = steps(&format!("[{}]", entries.join(", ")));
+    let mut ctx = committed(&row);
+    let catalog = rows.map(|rows| {
+        let rows: Vec<String> = rows
+            .split(' ')
+            .filter_map(|row| row.split_once(':'))
+            .map(|(alarm, runbook)| {
+                format!(r#"{{"id": "{alarm}", "severity": "ticket", "runbook": "{runbook}"}}"#)
+            })
+            .collect();
+        format!(r#"{{"rows": [{}]}}"#, rows.join(", ")).into_bytes()
+    });
+    let pinned = ctx
+        .context
+        .files
+        .iter_mut()
+        .find(|(key, _)| *key == "alarms_sha256");
+    pinned.expect("the context holds the catalog's pin").1 = catalog;
+    let inputs = members(&inputs);
+    grade_item(
+        &item,
+        &record,
+        &ctx,
+        &ev_of(&row),
+        inputs,
+        items(&entries),
+        &[],
+    )
+    .expect("the item is graded")
+}
+
+/// A row of [`coverage_holds`]: the catalog's rows, the entries in index order, the item's age,
+/// the judging day, and the grade, the reason and the receipt's last day they give.
+type Coverage<'a> = (
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
+/// `coverage_holds` grades each row with [`coverage_graded`] and holds its grade, its reason and
+/// the day [`valid_until`](crate::readiness::valid_until) gives a receipt of that one item.
+fn coverage_holds(rows: &[Coverage<'_>]) {
+    for (catalog, entries, age, today, grade, reason, until) in rows {
+        let row = format!("{catalog:?} over {entries} at {age} on {today}");
+        let mut graded = coverage_graded(*catalog, entries, age, today);
+        let text = |text: &str| Value::String(Text::from(text));
+        assert_eq!(graded.get("grade"), Some(&text(grade)), "{row}");
+        assert_eq!(graded.get("reason"), Some(&text(reason)), "{row}");
+        graded.insert("source", text("runbooks"));
+        graded.insert("max_age_days", steps(age));
+        let mut receipt = Object::new();
+        receipt.insert("runbook-coverage", Value::Object(graded));
+        let valid = crate::readiness::valid_until(&receipt, &[]).expect("a bound");
+        assert_eq!(valid, until.map(Text::from), "{row}");
+    }
+}
+
+const DAY: &str = r#""2026-12-01""#;
+const V: &str = "VERIFIED";
+const U: &str = "UNVERIFIED";
+const M: &str = "MISSING";
+const N: &str = "null";
+
+/// Each row: the catalog's rows, the entries in index order, the item's age, the judging day, and
+/// the grade (`V`, `U` and `M` for its three words), the reason and the receipt's last day, each
+/// worked by hand from the rules of `runbook_grade`. A grader that reads the index alone verifies
+/// the rows of an absent catalog and of the alarm `t3`, whose runbook has no entry, and one that
+/// reads every entry gives the first row the draft entry's grade. The row of `t3` beside a row
+/// of the draft entry names both: a grader that stops at the absent runbook names it alone.
+#[test]
+fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name() {
+    let (a, draft) = ("runbook RB-a is VERIFIED", "runbook RB-draft is DRAFT");
+    let none = "alarm t3 names runbook RB-none, which has no index entry";
+    let both =
+        "alarm t3 names runbook RB-none, which has no index entry; also unresolved: RB-draft";
+    let absent = "the alarm catalog is absent, so no row names a runbook for item runbook-coverage";
+    let empty = "the alarm catalog holds no row, so item runbook-coverage names no runbook";
+    let (ad, da) = ("RB-a RB-draft", "RB-draft RB-a");
+    coverage_holds(&[
+        (Some("t1:RB-a"), ad, N, DAY, V, a, None),
+        (Some("t1:RB-a t2:RB-draft"), ad, N, DAY, U, draft, None),
+        (Some("t2:RB-draft t1:RB-a"), da, N, DAY, U, draft, None),
+        (Some("t1:RB-a t3:RB-none"), "RB-a", N, DAY, M, none, None),
+        (
+            Some("t2:RB-draft t3:RB-none t1:RB-a"),
+            ad,
+            N,
+            DAY,
+            M,
+            both,
+            None,
+        ),
+        (None, "RB-a", N, DAY, M, absent, None),
+        (Some(""), "RB-a", N, DAY, M, empty, None),
+    ]);
+}
+
+/// `RB-a` is 11 days old on the judging day and `RB-b` 21. A grader that ages the first entry
+/// alone, or the entry it shows, verifies the two rows of 15 days where `RB-b` stands second, and
+/// one that bounds the receipt by the entry it shows gives 2026-12-20 where `RB-a` stands first.
+/// Each aged reason names its runbook, and the row of three names the draft entry behind the
+/// stale one it shows; a grader that takes the first unresolved entry shows the draft there.
+/// The row of `t9`, whose runbook has no entry, names the entry past its age behind that row: a
+/// grader that reads the unaged grades there names the absent runbook alone.
+#[test]
+fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehearsal() {
+    let (a, b) = ("runbook RB-a is VERIFIED", "runbook RB-b is VERIFIED");
+    let (both, one) = (Some("t1:RB-a t2:RB-b"), Some("t1:RB-a"));
+    let (ab, ba, last) = ("RB-a RB-b", "RB-b RB-a", Some("2026-12-10"));
+    let expired = "runbook RB-b: the evidence of 2026-11-10 is older than 15 days";
+    let undated = "runbook RB-a: the inputs or the evidence name no date to age it by";
+    let ahead = "runbook RB-a: the evidence is dated 2026-11-20, after the judging day 2026-11-15";
+    let three = Some("t1:RB-a t2:RB-b t3:RB-draft");
+    let gone = "alarm t9 names runbook RB-none, which has no index entry; also unresolved: RB-b";
+    let two = "runbook RB-b: the evidence of 2026-11-10 is older than 15 days; also unresolved: \
+               RB-draft";
+    coverage_holds(&[
+        (both, ab, "15", DAY, "STALE", expired, None),
+        (both, ba, "15", DAY, "STALE", expired, None),
+        (three, "RB-draft RB-b RB-a", "15", DAY, "STALE", two, None),
+        (
+            Some("t1:RB-a t2:RB-b t9:RB-none"),
+            ab,
+            "15",
+            DAY,
+            M,
+            gone,
+            None,
+        ),
+        (both, ab, "30", DAY, V, a, last),
+        (both, ba, "30", DAY, V, b, last),
+        (one, "RB-a", "30", N, U, undated, None),
+        (one, "RB-a", "30", r#""2026-11-15""#, U, ahead, None),
+    ]);
+}
+
+#[test]
+fn the_runbooks_source_reads_missing_where_one_of_two_rehearsal_records_is_supplied() {
+    let catalog = Some("t1:RB-a t2:RB-b");
+    for (records, absent) in [(["a"], "RB-b"), (["b"], "RB-a")] {
+        for entries in ["RB-a RB-b", "RB-b RB-a"] {
+            let graded = coverage_supplied(catalog, entries, N, DAY, &records);
+            let text = |text: String| Value::String(Text::from(text));
+            let row = format!("{records:?} over {entries}");
+            assert_eq!(graded.get("grade"), Some(&text(M.to_owned())), "{row}");
+            let reason = format!("no rehearsal record for runbook {absent}");
+            assert_eq!(graded.get("reason"), Some(&text(reason)), "{row}");
+            assert_eq!(graded.get("oldest_rehearsal"), None, "{row}");
+        }
+    }
+}
+
+#[test]
+fn the_runbooks_source_names_every_row_and_every_runbook_that_keeps_coverage_down() {
+    let behind = "runbook RB-b: the evidence of 2026-11-10 is older than 5 days; also unresolved: \
+                  RB-draft, RB-a";
+    let rows = "alarm t8 names runbook RB-x, which has no index entry; alarm t9 names runbook \
+                RB-none, which has no index entry; also unresolved: RB-b, RB-draft";
+    coverage_holds(&[
+        (
+            Some("t1:RB-a t2:RB-b t3:RB-draft"),
+            "RB-draft RB-b RB-a",
+            "5",
+            DAY,
+            "STALE",
+            behind,
+            None,
+        ),
+        (
+            Some("t1:RB-a t8:RB-x t2:RB-b t9:RB-none t3:RB-draft"),
+            "RB-a RB-b RB-draft",
+            "15",
+            DAY,
+            M,
+            rows,
+            None,
+        ),
+    ]);
+}
+
+#[test]
+fn the_runbooks_source_ages_an_old_entry_beside_one_dated_after_the_judging_day() {
+    let old =
+        "runbook RB-b: the evidence of 2026-11-10 is older than 3 days; also unresolved: RB-a";
+    let (both, day) = (Some("t1:RB-a t2:RB-b"), r#""2026-11-15""#);
+    coverage_holds(&[
+        (both, "RB-a RB-b", "3", day, "STALE", old, None),
+        (both, "RB-b RB-a", "3", day, "STALE", old, None),
+    ]);
+}
+
+/// `source_grade` holds no judging day and reads no age: over an item with no `max_age_days` it
+/// gives the unaged grade, where a reader of the member faults.
+#[test]
+fn the_runbooks_source_is_graded_unaged_over_an_item_without_an_age() {
+    let mut row = arrangement(named("a verified runbook"));
+    let text = |text: &str| Value::String(Text::from(text));
+    row.insert("item", text("runbook-coverage"));
+    let sourced = r#"[["set", ["source"], "runbooks"], ["drop", ["max_age_days"]]]"#;
+    row.insert("item_steps", steps(sourced));
+    let (_, record, item) = argued(&row);
+    assert!(item.get("max_age_days").is_none());
+    let mut ctx = committed(&row);
+    let catalog = br#"{"rows": [{"id": "t1", "severity": "ticket", "runbook": "RB-hold-device"}]}"#;
+    let pinned = ctx
+        .context
+        .files
+        .iter_mut()
+        .find(|(key, _)| *key == "alarms_sha256");
+    pinned.expect("the context holds the catalog's pin").1 = Some(catalog.to_vec());
+    let revision = Text::from("c".repeat(40));
+    let (ev, entries) = (ev_of(&row), entries_of(&row));
+    let graded = source_grade(&item, &record, &ctx, &ev, &revision, &entries, &[]);
+    let graded = graded.expect("the source grades the item");
+    assert_eq!(graded.get("grade"), Some(&text("VERIFIED")));
+    assert_eq!(graded.get("oldest_rehearsal"), Some(&text("2026-11-20")));
+}

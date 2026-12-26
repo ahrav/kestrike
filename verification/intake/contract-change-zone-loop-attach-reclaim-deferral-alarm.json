@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-deferral-alarm",
+  "kind": "contract-change",
+  "changed": "A takeover that the loss stage defers while the loop holds no loss fence of the surveyed attempt is bounded by an alarm: from the stage's bound on, the deferred End or ReleaseAttach reads Alarm(Fence), also on a tick with no Replace step. The deferral had stood with no alarm there, as under an operator's hold, while the shard had no serving owner.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in \"the deferred step reads Alarm(Fence) from the loss stage's bound on\". failover::zone_loop::tests::takeover_fence::a_takeover_the_loss_stage_defers_with_no_fence_alarms_fence_from_the_stage_s_bound_with_no_replace_step holds both deferred steps under an operator's hold."
+  }
+}

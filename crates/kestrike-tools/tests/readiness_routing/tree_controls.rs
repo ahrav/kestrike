@@ -13,7 +13,7 @@ use super::scans::{
 };
 use super::tree::{
     ALARMS, OVER_THE_INDEX, SEALED, STORE_RUNBOOK, ids, index_path, inputs, journal_judged, lists,
-    paging_procedures, route_guides, routed_rows, routing, sealed_judged, shared,
+    paging_procedures, part_judged, route_guides, routed_rows, routing, sent_to, shared,
 };
 use crate::readiness_words::{document, hand, table_lines};
 
@@ -132,8 +132,7 @@ fn each_scan_finds_rows_of_the_tree_once_the_guides_lose_the_words_its_rule_read
         "unheld"
     );
     let gated = planted("`zones.gate.", "`zones.gated.");
-    let judged =
-        sealed_judged(&rows, &entries, &gated).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let judged = part_judged(&rows, &entries, &gated).unwrap_or_else(|refusal| panic!("{refusal}"));
     let routing = routing().unwrap_or_else(|refused| panic!("{refused}"));
     let unasked =
         ids(hand(&routing, SEALED, "unjudged").unwrap_or_else(|refused| panic!("{refused}")))
@@ -294,6 +293,39 @@ fn the_store_runbook_case_reads_each_route_guide_a_listing_names_in_sorted_order
         route_guides(vec![unnamed]),
         Err(format!("{RUNBOOKS}RB-route-\u{fffd}.md: no UTF-8 name"))
     );
+}
+
+#[test]
+fn the_store_runbook_case_reads_the_fifth_cell_of_a_row_behind_an_escaped_pipe() {
+    let sent = |text: &str| sent_to(text, "RB-store.md", "guide.md");
+    let alarm = |id: &str| Ok(BTreeSet::from([id.to_owned()]));
+    let fifth = "| `a` | page | x \\| y | first | [RB-store](RB-store.md) |\n";
+    assert_eq!(sent(fifth), alarm("a"));
+    let fourth = "| `a` | page | x \\| y | [RB-store](RB-store.md) | none |\n";
+    assert_eq!(sent(fourth), Ok(BTreeSet::new()));
+    let plain = "| `a` | page | x | first | [RB-store](RB-store.md) |\n";
+    assert_eq!(sent(plain), alarm("a"));
+    let empty = "| `a` | page | x | first ||\n";
+    assert_eq!(sent(empty), Ok(BTreeSet::new()));
+    let short = "| `a` | page | x \\| y | first |\n";
+    assert_eq!(
+        sent(short),
+        Err("guide.md: the line of a holds no fifth cell".to_owned())
+    );
+}
+
+#[test]
+fn the_store_runbook_case_reads_a_link_outside_a_code_span_by_its_resolved_path() {
+    let sent = |cell: &str| {
+        let line = format!("| `a` | page | x | first | {cell} |\n");
+        sent_to(&line, "RB-store.md", "docs/guide.md")
+    };
+    let alarm = Ok(BTreeSet::from(["a".to_owned()]));
+    assert_eq!(sent("[RB-store](./RB-store.md)"), alarm);
+    assert_eq!(sent("[RB-store](RB-store.md#step-1)"), alarm);
+    assert_eq!(sent("`[RB-store](RB-store.md)`"), Ok(BTreeSet::new()));
+    assert_eq!(sent("[RB-store](other/RB-store.md)"), Ok(BTreeSet::new()));
+    assert_eq!(sent("[RB-store](`x`RB-store.md)"), Ok(BTreeSet::new()));
 }
 
 #[test]

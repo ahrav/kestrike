@@ -5,7 +5,7 @@ use crate::json::{Object, Value};
 use crate::tools::starting_fixtures;
 
 fn model() -> String {
-    std::fs::read_to_string(source().join("starting.qnt")).unwrap()
+    crate::quint_check::sweep_tests::source_text(&source(), "starting.qnt")
 }
 
 fn listed() -> Vec<Case> {
@@ -244,11 +244,9 @@ fn a_search_of_the_bound_s_depth_keeps_its_counts_and_depth_behind_a_quoted_summ
     assert_eq!(judged(safety, &format!("{}{QUOTED}", searched(17)), 0), own);
 }
 
-/// The last line that opens as a state-count summary, with a first word and ` states generated` behind any
-/// spaces or tabs, is the search's summary whether or not it reads. Where a count of it is no number, the
-/// line is cut short or it is indented, the judge refuses the log and reads no earlier summary in its place,
-/// the whole one of a search of the bound's depth included, whichever depth the line behind the damaged
-/// summary states. Such a line ahead of the last summary is not the search's, and the log passes.
+/// The judge uses the last line matching `SUMMARY` as the search summary. If that line has a nonnumeric count, ends
+/// early, or begins with indentation, the judge rejects the log even if an earlier summary is valid.
+/// The judge accepts an otherwise valid log when a malformed summary precedes the valid final summary.
 #[test]
 fn a_final_summary_with_an_unreadable_count_refuses_the_log_as_does_a_cut_or_an_indented_one() {
     let cases = listed();

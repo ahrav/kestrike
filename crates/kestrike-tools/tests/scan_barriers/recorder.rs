@@ -4,8 +4,9 @@
 //! begin `T:`; the words the lane `barriers` of `scripts/rust-lane.sh` gave the script; and generated
 //! cases, the other rows of `rules_recorded.json` and of `identity_recorded.json` and one case for
 //! each refusal and exit of the script. The script ran under `python3 -B`, and the record names the
-//! script's blob and the interpreter's version. No code of the tree records the file again: a row
-//! that must change takes an expectation worked by hand, and that change states the difference. The
+//! script's blob and the interpreter's version. No code of the tree records the file again. A new
+//! expectation stands as a stated difference of its case or in a case of its own, and never in a
+//! case's recorded output fields. The
 //! case compares the recorded blob ID with that of the checkout's `scripts/scan-barriers.py` where
 //! the checkout holds the file.
 
