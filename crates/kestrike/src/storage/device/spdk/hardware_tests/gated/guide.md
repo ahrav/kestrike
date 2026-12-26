@@ -1347,10 +1347,11 @@ of a single-reach shard record, which a shipped client refuses.
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
 22nd field of `/proc/self/stat`. A record that stands at that name ends the owner with 2.
 
-**kill.** `kill` ends the one process that the record of the cycle's live unit names. It opens a
-descriptor of that process ID, holds the process to the record's boot ID and start time, sends SIGKILL
-through the descriptor and waits on the descriptor for the process's end. It sends no signal to a unit,
-to a group or by a bare process ID. It then prints, in order:
+**kill.** `kill` ends the one process that the record of the cycle's live unit names. It reads the
+unit's main process from the service manager, the unit's `MainPID`, and holds the record's process ID to
+it. It opens a descriptor of that process ID, holds the process to the record's boot ID and start time,
+sends SIGKILL through the descriptor and waits on the descriptor for the process's end. It sends no
+signal to a unit, to a group or by a bare process ID. It then prints, in order:
 
 - `PROCESS` with the unit, the process ID, the start time, `"signal":"SIGKILL"` and `wait_status`: the
   status the kernel reports of the ended process while its parent has not collected it, 9 for SIGKILL, or
@@ -1361,7 +1362,8 @@ to a group or by a bare process ID. It then prints, in order:
   `"next_bind":"the host's next boot"`.
 
 It exits 2, with no signal sent, for a record that is missing, of another form, run,
-cycle, ordinal or boot, with other members or other text than its one line, for a process ID that names
+cycle, ordinal or boot, with other members or other text than its one line, for a unit whose `MainPID`
+is unread, zero or another number than the record's process ID, for a process ID that names
 no process, for a process of another start time than the record's, and for a process that the same read of
 its `stat` file shows ended by itself, in state `Z` or `X`. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the

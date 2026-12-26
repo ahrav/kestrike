@@ -24,7 +24,7 @@ use super::super::super::measure::{Steps, clock_us, tagged};
 use super::super::super::owner::FORM;
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
-use super::super::super::units::{Live, Stopped, Systemd, Units, prefix};
+use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 use super::{Local, Stated, VOLUME, labelled, owned, stopping};
 
@@ -249,8 +249,29 @@ impl<U: Units> Units for ByRecord<'_, U> {
     }
 }
 
-impl<U> ByRecord<'_, U> {
-    fn killed(&self, unit: &str, limit_us: u64) -> Result<String, Unkilled> {
+pub(super) trait Mained {
+    fn main_pid(&mut self, unit: &str, limit_us: u64) -> Result<u32, String>;
+}
+
+pub(super) fn main_of(text: &str) -> Option<u32> {
+    let digits = text.strip_suffix('\n')?;
+    let pid: u32 = digits.parse().ok()?;
+    (pid > 0 && pid.to_string() == digits).then_some(pid)
+}
+
+impl Mained for Systemd {
+    fn main_pid(&mut self, unit: &str, limit_us: u64) -> Result<u32, String> {
+        let words = shown_words(unit, "MainPID");
+        match self.ran("systemctl", &words, (true, limit_us))? {
+            (status, text) if status.success() => main_of(&text)
+                .ok_or_else(|| format!("{unit} has no main process: MainPID reads {text:?}")),
+            (status, _) => Err(format!("systemctl show {unit}: {status}")),
+        }
+    }
+}
+
+impl<U: Mained> ByRecord<'_, U> {
+    fn killed(&mut self, unit: &str, limit_us: u64) -> Result<String, Unkilled> {
         let unsignalled = Unkilled::Unsignalled;
         let ordinal = unit.strip_prefix(&prefix(&self.base));
         let ordinal = ordinal.and_then(|text| {
@@ -262,6 +283,14 @@ impl<U> ByRecord<'_, U> {
         let boot = self.boot.as_deref();
         let boot = boot.ok_or_else(|| unsignalled("the host's boot id is unreadable".into()))?;
         let process = Process::read(&self.base.state, &self.base, ordinal).map_err(unsignalled)?;
+        let main = self.units.main_pid(unit, limit_us).map_err(unsignalled)?;
+        if main != process.pid {
+            return Err(unsignalled(format!(
+                "{}: it names the process {} and the unit's main process is {main}",
+                record_name(PROCESS, ordinal),
+                process.pid
+            )));
+        }
         let status = process.killed(self.proc, boot, (&mut clock_us, limit_us))?;
         let line = json!({
             "unit": unit,
@@ -284,7 +313,7 @@ impl<U> ByRecord<'_, U> {
     }
 }
 
-impl<U: Units> Signals for ByRecord<'_, U> {
+impl<U: Units + Mained> Signals for ByRecord<'_, U> {
     fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
         let killed = self.killed(unit, limit_us);
         let mut noted = self.noted.borrow_mut();

@@ -22,7 +22,8 @@ use super::super::super::state;
 use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet, spawned};
 use super::gated::{
-    ByRecord, Lined, Noted, OWNER_CASE, PROCESS, Process, recording, started_at, wait_status,
+    ByRecord, Lined, Mained, Noted, OWNER_CASE, PROCESS, Process, by_kill, main_of, recording,
+    started_at, wait_status,
 };
 use super::{Local, SERIAL, VOLUME};
 
@@ -76,7 +77,13 @@ impl Drop for Sleeper {
     }
 }
 
-struct NoUnits;
+struct NoUnits(Option<u32>);
+
+impl Mained for NoUnits {
+    fn main_pid(&mut self, unit: &str, _: u64) -> Result<u32, String> {
+        self.0.ok_or_else(|| format!("{unit} has no main process"))
+    }
+}
 
 impl Units for NoUnits {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
@@ -92,9 +99,13 @@ impl Units for NoUnits {
     }
 }
 
-fn killed(base: &Base, unit: &str, noted: &RefCell<Noted>) -> Result<(), String> {
+fn killed(
+    base: &Base,
+    (unit, main): (&str, Option<u32>),
+    noted: &RefCell<Noted>,
+) -> Result<(), String> {
     let mut units = ByRecord {
-        units: NoUnits,
+        units: NoUnits(main),
         base: base.clone(),
         boot: Some(BOOT.to_owned()),
         proc: Path::new("/proc"),
@@ -113,7 +124,8 @@ fn kill_ends_the_one_recorded_process_and_reads_the_signal_that_ended_it() {
     let process = owner.process(&base, 3);
     assert_eq!(process.lodged(&base.state), Ok(()));
     let noted = RefCell::new(Noted::default());
-    assert_eq!(killed(&base, &unit_name(&base, 3), &noted), Ok(()));
+    let unit = (unit_name(&base, 3), Some(owner.0.id()));
+    assert_eq!(killed(&base, (&unit.0, unit.1), &noted), Ok(()));
     let status = owner.0.wait().expect("the owner's exit");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
     assert!(
@@ -206,7 +218,8 @@ fn a_process_record_that_is_missing_foreign_malformed_or_of_another_start_takes_
             state::lodged_first(&base.state, &name, text.as_bytes()).expect(arm);
         }
         let noted = RefCell::new(Noted::default());
-        let refused = killed(&base, &unit_name(&base, ordinal), &noted).expect_err(arm);
+        let unit = (unit_name(&base, ordinal), Some(owner.0.id()));
+        let refused = killed(&base, (&unit.0, unit.1), &noted).expect_err(arm);
         assert!(refused.contains(refusal), "{arm}: {refused}");
         let noted = noted.into_inner();
         assert!(noted.unsignalled && noted.lines.is_empty(), "{arm}");
@@ -217,7 +230,8 @@ fn a_process_record_that_is_missing_foreign_malformed_or_of_another_start_takes_
     };
     assert_eq!(ended.lodged(&base.state), Ok(()));
     let noted = RefCell::new(Noted::default());
-    let refused = killed(&base, &unit_name(&base, 20), &noted).expect_err("a process that ended");
+    let unit = (unit_name(&base, 20), Some(ended.pid));
+    let refused = killed(&base, (&unit.0, unit.1), &noted).expect_err("a process that ended");
     assert!(
         refused.contains(&format!("the process {}", ended.pid)),
         "{refused}"
@@ -226,6 +240,27 @@ fn a_process_record_that_is_missing_foreign_malformed_or_of_another_start_takes_
     assert!(
         owner.runs(),
         "no refusal signalled the process the records name"
+    );
+    let mut other = Sleeper::started();
+    let foreign = other.process(&base, 21);
+    assert_eq!(foreign.lodged(&base.state), Ok(()));
+    let noted = RefCell::new(Noted::default());
+    let unit = (unit_name(&base, 21), Some(owner.0.id()));
+    let refused = killed(&base, (&unit.0, unit.1), &noted).expect_err("another live child");
+    assert!(refused.contains("the unit's main process"), "{refused}");
+    assert!(noted.into_inner().unsignalled);
+    assert!(other.runs(), "the child the record names still runs");
+    let noted = RefCell::new(Noted::default());
+    let none = killed(&base, (&unit.0, None), &noted).expect_err("a unit with no main process");
+    assert!(none.contains("has no main process"), "{none}");
+    assert!(noted.into_inner().unsignalled && other.runs());
+    assert_eq!(
+        [main_of("4711\n"), main_of("0\n"), main_of("4711")],
+        [Some(4711), None, None]
+    );
+    assert_eq!(
+        [main_of("+7\n"), main_of("07\n"), main_of("7\n8\n")],
+        [None, None, None]
     );
 }
 
@@ -252,7 +287,8 @@ fn an_owner_that_ended_by_itself_takes_no_signal_and_no_kill_is_printed() {
     }
     assert_eq!(owner.process(&base, 3).lodged(&base.state), Ok(()));
     let noted = RefCell::new(Noted::default());
-    let refused = killed(&base, &unit_name(&base, 3), &noted).expect_err("an owner that aborted");
+    let unit = (unit_name(&base, 3), Some(pid));
+    let refused = killed(&base, (&unit.0, unit.1), &noted).expect_err("an owner that aborted");
     assert!(refused.contains("ended by itself"), "{refused}");
     let noted = noted.into_inner();
     assert!(
@@ -281,7 +317,7 @@ fn a_unit_of_another_name_than_the_cycle_s_takes_no_signal() {
         "run-1-7-",
     ] {
         let noted = RefCell::new(Noted::default());
-        let refused = killed(&base, unit, &noted).expect_err(unit);
+        let refused = killed(&base, (unit, None), &noted).expect_err(unit);
         assert!(
             refused.contains("is no unit of this cycle"),
             "{unit}: {refused}"
@@ -315,6 +351,13 @@ fn the_kernel_s_report_of_an_ended_process_is_read_for_the_recorded_start_alone(
         wait_status(scratch.path(), 41, 77),
         None,
         "a process that runs"
+    );
+    let killed = [9, 137].map(by_kill);
+    assert_eq!(killed, [true; 2], "SIGKILL, with the core flag or without");
+    let other = [0, 6, 134, 256, 15].map(by_kill);
+    assert_eq!(
+        other, [false; 5],
+        "an exit, SIGABRT with a core or without, SIGTERM"
     );
 }
 
@@ -446,7 +489,14 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         assert_eq!(entries.matches(entry).count(), 1, "{entry}");
     }
     assert_eq!(entries.matches("gated::run(").count(), 7);
-    assert_eq!(source.matches("systemctl").count(), 0);
+    assert_eq!(
+        source
+            .matches("self.ran(\"systemctl\", &words, (true, limit_us))")
+            .count(),
+        1
+    );
+    assert_eq!(source.matches("shown_words(unit, \"MainPID\")").count(), 1);
+    assert_eq!(source.matches("systemctl").count(), 2);
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
     assert_eq!(source.matches("SYS_pidfd_open").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);

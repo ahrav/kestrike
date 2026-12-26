@@ -326,7 +326,11 @@ pub(crate) fn jobs_words(prefix: &str) -> Vec<String> {
 }
 
 pub(crate) fn show_words(unit: &str) -> Vec<String> {
-    let words = ["show", "--property=Environment", "--value", "--"];
+    shown_words(unit, "Environment")
+}
+
+pub(crate) fn shown_words(unit: &str, property: &str) -> Vec<String> {
+    let words = ["show", &format!("--property={property}"), "--value", "--"];
     let mut words: Vec<String> = words.map(str::to_owned).to_vec();
     words.push(format!("{unit}.service"));
     words
