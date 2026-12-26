@@ -4375,7 +4375,7 @@ fn an_opening_with_the_ends_of_another_attach_is_refused_with_the_record_and_the
             let state = || (stored(&store), store.0.borrow().asked());
             let before = state();
             let of_load = LoadedEnds::assumed(tenure_of_load, loaded, held);
-            let (opened, spent) = open_loaded(
+            let (opened, spent) = open_loaded_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, own),
