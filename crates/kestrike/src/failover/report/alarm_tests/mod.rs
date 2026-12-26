@@ -4471,7 +4471,11 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         ),
         (
             "owner-lost-unfenced",
-            &["zones.flags.store", "zones.flags.instances"],
+            &[
+                "zones.flags.store",
+                "zones.flags.instances",
+                "zones.flags.volumes",
+            ],
         ),
     ];
     let catalog = catalog();
@@ -4682,7 +4686,10 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
         part.classes[controls::slot(CLASSES, Class::Fresh)] = 1;
         part.owners_lost_unfenced = 1;
     };
-    let listed: Set = |part| part.flags.instances = true;
+    let listed: Set = |part| {
+        part.flags.instances = true;
+        part.flags.volumes = true;
+    };
     let rows: [(&str, u64, Set, Set); 3] = [
         ("shard-blocked", 30, blocked, |_| {}),
         ("store-unread", 30, unread, |_| {}),
