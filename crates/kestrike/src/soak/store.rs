@@ -1431,10 +1431,6 @@ fn open_over<S: Store>(
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(any(test, feature = "measure"))]
-    if reach != Reach::Shared {
-        client.admit_single_reach_creates();
-    }
     let failed = |error: StoreError| Unopened::other(format!("soak store: {error:?}"));
     let read = if first {
         client

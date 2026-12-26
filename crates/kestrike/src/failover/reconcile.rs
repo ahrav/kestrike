@@ -1253,7 +1253,7 @@ pub struct Successor {
 impl Successor {
     /// `started` recognizes the designated tenure by its identity and initial record state. Among this build's
     /// writers the successor write alone makes a clean single-reach record at a generation [`follows`] admits:
-    /// [`Reconciler::create_shard`] writes no single-reach record (CREATE-WITHIN-WRITES in `failover::records`).
+    /// a create can write a single-reach record only at generation 1 (CREATE-WITHIN-WRITES in `failover::records`).
     fn started(&self, record: &ShardRecord) -> bool {
         let written = follows(self.generation);
         let named = self.names(record) && record.attempts == 0;

@@ -821,8 +821,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(any(test, feature = "measure"))]
-    single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
 }
@@ -850,27 +848,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(any(test, feature = "measure"))]
-            single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
-    }
-
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn admit_single_reach_creates(&mut self) {
-        self.single_reach_creates = true;
-    }
-
-    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        match value.creation(key) {
-            #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version)
-                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
-            {
-                value.encoded(key)
-            }
-            created => created,
-        }
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
@@ -1073,7 +1052,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
+        let bytes = value.creation(&key).map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -1099,7 +1078,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         self.namespaced(&record)?;
-        self.creation(&Key::Shard(record.shard), &record)
+        record
+            .creation(&Key::Shard(record.shard))
             .map_err(StoreError::Codec)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {

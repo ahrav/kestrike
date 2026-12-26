@@ -1642,7 +1642,7 @@
    "region": [],
    "count": {"pub(crate) const STANDBY_VERSION: u16 = 3;": 1,
              "pub(crate) const SINGLE_REACH_VERSION: u16 = 4;": 1,
-             "pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;": 1,
+             "pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;": 1,
              "pub(crate) const SHARD_SUCCESSOR_MAX: u16 = SINGLE_REACH_VERSION;": 1}},
   {"case": "a_committed_wave_states_that_its_hold_on_wide_shard_writes_reads_the_target_s_write_range_alone",
    "document": "crates/kestrike/src/failover/rollout/formats.rs",
