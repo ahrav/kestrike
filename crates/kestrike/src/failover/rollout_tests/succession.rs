@@ -28,6 +28,7 @@ enum Step {
         row: usize,
         full: bool,
     },
+    Cold(usize),
     Refuse(usize),
     InPlace(usize),
     Clear(u32),
@@ -112,6 +113,7 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         84..=87 => Step::Alarm(draw.below(2) == 0),
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
+        88..=89 => Step::Cold(row),
         96 => Step::Linger(at.is_multiple_of(2)),
         97..=99 => Step::Hold(draw.below(2) == 0),
         _ => Step::Wait,
@@ -272,13 +274,9 @@ fn succeed(
     source: &Gate,
     bounds: Bounds,
     now_us: u64,
-    left: Option<usize>,
+    log: Vec<Action>,
     unread: bool,
 ) -> Result<(Gate, Gate), RebuildError> {
-    let mut log = source.logged();
-    if let Some(row) = left.filter(|_| !log.is_empty()) {
-        log.remove(row % log.len());
-    }
     let moves: Vec<(Host, MoveId)> = (source.host_moves())
         .map(|moving| (moving.host, moving.id))
         .collect();
@@ -293,19 +291,73 @@ fn succeed(
     Ok((kept, successor))
 }
 
-fn reopened(source: &Gate, bounds: Bounds, now_us: u64, left: usize) -> Option<Gate> {
-    source.halt()?;
+fn logged_without(source: &Gate, left: Option<usize>) -> Vec<Action> {
     let mut log = source.logged();
-    if log.is_empty() {
-        return None;
+    if let Some(row) = left.filter(|_| !log.is_empty()) {
+        log.remove(row % log.len());
+    }
+    log
+}
+
+/// The caller pairs snapshots one tick apart in both orders. `skewed` expects the combined rebuild to report
+/// `Conflict(row.id)` for the first conflicting row in `log`, or to succeed if all rows match. After a refusal
+/// it expects an unchanged gate and a successful rebuild from `log` alone, and returns the pair that takes
+/// `record` with an empty log.
+fn skewed(
+    record: &Gate,
+    log: Vec<Action>,
+    bounds: Bounds,
+    now_us: u64,
+) -> Result<Option<(Gate, Gate)>, String> {
+    let ids = |gate: &Gate| -> Vec<ExitOperation> { gate.unreleased().map(|row| row.id).collect() };
+    let held = |row: &Action| {
+        let mut parted = record.clone().parted(now_us);
+        let before = ids(&parted);
+        parted.rebuild([*row], [], None, now_us).is_ok() && ids(&parted) == before
+    };
+    let foreign = log.iter().find(|row| !held(row)).map(|row| row.id);
+    let mut gate = Gate::new(bounds);
+    let untouched = format!("{gate:?}");
+    let rebuilt = gate.rebuild(log.clone(), [], record.handover(), now_us);
+    let expected = foreign.map_or(Ok(()), |id| Err(RebuildError::Conflict(id)));
+    if rebuilt != expected {
+        return Err(format!("the rebuild reads {rebuilt:?} for {expected:?}"));
+    }
+    if foreign.is_none() {
+        return Ok(None);
+    }
+    if format!("{gate:?}") != untouched {
+        return Err("the refused rebuild changed the gate".to_owned());
+    }
+    let mut alone = Gate::new(bounds);
+    let by_log = alone.rebuild(log.clone(), [], None, now_us);
+    let logged: Vec<ExitOperation> = log.iter().map(|row| row.id).collect();
+    if (by_log, ids(&alone), alone.halt()) != (Ok(()), logged, None) {
+        return Err(format!("the log alone reads {by_log:?}"));
+    }
+    let taken = succeed(record, bounds, now_us, Vec::new(), false);
+    taken
+        .map(Some)
+        .map_err(|error| format!("the record alone reads {error:?}"))
+}
+
+fn reopened(
+    source: &Gate,
+    bounds: Bounds,
+    now_us: u64,
+    left: usize,
+) -> Result<Option<Gate>, RebuildError> {
+    let mut log = source.logged();
+    if source.halt().is_none() || log.is_empty() {
+        return Ok(None);
     }
     log.remove(left % log.len());
     let moves: Vec<(Host, MoveId)> = (source.host_moves())
         .map(|moving| (moving.host, moving.id))
         .collect();
     let mut gate = Gate::succeeding(bounds, source);
-    gate.rebuild(log, moves, None, now_us).ok()?;
-    Some(gate)
+    gate.rebuild(log, moves, None, now_us)?;
+    Ok(Some(gate))
 }
 
 struct Run {
@@ -366,6 +418,12 @@ impl Run {
                     if !full && action.release().is_some() {
                         world.records.get_mut(&action.shard.0).unwrap().checkpoint = None;
                     }
+                }
+            }
+            Step::Cold(row) => {
+                if let Some(action) = pick(row) {
+                    world.complete(&action);
+                    world.entry(action.shard.0.get()).retention = None;
                 }
             }
             Step::Refuse(row) => {
@@ -442,6 +500,7 @@ fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<Strin
         run.world.later(span);
         let commands = run.commands(step, &gate);
         let observation = run.world.observation();
+        let earlier = gate.clone();
         let (outcome, _, halt) = answer(&mut gate, &observation, commands.clone());
         latched.extend(halt.filter(|reason| !latched.contains(reason)));
         run.admitted.extend(&outcome.admitted);
@@ -457,6 +516,21 @@ fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<Strin
             }
         }
         let now_us = observation.now_us;
+        for (record, log, order) in [(&earlier, &gate, "ahead of"), (&gate, &earlier, "behind")] {
+            match skewed(record, log.logged(), bounds, now_us) {
+                Ok(taken) => pairs.extend(taken.map(|(kept, successor)| Pair {
+                    born: at,
+                    of: "the record of a refused pair",
+                    kept,
+                    successor,
+                })),
+                Err(found) => {
+                    return Some(format!(
+                        "the record and the log one tick {order} it at step {at}: {found}"
+                    ));
+                }
+            }
+        }
         let ticked = (pairs.iter())
             .find(|pair| pair.born + 1 == at && pair.of == FIRST)
             .map(|pair| pair.successor.clone());
@@ -465,11 +539,24 @@ fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<Strin
             sources.push((UNREAD, gate.clone(), None, true));
         }
         sources.extend(ticked.map(|gate| ("a successor behind its first tick", gate, None, false)));
-        let reopen = left.and_then(|left| reopened(&gate, bounds, now_us, left));
-        sources.extend(reopen.map(|gate| (REOPENED, gate, None, false)));
+        match left.map(|left| reopened(&gate, bounds, now_us, left)) {
+            Some(Ok(reopen)) => sources.extend(reopen.map(|gate| (REOPENED, gate, None, false))),
+            Some(Err(error)) => {
+                return Some(format!(
+                    "the first rebuild behind a reopen at step {at} is refused {error:?}"
+                ));
+            }
+            None => {}
+        }
         let mut unticked = None;
         for (of, source, left, unread) in sources {
-            match succeed(&source, bounds, now_us, left, unread) {
+            match succeed(
+                &source,
+                bounds,
+                now_us,
+                logged_without(&source, left),
+                unread,
+            ) {
                 Ok((kept, successor)) => {
                     unticked = unticked.or((of == FIRST).then(|| successor.clone()));
                     pairs.push(Pair {
@@ -487,7 +574,7 @@ fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<Strin
             }
         }
         if let Some(source) = unticked {
-            match succeed(&source, bounds, now_us, None, false) {
+            match succeed(&source, bounds, now_us, source.logged(), false) {
                 Ok((kept, successor)) => pairs.push(Pair {
                     born: at,
                     of: "a successor ahead of its first tick",

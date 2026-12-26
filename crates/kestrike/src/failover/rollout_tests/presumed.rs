@@ -198,9 +198,9 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
             Decision::Refused(Reason::Halted),
         ),
         (
-            "a copy of the held start",
+            "the held start again, which a lapsed wave decides as a new command",
             start_until(held_us),
-            Decision::Accepted,
+            Decision::Refused(Reason::Halted),
         ),
         (
             "a rollback below the record's expiry",
