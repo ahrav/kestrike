@@ -2162,7 +2162,7 @@ impl Gate {
         let commanded = !commands.is_empty();
         let halted = self.halt.is_some();
         let (decisions, details) = (commands.into_iter())
-            .map(|command| self.command(command, observation, &mut admitted))
+            .map(|command| self.decide(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
             let taken = self.began.taken.take().unwrap_or_default();
@@ -3060,20 +3060,20 @@ impl Gate {
         first.map(|(_, reason)| reason)
     }
 
-    /// Takes one command and returns its decision with the detail the tick's outcome carries beside it
-    /// ([`Detail`]).
-    fn command(
+    fn decide(
         &mut self,
         command: Command,
         observation: &Observation<'_>,
         out: &mut Vec<Action>,
     ) -> (Decision, Option<Detail>) {
         self.ordered(command, |gate, command| {
-            gate.decide(command, observation, out)
+            gate.command(command, observation, out)
         })
     }
 
-    fn decide(
+    /// Takes one command and returns its decision with the detail the tick's outcome carries beside it
+    /// ([`Detail`]).
+    fn command(
         &mut self,
         command: Command,
         observation: &Observation<'_>,
