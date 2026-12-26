@@ -1311,7 +1311,8 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let calling = (tree.iter())
         .filter(|(path, text)| !path.ends_with("_tests.rs") && text.contains("attach_budget("));
-    let calling: Vec<&str> = calling.map(|(path, _)| path.as_str()).collect();
+    let mut calling: Vec<&str> = calling.map(|(path, _)| path.as_str()).collect();
+    calling.sort_unstable();
     assert_eq!(calling, ["binding.rs", "binding_start.rs", "measure.rs"]);
     let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
     let read = [
