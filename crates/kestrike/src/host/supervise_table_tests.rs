@@ -139,6 +139,7 @@ impl Subject {
                 Event::End {
                     now_us,
                     label,
+                    planned,
                     unpublished,
                     ..
                 },
@@ -146,6 +147,7 @@ impl Subject {
                 incarnation,
                 now_us,
                 label,
+                planned,
                 unpublished,
             }),
             (Some(Plant::WorkingTerms), ..) => {
@@ -272,7 +274,18 @@ pub(super) fn end(of: u64, now_us: u64, label: Option<Ended>, unpublished: Optio
         incarnation: inc(of),
         now_us,
         label,
+        planned: false,
         unpublished: unpublished.map(inc),
+    }
+}
+
+pub(super) fn planned_end(of: u64, now_us: u64) -> Event {
+    Event::End {
+        incarnation: inc(of),
+        now_us,
+        label: Some(Ended::Rerun),
+        planned: true,
+        unpublished: None,
     }
 }
 
@@ -464,6 +477,19 @@ fn early_rows() -> Vec<Row> {
                 core(backoff(Some(until_us)), 7, after, fault),
                 wake(until_us),
             ),
+        )
+    }));
+    let planned = [(0, false), (3, false), (u32::MAX, false), (5, true)];
+    rows.extend(planned.map(|(streak_before, served)| {
+        let rerun = Some(Ended::Rerun);
+        row(
+            "a planned end resets the streak and backs off the first value",
+            (rules::BACKOFF, Arm::End),
+            (
+                core(running(served), 7, streak_before, held),
+                planned_end(7, 100 * S),
+            ),
+            (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
     rows.extend(LABELS.map(|label| {

@@ -173,18 +173,18 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-/// The cases' table of exit codes: 0 a stop, 4 a hold, 9 the volume's last end, as a fault, 1 the label the
-/// start carried, and no label for any other code.
 fn exited(code: i32, carried: Option<Ended>) -> Exited {
     let label = match code {
         0 => Some(Ended::Stopped),
         1 => carried,
         4 => Some(Ended::Held),
         9 => Some(Ended::Fault),
+        11 => Some(Ended::Rerun),
         _ => None,
     };
     Exited {
         label,
+        planned: code == 11,
         last: code == 9,
     }
 }
@@ -638,6 +638,50 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
             assert!(held.ends_with(" exit=4 label=held"), "{held}");
             assert!(kept.ends_with(" exit=1 label=held"), "{kept}");
             assert!(last.ends_with(" exit=9 label=fault"), "{last}");
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+#[test]
+fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_that_ends_as_planned_starts_again_behind_the_first_backoff",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-planned");
+            let planned = "exit-11";
+            let acts = [
+                planned, planned, planned, planned, planned, planned, planned, planned, "serve",
+            ];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                until("the ninth start", || stage.starts().get(8).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let record = stage.record();
+            let ends: Vec<&String> = (record.iter())
+                .filter(|line| line.starts_with("end "))
+                .collect();
+            let starts = stage.starts();
+            assert_eq!((ends.len(), starts.len()), (9, 9), "{record:#?}");
+            for end in &ends[..8] {
+                assert!(end.ends_with(" exit=11 label=rerun"), "{end}");
+            }
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels[1..], ["rerun"; 8], "{starts:?}");
+            let waits_us: Vec<u64> = (ends.iter().zip(&starts[1..]))
+                .map(|(end, next)| next.incarnation - field(end, "at_us=").parse::<u64>().unwrap())
+                .collect();
+            assert!(
+                waits_us.iter().all(|wait| *wait >= BACKOFF_US),
+                "{waits_us:?}"
+            );
+            let least_behind_the_fourth_end = waits_us[3..].iter().min().unwrap();
+            assert!(
+                *least_behind_the_fourth_end < 4 * BACKOFF_US,
+                "{waits_us:?}"
+            );
             assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
@@ -1288,5 +1332,43 @@ fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     assert_eq!(
         signals_by_id(planted),
         ["wait_by_pid", "waitpid", "kill", "SIGKILL"]
+    );
+}
+
+/// Each count covers token-sequence matches in production Rust code; the tokenizer skips comments.
+fn named_outside_tests(sequence: &[&str]) -> Vec<(String, usize)> {
+    let files = crate::clients_closed_tests::workspace();
+    let counted = files.iter().filter_map(|(path, source)| {
+        let tested = path.ends_with("tests.rs") || path.contains("_tests/");
+        if tested || !path.ends_with(".rs") {
+            return None;
+        }
+        let tokens = tokens(source);
+        let (inactive, _) = crate::sim::chaos_guard_tests::test_only(source, &tokens);
+        let active = |at: &usize| !inactive.iter().any(|range| range.contains(at));
+        let starts = (0..tokens.len()).filter(|at| tokens[*at..].starts_with(sequence));
+        let count = starts.filter(active).count();
+        (count > 0).then(|| (path.clone(), count))
+    });
+    counted.collect()
+}
+
+#[test]
+fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone() {
+    let rows = |rows: &[(&str, usize)]| -> Vec<(String, usize)> {
+        let owned = |(path, count): &(&str, usize)| ((*path).to_owned(), *count);
+        rows.iter().map(owned).collect()
+    };
+    assert_eq!(
+        named_outside_tests(&["Rerun", "::", "Planned"]),
+        rows(&[
+            ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
+            ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/serve.rs", 1),
+        ])
+    );
+    assert_eq!(
+        named_outside_tests(&["Withdraw", "(", "Cause", "::", "Planned", ")"]),
+        rows(&[("crates/kestrike/src/host/duties_roll.rs", 1)])
     );
 }

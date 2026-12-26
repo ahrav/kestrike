@@ -11,7 +11,7 @@
 //! `main.rs`), and the table's words for 1 do not describe that end.
 
 use kestrike::failover::report::Ended as Label;
-use kestrike::host::Exit;
+use kestrike::host::{Exit, Rerun};
 
 /// How a `run` ended. An end's discriminant is its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,10 +57,11 @@ pub(crate) enum End {
     /// says which refusal it is, and names the reboot where one is asked. The plan's storage, the engine's
     /// memory, stands initialized ahead of the admission.
     Marked = 10,
+    Planned = 11,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 11] = [
+pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Stopped,
         End::Stopped.status(),
@@ -125,6 +126,12 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
          cannot be read, told stale or removed; the run's line says which refusal it is, and names the \
          reboot where one is asked",
     ),
+    (
+        End::Planned,
+        End::Planned.status(),
+        "the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that \
+         left the records naming the tenure; the next incarnation resolves its role from the records",
+    ),
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
@@ -159,6 +166,7 @@ impl End {
             (Exit::Held { .. }, _) => Self::Held,
             (Exit::Deposed, _) => Self::Deposed,
             (Exit::Fault(_), _) => Self::Fault,
+            (Exit::Rerun(Rerun::Planned), _) => Self::Planned,
             (Exit::Rerun(_) | Exit::Retire(_) | Exit::Refused(_) | Exit::Retired, _) => Self::Rerun,
         }
     }
