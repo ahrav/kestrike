@@ -802,13 +802,13 @@ blocked for a host that lacks one of the three conditions of its Pass.
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
     compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
     while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
-    the hold, and a later tick or terminals call of the owner applies it ahead of the next check; a loss that pick observes ends the bootstrap
+    the hold, and a terminal that pick took waits for a later tick or terminals call of the owner, which applies it ahead of the next check; a loss that pick observes ends the bootstrap
     lost. No finite time to a held exit holds without drained ticks and progress of
     the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
     the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
     statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
     and valid advancing samples, the open ends held at the first drained tick strictly past the bound whose pick behind the sample is
-    empty and drained as well, with the command still outstanding. The device command itself stays in the command table's custody. The
+    empty and drained as well and observed no loss, with the command still outstanding. The device command itself stays in the command table's custody. The
     bound of 30,000,000 microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree `fall_back`
     and `settle` take that checkpoint as a parameter and read none from the read the drop conditions on, and

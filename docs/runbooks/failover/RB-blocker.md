@@ -1441,7 +1441,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
   driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
   measures the deadline; with a standing authority, a stamp and valid advancing samples the attach ends held at the first drained
-  tick strictly past the bound whose pick behind the sample is empty and drained as well, with the read still outstanding.
+  tick strictly past the bound whose pick behind the sample is empty and drained as well and observed no loss, with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
   warm open over the native fake through the real tick; the cases of a stall of the owner ahead of the driver's poll stand over the reserving test double, and none runs the driver's native poll across a stall. A withdrawal of the
