@@ -5107,12 +5107,14 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
 /// bump whose reply is unknown or that was not sent, or one that held in its lineage arm's own hold, as `recover`
 /// leaves it: another exit, another bump error, an attempt that still runs, a completed attempt, a fresh attempt,
 /// no attempt and a read at `E = 0` give none. The arm's own hold is a refusal at its full-table check, its
-/// Register, its preempt or its Report #2 command, each of which reads kind `lineage`: every other
-/// recorded-holder hold keeps kind `restart` and gives none, a plain one, an `unfenced` one, a superseded arm, a
-/// failed reread and a Report #2 that shows the holder among them, and so does a hold at a device check.
+/// Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable, each of which reads kind
+/// `lineage`: every other recorded-holder hold keeps kind `restart` and gives none, a plain one, an `unfenced`
+/// one, a superseded arm, a failed reread and a Report #2 refused on the holder or the registrants it shows among
+/// them, and so does a hold at a device check.
 #[test]
 fn held_status_builds_only_the_held_restart_s_final_status() {
     use super::super::recover::held_status;
+    use crate::failover::evidence::NotSole;
     use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
     use crate::failover::restart::{Check, Failed, Lineage, Refused};
     use crate::storage::store::StoreError;
@@ -5206,6 +5208,7 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         Lineage::Register(Failed(None)),
         Lineage::Preempt(Failed(None)),
         Lineage::Confirm(Box::new(unreported())),
+        Lineage::Confirm(Box::new(Check::NotSole(NotSole::Unreadable))),
     ];
     for step in arm {
         let name = format!("{step:?}");
@@ -5230,6 +5233,9 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         Check::Lineage(Lineage::Superseded),
         Check::Lineage(Lineage::Reread(StoreError::Unavailable)),
         Check::Lineage(Lineage::Confirm(Box::new(Check::RecordedHolder))),
+        Check::Lineage(Lineage::Confirm(Box::new(Check::NotSole(
+            NotSole::ForeignHolder,
+        )))),
         Check::FirstReport(Failed(None)),
         unreported(),
     ];
