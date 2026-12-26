@@ -274,6 +274,31 @@ pub struct ValidatedConfig {
 }
 
 impl StorageConfig {
+    /// On 64-bit Linux, validation sets `alloc_search_words` to the minimum
+    /// required by the payload units, slot count, and first-extent charge of
+    /// the largest object.
+    ///
+    /// # Errors
+    ///
+    /// As [`validate`](Self::validate).
+    pub fn validate_with_minimum_work(mut self) -> Result<ValidatedConfig, ConfigError> {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        {
+            let record = self.volume.record.validate().map_err(ConfigError::Record)?;
+            let largest = largest_geometry(self.metadata_cap.unwrap_or(0), self.body_cap, &record)?;
+            let payload_units = self
+                .volume
+                .raw_bytes
+                .checked_div(IO_UNIT)
+                .and_then(|units| units.checked_sub(self.volume.metadata_units as usize))
+                .unwrap_or(0) as u64;
+            let bound =
+                super::extent::work_bound(payload_units, self.volume.slot_count, largest.units(0));
+            self.volume.alloc_search_words = self.volume.alloc_search_words.max(bound);
+        }
+        self.validate()
+    }
+
     /// Checks every invariant listed in the module documentation and stops at
     /// the first failure.
     ///
@@ -568,6 +593,12 @@ impl ValidatedConfig {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     pub(crate) fn largest_geometry(&self) -> ObjectGeometry {
         self.largest
+    }
+
+    /// Units the largest admitted object charges across all its extents.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn largest_record_units(&self) -> u64 {
+        self.record_units
     }
 
     /// An empty volume's placeable units, `P - P mod c`, with `P` the
@@ -1414,6 +1445,48 @@ mod tests {
         assert_eq!(
             unwatched.validate().unwrap().structural_floor(0),
             Err(ConfigError::FloorWithoutWatermarks)
+        );
+    }
+
+    #[test]
+    fn minimum_work_validation_exposes_the_largest_record_charge() {
+        let mut small = config();
+        small.metadata_cap = Some(0);
+        small.body_cap = IO_UNIT + 1;
+        small.volume = crate::storage::test_volume(12 * IO_UNIT, 6);
+        small.volume.raw_bytes = 16 * IO_UNIT;
+        small.volume.metadata_units = 4;
+        small.volume.alloc_search_words = 0;
+        let validated = small.validate_with_minimum_work().unwrap();
+        assert_eq!(validated.geometry().payload_units(), 12);
+        assert_eq!(validated.largest_record_units(), 2);
+        assert_eq!(validated.placeable_ceiling(), 12);
+        assert_eq!(
+            validated.volume().alloc_search_words,
+            super::super::extent::work_bound(12, 6, 2)
+        );
+
+        small.volume.reserve_units = 12;
+        assert_eq!(
+            small.validate_with_minimum_work(),
+            Err(ConfigError::ReserveExceedsPayload {
+                reserve_units: 12,
+                record_units: 2,
+                payload_units: 12,
+            })
+        );
+
+        let mut supplied = config();
+        supplied.volume.alloc_search_words = 1;
+        let bound = super::super::extent::work_bound(12, SLOTS, 2);
+        let raised = supplied.validate_with_minimum_work().unwrap();
+        assert_eq!(raised.volume().alloc_search_words, bound);
+
+        supplied.volume.alloc_search_words = ALLOC_SEARCH_WORDS_LIMIT;
+        let largest = supplied.validate_with_minimum_work().unwrap();
+        assert_eq!(
+            largest.volume().alloc_search_words,
+            ALLOC_SEARCH_WORDS_LIMIT
         );
     }
 
