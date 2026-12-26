@@ -1023,6 +1023,7 @@ struct Admitted {
     /// What the ticks have read of a transfer beside its grade; a restart's row holds neither fact.
     latched: Latched,
     rebooted: bool,
+    owes: bool,
 }
 
 /// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
@@ -1864,6 +1865,7 @@ impl Gate {
                 resumed_us: None,
                 latched: Latched::Neither,
                 rebooted: false,
+                owes: self.seeded.is_some(),
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -3892,6 +3894,7 @@ impl Gate {
             resumed_us: None,
             latched: Latched::Neither,
             rebooted: false,
+            owes: false,
         });
         out.push(action);
     }
@@ -4254,9 +4257,10 @@ impl Gate {
         // A held retry satisfied host spacing before admission. Its parent still counts toward spacing for
         // other actions on that host.
         let own = |admitted: &Admitted| replaces.is_none() && replaced_by(admitted, action);
-        let held = self.find(action.id).is_some();
-        let stamped = |row: &Action| Some(row.admitted_us) == self.seeded;
-        let beside = |admitted: &Admitted| held && stamped(action) && stamped(&admitted.action);
+        let row = self.find(action.id).map(|at| &self.actions[at]);
+        let held = row.is_some();
+        let free = row.is_some_and(|row| !row.owes);
+        let beside = |admitted: &Admitted| free && !admitted.owes;
         let last = (self.actions.iter())
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
             .filter(|admitted| !own(admitted) && !beside(admitted))

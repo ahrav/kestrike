@@ -1371,6 +1371,73 @@ fn a_row_that_a_later_rebuild_restores_waits_out_the_spacing_of_a_live_admission
     }
 }
 
+#[test]
+fn a_row_that_a_second_rebuild_restores_waits_out_the_spacing_of_a_row_of_the_first_at_its_clock_reading()
+ {
+    let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
+    for apart_us in [0, 1] {
+        let mut world = World::new();
+        let first_us = world.now_us;
+        let mut gate = Gate::new(spaced);
+        let first = logged_transfer(&world, 7, 1);
+        assert_eq!(gate.rebuild([first], [], None, first_us), Ok(()));
+        world.now_us += apart_us;
+        let second = logged_transfer(&world, 9, 5);
+        assert_eq!(gate.rebuild([second], [], None, world.now_us), Ok(()));
+        resumed_in_place(&mut world, &first, first.id);
+        let abandon = Command::Abandon { id: first.id };
+        let ended = gate.tick(&world.observation(), vec![abandon]);
+        assert_eq!(ended.decisions, [Decision::Accepted]);
+        assert_eq!(ended.abandoned, []);
+        for (behind_us, expected) in [
+            (apart_us + 1, Err(Reason::Spacing)),
+            (999, Err(Reason::Spacing)),
+            (1_000, Ok(())),
+        ] {
+            world.now_us = first_us + behind_us;
+            assert_eq!(
+                gate.deliverable(second.id, &world.observation()),
+                expected,
+                "{behind_us} us behind the first rebuild, the second {apart_us} us behind it"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_successor_withholds_a_restored_row_that_the_earlier_gate_withheld_inside_its_host_s_spacing() {
+    let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
+    let mut world = World::new();
+    let mut earlier = Gate::new(spaced);
+    earlier.rebuild([], [], None, 0).unwrap();
+    let command = handoff(&world, 1, 7);
+    let live = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+    resumed_in_place(&mut world, &live, live.id);
+    let abandon = Command::Abandon { id: live.id };
+    let ended = earlier.tick(&world.observation(), vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let restored = logged_transfer(&world, 9, 5);
+    assert_eq!(earlier.rebuild([restored], [], None, world.now_us), Ok(()));
+    let withheld = earlier.deliverable(restored.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Spacing));
+    let taken_us = world.now_us;
+    let mut successor = Gate::new(spaced);
+    let taken = successor.rebuild(earlier.logged(), [], earlier.handover(), taken_us);
+    assert_eq!(taken, Ok(()));
+    for (behind_us, expected) in [
+        (0, Err(Reason::Spacing)),
+        (999, Err(Reason::Spacing)),
+        (1_000, Ok(())),
+    ] {
+        world.now_us = taken_us + behind_us;
+        assert_eq!(
+            successor.deliverable(restored.id, &world.observation()),
+            expected,
+            "{behind_us} us behind the successor's rebuild"
+        );
+    }
+}
+
 fn two_ticks(record: Handover, log: &[Action], row: &Action, now_us: u64) -> (Gate, Gate) {
     let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut gate = Gate::new(wide);

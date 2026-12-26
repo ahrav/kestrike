@@ -496,15 +496,17 @@ fn run(shape: Shape, steps: &[Timed], latched: &mut Vec<Reason>) -> Option<Strin
         true => crowd(&mut world),
         false => Vec::new(),
     };
-    let log: Vec<Action> = ([(71, 1), (72, 2), (73, 5)].iter())
+    let mut log: Vec<Action> = ([(71, 1), (72, 2), (73, 5)].iter())
         .take(shape.logged)
         .map(|&(id, at)| logged(&world, id, at))
         .collect();
+    let second = log.split_off(log.len().min(2));
     let mut gate = Gate::new(bounds);
     if shape.presumed {
         gate.presume();
     }
     gate.rebuild(log, [], None, world.now_us).unwrap();
+    gate.rebuild(second, [], None, world.now_us).unwrap();
     let mut run = Run {
         world,
         extra,
