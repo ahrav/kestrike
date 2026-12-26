@@ -3516,3 +3516,44 @@ fn a_tool_s_capture_is_read_back_with_a_clock_reading_ahead_of_each_read() {
     let text = read_back(&stage, named, (&mut clock(), u64::MAX));
     assert_eq!(text, Err("measure-judge: not UTF-8".to_owned()));
 }
+
+#[test]
+fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refused() {
+    use super::tools::supplied;
+    let (root, caller, other) = (0, 1000, 1001);
+    for (owner, mode, admitted) in [
+        (root, 0o755, true),
+        (caller, 0o755, true),
+        (caller, 0o500, true),
+        (other, 0o755, false),
+        (caller, 0o775, false),
+        (caller, 0o757, false),
+        (root, 0o777, false),
+    ] {
+        assert_eq!(supplied(owner, mode, caller), admitted, "{owner} {mode:o}");
+    }
+    assert!(
+        !supplied(caller, 0o755, root),
+        "another user's file under root"
+    );
+
+    let scratch = Scratch::new();
+    let copy = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &copy).unwrap();
+    let pinned = |mode: u32| {
+        std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
+        Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())
+    };
+    assert_eq!(
+        pinned(0o755),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
+    for open in [0o775, 0o757, 0o777] {
+        assert_eq!(pinned(open), Err(Unpinned::File), "{open:o}");
+    }
+    assert_eq!(pinned(0o644), Err(Unpinned::File), "no execute bit");
+    assert_eq!(
+        pinned(0o700),
+        Ok(sha256_of(&std::fs::read("/bin/sh").unwrap()))
+    );
+}

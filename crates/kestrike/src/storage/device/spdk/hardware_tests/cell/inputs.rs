@@ -71,6 +71,8 @@ Required variables:
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
   KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
+                             a regular file that root or the command's user owns, with no write right for
+                             its group or for others, read from the status of the descriptor that is copied;
                              a build with both `measure-tape tape` and `measure-judge samples`,
                              whose judge prints GETS lines only under its flag --gets; the judge first
                              runs behind the phases and the release

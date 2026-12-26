@@ -31,7 +31,7 @@ pub(crate) const IMAGE_BYTES: u64 = 1 << 30;
 const SEALS: libc::c_int =
     libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
-/// Why no tools binary is pinned. `File` means the path holds no regular file with an execute bit and the ELF magic; `Image` names the step of the sealed copy that was refused.
+/// `File` indicates that the tools path failed validation: pinning requires a regular file with an execute bit, ELF magic, and owner and mode satisfying [`supplied`]. `Image` identifies the sealed-copy step that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unpinned {
     File,
@@ -180,7 +180,11 @@ fn sealed(image: &File) -> io::Result<()> {
     }
 }
 
-/// `imaged` copies `source` into a memory file from `create`, seals the copy and returns it with the digest read through the sealed descriptor. The copy holds at most `IMAGE_BYTES` bytes and carries an execute bit; a copy that does not start with the ELF magic is `Unpinned::File`.
+pub(crate) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
+    (owner == 0 || owner == caller) && mode & 0o022 == 0
+}
+
+/// `imaged` uses one metadata snapshot to check `source`. It requires a regular file with an execute bit and an owner and mode that satisfy [`supplied`] for the effective UID. Failed eligibility checks return `Unpinned::File`. On success, `imaged` returns a sealed, executable ELF-magic copy of at most `IMAGE_BYTES` bytes in a memory file from `create`, plus the digest of the sealed bytes. A failed ELF magic check returns `Unpinned::File`.
 pub(crate) fn imaged(
     mut source: &File,
     create: impl FnMut(libc::c_uint) -> io::Result<File>,
@@ -189,7 +193,14 @@ pub(crate) fn imaged(
     let step =
         |name: &'static str| move |error: io::Error| refused(format!("{name}: {:?}", error.kind()));
     let above = || refused(format!("the binary is above {IMAGE_BYTES} bytes"));
-    if source.metadata().map_err(step("copy"))?.len() > IMAGE_BYTES {
+    let status = source.metadata().map_err(step("copy"))?;
+    // SAFETY: The `geteuid` contract permits an unconditional call.
+    let caller = unsafe { libc::geteuid() };
+    let executable = status.is_file() && status.mode() & 0o111 != 0;
+    if !(executable && supplied(status.uid(), status.mode(), caller)) {
+        return Err(Unpinned::File);
+    }
+    if status.len() > IMAGE_BYTES {
         return Err(above());
     }
     let mut image = memory_file(create).map_err(step("memfd_create"))?;
@@ -212,17 +223,13 @@ pub(crate) fn imaged(
 }
 
 impl Tools {
-    /// Opens the file at `path` once, checks through that descriptor that it is a regular file with an execute bit, and pins its sealed image.
+    /// The open descriptor fixes the source of the pinned image even if `path` is replaced during copying.
     pub(crate) fn pinned(path: &Path) -> Result<Self, Unpinned> {
         let source = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
             .map_err(|_| Unpinned::File)?;
-        let meta = source.metadata().map_err(|_| Unpinned::File)?;
-        if !meta.is_file() || meta.mode() & 0o111 == 0 {
-            return Err(Unpinned::File);
-        }
         let (image, sha256) = imaged(&source, anonymous)?;
         Ok(Self {
             image,
