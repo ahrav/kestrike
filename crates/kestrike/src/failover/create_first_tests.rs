@@ -7,7 +7,7 @@ use crate::failover::records::{
     ShardRecord, VolumeState,
 };
 use crate::failover::sim::{host, layout};
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::page_coverage::page_len;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Store, StoreError, Write};
@@ -16,7 +16,12 @@ use crate::storage::store_tests::{record, shard};
 const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 
 fn creation(reach: Reach) -> ShardRecord {
+    let generation = match reach {
+        Reach::Shared => record().generation,
+        Reach::Instance | Reach::Attached => ShardGeneration::new(1).unwrap(),
+    };
     ShardRecord {
+        generation,
         spare: None,
         reach,
         ..record()

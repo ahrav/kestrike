@@ -515,7 +515,10 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
     use crate::storage::store::sim::{AsProvisioner, MemLog};
     for reach in [Reach::Instance, Reach::Attached] {
         let store = Shared::new();
-        let record = single(fresh_fixture::shard_record(0), reach);
+        let record = ShardRecord {
+            generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
+            ..single(fresh_fixture::shard_record(0), reach)
+        };
         let cut = ShardRecord {
             active: VolumeId::new("vol-0dead").unwrap(),
             ..record
