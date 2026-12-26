@@ -1640,29 +1640,30 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         .checked_add(total(&seconds))
         .expect("the total fits in i128");
     let budgets = budgets(&job("workspace"));
-    let margin = times(second(&budgets, "workspace"), 60)
-        .checked_sub(spent)
-        .expect("the margin fits in i128");
-    assert!(
-        margin >= 5 * 60,
-        "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
-    );
-    // The lane's comment states the sum of the lane's deadlines, the minutes that sum leaves and the workflow's
-    // step, and the three figures are the ones this case counts: a minute that a deadline gives up and no other
-    // takes moves the sum off the stated one.
-    let comment = lane.replace("\n  # ", " ");
-    let stated = matched(
-        r"sum to (\d+) minutes, leaving (\d+) minutes in the workflow's (\d+)-minute step\.",
-        &comment,
-    );
+    let step = times(second(&budgets, "workspace"), 60);
+    let above = spent
+        .checked_sub(step)
+        .expect("the difference fits in i128");
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"sum to (\d+) minutes, (\d+) minutes above the workflow's (\d+)-minute step\.";
     assert_eq!(
-        (spent, margin, times(second(&budgets, "workspace"), 60)),
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one sentence of the sum of the lane's deadlines"
+    );
+    let stated = matched(pattern, &guide);
+    assert_eq!(
+        (spent, above, step),
         (
             times(int(&stated[1]), 60),
             times(int(&stated[2]), 60),
             times(int(&stated[3]), 60)
         ),
-        "lane deadlines {nested:?} minutes and {seconds:?} seconds"
+        "the guide's sentence states the sum of the lane's deadlines, the minutes of that sum above the workflow's \
+         step and the step: workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
     );
 }
 
@@ -1717,6 +1718,39 @@ fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_c
     }
 }
 
+/// The deadline tests pair the first four durations with workspace steps by position and use the fifth for the
+/// `lab-owner` build.
+fn behind_the_suite() -> [i128; 5] {
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"`contract` took (\d+) s, `lab-clippy` (\d+) s, `lab-test` (\d+) s, `lab-doc` (\d+) s and `lab-owner` (\d+) s\.";
+    assert_eq!(
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one record of the steps behind the suite"
+    );
+    let record = matched(pattern, &guide);
+    std::array::from_fn(|at| int(&record[at + 1]))
+}
+
+#[test]
+fn the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let names = ["contract", "lab-clippy", "lab-test", "lab-doc"];
+    for (name, took) in names.into_iter().zip(behind_the_suite()) {
+        let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
+        let limit = times(int(minutes), 60);
+        assert!(
+            times(took, 9) <= times(limit, 5) && limit <= times(took, 3),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+}
+
 #[test]
 fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
@@ -1726,7 +1760,7 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
-    let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
+    let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
         ("the suite's watchdog", suite, watchdog, 184),

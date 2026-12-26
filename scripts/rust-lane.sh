@@ -7,7 +7,7 @@
 # the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
 # the script keeps its effects.
 [[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
-\unset -f unset exit set shopt unalias printf && \unalias -a || {
+\unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
   \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
 }
@@ -265,17 +265,15 @@ LIBRARY_TREE_PEAK_MIB=7168
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
 readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
-# The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
-# where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
-# compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
-# and a build runner's service ends the
-# step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
-# 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
-# 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
-# 1024 MiB under the maximum, so a step fails here, with its figure, while the compiler still fits a runner, and
-# the growth of a target that passes it asks for the move of another module's unit tests to a target of their own.
-COMPILER_PEAK_MIB=11264
-COMPILER_REMEDY="a target that passes the bound sheds a module tree's unit tests to a test target and a build step of their own"
+# The bound applies to the highest peak resident memory of any single process in a workspace-lane build step.
+# That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
+# This lane's runner service ends a step when its processes' combined memory use exceeds 16384 MiB.
+# On a 32-CPU aarch64 host, seven build steps recorded single-process peaks of 8189, 12851, 12577, 10960, 11168,
+# 13086 and 11788 MiB: the worker's target, `net_unit`, `failover_unit`, `storage_unit`, `cell_unit`, the
+# library's test target and the tools library's.
+# That run used two jobs, an empty target directory and a cgroup with a four-CPU quota and no swap.
+COMPILER_PEAK_MIB=15360
+COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
 # lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
@@ -1101,7 +1099,7 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 30m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
@@ -1144,9 +1142,6 @@ workspace() {
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
   # 1,595 s, 1,607 s and 1,633 s in three runs.
-  # The lane's
-  # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
-  # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s, and with the
   # binary already built the `tool` step took less than a second. The 60-second deadlines allow 2.4 times the
   # measured `fmt` runtime and more than 60 times the measured `tool` runtime.
@@ -1175,21 +1170,21 @@ workspace() {
     "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   compiler_bound build-worker
-  step build-net deadline 14m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   compiler_bound build-net
-  step build-failover deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   compiler_bound build-failover
-  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   compiler_bound build-storage
-  step build-cell deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  step build-cell deadline 13m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
   compiler_bound build-cell
-  step build-library deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   compiler_bound build-library
-  step build-tools-library deadline 19m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  step build-tools-library deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
   compiler_bound build-tools-library
-  step build deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  step build deadline 20m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
   compiler_bound build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
@@ -1227,7 +1222,7 @@ workspace() {
   # holds twice that. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
-  step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
+  step contract deadline 12m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
@@ -1269,11 +1264,7 @@ workspace() {
   # package.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
-  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
-  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
-  # runner's
-  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s.
+  # Cargo builds the `kestrike` library and its development dependencies before running the `lab-doc` doctests.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1335,14 +1326,6 @@ workspace() {
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
-  # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
-  # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
-  # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, and each of the other four is one minute, the least whole minute that
-  # holds twice its command's run. Those four were read with each command started under its deadline alone; the
-  # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
-  # These figures are an aarch64 host's as the step's are, and the `took` lines of
-  # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
@@ -1359,7 +1342,7 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 1m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
@@ -1367,7 +1350,7 @@ workspace() {
   done
   rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
   set -o noclobber
-  step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  step lab-owner deadline 3m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}

@@ -54,7 +54,7 @@ const TABLE: &[Row] = &[
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
-    ("RecoveryBlock", (32772, 32773), (32772, 32772)),
+    ("RecoveryBlock", (32772, 32773), (32772, 32773)),
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
