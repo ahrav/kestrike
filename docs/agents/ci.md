@@ -4348,14 +4348,15 @@ and the crate is `kestrike`.
 ## Cases where root is unmapped
 
 Read this section before the first `cargo test` on a host whose user namespace maps your user and no
-root, and when a case panics with one of the texts below. On such a host no line of
-`/proc/self/uid_map` covers id 0, and each directory of root's, `/home` and `/tmp` among them, reads as
+root, and when a case panics with one of the texts below. On such a host `/proc/self/uid_map` holds
+your id's line alone, and each directory of root's, `/home` and `/tmp` among them, reads as
 owned by the id that `/proc/sys/kernel/overflowuid` holds, 65534 by default: `stat -c %u /home` prints
 that id. A scratch rule of the cases cannot tell root's directory from another unmapped account's
 there and refuses it, so a case that works below such a directory panics ahead of the code it tests.
 That panic is no verdict on a change. The rules stand as they are. Give the command a directory of
 your own: one that you own, that neither its group nor others can write, on a local file system,
-with every directory from `/` down to it reading as yours.
+with every directory from `/` down to it reading as yours. On a host that holds no such directory
+these cases have no verdict.
 
 - **A case of `kestrike`** takes its scratch base from `select` of `crates/kestrike/src/scratch.rs`:
   the temporary directory, or `.tmp/kestrike-scratch` below `HOME` where the rule refuses the
