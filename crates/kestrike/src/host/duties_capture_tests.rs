@@ -2432,7 +2432,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
         let parked = Unanswered::over(&stage.store, Arm::Hold);
         let armed = Rc::clone(&parked.armed);
         let client = Client::open(parked, MemLog::default()).unwrap();
-        // A time ceiling holds four hundred turns, so a third pass starts behind the turns this history takes.
+        // The ceiling lies past the run, so each pass starts for a publication that the case owes.
         let mut duties = Duties::new(
             (
                 &HostGate::qualified(),
@@ -2444,14 +2444,17 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
             bounds(),
             periods(),
         )
-        .capturing(policy_every(40_000_000), EngineBudget::unlimited())
+        .capturing(
+            policy_every(super::step_tests::NEVER),
+            EngineBudget::unlimited(),
+        )
         .unwrap();
         // Each job runs at the end of the turn that submitted it, so the turn sees a job before its store calls.
         duties.lane.inline_mut().defer();
         let (storage, store) = (stage.storage, stage.store.clone());
         let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
         let mut filling: Filling<'_> = None;
-        let (mut cold, mut first, mut second) = (None, None, None);
+        let (mut cold, mut first, mut second, mut behind) = (None, None, None, None);
         let (mut unknown, mut settled, mut filled) = (false, None, None);
         let (mut planted, mut refused, mut held) = (None, None, None);
         let ended = Cell::new(false);
@@ -2463,6 +2466,9 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                     }
                 },
                 |owner, now| {
+                    // The storage's clock reads the turn's time, so the FILL's suffix block seals at its flush
+                    // interval and the next step certifies it.
+                    set_clock(storage, &[Some(now * 1_000)]);
                     cold.get_or_insert(owner.warm_layout().is_none());
                     let exit = duties.turn(owner, now);
                     let refusal = duties.capture.as_ref().unwrap().refusal;
@@ -2488,9 +2494,10 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                             duties.open,
                         ));
                     }
-                    // A publication owed behind the first Publish starts the second pass over the unchanged
-                    // membership, where a time ceiling alone defers the start of a current checkpoint's tenure.
-                    if second.is_none() && duties.capture.as_ref().unwrap().published == 1 {
+                    // The case owes a publication until its second Publish is submitted, so the tenure runs two
+                    // passes, the second over the first one's membership.
+                    let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                    if second.is_none() && idle {
                         duties.owe_publication();
                     }
                     // The second Publish is parked at the store: its request stays unanswered and uncommitted.
@@ -2504,7 +2511,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                                 armed.set(true);
                                 duties.capture.as_mut().unwrap().publish_due = false;
                             }
-                            Some(_) => {}
+                            Some(_) => behind = Some(named),
                         }
                     }
                     // A submitted step whose log holds a durable end above its certified one certifies first; the
@@ -2512,13 +2519,16 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                     let certifies = storage
                         .with_suffix(|log| log.durable() > log.recorded().certified)
                         .unwrap_or(false);
-                    if filled.is_some() && planted.is_none() && duties.stepping && certifies {
+                    let due = filled.is_some() && duties.stepping && certifies;
+                    if due && planted.is_none() && behind.is_none() {
                         let fenced = second.expect("premise: the second Publish ran");
                         replaced_record(&store, |record| record.checkpoint = Some(fenced));
                         planted = Some((now, commits()));
                     }
                     while duties.lane.inline_mut().release_deferred() {}
-                    ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                    let viewed = planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US);
+                    // The bound ends a run whose premise failed, and the assertions below name that premise.
+                    ended.set(viewed || behind.is_some() || now >= 200 * VIEW_US);
                     exit
                 },
             )
@@ -2540,6 +2550,10 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
             filled,
             Some(Ok(())),
             "premise: a FILL entered the tenure's suffix"
+        );
+        assert_eq!(
+            behind, None,
+            "premise: no Publish followed the parked one, so the record still named the first checkpoint"
         );
         let (_, planted) = planted.expect("premise: a step's certification was due");
         assert_eq!(
