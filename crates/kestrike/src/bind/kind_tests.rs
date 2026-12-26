@@ -819,7 +819,11 @@ fn each_new_key_missing_or_malformed_answers_format_naming_it() {
 
 #[test]
 fn a_file_of_format_3_or_5_answers_version_whatever_its_keys() {
-    let dir = scratch("other-format");
+    let dir = crate::scratch::own_dir(
+        &super::binder_tests::private_base(),
+        "kind-other-format",
+        0o700,
+    );
     let path = dir.join("mappings");
     let record = records().remove(1);
     record.write(&path).unwrap();

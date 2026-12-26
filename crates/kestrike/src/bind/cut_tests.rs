@@ -473,6 +473,7 @@ fn journaled_binder(root: &Path, journal: &Path, cut: Option<&'static Cut>) -> B
         host,
         kernel,
         state_dir,
+        owner: euid(),
     }
 }
 

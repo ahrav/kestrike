@@ -178,6 +178,7 @@ fn release_within_bound(fixture: &Fixture, planted: Planted) -> (Outcome, Option
             host,
             kernel,
             state_dir,
+            owner: super::fixture::euid(),
         };
         let at_the_read = Rc::new(Cell::new(None));
         let (tried, dir) = (Rc::clone(&at_the_read), binder.state_dir.clone());

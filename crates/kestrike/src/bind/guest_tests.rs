@@ -146,6 +146,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
         host: Host::system(),
         kernel: SysfsKernel,
         state_dir: state_dir.clone(),
+        owner: super::fixture::euid(),
     };
     assert!(
         matches!(
@@ -177,6 +178,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
             },
             kernel: SysfsKernel,
             state_dir: state_dir.clone(),
+            owner: super::fixture::euid(),
         };
         let refused = binder.bind(&request);
         assert!(
@@ -235,6 +237,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
         host,
         kernel: SysfsKernel,
         state_dir,
+        owner: super::fixture::euid(),
     };
     let mappings = binder.bind(&request).unwrap();
     assert_eq!(

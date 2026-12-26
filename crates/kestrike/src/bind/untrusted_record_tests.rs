@@ -1,0 +1,375 @@
+//! The rule of owner and mode on the mappings files a bind and a release decide from: a release's own
+//! record, and each other owner's state directory with the inventory in it. An entry the rule refuses
+//! ends the bind or the release with `Untrusted`, which names the entry and the check it failed, ahead
+//! of every driver write and every network write. Entries as the tool makes them pass.
+
+use std::fs;
+use std::net::Ipv4Addr;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use super::binder::{BindError, Binder, PathFault, Trusted, Untrusted, mappings_path};
+use super::binder_tests::{
+    bind_beside, bind_eni, kernel_logs, new_binder, observed, private_base, stale_gateway,
+    without_effects,
+};
+use super::fixture::{
+    ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, euid, not_run, owner_dir,
+};
+use super::lock::{DeviceLock, OwnerLock};
+use super::mappings_tests::sample;
+use super::replay_control;
+
+/// A fixture under the binder cases' private base. The walk of another owner's directory judges every
+/// ancestor, so a fixture under a sticky directory that others can write is refused at that directory.
+fn fixture() -> Fixture {
+    Fixture::under(&private_base(), 4096)
+}
+
+fn mode_of(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Another owner's state directory `name` of `fixture` as the tool makes one, holding an inventory the
+/// tool's writer wrote. The inventory records the fixture's controller and no ENI, so it names no
+/// device of a bind of the ENI alone.
+fn other_owner(fixture: &Fixture, name: &str) -> PathBuf {
+    let dir = fixture.root.join(name);
+    owner_dir(&dir, None);
+    sample(None).write(&mappings_path(&dir)).unwrap();
+    dir
+}
+
+/// A copy of the record at `record` that others can write, beside the fixture's directories.
+fn writable_copy(fixture: &Fixture, record: &Path) -> PathBuf {
+    let copy = fixture.root.join("writable-copy");
+    fs::copy(record, &copy).unwrap();
+    set_mode(&copy, 0o666);
+    copy
+}
+
+/// A binder of `fixture` whose bind changes the neighbor table at its next hops: the gateway's entry
+/// stands stale and the binder holds the gateway's answer, so a bind that resolved its next hops ahead
+/// of a refusal would flush the entry and solicit the gateway.
+fn binder(fixture: &Fixture) -> Binder<FakeKernel> {
+    stale_gateway(fixture);
+    let binder = new_binder(fixture);
+    let gateway = Ipv4Addr::new(10, 0, 1, 1);
+    (binder.kernel.answers.borrow_mut()).insert(gateway, "0a:00:00:00:01:01");
+    binder
+}
+
+/// [`binder`] with the fixture's ENI bound beside no other owner.
+fn bound(fixture: &Fixture) -> Binder<FakeKernel> {
+    let binder = binder(fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI binds");
+    binder
+}
+
+fn untrusted(path: &Path, fault: PathFault) -> Option<Untrusted> {
+    let path = path.to_owned();
+    Some(Untrusted { path, fault })
+}
+
+fn refusal<T>(result: Result<T, BindError>) -> Option<Untrusted> {
+    match result {
+        Err(BindError::Untrusted(refused)) => Some(refused),
+        _ => None,
+    }
+}
+
+/// Whether both locks of a refused bind or release are free again.
+fn locks_free(fixture: &Fixture) -> bool {
+    DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok()
+        && OwnerLock::acquire(&fixture.state_dir()).is_ok()
+}
+
+/// A bind of the ENI by `binder`, which has bound nothing, beside `others`: the consult's refusal, with
+/// whether the bind left no record, wrote no driver file, changed no neighbor entry, left the ENI on
+/// `ena` and freed its locks.
+fn refused_bind(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+    others: &[PathBuf],
+) -> (Option<Untrusted>, bool) {
+    let refused = refusal(bind_beside(binder, (false, true), others));
+    let nothing = without_effects(binder)
+        && observed(fixture, ENI_BDF).0.as_deref() == Some("ena")
+        && locks_free(fixture);
+    (refused, nothing)
+}
+
+/// A release beside `others` by `binder`, which bound the ENI: the refusal, with whether the release
+/// kept its record byte for byte, reached the kernel with no write, command, solicitation or group open,
+/// left the ENI on `vfio-pci` and freed its locks.
+fn refused_release(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+    others: &[PathBuf],
+) -> (Option<Untrusted>, bool) {
+    let own = mappings_path(&binder.state_dir);
+    let (record, logs) = (fs::read(&own).unwrap(), kernel_logs(binder));
+    let refused = refusal(binder.release(others));
+    let nothing = fs::read(&own).ok().as_deref() == Some(record.as_slice())
+        && kernel_logs(binder) == logs
+        && observed(fixture, ENI_BDF).0.as_deref() == Some("vfio-pci")
+        && locks_free(fixture);
+    (refused, nothing)
+}
+
+/// A release decides which devices to restore, with which addresses and routes, from its mappings file.
+/// Where group or others can write that file, another user can have written it, so the release refuses
+/// it, names it, and restores nothing. Each of the two write bits refuses alone: 0664 holds the group's
+/// and 0602 the others'.
+#[test]
+fn a_release_refuses_its_own_mappings_file_that_group_or_others_can_write_with_no_write() {
+    for mode in [0o666, 0o664, 0o602] {
+        let fixture = fixture();
+        let binder = bound(&fixture);
+        let own = mappings_path(&fixture.state_dir());
+        set_mode(&own, mode);
+        let (refused, nothing) = refused_release(&fixture, &binder, &[]);
+        assert_eq!(
+            refused,
+            untrusted(&own, PathFault::Writable(mode)),
+            "mode {mode:04o}"
+        );
+        assert!(nothing, "mode {mode:04o}: the release wrote or moved");
+        assert_eq!(mode_of(&own), mode, "the refused file stands as planted");
+    }
+}
+
+/// A device counts as free only where no other owner's inventory records it. An inventory that group or
+/// others can write shows no device as free, since another user can have taken its record of one out: a
+/// bind and a release beside it refuse and name the file, where the inventory as it stands records no
+/// device of theirs.
+#[test]
+fn a_bind_and_a_release_refuse_beside_another_owner_s_inventory_that_group_or_others_can_write() {
+    for mode in [0o666, 0o664, 0o602] {
+        let fixture = fixture();
+        let other = other_owner(&fixture, "owner-2");
+        let inventory = mappings_path(&other);
+        set_mode(&inventory, mode);
+        let expected = untrusted(&inventory, PathFault::Writable(mode));
+        let (binder, others) = (binder(&fixture), [other]);
+        let (refused, nothing) = refused_bind(&fixture, &binder, &others);
+        assert_eq!(refused, expected, "a bind, mode {mode:04o}");
+        assert!(
+            nothing,
+            "mode {mode:04o}: the bind recorded, wrote or moved"
+        );
+        bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI binds");
+        let (refused, nothing) = refused_release(&fixture, &binder, &others);
+        assert_eq!(refused, expected, "a release, mode {mode:04o}");
+        assert!(nothing, "mode {mode:04o}: the release wrote or moved");
+        assert_eq!(
+            mode_of(&inventory),
+            mode,
+            "the refused file stands as planted"
+        );
+    }
+}
+
+/// In a directory that its group can write, another user can replace the inventory whatever the
+/// inventory's own mode is, and in a directory on the way to it another user can replace the directory.
+/// The walk judges the listed directory and every entry on the way to it, ahead of any read of the 0600
+/// inventory. It judges a listed path that leads to the binder's own directory too, which the consult
+/// then skips: a link that another user can retarget names no directory to skip.
+#[test]
+fn a_bind_and_a_release_refuse_beside_a_directory_on_a_listed_path_that_its_group_can_write() {
+    for row in [
+        "the directory",
+        "a directory on the way",
+        "a link to the binder's own directory",
+    ] {
+        let fixture = fixture();
+        let shared = fixture.root.join("shared");
+        let (listed, widened) = match row {
+            "the directory" => {
+                let other = other_owner(&fixture, "owner-2");
+                (other.clone(), other)
+            }
+            "a directory on the way" => (other_owner(&fixture, "shared/owner-2"), shared),
+            _ => {
+                owner_dir(&shared, None);
+                owner_dir(&fixture.state_dir(), None);
+                symlink(fixture.state_dir(), shared.join("own")).unwrap();
+                (shared.join("own"), shared)
+            }
+        };
+        set_mode(&widened, 0o770);
+        let expected = untrusted(&widened, PathFault::Writable(0o770));
+        let (binder, others) = (binder(&fixture), [listed]);
+        let (refused, nothing) = refused_bind(&fixture, &binder, &others);
+        assert_eq!(refused, expected, "a bind beside {row}");
+        assert!(nothing, "{row}: the bind recorded, wrote or moved");
+        bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI binds");
+        let (refused, nothing) = refused_release(&fixture, &binder, &others);
+        assert_eq!(refused, expected, "a release beside {row}");
+        assert!(nothing, "{row}: the release wrote or moved");
+    }
+}
+
+/// The rule judges the file the read opened, and no lookup of its name. The name holds a file at 0600
+/// when the consult first looks at another owner's inventory, and when the release takes its lock. Ahead
+/// of the read a copy that others can write takes the name. The read opens the copy, and the rule
+/// refuses it.
+#[test]
+fn the_rule_judges_the_file_the_read_opened_and_no_earlier_look_at_its_name() {
+    let fixture = fixture();
+    let other = other_owner(&fixture, "owner-2");
+    let inventory = mappings_path(&other);
+    let copy = writable_copy(&fixture, &inventory);
+    let (from, to) = (copy.clone(), inventory.clone());
+    let binder = binder(&fixture);
+    let ahead = replay_control::ahead_of("consultRead", move || fs::rename(from, to).unwrap());
+    let (refused, nothing) = refused_bind(&fixture, &binder, std::slice::from_ref(&other));
+    drop(ahead);
+    assert!(
+        !copy.exists(),
+        "premise: the copy took the inventory's name"
+    );
+    assert_eq!(
+        refused,
+        untrusted(&inventory, PathFault::Writable(0o666)),
+        "the consult"
+    );
+    assert!(nothing, "the bind recorded, wrote or moved");
+
+    let fixture = self::fixture();
+    let binder = bound(&fixture);
+    let own = mappings_path(&fixture.state_dir());
+    let copy = writable_copy(&fixture, &own);
+    let (from, to) = (copy.clone(), own.clone());
+    let ahead = replay_control::ahead_of("readRecord", move || fs::rename(from, to).unwrap());
+    let (refused, nothing) = refused_release(&fixture, &binder, &[]);
+    drop(ahead);
+    assert!(!copy.exists(), "premise: the copy took the record's name");
+    assert_eq!(
+        refused,
+        untrusted(&own, PathFault::Writable(0o666)),
+        "the release"
+    );
+    assert!(nothing, "the release wrote or moved");
+}
+
+/// The rule refuses an entry of any user other than root and the binder's, whatever the entry's mode. A
+/// binder given another user than the one that owns the case's entries refuses another owner's 0700
+/// directory and its own 0600 record by their owner. Root owns what it makes and is always trusted, so
+/// the case needs another user.
+#[test]
+fn a_consult_and_a_release_refuse_an_entry_of_a_user_the_rule_does_not_trust() {
+    let user = euid();
+    if user == 0 {
+        not_run("root owns every entry the case makes, and the rule trusts root");
+        return;
+    }
+    let fixture = fixture();
+    let other = other_owner(&fixture, "owner-2");
+    let stranger = Binder {
+        owner: user + 1,
+        ..binder(&fixture)
+    };
+    let (refused, nothing) = refused_bind(&fixture, &stranger, std::slice::from_ref(&other));
+    assert_eq!(
+        refused,
+        untrusted(&other, PathFault::Owner(user)),
+        "another owner's directory"
+    );
+    assert!(nothing, "the bind recorded, wrote or moved");
+    bind_eni(&stranger, None, &FakeMetadata::new()).expect("premise: the ENI binds");
+    let (refused, nothing) = refused_release(&fixture, &stranger, &[]);
+    assert_eq!(
+        refused,
+        untrusted(&mappings_path(&fixture.state_dir()), PathFault::Owner(user)),
+        "the release's own record"
+    );
+    assert!(nothing, "the release wrote or moved");
+}
+
+/// The rule on one file's metadata, half by half. The mode half reads the two write bits of group and
+/// others and no other bit. The owner half comes first and trusts the user the rule was read for, never
+/// the overflow user, which an unmapped owner reads as. A link's own mode is 0777, so the rule refuses a
+/// link's metadata, where the walk of a directory's path passes a link by its owner.
+#[test]
+fn the_rule_admits_an_entry_of_a_trusted_owner_that_neither_group_nor_others_can_write() {
+    let fixture = fixture();
+    let (file, link) = (
+        fixture.root.join("judged"),
+        fixture.root.join("judged-link"),
+    );
+    fs::write(&file, b"judged").unwrap();
+    symlink(&file, &link).unwrap();
+    let user = euid();
+    let judged = |trusted: Trusted, mode| {
+        set_mode(&file, mode);
+        trusted.admits_entry(&fs::metadata(&file).unwrap())
+    };
+    let trusted = Trusted::read(user).unwrap();
+    for mode in [0o600, 0o644, 0o400, 0o755, 0o640, 0o604] {
+        assert_eq!(judged(trusted, mode), Ok(()), "mode {mode:04o}");
+    }
+    for mode in [0o666, 0o664, 0o602, 0o620, 0o622] {
+        let writable = Err(PathFault::Writable(mode));
+        assert_eq!(judged(trusted, mode), writable, "mode {mode:04o}");
+    }
+    assert_eq!(
+        trusted.admits_entry(&fs::symlink_metadata(&link).unwrap()),
+        Err(PathFault::Writable(0o777)),
+        "a link's own metadata"
+    );
+    if user != 0 {
+        let stranger = Trusted::read(user + 1).unwrap();
+        for mode in [0o600, 0o666] {
+            let owner = Err(PathFault::Owner(user));
+            assert_eq!(judged(stranger, mode), owner, "mode {mode:04o}");
+        }
+    }
+    let _overflow = StandInOverflow::holding(&fixture.root, &format!("{user}\n"));
+    let unmapped = Trusted::read(user).unwrap();
+    assert_eq!(
+        judged(unmapped, 0o600),
+        Err(PathFault::Overflow(user)),
+        "an owner that reads as the overflow user"
+    );
+}
+
+/// The controls: nothing a conforming host holds is refused. A bind passes its consult beside another
+/// owner's directory at 0700 with its inventory at 0600, beside one that holds no inventory, and beside
+/// a link to its own directory in a directory at 0700. It then resolves its next hops, which shows the
+/// refusing cases that a bind past its consult changes the neighbor table, and writes its own record at
+/// 0600. The release reads that record and passes the same consult.
+#[test]
+fn a_bind_a_consult_and_a_release_pass_over_entries_as_the_tool_makes_them() {
+    let fixture = fixture();
+    let recorded = other_owner(&fixture, "owner-2");
+    let (quiet, links) = (fixture.root.join("owner-3"), fixture.root.join("links"));
+    for dir in [&quiet, &links, &fixture.state_dir()] {
+        owner_dir(dir, None);
+    }
+    symlink(fixture.state_dir(), links.join("own")).unwrap();
+    assert_eq!(
+        (mode_of(&recorded), mode_of(&mappings_path(&recorded))),
+        (0o700, 0o600),
+        "premise: another owner's directory and inventory as the tool makes them"
+    );
+    let (binder, others) = (binder(&fixture), [recorded, quiet, links.join("own")]);
+    bind_beside(&binder, (false, true), &others).expect("a bind beside the other owners");
+    let flushed = (binder.kernel.runs.borrow().iter()).any(|run| run.contains("neigh flush"));
+    assert!(
+        flushed && !binder.kernel.solicits.borrow().is_empty(),
+        "the bind behind its consult flushed the stale gateway and solicited it"
+    );
+    let own = mappings_path(&fixture.state_dir());
+    assert_eq!(mode_of(&own), 0o600, "the record as the bind writes it");
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("vfio-pci"));
+    binder
+        .release(&others)
+        .expect("a release beside the other owners");
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    assert!(!own.exists(), "the release removed its record");
+}

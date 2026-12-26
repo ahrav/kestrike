@@ -122,6 +122,7 @@ fn the_count_child_binds_to_its_cut() {
         host,
         kernel,
         state_dir,
+        owner: super::fixture::euid(),
     };
     let result = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
     exact_child::report(&format!("result {result:?}"));

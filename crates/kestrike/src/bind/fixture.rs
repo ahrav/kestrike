@@ -559,6 +559,26 @@ pub(crate) fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// Makes `dir` an owner's state directory as the tool makes one, at mode 0700, and with `record` puts its
+/// mappings file there as the tool writes one, at mode 0600. Each mode is set on the entry behind its
+/// making, so the process's umask decides neither: a case that names another owner's directory holds the
+/// same entries under a umask of 002 as under 022.
+///
+/// # Panics
+///
+/// When the directory or the file cannot be made, or its mode set.
+#[cfg(test)]
+pub(crate) fn owner_dir(dir: &Path, record: Option<&[u8]>) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if let Some(record) = record {
+        let path = dir.join(super::mappings::MAPPINGS_NAME);
+        fs::write(&path, record).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn assert_exited_children_wait() {
     // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current

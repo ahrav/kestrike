@@ -274,6 +274,7 @@ fn release_beside_as(
         host,
         kernel,
         state_dir,
+        owner,
     } = binder;
     let binder = Binder {
         host,
@@ -287,6 +288,7 @@ fn release_beside_as(
             devices: RefCell::default(),
         },
         state_dir,
+        owner,
     };
     let result = binder.release(&[]).map_err(|error| format!("{error:?}"));
     assert!(

@@ -320,6 +320,7 @@ fn stood_in(
             ended: RefCell::default(),
         },
         state_dir: fixture.state_dir(),
+        owner: super::fixture::euid(),
     }
 }
 

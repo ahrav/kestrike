@@ -139,6 +139,7 @@ fn a_second_owner_s_bind_during_another_bind_s_move_refuses_with_lock_and_moves_
         host: fixture.host.clone(),
         kernel: FakeKernel::new(&fixture.host),
         state_dir: second_dir,
+        owner: super::fixture::euid(),
     });
 
     // What the hook saw: the first bind's record exists, the first kernel's write count is taken by the

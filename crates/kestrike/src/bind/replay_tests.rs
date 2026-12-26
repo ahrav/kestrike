@@ -191,6 +191,7 @@ fn the_supervised_binder_child_runs_its_call() {
         host,
         kernel,
         state_dir,
+        owner: super::fixture::euid(),
     };
     let others = [root.join(format!("owner-{}", 1 - owner))];
     let result = match mode.as_str() {
@@ -347,14 +348,14 @@ impl Action {
 
 impl Replay {
     fn new() -> Self {
-        Self::under(&temp_base())
+        Self::under(&super::binder_tests::private_base())
     }
 
     /// [`new`](Self::new) with the fixture tree under `base`.
     fn under(base: &Path) -> Self {
         let fixture = Fixture::under(base, 4096).unlisted();
         for owner in 0..2 {
-            fs::create_dir(fixture.root.join(format!("owner-{owner}"))).unwrap();
+            super::fixture::owner_dir(&fixture.root.join(format!("owner-{owner}")), None);
         }
         let net = fixture.host.sys.join("class/net").join(ENI_NETDEV);
         fs::write(net.join("addresses"), ADDRESSES).unwrap();
@@ -974,9 +975,9 @@ fn committed_traces_replay() {
 /// temporary directory lies.
 #[test]
 fn a_trace_replays_in_a_tree_whose_path_is_longer_than_a_socket_address() {
-    let base = crate::scratch::own_dir(&temp_base(), "bind-replay", 0o700);
+    let base = crate::scratch::own_dir(&super::binder_tests::private_base(), "bind-replay", 0o700);
     let long = base.join("d".repeat(108));
-    fs::create_dir(&long).unwrap();
+    super::fixture::owner_dir(&long, None);
     let mut replay = Replay::under(&long);
     let actions = replay.run(LOCK_GAP_PREFIX).unwrap();
     assert!(replay.spawned > 0 && actions > 0);
@@ -1156,6 +1157,7 @@ fn two_readable_records_of_a_device_on_vfio_fail_the_census() {
         kernel: FakeKernel::new(&host),
         state_dir: replay.state_dir(1),
         host,
+        owner: super::fixture::euid(),
     };
     let manifest = Fixture::manifest_of(&binder.host);
     let metadata = FakeMetadata::new();

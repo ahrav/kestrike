@@ -187,6 +187,14 @@ pub enum BindError {
         bdf: String,
         state_dir: PathBuf,
     },
+    /// The state directory's rule refuses an entry a bind or a release would decide from: the mappings
+    /// file of the release's own state directory, another owner's state directory or an entry on the
+    /// way to it, or the mappings file in that directory. `path` names the entry and `fault` the check
+    /// it failed: owner or mode for a mappings file, any check of the rule's walk for a directory or an
+    /// entry on the way to it. A mappings file is named as its state directory, as the binder or
+    /// `others` gives it, joined with the record's name. The refusal comes ahead of every driver write:
+    /// a file that another user can write records nothing to restore and shows no device as free.
+    Untrusted(Untrusted),
     /// The first or the confirming lookup of another owner's mappings record
     /// finds an entry, and the read returns `NotFound`. `state_dir` is the
     /// path supplied in `others`.
@@ -290,6 +298,15 @@ impl fmt::Display for BindError {
             Self::OtherOwner { bdf, state_dir } => {
                 write!(f, "OtherOwner {{ bdf: {bdf:?}, state_dir: {state_dir:?} }}")
             }
+            // A mode prints in octal and a file system type in hexadecimal, as an operator reads them.
+            Self::Untrusted(Untrusted { path, fault }) => {
+                write!(f, "Untrusted {{ path: {path:?}, fault: ")?;
+                match fault {
+                    PathFault::Writable(mode) => write!(f, "Writable({mode:#o}) }}"),
+                    PathFault::FileSystem(kind) => write!(f, "FileSystem({kind:#x}) }}"),
+                    other => write!(f, "{other:?} }}"),
+                }
+            }
             Self::RecordChanged { state_dir } => {
                 write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
             }
@@ -370,6 +387,10 @@ pub struct Binder<K: Kernel> {
     pub host: Host,
     pub kernel: K,
     pub state_dir: PathBuf,
+    /// The user the state directory's rule trusts beside root, as [`prepare_state_dir`] takes it for
+    /// `state_dir`. A release reads its own mappings file, and a bind and a release each other
+    /// owner's, only where root or this user owns the file.
+    pub owner: u32,
 }
 
 /// The mappings file under `state_dir`.
@@ -485,21 +506,38 @@ impl Trusted {
             Err(_) => return Err(refused(PathFault::Unread)),
         }
         let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
-        let uid = meta.uid();
-        if !self.admits(uid) {
-            return Err(refused(match uid == self.overflow {
-                true => PathFault::Overflow(uid),
-                false => PathFault::Owner(uid),
-            }));
+        match self.admits_entry(&meta) {
+            // A symbolic link reads mode 0777 whoever may retarget it, so its mode judges nothing.
+            Err(PathFault::Writable(_)) if meta.file_type().is_symlink() => Ok(meta),
+            Err(fault) => Err(refused(fault)),
+            Ok(()) => Ok(meta),
         }
-        if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
-            return Err(refused(PathFault::Writable(meta.mode() & 0o7777)));
-        }
-        Ok(meta)
     }
 
     pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
+    }
+
+    /// The rule's check of an entry's owner and mode, on metadata its caller read from a descriptor it
+    /// opened: an owner this rule trusts owns the entry, and neither its group nor others can write it.
+    /// A read that decides from a file's bytes passes the metadata of the descriptor it reads them from,
+    /// so the rule judges the file whose bytes are decoded, whatever file the entry names by then.
+    ///
+    /// # Errors
+    ///
+    /// `Overflow` or `Owner` with the entry's user, then `Writable` with the entry's permission bits.
+    pub(crate) fn admits_entry(self, entry: &fs::Metadata) -> Result<(), PathFault> {
+        let uid = entry.uid();
+        if !self.admits(uid) {
+            return Err(match uid == self.overflow {
+                true => PathFault::Overflow(uid),
+                false => PathFault::Owner(uid),
+            });
+        }
+        if entry.mode() & 0o022 != 0 {
+            return Err(PathFault::Writable(entry.mode() & 0o7777));
+        }
+        Ok(())
     }
 }
 
@@ -534,10 +572,12 @@ pub enum PathFault {
     Proc,
 }
 
-/// The entry a state-directory walk refused, with the check it failed.
-pub(crate) struct Untrusted {
-    pub(crate) path: PathBuf,
-    pub(crate) fault: PathFault,
+/// The entry the state directory's rule refused, with the check it failed: an entry a state-directory
+/// walk read, or a mappings file a bind or a release would decide from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untrusted {
+    pub path: PathBuf,
+    pub fault: PathFault,
 }
 
 impl Untrusted {

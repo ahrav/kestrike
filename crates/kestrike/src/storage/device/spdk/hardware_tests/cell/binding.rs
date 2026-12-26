@@ -1371,6 +1371,7 @@ impl Binder {
             host: self.host.0.clone(),
             kernel,
             state_dir,
+            owner: super::commands::own_euid(),
         }
     }
 

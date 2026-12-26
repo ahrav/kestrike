@@ -917,6 +917,7 @@ fn bind_slip(
         | BindError::Mappings(_)
         | BindError::Lock(_)
         | BindError::OtherOwner { .. }
+        | BindError::Untrusted(_)
         | BindError::RecordChanged { .. }
         | BindError::Changed
         | BindError::Group
@@ -1603,6 +1604,7 @@ fn main() -> ExitCode {
         host,
         kernel: SysfsKernel,
         state_dir: arguments.state_dir.clone(),
+        owner: 0,
     };
     let mut approved = None;
     let mut classes = EniClasses::default();
@@ -3824,6 +3826,7 @@ mod tests {
         match error {
             BindError::Lock(_) => Ok(0),
             BindError::OtherOwner { .. } => Ok(1),
+            BindError::Untrusted(_) => Err("no bind and no release returns it"),
             BindError::RecordChanged { .. } => Ok(2),
             BindError::AlreadyBound { .. } => Ok(3),
             BindError::Request => Ok(4),
@@ -4620,6 +4623,7 @@ mod tests {
                 host: Host::system(),
                 kernel: SysfsKernel,
                 state_dir: PathBuf::from(&dir),
+                owner: 0,
             };
             let (released, kept) = binder.release_kept(&[]);
             let result = released.map(verdict);

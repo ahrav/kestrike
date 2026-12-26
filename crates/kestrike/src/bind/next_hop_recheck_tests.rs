@@ -31,8 +31,10 @@ use std::net::Ipv4Addr;
 use std::rc::Rc;
 
 use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, stale_gateway, untouched};
-use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME};
+use super::binder_tests::{
+    ALLOWLISTED, PEERS, new_binder, observed, private_base, stale_gateway, untouched,
+};
+use super::fixture::{BDF, ENI, ENI_BDF, ENI_NETDEV, FakeMetadata, Fixture, VOLUME, owner_dir};
 use super::host::Host;
 use super::kind::DeviceRequest;
 use super::lock::DeviceLock;
@@ -221,7 +223,7 @@ fn bind_over(
 ) -> (Premises, Judged) {
     let record_names_another_device =
         device_line.is_some_and(|line| names_another_device(record, line));
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::under(&private_base(), 4096);
     let binder = new_binder(&fixture);
     stale_gateway(&fixture);
     binder
@@ -244,14 +246,14 @@ fn bind_over(
     );
 
     let other = fixture.root.join("owner-2");
-    let _made = fs::create_dir_all(&other);
     let (first_bytes, rewrite) = match hold {
         Hold::AheadOfTheCheck => (record, None),
         Hold::InsideTheCheck { starts_as } => {
             (starts_as, Some((mappings_path(&other), record.to_owned())))
         }
     };
-    let planted = fs::write(mappings_path(&other), first_bytes).is_ok();
+    owner_dir(&other, Some(first_bytes.as_bytes()));
+    let planted = fs::read(mappings_path(&other)).is_ok_and(|read| read == first_bytes.as_bytes());
     let acted = Rc::new(Cell::new((0_usize, Err(ErrorKind::Other), false, None)));
     let (seen, host, locks) = (
         Rc::clone(&acted),
@@ -259,7 +261,7 @@ fn bind_over(
         fixture.device_locks(),
     );
     let empty = fixture.root.join("owner-1");
-    let _made = fs::create_dir_all(&empty);
+    owner_dir(&empty, None);
     let (phase, others) = match hold {
         Hold::AheadOfTheCheck => ("consultRecords", vec![other]),
         Hold::InsideTheCheck { .. } => ("confirmAbsent", vec![empty, other]),

@@ -369,6 +369,7 @@ fn release(
         host: host.clone(),
         kernel,
         state_dir,
+        owner: super::fixture::euid(),
     };
     binder.release(&[]).map_err(|error| format!("{error:?}"))
 }

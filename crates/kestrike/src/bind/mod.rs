@@ -432,6 +432,8 @@ mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
 #[cfg(test)]
+mod untrusted_record_tests;
+#[cfg(test)]
 mod unused_again_tests;
 #[cfg(test)]
 mod uptime_tests;
@@ -474,8 +476,8 @@ pub(crate) use authority::{
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    Released, StateDirFault, StateDirRefusal, Untrusted, VfioPosture, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};

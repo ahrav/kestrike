@@ -1115,6 +1115,7 @@ impl Namespace {
             host: self.host.clone(),
             kernel,
             state_dir: self.sys.clone(),
+            owner: super::fixture::euid(),
         };
         let index = Host::read(&self.host.sys.join("class/net").join(netdev).join("ifindex"))
             .and_then(|index| index.parse().ok())

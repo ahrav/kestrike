@@ -104,6 +104,7 @@ fn a_device_only_holder_refuses_release() {
         host: Host::system(),
         kernel: SysfsKernel,
         state_dir,
+        owner: super::fixture::euid(),
     };
     let refused = binder.release(&[]);
     assert!(matches!(refused, Err(BindError::VfioInUse)), "{refused:?}");
