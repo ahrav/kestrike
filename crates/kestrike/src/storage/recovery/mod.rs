@@ -67,6 +67,7 @@ mod capture;
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
     Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
+    SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -152,6 +153,8 @@ mod stale_root_tests;
 mod stored_generation_tests;
 pub(crate) mod suffix;
 #[cfg(test)]
+mod suffix_margin_tests;
+#[cfg(test)]
 mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
@@ -234,7 +237,7 @@ pub enum MetadataOutcome {
     /// and ends `ForeignFormat` with `slot` `B` for a whole root of another version at a candidate beside two invalid
     /// sealed slots.
     ForeignFormat { slot: Slot, version: u16 },
-    /// A warm load refused for the reason given before its readiness commit, with no device or record write: the guard's verdict, an unread unit or suffix block (`Unreadable`), a suffix block of the other block-write verdict's encoding (`OtherEncoding`), damaged suffix history (`StaleWrite`), warm allocations past the engine budget (`Memory`), an extent, tail or slot past this storage's geometry, or a chunk or a place in its run that 32 bits cannot name (`Bounds`), an entry the install cannot restore, a slot or suffix entry the decode withheld, or a clock contract, reading or sample that withholds every pair (`Unrestorable`), overlapping restored extents (`Overlap`), or a restored slot the pool cannot take or an exhausted insertion clock (`Slot`).
+    /// A warm load refused for the reason given before its readiness commit, with no device or record write: the guard's verdict, an unread unit or suffix block (`Unreadable`), a suffix block of the other block-write verdict's encoding (`OtherEncoding`), damaged suffix history (`StaleWrite`), warm allocations past the engine budget (`Memory`), an extent, tail or slot past this storage's geometry, or a chunk or a place in its run that 32 bits cannot name (`Bounds`), an entry the install cannot restore, a slot or suffix entry the decode withheld, or a clock contract, reading or sample that withholds a present pair the load may hold (`Unrestorable`), overlapping restored extents (`Overlap`), or a restored slot the pool cannot take or an exhausted insertion clock (`Slot`).
     Unloadable(LoadRefusal),
     /// On a single-reach shard record, bootstrap returns `OtherDevice` when a valid root carries a format ID that differs
     /// from the label's or accompanies an unlabeled record. The bootstrap leaves both root slots unchanged.

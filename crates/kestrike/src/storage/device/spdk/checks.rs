@@ -19,7 +19,8 @@ pub enum IdentityPart {
     SerialRule,
     /// SPDK returned no controller Identify data.
     Controller,
-    /// The namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
+    /// The recorded namespace ID names no individual namespace, which an attach refuses ahead of its connect; or the
+    /// namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
     Namespace,
     /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
     /// decode as text.
@@ -74,7 +75,8 @@ pub(crate) enum Unattached {
 }
 
 /// If `binding` breaks multiple rules, [`unattached`] reports the first in this order: `Kind`, `Identity`,
-/// `Namespace`, `Geometry`.
+/// `Namespace`, `Geometry`. The driver's connect refuses a recorded binding by the last three rules in the same
+/// order, ahead of its kernel-binding check, the device lock it takes and the native connect.
 pub(crate) fn unattached(binding: &NvmeBinding) -> Option<Unattached> {
     if !crate::storage::device::attaches_kind(binding.kind, binding.pci) {
         Some(Unattached::Kind)
@@ -159,12 +161,12 @@ pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentit
 /// The first part that differs, with the value read: `None` for a text
 /// field that fails to decode, and the caller's `pci` value for a PCI
 /// mismatch.
-pub(crate) fn identity_matches(
+pub(crate) fn identity_matches<T>(
     serial: &[i8],
     model: &[i8],
-    pci: Option<(u16, u16)>,
+    pci: Option<(T, (u16, u16))>,
     expected: &AcceptedIdentity,
-) -> Result<(), IdentityPart> {
+) -> Result<T, IdentityPart> {
     let text =
         |field: &[i8]| identify_text(&field.iter().map(|&b| b as u8).collect::<Vec<_>>()).ok();
     let serial = text(serial);
@@ -175,10 +177,12 @@ pub(crate) fn identity_matches(
     if model.as_deref() != Some(expected.model.as_str()) {
         return Err(IdentityPart::Model { read: model });
     }
-    if pci != Some(expected.pci) {
-        return Err(IdentityPart::Pci { read: pci });
+    match pci {
+        Some((handle, ids)) if ids == expected.pci => Ok(handle),
+        other => Err(IdentityPart::Pci {
+            read: other.map(|(_, ids)| ids),
+        }),
     }
-    Ok(())
 }
 
 /// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
