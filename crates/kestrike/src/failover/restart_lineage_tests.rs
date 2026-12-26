@@ -299,7 +299,7 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
 #[test]
 fn another_shard_s_name_on_the_volume_record_after_the_register_refuses_the_arm_with_no_preempt() {
     let another = Shard::new(shard().get() + 1).unwrap();
-    for (named, preempts) in [(Some(shard()), true), (Some(another), false)] {
+    for (named, preempts) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let store = seeded(shard_record(5), handed());
         let mut card = predecessor_holds();
         let writes = store.clone();
