@@ -3485,8 +3485,10 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
 | 1 | `lane-read provisioned-apart`: the lookup of one of the five paths reads a name in the directory `EVIDENCE` | The sentence on standard output |
+| 1 | `lane-read exact-names`: an entry below `TOP` has a name that Cargo's dependency record cannot state | The sentence on standard output |
 | 2 | A command line of another form | The usage on standard error |
 | 3 | `lane-read provisioned-apart`: the status of `EVIDENCE`, of the working directory or of a directory on a walk cannot be read, a name on a walk cannot be read for another cause than a missing entry, or a walk holds more than 40 links | One line on standard error behind `lane-read: `: the path, a colon and the system's text |
+| 3 | `lane-read exact-names`: a directory cannot be listed, or an entry's type cannot be read | One line on standard error behind `lane-read: `: the path, a colon and the system's text |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
 The cases
