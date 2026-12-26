@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::shape::Record;
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::WINDOW_US;
 use super::sizing::{Plan, RECORD};
-use super::tenure::{Adapter, tenure};
+use super::tenure::{Adapter, UNREAD, tenure};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::Pair;
@@ -190,6 +190,29 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
     assert_eq!((ended, refused), (Ok(spent), Some(1)));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+}
+
+/// A boot clock that does not read ends the tenure in words, behind the stop of any driver it holds. Its first reading
+/// comes ahead of the driver, so that failure is a cut. The reading that the capture policy counts from comes behind the
+/// bring-up, with the driver live, so that failure is a fault at the first turn and one stop. `stop` stands from the
+/// start, so a tenure that took no notice would end as stopped.
+#[test]
+fn a_boot_clock_that_does_not_read_ends_the_tenure_behind_its_driver_s_stop() {
+    let shape = shape();
+    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let unread = "the boot clock does not read".to_owned();
+    let first = Err(Cut::new(unread.clone()));
+    for (ahead, end, stops) in [(0, first, 0), (1, Ok(Exit::Fault(unread)), 1)] {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        UNREAD.set(Some(ahead));
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, |_| {});
+        assert_eq!((ended, UNREAD.take()), (end, None));
+        let left = (rig.stops, rig.contained, rig.attached());
+        assert_eq!(left, (stops, 0, false));
+    }
 }
 
 /// Each thing that the tenure asks of its rig, its adapter and its state directory is asked ahead of the first write and

@@ -89,6 +89,11 @@ const STORE_DEADLINE_US: u64 = 5_000;
 const PATIENCE_US: u64 = 10_000_000;
 const PACKET_LEN: u32 = 16_384;
 
+thread_local! {
+    /// While set, the count of this thread's [`Turns::own`] readings that read ahead of the one that fails.
+    pub(super) static UNREAD: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
 /// commands as, and its limits. It also answers for the rig ahead of the driver.
 pub(super) trait Adapter<'a, R: CellRig<'a>> {
@@ -153,6 +158,15 @@ impl<'a, R: CellRig<'a>> Turns<'_, '_, R> {
     /// A reading for the bring-up and the serving loop, which each read their clock inside an unwind boundary.
     fn now(&self) -> u64 {
         self.read().expect("the boot clock reads")
+    }
+
+    /// A reading that the tenure takes outside those boundaries: its first one, and the one that the capture policy
+    /// counts from, behind the bring-up. A case can fail either by [`UNREAD`].
+    fn own(&self) -> Result<u64, Cut> {
+        let ahead = UNREAD.get();
+        UNREAD.set(ahead.and_then(|ahead| ahead.checked_sub(1)));
+        let read = if ahead == Some(0) { None } else { self.read() };
+        read.ok_or_else(|| Cut::new("the boot clock does not read"))
     }
 
     /// Whether `now` is past the open's bound.
@@ -403,8 +417,7 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let unread = || Cut::new("the boot clock does not read");
-    let started = turns.read().ok_or_else(unread)?;
+    let started = turns.own()?;
     turns.opened.set(Some(started));
     let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
     let recovered = crate::host::recover(
@@ -506,7 +519,7 @@ where
         let setup = contain(|| {
             let lane = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
                 .map_err(|error| format!("lane: {error:?}"))?;
-            let now = turns.read().ok_or_else(|| unread().what)?;
+            let now = turns.own().map_err(|cut| cut.what)?;
             capturing(&gate, lane, (holder, periods), (plan, now))
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
