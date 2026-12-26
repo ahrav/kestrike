@@ -268,6 +268,13 @@ pub(super) fn claimed(
     })
 }
 
+pub(super) fn environment<T, E: std::fmt::Debug>(
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, String> {
+    started_within(std::io::stderr().as_fd(), SMOKE.patience, initialize)
+        .map_err(|error| format!("environment: {error:?}"))
+}
+
 pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
@@ -289,14 +296,9 @@ pub(super) fn opened(
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     };
-    let initialized = started_within(std::io::stderr().as_fd(), SMOKE.patience, |log| {
-        Environment::initialize_reserved(&config, &mut None, Some(log))
-    });
-    let env = match initialized {
+    let env = match environment(|log| Environment::initialize_held(&config, log)) {
         Ok(env) => env,
-        Err(error) => {
-            return Err(behind(format!("environment: {error:?}"), release(arena)).into());
-        }
+        Err(error) => return Err(behind(error, release(arena)).into()),
     };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {

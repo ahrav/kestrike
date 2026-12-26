@@ -43,6 +43,7 @@ struct Script {
     /// Each native log the coordinator had these steps replay.
     replayed: Vec<String>,
     captures: bool,
+    hook: Option<Box<dyn FnMut(Step)>>,
 }
 
 impl Script {
@@ -57,11 +58,15 @@ impl Script {
             options: None,
             replayed: Vec::new(),
             captures: true,
+            hook: None,
         }
     }
 
     fn step(&mut self, step: Step) {
         self.steps.push(step);
+        if let Some(hook) = &mut self.hook {
+            hook(step);
+        }
     }
 }
 
@@ -643,4 +648,80 @@ fn the_native_steps_report_the_process_s_capture_stream_which_opens_here() {
         super::Native.captures(),
         "the stream of a kept log opens in this process"
     );
+}
+
+unsafe extern "C" {
+    fn spdk_log(
+        level: libc::c_int,
+        file: *const libc::c_char,
+        line: libc::c_int,
+        func: *const libc::c_char,
+        format: *const libc::c_char,
+        ...
+    );
+}
+
+fn logged(line: &CStr) {
+    // SAFETY: DPDK's log stream is open, and `line` is NUL-terminated.
+    unsafe { libc::fputs(line.as_ptr(), sys::rte_log_get_stream().cast()) };
+}
+
+/// # Safety
+///
+/// The caller must meet the contract of `Hold::begin`.
+pub(crate) unsafe fn held_start(
+    kept: &mut String,
+    mut at_init: impl FnMut() + 'static,
+) -> Result<(), EnvError> {
+    let mut script = Script {
+        timers: -libc::ENOMEM,
+        ..Script::healthy(CORE)
+    };
+    script.hook = Some(Box::new(move |step| match step {
+        Step::PreInit => logged(c"EAL: ahead of the init\n"),
+        Step::Init => {
+            let _ = super::capture(|| logged(c"EAL: captured\n"));
+            let (file, func, error) = (c"start.c", c"start", c"the init failed\n");
+            // SAFETY: Each C string is NUL-terminated, and the format consists entirely of literal text.
+            unsafe { spdk_log(0, file.as_ptr(), 7, func.as_ptr(), error.as_ptr()) };
+            at_init();
+        }
+        Step::Finalize(Finalizer::Environment) => logged(c"EAL: behind the init\n"),
+        _ => {}
+    }));
+    let latch = Arc::clone(&script.latch);
+    let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
+    // SAFETY: `held_start`'s caller meets the contract of `Hold::begin`.
+    unsafe { Environment::held_with(&config(&[]), script, reservation, kept) }.map(drop)
+}
+
+const UNWOUND: &str = "native::env::init_tests::a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted";
+
+#[test]
+fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_counted() {
+    crate::exact_child::run(UNWOUND, std::time::Duration::from_secs(120), || {
+        let mut kept = String::new();
+        let start = std::panic::AssertUnwindSafe(|| {
+            // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+            unsafe { held_start(&mut kept, || panic!("inside the init")) }
+        });
+        assert!(std::panic::catch_unwind(start).is_err());
+        logged(c"EAL: behind the unwind\n");
+        let mut left = String::new();
+        super::held(&mut left);
+        assert!(
+            left.starts_with("EAL: ahead of the init\n") && left.ends_with("the init failed\n"),
+            "the unwind ended the hold, and the line behind it was not held: {left}"
+        );
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let hold = unsafe { super::Hold::begin() };
+        let line = std::ffi::CString::new(format!("{}\n", "l".repeat(1023))).unwrap();
+        (0..70).for_each(|_| logged(&line));
+        drop(hold);
+        let mut counted = String::new();
+        super::held(&mut counted);
+        let (lines, count) = counted.split_at(64 * 1024);
+        assert!(lines.lines().all(|held| held.len() == 1023), "{lines}");
+        assert_eq!(count, "kestrike: the held log's buffer refused 6 lines\n");
+    });
 }
