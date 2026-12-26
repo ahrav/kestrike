@@ -1,7 +1,9 @@
 //! Shared family declarations, model mutations and arguments. Directed cases bind the action count to the recipe length.
 
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings};
-use crate::json::Integer;
+use super::{
+    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Trace,
+};
+use crate::json::{Integer, Object, Value};
 use crate::{classes, fixtures, paths, python};
 use regex::Regex;
 use std::ffi::{OsStr, OsString};
@@ -177,6 +179,24 @@ pub fn replay_argv(test: &str) -> Vec<OsString> {
     .into_iter()
     .map(Into::into)
     .collect()
+}
+
+/// The committed traces of a replay whose traces are recipes of one model alone: each of `traces` stands under
+/// `directory` with its record at `key`, and binds by its recipe, its count of steps and the digest of `model`.
+pub(super) fn traced(
+    (directory, key): (&str, &str),
+    model: &str,
+    traces: &[(&str, &[&str])],
+) -> Result<Declaration, Refusal> {
+    let trace = |&(name, recipe): &(&str, &[&str])| {
+        let actions = recipe.iter().map(|&action| Value::String(action.into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        Trace::new(name, model, metadata)
+    };
+    let traces = traces.iter().map(trace).collect::<Result<_, _>>()?;
+    Declaration::new(directory, key, traces)
 }
 
 /// A fixture row's name and recipe, paired with the outcome that holds at the recipe's last turn.
