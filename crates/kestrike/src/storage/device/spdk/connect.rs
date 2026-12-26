@@ -597,10 +597,13 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A case's stand-ins for a park of its own thread: the stream that each attempt at the notice is given, in the
-/// place of standard error, and the wait of the park's loop, in the place of the thread's own.
+/// A case's stand-ins for a park of its own thread: the lines written ahead of the first notice, in the place
+/// of the lines a caller left for the park, the stream that each attempt at the notice is given, in the place of
+/// standard error, and the wait of the park's loop, in the place of the thread's own. A park over them makes no
+/// mask call, takes no line a caller left and leaves `HELD` as it stands.
 #[cfg(test)]
 pub(super) type ScriptedPark = (
+    Option<String>,
     Box<dyn FnMut() -> Option<Box<dyn Write>>>,
     Box<dyn FnMut(Option<Duration>)>,
 );
@@ -629,7 +632,8 @@ pub(crate) fn hold_once(why: &str) -> ! {
 }
 
 /// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
-/// attempts to write them before its first notice.
+/// attempts to write them before its first notice. The lines get that one attempt: where standard error refuses
+/// it they are dropped, and a later attempt writes the notice alone.
 ///
 /// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
 /// behind each wait of that period; with no period it makes that one attempt alone. The thread first
@@ -641,8 +645,8 @@ pub(crate) fn hold_once(why: &str) -> ! {
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
-    if let Some((open, wait)) = SCRIPTED_PARK.take() {
-        noticed(why, period, open, wait)
+    if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
+        noticed(why, period, ahead, open, wait)
     }
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
@@ -651,7 +655,7 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
         libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
             && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
     };
-    let mut ahead = if blocked {
+    let ahead = if blocked {
         (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
     } else {
         None
@@ -659,16 +663,8 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
     noticed(
         why,
         period,
-        || {
-            if !blocked {
-                return None;
-            }
-            let mut error = std::io::stderr().lock();
-            if let Some(lines) = ahead.take() {
-                let _ = writeln!(error, "{lines}");
-            }
-            Some(error)
-        },
+        ahead,
+        || blocked.then(|| std::io::stderr().lock()),
         |period| {
             #[cfg(test)]
             if let Some(held) = HELD.take() {
@@ -684,16 +680,22 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
 
 /// The park's loop over its stream and its wait: an attempt at the notice of `why` at once and, under a `period`,
 /// again behind each `wait` of that period; with no period, `wait` for good behind the one attempt. Each attempt
-/// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. A write
-/// the stream refuses is dropped, and the loop itself neither returns nor unwinds.
+/// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. The
+/// first attempt that has a stream writes `ahead`, the lines left for the park, ahead of its notice, and no
+/// later attempt writes them. A write the stream refuses is dropped, and the loop itself neither returns nor
+/// unwinds.
 fn noticed<W: Write>(
     why: &str,
     period: Option<Duration>,
+    mut ahead: Option<String>,
     mut open: impl FnMut() -> Option<W>,
     mut wait: impl FnMut(Option<Duration>),
 ) -> ! {
     let mut attempt = || {
         if let Some(mut stream) = open() {
+            if let Some(lines) = ahead.take() {
+                let _ = writeln!(stream, "{lines}");
+            }
             let _ = writeln!(
                 stream,
                 "kestrike: {why}; custody stays held until the host is contained"

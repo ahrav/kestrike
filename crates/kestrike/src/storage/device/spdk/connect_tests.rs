@@ -935,11 +935,13 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
 }
 
 /// Runs `park`, a call that parks the calling thread, over a scripted stream and wait in the place of standard
-/// error and the thread's own wait, and returns the text the stream kept and what each wait was given. The stream
-/// refuses its first write where `refusing` is set and keeps the bytes of every other write. The third wait ends
-/// the park by an unwind, which stops here.
+/// error and the thread's own wait, and returns the text the stream kept and what each wait was given. `ahead`
+/// stands in the place of the lines a caller left for the park. The stream refuses its first write where
+/// `refusing` is set and keeps the bytes of every other write. The third wait ends the park by an unwind, which
+/// stops here.
 pub(crate) fn scripted_park(
     refusing: bool,
+    ahead: Option<&str>,
     park: impl FnOnce() + std::panic::UnwindSafe,
 ) -> (String, Vec<Option<Duration>>) {
     use std::cell::RefCell;
@@ -967,6 +969,7 @@ pub(crate) fn scripted_park(
     let waits = Rc::new(RefCell::new(Vec::new()));
     let (given, waited) = (Rc::clone(&stream), Rc::clone(&waits));
     SCRIPTED_PARK.set(Some((
+        ahead.map(str::to_owned),
         Box::new(move || Some(Box::new(Stream(Rc::clone(&given))) as Box<dyn Write>)),
         Box::new(move |period| {
             waited.borrow_mut().push(period);
@@ -992,9 +995,23 @@ pub(crate) fn scripted_park(
 #[test]
 fn a_custody_notice_whose_first_write_is_refused_is_written_again_at_the_next_period() {
     const NOTICE: &str = "kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\n";
-    let (kept, waits) = scripted_park(true, || hold("the controller's stop stayed unproven"));
+    let (kept, waits) = scripted_park(true, None, || hold("the controller's stop stayed unproven"));
     assert_eq!(kept, NOTICE.repeat(2));
     assert_eq!(waits, [Some(Duration::from_secs(60)); 3]);
+}
+
+/// The lines left for a park are written once, ahead of its first notice, and no later attempt writes them. Over
+/// a stream that keeps every write, a park of the storage side with two lines left for it holds those lines and
+/// then the notice three times, once at the park and once behind each of two periods. A park that writes the
+/// lines at every attempt holds them three times.
+#[test]
+fn the_lines_left_for_a_park_are_written_once_ahead_of_its_first_notice() {
+    const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+    let (kept, _) = scripted_park(false, Some(LINES), || {
+        hold("the volume's stop stayed unproven")
+    });
+    assert_eq!(kept, format!("{LINES}\n{}", NOTICE.repeat(3)));
 }
 
 /// Instance metadata that rewrites the mappings file to `other` when asked for the availability zone, which the
