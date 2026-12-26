@@ -597,7 +597,12 @@ Each file followed is a regular file, with a name that ends in `.rs`
 where a path attribute names it and no symbolic link at any component of
 its path, stands outside `crates/kestrike/src`, is reached by one
 declaration alone and can be read. Neither the root nor a file it
-reaches is a file the kernel package includes. Where one of these fails,
+reaches is a file the kernel package includes. The check compares these
+paths as texts, so it holds the root, each file followed and each file
+the kernel package includes from outside it to the names its
+directories list, component by component: on a file system that folds
+case `SRC` opens `src` under a spelling no listing holds, and a
+directory that cannot be listed spells nothing. Where one of these fails,
 the root's construct stands as it does for every other binary root, and
 the check exits 1 where the catalog lacks a file the stop makes
 production. One failure gives no stop: in each reached file the check

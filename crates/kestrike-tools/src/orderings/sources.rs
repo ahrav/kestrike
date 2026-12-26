@@ -60,7 +60,10 @@
 //! whose top holds `#[path = "..."] mod name;` and a `main` that forwards to that module, and
 //! nothing else, while [`walked`] follows the declaration through every file it reaches and
 //! finds each outside the crate's source directory, and the package includes neither the root
-//! nor a file it reaches. An ordering in a reached file is no site: the classification lists
+//! nor a file it reaches. These are comparisons of paths as texts, so the root, each reached
+//! file and each file the package includes from outside it is held to the names its
+//! directories list ([`spelled`]): a path that no listing spells keeps the root's stop. An
+//! ordering in a reached file is no site: the classification lists
 //! the files the package includes and no other. A judged path attribute whose target leaves the
 //! checkout ends the classification in every source the classifier tokenizes and in every file
 //! [`walked`] reads; the walk ends at the first load that keeps the root's stop and reads no
@@ -2342,6 +2345,21 @@ fn linked(root: &Path, path: &str) -> bool {
     })
 }
 
+/// Whether each component of `path` under `root` is the name of an entry that its directory
+/// lists. A file system that folds case, or that takes several forms of one name, opens an
+/// entry under a spelling its directory does not list, and such a path compares unequal to the
+/// path of the same file as listed. A directory that cannot be listed establishes no spelling.
+fn spelled(root: &Path, path: &str) -> bool {
+    let mut directory = root.to_owned();
+    path.split('/').all(|component| {
+        let listed = fs::read_dir(&directory).is_ok_and(|mut entries| {
+            entries.any(|entry| entry.is_ok_and(|entry| entry.file_name() == component))
+        });
+        directory.push(component);
+        listed
+    })
+}
+
 /// The binary root `module` and the files its one declaration reaches, or `None` where a load
 /// keeps the root's stop. `shim` is the root's [`Held`] value. `walked` places and inspects each
 /// reached file under `tree`, where the survey lists the root, and reads it through `read`,
@@ -2362,7 +2380,9 @@ fn linked(root: &Path, path: &str) -> bool {
 /// another reason than a missing entry or a component that is no directory leaves the one file
 /// unknown and keeps the stop. Each file followed is a regular file, has no symbolic link among
 /// the components of its path as written, stands outside the crate's source directory, is
-/// reached by one declaration alone, is read, and holds no lone `\r`.
+/// reached by one declaration alone, is read, and holds no lone `\r`. The root and each file
+/// followed have a path that its directories list by that spelling ([`spelled`]), so the walk's
+/// comparisons of paths as texts hold for the files.
 ///
 /// # Errors
 ///
@@ -2377,6 +2397,9 @@ fn walked(
     let mut reached = BTreeSet::from([module.to_owned()]);
     let mut open = vec![(module.to_owned(), String::new())];
     while let Some((file, home)) = open.pop() {
+        if !spelled(tree, &file) {
+            return Ok(None);
+        }
         let held = if file == module {
             Arc::clone(shim)
         } else {
@@ -3134,7 +3157,9 @@ impl Classifier<'_> {
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
 /// sources under `tree` whose text holds a path attribute, a binary root whose stop [`walked`]
 /// lifted aside while the package includes neither that root nor a file reached from one: its
-/// declaration then names no file for the search by name. Each crate source is listed under `tree`
+/// declaration then names no file for the search by name. While a root's stop is lifted, an
+/// included file whose path its directories do not list by that spelling ([`spelled`]) counts
+/// as a file reached from one. Each crate source is listed under `tree`
 /// and read through `read` by its path relative to `tree`, and each module file is read through
 /// `read`, both where [`confined`] finds the path under `root` and with the line ends `read` returns:
 /// the classifier reads each `\r\n` as `\n` itself. `scope_files` calls `read` for a path after
@@ -3231,11 +3256,14 @@ pub fn scope_files(
     };
     let included = package_walk(package, root)
         .map(|sources| sources.into_iter().map(located).collect::<Vec<_>>());
-    let exempt = !included.as_ref().is_ok_and(|files| {
-        files
-            .iter()
-            .any(|file| matches!(file, Ok(Some((_, Some(file)))) if survey.reached.contains(file)))
-    });
+    // A path that no listing spells can be a reached file under another spelling.
+    let overlaps = |file: &String| survey.reached.contains(file) || !spelled(root, file);
+    let exempt = survey.reached.is_empty()
+        || !included.as_ref().is_ok_and(|files| {
+            files
+                .iter()
+                .any(|file| matches!(file, Ok(Some((_, Some(file)))) if overlaps(file)))
+        });
     classifier.scope.stop = if exempt { survey.stop } else { survey.kept };
     for holder in survey.holders {
         if exempt && survey.reached.contains(&holder) {
