@@ -21,10 +21,10 @@ the record's own path is a fault: its own line holds its words, so a search of t
 them whatever the record says elsewhere. The own path is told in letters of either case, since
 a file system that folds case opens the record under both spellings. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
-commit its places were read at once, as a code span of a full commit id, in either case, behind
-the words `read at commit`, with any white space between them, a line break included. The three
-words match in either letter case, with the asterisks of emphasis taken off around a word, around
-the mark behind the last word and ahead of the span, and
+commit its places were read at once, as a code span of a full commit id, whose letters may be
+of either case, behind the words `read at commit`, with any white space between them, a line
+break included. The three words match in either letter case, with the asterisks of emphasis
+taken off around a word, around the mark behind the last word and ahead of the span, and
 with one colon, comma or opening parenthesis between the last word and the span. The word
 `read` stands alone or directly behind an ASCII character other than a letter, a digit and an
 underscore, as in `(read`. So `sys_read` opens no declaration, and no more does `read`
@@ -63,14 +63,15 @@ A working-tree file is opened one part of its path at a time, each without follo
 so a path that leads through a symbolic link names no file. The tool reads the kind of the last
 part ahead of its open and opens a regular file alone. Each directory on the way, the top level
 included, needs search permission on Linux and Android, and read permission as well on another
-system, where the tool opens it for reading. A path with a part that reads `.git`, in
-either case, once its trailing dots and spaces are taken off, a socket, a FIFO, another special
+system, where the tool opens it for reading. A path with a part that reads `.git` in letters
+of either case, once its trailing dots are taken off, a socket, a FIFO, another special
 file and a name longer than the file system takes name no file of the working tree. A link, a
 submodule and a file with a NUL byte in its first 8,000 bytes are no text file in either tree,
 and no more is an entry of the commit's tree whose object is a tag, a tree or a commit.
 
 The tool holds the bytes of the two records and of one cited file at a time, each of at most
-134,217,728 bytes. It reads a working-tree file up to that bound, and it takes a committed
+134,217,728 bytes. It reads at most one byte more than that bound of a working-tree file, the
+byte that shows a larger file, and it takes a committed
 file's size from Git, refuses a larger file ahead of the read of its bytes, and ends that read
 one byte past the stated size.
 
@@ -103,15 +104,19 @@ Git's object store lacks, a commit whose tree names a path twice or out of Git's
 a file and a directory of one name or holds an entry whose own name has a `/`, a cited file
 at whose path Git's look-up finds another object than the listing gives, or none, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
-read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD ignored or
-under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no child. Exit 2 with the usage line and the refusal where the
-command line is refused. Exit 120 where a write to a stream fails.
+read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD
+ignored or under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no
+child. Exit 2 with the usage line and the refusal where the command line is refused. Exit 120
+where a write to a stream fails.
 
 A pass of `pinned` shows that each quotation stands on a line of its path where the record says
 it was read. It compares the words inside the quotation marks alone: whether a row restates its
 places rightly, whether the item a row names holds the quoted line, and whether two quotations
 side by side are consecutive lines stay with the reader. A pass of `moved` shows the same of
-the working tree. A fault of `moved` says that the working tree's file holds the quoted words
-on no line. Its cause stays with the reader: a change of the cited line after the record's
-commit, or a row that misquotes it. `pinned` needs the record's commit in the repository's
-object store, so it has no verdict in a shallow clone that lacks it.
+the working tree. A line of `moved` that ends `on no line` says that the working tree's file
+holds the quoted words on no line. Its cause stays with the reader: a change of the cited
+line after the record's commit, or a row that misquotes it. The other fault lines of `moved`
+say what they say under `pinned`: a path that names no text file, a quotation with no path or
+behind the record's own path, and a line that breaks the form. `pinned` needs the record's
+commit in the repository's object store, so it has no verdict in a shallow clone that lacks
+it.
