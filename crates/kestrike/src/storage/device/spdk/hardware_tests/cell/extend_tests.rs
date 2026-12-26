@@ -762,6 +762,10 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     };
     assert_eq!(readers, 2, "the second reader is refused");
     assert_eq!(refused, "the owner's reader: OutOfMemory");
+    assert!(
+        owner.1,
+        "the launch ends the owner through `Owner::ended`, which sets the returned owner's flag"
+    );
     let running = Some((0, None));
     assert_eq!(
         seen.get(),
