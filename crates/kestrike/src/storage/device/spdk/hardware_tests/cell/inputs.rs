@@ -90,8 +90,9 @@ with the state directory's resolved path; an input that reaches an entry at or b
 mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file
 under it, is the operator's to keep out of a run.
 The comparison is by bytes: on a state directory that folds case, a kept name spelled in another case passes the
-check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read in any ASCII case,
-past bytes outside ASCII and ahead of trailing periods, as the staging cleanup reads it.
+check and is the operator's to keep out as well. A kept name's staging suffix .tmp is read as the build's
+record writer reads a staging name: in any ASCII case, past bytes outside ASCII and ahead of trailing periods
+in a build of the later tree, and as the literal .tmp in the start form, whose writer stages at that name alone.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
