@@ -198,6 +198,9 @@ impl Zone {
         VolumeEntry {
             serving: Some(self.serving),
             served: Some(5),
+            read_defects: Some(0),
+            metadata: Some(crate::failover::report::Metadata::Open),
+            retention: crate::failover::rollout::tests::kept(),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
                 outcome: Some(RecoveryOutcome::Completed),
@@ -692,6 +695,307 @@ fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_s
     let survey = zone.step();
     assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
     assert_eq!(zone.unreleased(), 1);
+}
+
+fn step_reporting(zone: &mut Zone, owner_entries: &[VolumeEntry]) -> Survey {
+    zone.publish();
+    zone.fixture.publish(OWNER, owner_entries);
+    zone.surveyed()
+}
+
+fn attach_requests(zone: &Zone, number: u64) -> usize {
+    let sent = super::world::Event::Attach(volume(1), instance(number));
+    let events = zone.fixture.world.events();
+    events.iter().filter(|event| **event == sent).count()
+}
+
+fn bind_live_entries(zone: &Zone) {
+    let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
+    let mut bound = read.value().clone();
+    let live: Vec<u32> = bound.live_attaches().map(|(seq, _)| seq).collect();
+    for event in &mut bound.events {
+        if live.contains(&event.seq) {
+            event.instance = Some(instance(event.host.get()));
+        }
+    }
+    client.replace(&read, bound).unwrap();
+}
+
+#[test]
+fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_takes_its_attach_request()
+ {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    let displacing = reserved(&zone).unwrap();
+    assert!(displacing != host(TARGET) && displacing != admitted.owner);
+    let active = |zone: &Zone| {
+        let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+        let read = client.read::<VolumeRecord>(Key::Volume(admitted.active));
+        read.unwrap().into_value()
+    };
+    assert!(active(&zone).live(displacing).is_none());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    let record_step = Step::RecordAttach {
+        shard,
+        host: displacing,
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    for tick in 0..8 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert!(
+            !survey.plan().steps.contains(&record_step),
+            "tick {tick}: {:?}",
+            survey.plan().steps
+        );
+    }
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    let back = back.expect("the target reads live again");
+    assert_eq!(held_on(&zone, &back), BTreeSet::from([shard]));
+    assert_eq!(reserved(&zone), Some(displacing));
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let requests = attach_requests(&zone, TARGET);
+    let survey = zone.step();
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    assert_eq!(survey.plan().steps, [request]);
+    assert_eq!(
+        attach_requests(&zone, TARGET),
+        requests + 1,
+        "the provider takes the target's attach request"
+    );
+    assert_eq!(zone.record(), admitted);
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    assert_eq!(
+        survey.plan().steps,
+        [record_step],
+        "the displacing host's attach record follows the hold"
+    );
+}
+
+#[test]
+fn a_transfer_s_copy_waits_while_the_listing_s_row_of_its_volume_cannot_be_read_behind_an_omission()
+{
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let unlanded = [super::world::AttachFault::Unlanded; 64];
+    zone.fixture.world.faults.attach.extend(unlanded);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let omitted = zone.step();
+    let requesting = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: crate::failover::zone_loop::status::EnrollPhase::Recorded,
+        host: host(TARGET),
+    };
+    assert_eq!(omitted.status().shards[0].state, requesting);
+    assert_eq!(zone.requests().len(), 0);
+    let rows = zone.fixture.world.volumes.iter_mut();
+    let row = rows.into_iter().find(|row| row.volume == volume(1));
+    let row = row.expect("the active volume's row");
+    row.attachments.clear();
+    row.condition.state = crate::failover::zone_loop::evidence::ListedVolumeState::InUse;
+    for tick in 0..6 {
+        let survey = zone.step();
+        let view = survey.observation().zone.as_ref().unwrap();
+        assert!(view.volumes.is_ok() && view.listing(volume(1)).is_none());
+        assert_eq!(
+            survey.status().shards[0].state,
+            ShardState::Protected,
+            "tick {tick}: a row that reads in use with no attachment omits nothing"
+        );
+        assert_eq!(zone.requests().len(), 0, "tick {tick}: no copy leaves");
+    }
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_ne!(outcome.state, State::Halted);
+    assert_eq!(zone.unreleased(), 1);
+    let row = zone.fixture.world.volumes.iter_mut();
+    let row = row.into_iter().find(|row| row.volume == volume(1)).unwrap();
+    row.attachments = [OWNER, TARGET]
+        .map(|number| instance(number).as_str().to_owned())
+        .into();
+    zone.step();
+    zone.step();
+    assert_eq!(
+        zone.requests().len(),
+        1,
+        "the copy leaves over a row that shows the target"
+    );
+}
+
+fn transfer_behind_a_renamed_standby() -> (Zone, crate::net::ownership::Shard, ExitOperation) {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    let shard = zone.record().shard;
+    super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    (zone, shard, ExitOperation::new([7; 16]).unwrap())
+}
+
+#[test]
+fn a_report_that_drops_the_owner_s_entry_behind_a_drain_keeps_the_shard_held_until_the_progress_bound_halts_the_gate()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use std::collections::BTreeSet;
+    let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.exit = Some(id);
+    zone.exit_status = ExitStatus::Draining;
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    let other = VolumeEntry {
+        shard: crate::net::ownership::Shard::new(2).unwrap(),
+        exit: None,
+        ..zone.owner_entry()
+    };
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let mut halted = None;
+    for tick in 0..70 {
+        let survey = step_reporting(&mut zone, &[other]);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+        let owner = owner.unwrap();
+        let report = owner.report.as_deref().unwrap();
+        assert_eq!(
+            (owner.verdict, owner.answered, report.entries.len()),
+            (live, true, 1),
+            "tick {tick}: the owner reads live under a fresh report that lacks the shard's entry alone"
+        );
+        assert_eq!(
+            held_on(&zone, &survey),
+            BTreeSet::from([shard]),
+            "tick {tick}: a report with no entry of the shard shows nothing of the exit it reported"
+        );
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        if outcome.state == State::Halted {
+            halted = Some((tick, outcome.reason));
+            break;
+        }
+    }
+    let (tick, reason) = halted.expect("the progress bound halts the gate");
+    assert_eq!(reason, Some(Reason::ProgressUnverified));
+    assert!(tick >= 50, "the halt comes at the progress bound: {tick}");
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    let part = zone.sealed();
+    assert_eq!(fired_on_parts("wave-halted", &[part]), 1);
+    assert_eq!(zone.unreleased(), 1, "the halt keeps the action");
+    zone.exit = None;
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::new(),
+        "the owner's entry with no exit of the action ends the hold under the halt"
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
+ {
+    use std::collections::BTreeSet;
+    let (mut zone, shard, _) = transfer_behind_a_renamed_standby();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.fixture.world.faults.reports.insert(host(OWNER));
+    let survey = zone.step();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+    let owner = owner.unwrap();
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let kept = owner.report.as_deref().expect("the earlier report");
+    assert_eq!((owner.verdict, owner.answered), (live, false));
+    assert!(kept.entries.iter().all(|entry| entry.exit.is_none()));
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::from([shard]),
+        "a report the tick could not read shows nothing of what the owner took since"
+    );
+    zone.fixture.world.faults.reports.clear();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+}
+
+#[test]
+fn the_hold_reads_the_exit_of_the_owner_s_entry_on_the_active_volume_in_either_order_of_two_entries()
+ {
+    use std::collections::BTreeSet;
+    let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+    let exit = |status| {
+        Some(Exit {
+            operation: id,
+            status,
+        })
+    };
+    let resumed = ExitStatus::Resumed(Resume::Standby);
+    let active = |zone: &Zone, status| VolumeEntry {
+        exit: exit(status),
+        ..zone.owner_entry()
+    };
+    let elsewhere = |zone: &Zone, status| VolumeEntry {
+        volume: volume(2),
+        exit: exit(status),
+        ..zone.owner_entry()
+    };
+    let rows = [
+        (ExitStatus::Draining, resumed, BTreeSet::from([shard])),
+        (resumed, ExitStatus::Draining, BTreeSet::new()),
+    ];
+    for (on_active, on_other, held) in rows {
+        let (own, other) = (active(&zone, on_active), elsewhere(&zone, on_other));
+        for entries in [[other, own], [own, other]] {
+            let survey = step_reporting(&mut zone, &entries);
+            let view = survey.observation().zone.as_ref().unwrap();
+            let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+            let report = owner.unwrap().report.as_deref().unwrap();
+            let order: Vec<_> = report.entries.iter().map(|entry| entry.volume).collect();
+            assert_eq!(order, entries.map(|entry| entry.volume));
+            assert_eq!(
+                held_on(&zone, &survey),
+                held,
+                "the active volume's entry reads {on_active:?}, in the order {order:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1462,6 +1766,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let designate = Step::Designate {
@@ -1714,6 +2019,7 @@ fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
@@ -2247,6 +2553,9 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                 let mut owned = VolumeEntry {
                     serving: Some(Serving::Serving),
                     served: Some(5),
+                    read_defects: Some(0),
+                    metadata: Some(crate::failover::report::Metadata::Open),
+                    retention: crate::failover::rollout::tests::kept(),
                     ..entry(
                         name.as_str(),
                         shard,
@@ -2307,6 +2616,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         seen: Some(([1; 16], 1)),
         admitted_us: cell.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     assert_eq!(
         cell.zone
@@ -4120,7 +4430,8 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
+    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    held.into_keys().collect()
 }
 
 #[test]
@@ -4534,7 +4845,8 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
+    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    held.into_keys().collect()
 }
 
 /// A transfer's target that holds a live attach of the active volume with no enrolled pair cannot take over, so
@@ -5652,50 +5964,57 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 /// survey's label.
 #[test]
 fn a_device_hold_the_survey_names_for_another_attached_host_halts_a_watched_transfer() {
-    let mut cell = shared_candidate();
-    cell.zone.command(handoff_of(&cell, 1)).unwrap();
-    turn_over(&mut cell, None);
-    turn_over(&mut cell, None);
-    assert_eq!(unreleased_of(&cell), 1);
-    let record = cell.shard(1);
-    let held = VolumeEntry {
-        shard: record.shard,
-        phase: Some(crate::failover::report::Phase::Held),
-        ..bare(record.active.as_str(), RecordedRole::Standby)
-    };
-    cell.fixture.publish(1, &[held]);
-    cell.lose(1);
-    let mut served = owner_tick(&mut cell, None);
-    for _ in 0..12 {
+    for foreign in [false, true] {
+        let mut cell = shared_candidate();
+        cell.zone.command(handoff_of(&cell, 1)).unwrap();
+        turn_over(&mut cell, None);
+        turn_over(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
+        let record = cell.shard(1);
+        let held = VolumeEntry {
+            shard: record.shard,
+            phase: Some(crate::failover::report::Phase::Held),
+            ..bare(record.active.as_str(), RecordedRole::Standby)
+        };
+        cell.fixture.publish(1, &[held]);
+        cell.lose(1);
+        let mut served = owner_tick(&mut cell, None);
+        for _ in 0..12 {
+            assert_eq!(
+                (served.held, served.gate),
+                (false, (State::Verifying, None))
+            );
+            if served.row == UNPLACED {
+                break;
+            }
+            served = owner_tick(&mut cell, None);
+        }
+        assert_eq!(served.row, UNPLACED);
+        let starting = VolumeEntry {
+            serving: None,
+            ..entry(
+                record.active.as_str(),
+                1,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        if foreign {
+            super::actuate::plant_volume(&cell, 1, |held| {
+                held.shard = Some(super::actuate::shard(9));
+            });
+        }
+        let guarded = owner_tick(&mut cell, Some(starting));
         assert_eq!(
-            (served.held, served.gate),
-            (false, (State::Verifying, None))
+            guarded,
+            OwnerTick {
+                row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+                held: false,
+                gate: (State::Halted, Some(Reason::RestartRefused)),
+            }
         );
-        if served.row == UNPLACED {
-            break;
-        }
-        served = owner_tick(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
     }
-    assert_eq!(served.row, UNPLACED);
-    let starting = VolumeEntry {
-        serving: None,
-        ..entry(
-            record.active.as_str(),
-            1,
-            record.generation.get(),
-            record.attempts,
-        )
-    };
-    let guarded = owner_tick(&mut cell, Some(starting));
-    assert_eq!(
-        guarded,
-        OwnerTick {
-            row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
-            held: false,
-            gate: (State::Halted, Some(Reason::RestartRefused)),
-        }
-    );
-    assert_eq!(unreleased_of(&cell), 1);
 }
 
 /// HOLD-DUE on a shard with no watched action: a replacing shard whose correlated hold comes due halts the gate
@@ -6453,6 +6772,7 @@ fn a_row_restored_over_a_latched_halt_or_a_reopen_s_carried_halt_is_sent_only_be
             seen: Some(([1; 16], 1)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let sent = zone.requests().len();
         zone.rebuild(vec![row]);

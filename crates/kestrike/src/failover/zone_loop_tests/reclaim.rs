@@ -429,6 +429,87 @@ fn a_reclaimed_entry_bound_to_an_instance_a_live_host_holds_through_the_director
     }
 }
 
+#[test]
+fn an_entry_on_an_instance_a_live_host_holds_through_the_directory_stops_no_later_detach_of_its_shard()
+ {
+    for kind in [EventKind::Ended, EventKind::Gone] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let record = cell.shard(1);
+        let standby = record.standby.unwrap();
+        let named = [record.owner, standby];
+        let mut free = (1..=6).map(host).filter(|held| !named.contains(held));
+        let (first, later) = (free.next().unwrap(), free.next().unwrap());
+        let (shared, own) = (instance(standby.get()), instance(later.get()));
+        plant_volume(&cell, 1, |held| {
+            let at = held.live(standby).unwrap();
+            let standing = held.events.iter_mut().find(|entry| entry.seq == at);
+            standing.unwrap().instance = None;
+            for (of, kind, bound) in [(first, kind, shared), (later, EventKind::Ended, own)] {
+                held.push(EventKind::Attach, of, ERA).unwrap();
+                let entry = held.events.last_mut().unwrap();
+                (entry.kind, entry.instance) = (kind, Some(bound));
+            }
+        });
+        cell.fixture.world.attach(volume(1), own);
+        run(&mut cell, 200, |cell| gone(cell, 1, later));
+        assert_eq!(detaches(&cell), [own], "{kind:?}");
+        let left = cell
+            .volume(1)
+            .latest_entry(first)
+            .map(|(_, entry)| entry.kind);
+        assert_eq!(left, Some(kind), "{kind:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_detach_step_asks_none_where_a_live_host_took_the_instance_behind_the_survey() {
+    for kind in [EventKind::Ended, EventKind::Gone] {
+        for taken in [true, false] {
+            let row = format!("{kind:?}, taken {taken}");
+            let mut cell = Cell::new(6, 1);
+            cell.fixture.waiting = true;
+            cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+            let record = cell.shard(1);
+            let named = [Some(record.owner), record.standby];
+            let mut free = (1..=6)
+                .map(host)
+                .filter(|&held| !named.contains(&Some(held)));
+            let (reclaimed, taker) = (free.next().unwrap(), free.next().unwrap());
+            let bound = instance(taker.get());
+            plant_volume(&cell, 1, |held| {
+                held.push(EventKind::Attach, reclaimed, ERA).unwrap();
+                let entry = held.events.last_mut().unwrap();
+                (entry.kind, entry.instance) = (kind, Some(bound));
+            });
+            cell.fixture.world.attach(volume(1), bound);
+            let survey = cell.survey();
+            let detach = Step::Detach {
+                shard: record.shard,
+                host: reclaimed,
+            };
+            assert!(survey.plan().steps.contains(&detach), "{row}");
+            if taken {
+                plant_volume(&cell, 1, |held| {
+                    held.push(EventKind::Attach, taker, ERA).unwrap();
+                });
+                assert!(cell.volume(1).bound_by_lookup(taker), "{row}");
+            }
+            let outcomes = cell.actuate(&survey);
+            let line = outcomes.iter().find(|outcome| outcome.step == detach);
+            let (verdict, asked) = match taken {
+                true => (Verdict::Wait(Reason::Moved), vec![]),
+                false => (Verdict::Advance, vec![bound]),
+            };
+            assert_eq!(line.map(|outcome| outcome.verdict), Some(verdict), "{row}");
+            assert_eq!(detaches(&cell), asked, "{row}");
+            cell.clean();
+        }
+    }
+}
+
 fn recording(of: Host) -> impl Fn(&Step) -> bool {
     move |step| matches!(*step, Step::RecordAttach { host, .. } if host == of)
 }
@@ -3339,7 +3420,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
     cell.silent.extend([high, low, other].map(Host::get));
     let observation = cell.survey().observation().clone();
     let stuck: BTreeSet<(VolumeId, u32)> = entries.into_iter().collect();
-    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
     let context = Context {
         bounds: &cell.bounds,
         now_us: cell.now_us,
