@@ -2352,6 +2352,13 @@ fn runbook_references_resolve_but_for_the_readmes_placeholders() {
         .map(|(path, _)| path)
         .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
         .collect();
+    let regular = |page: &PathBuf| {
+        matches!(
+            ownership::open_regular(page),
+            Ok(ownership::Opened::File(_))
+        )
+    };
+    assert!(pages.iter().all(regular), "{pages:?}");
     let placeholders = [
         "destination",
         "destination",
