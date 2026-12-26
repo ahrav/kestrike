@@ -4603,8 +4603,9 @@ pause fails and still end at their bounds. The
 wait for a line's writer ends at a failed pause.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
-the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
-where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
+the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM by the job
+specification `%?lane-supervise` and calls `wait` for it
+where the `kill` returned 0. The lane then exits 125 where that `wait` returned 125, the tool's code for
 a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
 record that a receipt reads as an interrupted run, unless the handler could not write it: where its
 write fails, or its unlink of the entry at `exit.txt`, the handler leaves the name as

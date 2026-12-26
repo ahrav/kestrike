@@ -418,18 +418,8 @@ unset COPY_PID
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # The handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
 # fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
-# Bash leaves a `wait` for a trapped signal by a jump out of its signal
-# handler, and where the kernel had just ended that `wait` with the tool's
-# exit, the jump drops the exit: the kernel has then reaped the tool, the
-# shell's job table holds it as running, and a `wait` for it would last until
-# another child of the shell ends. A `kill` that finds no process at the tool's
-# ID names a tool the shell has reaped, with no exit to wait for. Where the
-# `NStgid` line of `/proc/self/status` holds one entry, this shell's ID, `/proc`
-# belongs to this shell's PID namespace, and the handler signals the tool only
-# if the tool's record names this shell as its parent. On every other reading
-# of that file the handler signals the tool by its ID alone.
 on_signal() {
-  local copier record unwritten said='' code=143
+  local held job own='' record signal unwritten said='' code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
@@ -442,23 +432,27 @@ on_signal() {
   elif ! unwritten=$({ set -C; printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
     said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
   fi
-  if [ -n "$CHILD" ]; then
-    record=''
-    builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
-    if [[ $record == *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
+  record=''
+  builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
+  [[ $record != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]] || own=1
+  for job in '%?lane-supervise' '%?COPY'; do
+    held=$CHILD signal=TERM
+    [ "$job" != '%?COPY' ] || held=${COPY_PID-} signal=KILL
+    [ -n "$held" ] || continue
+    if [ -n "$own" ]; then
       record=''
-      builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
-      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
+      builtin read -r -d '' record 2>/dev/null < "/proc/$held/stat" || true
+      [[ ${record##*) } == ?" $BASHPID "* ]] || record=''
     else
-      ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
+      record=$held
+      kill -0 "$held" 2>/dev/null || record=''
     fi
-  fi
-  [ "$code" -eq 125 ] || code=143
-  copier=${COPY_PID-}
-  if [ -n "$copier" ]; then
-    kill -KILL "$copier" 2>/dev/null || true
-    wait "$copier" 2>/dev/null || true
-  fi
+    if [ -z "$record" ]; then
+      said+="${said:+$'\n'}rust-lane.sh: the ID $held that the shell holds for its job $job names no child of this shell: the lane sends no signal there"
+    elif kill "-$signal" "$job" 2>/dev/null; then
+      wait "$held" 2>/dev/null || [ "$?" -ne 125 ] || [ "$signal" != TERM ] || code=125
+    fi
+  done
   if [ -n "$said" ]; then
     trap '' PIPE
     echo "$said" >&2 || true
@@ -900,7 +894,7 @@ judge() {
   exec {ended}<&-
   if [ "$waited" -gt 128 ]; then
     echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
-    kill -KILL "$copier" 2>/dev/null || true
+    kill -KILL '%?COPY' 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
