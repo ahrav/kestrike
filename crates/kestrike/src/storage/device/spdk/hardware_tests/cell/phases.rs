@@ -377,6 +377,10 @@ impl Step {
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
+    ///
+    /// # Errors
+    ///
+    /// If `fcntl` fails or the closer or worker thread fails to start, the calling thread drops `go`. A peer stalled in a write to `go` can block the close and delay the return indefinitely.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
         let (go, ready) = ends.ends();
         let fds = [go.as_raw_fd(), ready.as_raw_fd()];
