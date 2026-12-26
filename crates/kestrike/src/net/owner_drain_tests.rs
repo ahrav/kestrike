@@ -39,6 +39,7 @@ pub(crate) enum Plant {
     HitsRefused,
     /// `ServeCore::put_results_queued` reads every queued PUT RESULT, a replay of a retained terminal included.
     ReplaysCounted,
+    RemovalSkippedForKey,
 }
 
 thread_local! {

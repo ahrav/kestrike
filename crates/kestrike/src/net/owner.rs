@@ -20,6 +20,7 @@
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry.
 //! - COMMITTED-REPEAT: the owner queues a wire INVALIDATE's INVALIDATED during frame handling, after removal succeeds, when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value already blocks the entry.
+//! - REMOVAL-ONCE: a hold reuses the prior removal when coverage for the same key contains the entry's interval.
 
 // The tests of this module and of the modules below it build in the
 // library's test target, where `net`'s own `unit_test!` would give them to
@@ -4515,7 +4516,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, as [`Storage::invalidate`](crate::storage::Storage::invalidate), then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. Removal ends every version of `key`, treating versions outside `interval` as hidden evictions. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, as [`Storage::invalidate`](crate::storage::Storage::invalidate), then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. Removal ends every version of `key`, treating versions outside `interval` as hidden evictions. REMOVAL-ONCE: when the coverage holds an interval for `key` that contains `interval`, the hold reuses the prior removal and returns `Ok(None)`. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
     ///
     /// # Errors
     ///
@@ -4572,7 +4573,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             return Ok(None);
         }
-        // COMMITTED-REPEAT: an acknowledged coverage write of the tenure already blocks the entry, so the owner queues the asker's INVALIDATED as soon as the removal succeeds.
+        // REMOVAL-ONCE: the owner skips the removal when the coverage holds an interval for the same key that contains the entry's entire interval.
+        let once = (self.coverage.as_ref())
+            .and_then(Fencing::coverage)
+            .is_some_and(|coverage| coverage.holds(&entry.0, entry.1));
+        #[cfg(test)]
+        let once = once || {
+            use super::owner_drain_tests::{Plant, planted};
+            planted(Plant::RemovalSkippedForKey)
+                && (self.coverage.as_ref())
+                    .and_then(Fencing::coverage)
+                    .is_some_and(|coverage| coverage.excludes(&entry.0, CacheVersion(0)))
+        };
+        // COMMITTED-REPEAT: when the serving tenure's acknowledged coverage already blocks the entry, the owner queues the asker's INVALIDATED during frame handling: immediately if REMOVAL-ONCE applies, otherwise after removal succeeds.
         if let Some(asker) = asker
             && matches!(
                 self.volume.authority_state(),
@@ -4580,14 +4593,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )
             && (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry))
         {
-            let removal = self.invalidate(&entry.0, tries, budget)?;
+            let removal = if once {
+                None
+            } else {
+                Some(self.invalidate(&entry.0, tries, budget)?)
+            };
             self.serve.queue_invalidated(asker, entry);
-            return Ok(Some(removal));
+            return Ok(removal);
         }
         if self.invalidations.len() == INVALIDATIONS {
             return Err(InvalidateError::Contended);
         }
-        let removal = if self.invalidations.iter().any(|held| held.0 == entry) {
+        let removal = if once || self.invalidations.iter().any(|held| held.0 == entry) {
             None
         } else {
             Some(self.invalidate(&entry.0, tries, budget)?)
@@ -4599,7 +4616,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(removal)
     }
 
-    /// The owner ignores admitted INVALIDATE frames with inverted intervals. For COMMITTED-REPEAT, the frame must be independent of every held pair in its session, the authority must be `Serving`, and [`Fencing::acknowledged_blocks`] must confirm that the page blocks the entry. The owner removes the object for the frame's key and, after removal succeeds, queues INVALIDATED in the same call. For other admitted frames, the owner holds the interval from the allocation field through the offset field as in [`Owner::invalidate_interval`]. The owner queues INVALIDATED when [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`].
+    /// The owner ignores admitted INVALIDATE frames with inverted intervals. For COMMITTED-REPEAT, the frame must be independent of every held pair in its session, the authority must be `Serving`, and [`Fencing::acknowledged_blocks`] must confirm that the page blocks the entry. The owner queues INVALIDATED in the same call: immediately if REMOVAL-ONCE applies, otherwise after it removes the object for the frame's key. For other admitted frames, the owner holds the interval from the allocation field through the offset field as in [`Owner::invalidate_interval`]. The owner queues INVALIDATED when [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`].
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {

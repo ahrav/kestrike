@@ -1073,6 +1073,13 @@ impl Coverage {
         }
     }
 
+    /// Whether an interval held for `key` contains `interval`. A saturated page holds no interval, so the answer there
+    /// is `false`.
+    pub(crate) fn holds(&self, key: &[u8; 32], interval: Interval) -> bool {
+        self.find(key, self.hash(key), |other| interval.within(other))
+            .is_some()
+    }
+
     fn page_saturated(&self, key: &[u8; 32]) -> bool {
         self.saturated_pages != 0 && self.saturated[usize::from(page_of(key, self.pages))]
     }
