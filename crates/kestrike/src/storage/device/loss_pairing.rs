@@ -183,7 +183,7 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Sampled", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/hold.rs", "HoldAt", "device/spdk/hardware_tests/gated/hold_tests.rs"),
-    row!(Wrapper, "device/spdk/hardware_tests/warm_cycle/bootstrap_deadline.rs", "Timing"),
+    row!(Wrapper, "device/spdk/hardware_tests/warm_cycle/bootstrap_deadline.rs", "Timing", "device/spdk/hardware_tests/warm_cycle/bootstrap_deadline_tests.rs"),
     row!(Wrapper, "device/sim_tests.rs", "LateStore"),
     row!(Wrapper, "device/disk_contract_control_tests.rs", "Broken"),
     row!(Wrapper, "device/spdk/reach_tests.rs", "Recording<'_>"),
