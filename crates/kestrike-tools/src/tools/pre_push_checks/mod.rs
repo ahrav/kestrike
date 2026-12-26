@@ -173,7 +173,6 @@ pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<(
         return fail(&unhandled(&error), 2);
     }
     let destination = args.first().map_or(OsStr::new(""), OsString::as_os_str);
-    let url = args.get(1).map_or(OsStr::new(""), OsString::as_os_str);
     let top = match std::path::absolute(top) {
         Ok(top) => top,
         Err(error) => {
@@ -183,7 +182,7 @@ pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<(
             );
         }
     };
-    push(&top, destination, url).unwrap_or_else(|code| code)
+    push(&top, destination).unwrap_or_else(|code| code)
 }
 
 fn unhandled(error: &io::Error) -> String {
@@ -277,7 +276,7 @@ fn formed(lines: &[Text], mut probe: impl FnMut() -> Result<(), Exit>) -> Result
 /// line, plans them, and runs the scans, the guard and the checks
 /// in that order. It returns the exit code, through `Err` where the push ends early.
 /// A recorded signal takes precedence over the refusal of a malformed ref line.
-fn push(top: &Path, destination: &OsStr, url: &OsStr) -> Result<Exit, Exit> {
+fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let mut input = Vec::new();
     worktree::scratch()?;
     let read = io::stdin().lock().read_to_end(&mut input);
@@ -288,7 +287,7 @@ fn push(top: &Path, destination: &OsStr, url: &OsStr) -> Result<Exit, Exit> {
     let lines = Text::from_os(OsStr::from_bytes(&input)).splitlines();
     drop(input);
     formed(&lines, cancel::check).map_err(|failure| refused(&failure))?;
-    let started = Plan::new(destination, cancel::check).map(|plan| plan.at(url));
+    let started = Plan::new(destination, cancel::check);
     cancel::check()?;
     let mut plan = started.map_err(|failure| refused(&failure))?;
     for line in &lines {

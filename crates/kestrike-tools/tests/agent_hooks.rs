@@ -1337,10 +1337,7 @@ impl Repo {
         );
         assert_eq!(
             self.launched(),
-            (
-                "pre-push-checks\norigin\nremote-url\n".to_owned(),
-                DELETION.to_owned()
-            ),
+            ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
             "{row}"
         );
     }
@@ -1413,10 +1410,7 @@ fn pre_push_preserves_global_guard_arguments_input_and_failure() {
     );
     assert_eq!(
         repo.launched(),
-        (
-            "pre-push-checks\norigin\nremote-url\n".to_owned(),
-            DELETION.to_owned()
-        ),
+        ("pre-push-checks\norigin\n".to_owned(), DELETION.to_owned()),
         "the link's name"
     );
 }
@@ -1428,7 +1422,7 @@ fn pre_push_without_global_hook_path_passes() {
     assert_eq!(done.code, Some(0), "{done}");
     assert_eq!(
         repo.launched(),
-        ("pre-push-checks\n\n\n".to_owned(), String::new())
+        ("pre-push-checks\n\n".to_owned(), String::new())
     );
 }
 
@@ -2141,7 +2135,7 @@ fn pre_push_gives_the_tool_and_the_global_hook_the_bytes_of_its_input() {
         assert_eq!(done.code, Some(37), "{row}: {done}");
         assert_eq!(
             bytes(repo.path.join("tool.args")),
-            b"pre-push-checks\norigin\nremote-url\n",
+            b"pre-push-checks\norigin\n",
             "{row}: {done}"
         );
         assert_eq!(

@@ -10,13 +10,13 @@ use std::fmt;
 
 use crate::environ::Environ;
 use crate::git::{is_object_id, push_environ};
-use crate::text::{Text, strip_str, words};
+use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
-    destination_main, destination_refs, git, holds_check, holds_links_registry, links, null_id,
-    project_url, sent_commits, sources,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
+    sources,
 };
 use super::table::{
     JUDGES_SOURCES, cell_starts_input, cell_starts_own, chaos_change, gameday_input,
@@ -48,7 +48,6 @@ pub struct Plan {
     probe: Probe,
     tracked: Vec<OsString>,
     remote: bool,
-    project: Option<OsString>,
     comparisons: HashMap<(Text, Check), Vec<Comparison>>,
     planned: Vec<(Text, Vec<Check>, Option<Text>)>,
     scans: Vec<(Text, Text)>,
@@ -72,7 +71,6 @@ impl fmt::Debug for Plan {
         f.debug_struct("Plan")
             .field("tracked", &self.tracked)
             .field("remote", &self.remote)
-            .field("project", &self.project)
             .field("planned", &self.planned)
             .field("comparisons", &self.comparisons)
             .field("scans", &self.scans)
@@ -115,7 +113,6 @@ impl Plan {
             probe,
             tracked,
             remote,
-            project: None,
             comparisons: HashMap::new(),
             planned: Vec::new(),
             scans: Vec::new(),
@@ -125,14 +122,6 @@ impl Plan {
             sent: Vec::new(),
             sent_once: HashSet::new(),
         })
-    }
-
-    /// [`Plan::new`] classifies the push as targeting another repository. Each call to `at` updates
-    /// that classification from `url`.
-    #[must_use]
-    pub fn at(mut self, url: &OsStr) -> Self {
-        self.project = project_url(&url.to_string_lossy()).then(|| url.to_owned());
-        self
     }
 
     /// `environ` is the environment of the plan's Git reads, which the scan and the checks start in too.
@@ -368,29 +357,19 @@ impl Plan {
     /// destination is not known to hold: those the remote-tracking refs of the destination reach, and `held`
     /// and its ancestors, the remote commit of a line whose comparison base it is.
     fn record_commits(&self, local: &Text, held: Option<&Text>) -> Result<Vec<Text>, Failure> {
-        let reads = self.reads();
-        let mut main = None;
-        if let (Some(url), None) = (&self.project, held) {
-            let mut tracked = vec![OsString::from("rev-list"), "--max-count=1".into()];
-            tracked.extend(self.tracked.iter().cloned());
-            if self.tracked.is_empty() || strip_str(&git(reads, &tracked)?).is_empty() {
-                main = destination_main(reads, url)?;
-            }
-        }
         let mut args = vec![
             OsString::from("rev-list"),
             "--full-history".into(),
             argument(local),
         ];
-        if held.is_some() || !self.tracked.is_empty() || main.is_some() {
+        if held.is_some() || !self.tracked.is_empty() {
             args.push("--not".into());
             args.extend(held.map(argument));
             args.extend(self.tracked.iter().cloned());
-            args.extend(main);
         }
         args.push("--".into());
         args.extend(record_pathspecs());
-        Ok(words(&git(reads, &args)?).map(Text::from).collect())
+        Ok(words(&git(self.reads(), &args)?).map(Text::from).collect())
     }
 
     /// `guard` returns the chaos record guard's failures in order: each guarded tip's refused entries, then

@@ -391,8 +391,8 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 /// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the weakened-test
 /// scan's report write fails first. The recorded tip also changes a chaos record, which selects the
 /// rows of `rows`.
-/// When `emptied` is true, the `git` wrapper truncates `errors` before the guard's post-scan
-/// `git ls-tree … -- chaos` call. The stand-in logs each check's start. The row
+/// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
+/// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
 /// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip from a clone whose
 /// `origin` has the project's URL, so it sends no commit to the research-artifact scan, and the row
 /// `(None, recorded, true)` pushes to `origin` with `origin/main` at the fixture's base.
@@ -429,7 +429,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     ] {
         if emptied {
             fx.wrap_git_around(
-                r#"for word; do :; done; if [ "$word" = chaos ]; then : > "$STUB_ERRORS"; fi"#,
+                r#"for word; do if [ "$word" = diff-tree ]; then : > "$STUB_ERRORS"; fi; done"#,
             );
         }
         fx.clear();

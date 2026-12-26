@@ -787,7 +787,7 @@ fn the_hosted_step_and_the_hooks_start_the_tool_by_their_modes() {
     let push = text(".githooks/pre-push");
     let tool = "send | bash \"$(dirname -- \"${BASH_SOURCE[0]}\")/../scripts/tool.sh\"";
     let first = push.find(&format!("{tool} no-python --pushed\n"));
-    let second = push.find(&format!("{tool} pre-push-checks \"${{1-}}\" \"${{2-}}\"\n"));
+    let second = push.find(&format!("{tool} pre-push-checks \"${{1-}}\"\n"));
     assert!(matches!((first, second), (Some(first), Some(second)) if first < second));
     assert_eq!(push.matches("tool.sh\" no-python").count(), 1);
 }

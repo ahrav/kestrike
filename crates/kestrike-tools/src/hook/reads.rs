@@ -3,12 +3,10 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::process::Output;
 
 use crate::environ::Environ;
 use crate::git::{self as library, GitError, is_object_id};
-use crate::process::{Interrupt, captured_within};
 use crate::rust_text::{FUNCTION, IGNORE};
 use crate::text::{Text, strip_str, words};
 
@@ -269,14 +267,6 @@ fn place(url: &str) -> Option<(&str, &str)> {
     Some((host, path.strip_suffix(".git").unwrap_or(path)))
 }
 
-/// `project_url` matches `url` against [`REPOSITORY`], ignoring ASCII case in the host and comparing
-/// paths byte for byte.
-pub(super) fn project_url(url: &str) -> bool {
-    place(url)
-        .zip(place(REPOSITORY))
-        .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1)
-}
-
 /// `project_origin` holds where `git remote get-url origin` prints a URL of [`REPOSITORY`]'s host and
 /// path: the host in any case of its ASCII letters, the path byte for byte. A clone with no remote of
 /// that name, where Git exits nonzero, has no such URL. The answer is this clone's own record of where
@@ -284,12 +274,13 @@ pub(super) fn project_url(url: &str) -> bool {
 /// the path in another case, uses the bounds for other repositories: the destination's
 /// remote-tracking refs, which can be stale.
 /// `git remote set-url origin` with the manifest's spelling makes it a clone of the project again.
-/// `git remote set-url origin` preserves the existing `refs/remotes/origin/main`.
-/// When a fetch updates `refs/remotes/origin/main`, the ref points to the commit `origin` advertised for `main`.
-pub(super) fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
+fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
     let shown = output(reads, &["remote", "get-url", "origin"])?;
     let url = String::from_utf8_lossy(&shown.stdout);
-    Ok(shown.status.success() && project_url(strip_str(&url)))
+    let named = place(strip_str(&url)).zip(place(REPOSITORY));
+    Ok(shown.status.success()
+        && named
+            .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1))
 }
 
 /// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].
@@ -305,56 +296,6 @@ fn oversized(local: &Text, count: usize, project: bool) -> Failure {
         "{local}: the push sends {count} commits that the destination is not known to hold, above \
          the bound of {SENT_LIMIT} commits; push the range in parts, or {fetch}"
     ))
-}
-
-pub(super) fn origin_main_object(reads: Reads<'_>) -> Result<Option<OsString>, Failure> {
-    let listed = git(
-        reads,
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/remotes/origin/main",
-        ],
-    )?;
-    let main = listed
-        .lines()
-        .find_map(|line| line.strip_prefix("refs/remotes/origin/main "));
-    Ok(main.map(OsString::from))
-}
-
-const MAIN_WAIT: Duration = Duration::from_secs(10);
-
-/// `destination_main` returns the object ID advertised by `url` for `refs/heads/main` if that ID resolves to a commit in this clone.
-/// `destination_main` waits up to [`MAIN_WAIT`] for `git ls-remote`.
-/// `destination_main` returns `None` if the child runs past that wait or exits nonzero, if its output has no line that is a full object ID, a tab and `refs/heads/main`, or if `git cat-file -e` exits nonzero for that ID as a commit.
-///
-/// # Errors
-///
-/// `destination_main` maps `ls-remote` startup and capture I/O errors to [`GitError::Start`] before calling `probed`.
-/// It propagates errors from `probed` and from running `git cat-file -e` through [`output`].
-pub(super) fn destination_main(reads: Reads<'_>, url: &OsStr) -> Result<Option<OsString>, Failure> {
-    let started = library::git_spawned(reads.environ, |git| {
-        git.args(["ls-remote", "--"])
-            .arg(url)
-            .arg("refs/heads/main");
-        git.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
-        git.stdout(Stdio::piped()).stderr(Stdio::piped());
-        Ok(())
-    });
-    let answered = started
-        .and_then(|child| captured_within(child, MAIN_WAIT, &Interrupt::new()).unwrap_or(Ok(None)));
-    let Some(answer) = probed(reads, answered.map_err(GitError::Start))? else {
-        return Ok(None);
-    };
-    let listed = String::from_utf8_lossy(&answer.stdout);
-    let named = listed
-        .lines()
-        .find_map(|line| line.strip_suffix("\trefs/heads/main"));
-    let Some(main) = named.filter(|id| answer.status.success() && is_object_id(id)) else {
-        return Ok(None);
-    };
-    let held = output(reads, &["cat-file", "-e", &format!("{main}^{{commit}}")])?;
-    Ok(held.status.success().then(|| main.into()))
 }
 
 /// `sent_commits` returns the commits the push of `local` sends that are not in `earlier`, the commits
@@ -391,7 +332,18 @@ pub(super) fn sent_commits(
     let project = project_origin(reads)?;
     let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
     if project {
-        bounds.extend(origin_main_object(reads)?);
+        let listed = git(
+            reads,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/remotes/origin/main",
+            ],
+        )?;
+        let main = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/remotes/origin/main "));
+        bounds.extend(main.map(OsString::from));
     } else {
         bounds.extend(tracked.iter().cloned());
     }
