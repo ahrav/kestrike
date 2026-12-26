@@ -76,12 +76,13 @@ still reads each `.cargo/config.toml` in `<dir>` and in every directory above it
 among them where `<dir>` stands under it, and each `CARGO_` variable of the shell. One that sets a member
 of the release profile gives another digest, and so does one that changes the name Cargo gives the
 registry's directory, as another protocol for crates.io does: the executable holds that name,
-`index.crates.io-1949cf8c6b5b557f`, in 60 paths. Measured on one more host of the kind named below: six
-builds in six directories gave the digest below, one of them inside a checkout of this repository, one on
-another file system and one with rustup's home at another path; a build with `debug = true` under
-`[profile.release]` in a `.cargo/config.toml` two directories above `<dir>`, and a build with
-`CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git`, each gave another. Where the commands print another digest,
-read Cargo's configuration files above `<dir>` and the shell's `CARGO_` variables first.
+`index.crates.io-1949cf8c6b5b557f`, in 60 paths. Measured on one more host of the kind named below: nine
+builds in nine directories gave the digest below, one of them inside a checkout of this repository, one
+on another file system, one with rustup's home at another path, one held to two of the host's 96
+processors, one with `RUSTUP_TOOLCHAIN` naming another toolchain and one under `umask 077`; a build with
+`debug = true` under `[profile.release]` in a `.cargo/config.toml` two directories above `<dir>`, and a
+build with `CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git`, each gave another. Where the commands print another
+digest, read Cargo's configuration files above `<dir>` and the shell's `CARGO_` variables first.
 
 The executable is linked static: Rust's own linker `rust-lld`, the C library of the target
 `aarch64-unknown-linux-musl`, `-C target-feature=+crt-static` and `-C relocation-model=static`. Its type is
