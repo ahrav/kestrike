@@ -1278,7 +1278,7 @@ impl Scratch {
     /// or held under the selected base.
     pub(super) fn selected(temp: &std::path::Path, home: Option<&std::path::Path>) -> Self {
         match crate::scratch::select(temp, home, super::super::commands_tests::euid()) {
-            Ok(base) => Self::under(&super::super::binding::scratch_base(base)),
+            Ok(base) => Self::under(&base),
             Err(refusal) => panic!("{refusal}"),
         }
     }
@@ -1385,9 +1385,6 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         entries.is_empty(),
         "the refused directory holds {entries:?}"
     );
-    if cfg!(kestrike_tsan) {
-        return;
-    }
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
         pinned,
