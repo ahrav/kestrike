@@ -396,23 +396,35 @@ fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fa
 
 /// One row for each coverage case of `added_cases.json`, in that document's order: the case, a
 /// recorded case with the same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
-const ADDED: [[&str; 4]; 3] = [
+const ADDED: [[&str; 4]; 5] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41",
+        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
         "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
     ],
     [
         "coverage-mutant-repeat-from-coverage",
         "coverage-mutant-ack-on-failed-reply",
-        "d64082dcb4e7ef313d168b813c2c05136b13db883e4a3046d47abc6cf73fd495",
+        "e55387332046105fa37a396ca8240ccb4f7973c80de2263d9167933f8a491ee1",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-mutant-repeat-on-committed-timeout",
         "coverage-mutant-ack-on-failed-reply",
-        "bef626741367a4358c66fa8dc8b116f014f9742b545069cb354d0e1fc785f9b8",
+        "e984db9bdf5a6540e136b9b8225425d3886474016474c0f3275d962b7ccb69ad",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-repeatBesideSuccessorsFences",
+        "coverage-run-fencedBeforeFirstFill",
+        "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d",
+        "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
+    ],
+    [
+        "coverage-mutant-repeat-without-acknowledged-write",
+        "coverage-mutant-ack-on-failed-reply",
+        "efcf441a585b327d71fa0298214dd5ad70c663a2eccd7d4aa56785327179252e",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
 ];

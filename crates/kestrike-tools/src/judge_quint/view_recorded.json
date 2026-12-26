@@ -416,7 +416,7 @@
         "NoCoveredResidency",
         "safety"
       ],
-      "sha256": "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41"
+      "sha256": "883adb796b0efb19439b3ecd8deb8f0cf2c724e8beab18801265768eb4db771d"
     },
     "creation.qnt": {
       "properties": [
@@ -927,11 +927,11 @@
       },
       {
         "blobs": {
-          "quint/coverage.qnt": "971a1695676d08360dfc6f5e7f3207e9df64511b"
+          "quint/coverage.qnt": "bb9b647756a73583ee5f1beaa872c23664553d81"
         },
         "changed": [],
         "command": "the SHA-256 of quint/coverage.qnt at commit, where the model also answers a repeat of an acknowledged INVALIDATE with no request, beside its properties as the head's commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the model of commit as well",
-        "commit": "c9cefaa0c6edf3e4d71ec707b512222d1e43e42d",
+        "commit": "cd4e44e2d8b1786bf9450c9b70c043bdaf3df4cc",
         "paths": [
           "quint/coverage.qnt"
         ],

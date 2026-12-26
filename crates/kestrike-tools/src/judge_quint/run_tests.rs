@@ -435,9 +435,9 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                         "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
                     ),
                     (
-                        "c9cefaa0c6edf3e4d71ec707b512222d1e43e42d",
+                        "cd4e44e2d8b1786bf9450c9b70c043bdaf3df4cc",
                         "quint/coverage.qnt",
-                        "971a1695676d08360dfc6f5e7f3207e9df64511b"
+                        "bb9b647756a73583ee5f1beaa872c23664553d81"
                     ),
                 ]
             );

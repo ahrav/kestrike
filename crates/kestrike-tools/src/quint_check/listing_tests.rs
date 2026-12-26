@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "0d6f7a57d64aeac260c55a8fb8f9e5dd66f501781bb05881641668a529b11bdc";
+const LISTING_SHA256: &str = "4e1f8b4a4e4248d499b6a43d217d883af5b60b8fb9ea6b15f28d89f4b914f958";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
