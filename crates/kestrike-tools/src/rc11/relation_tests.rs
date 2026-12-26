@@ -426,7 +426,7 @@ fn a_stray_joint_or_reason_and_an_unnamed_copy_of_a_base_are_refused() {
 #[test]
 fn a_litmus_file_whose_condition_line_is_not_the_declared_condition_is_refused() {
     let condition = "exists (1:r0=0 /\\ 1:r1=2 /\\ 1:r2=0)";
-    let trailed = litmus(S1).replace(condition, &format!("{condition} trailer"));
+    let trailed = litmus(S1).replace(condition, &format!("{condition};"));
     assert_ne!(trailed, litmus(S1));
     let unlisted = |tests: &mut Object| {
         test_of(tests, S1).remove("drops_from");
