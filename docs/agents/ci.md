@@ -3867,7 +3867,9 @@ refusal by the service for a missing permission among them, reads as a
 request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from
 them, and so takes no failed stop call as proof that the request had no
-effect. The run goes on to its polls, which can still show a stop. An
+effect. The run goes on to its polls, which can still show a stop, unless a
+signal that stands when the call returns or a deadline passed by then ends
+it there. An
 operator who reads in an abort mark's `detail` that the service
 refused the request still stops and starts the instance by hand before
 `restore` records a return, as after a lost reply. A read that shows the instance running,
@@ -3922,14 +3924,16 @@ the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
-before any call, refuses a package other than the approval's and any evidence
+before any call, refuses any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), takes
-`stopped.json` and `abort.json`, and whether each stands, from the bytes that
-read held to the seal, refuses where that read holds other bytes for
-`stop.json` than the file it read before its lock, or holds no `stop.json`,
-and writes
+is missing or holds other bytes, a file outside the layout) and then a
+package other than the approval's, refuses where
+that read holds other bytes for `stop.json` than the file it read before its
+lock, or holds no `stop.json`, refuses where that read holds a
+`restoration.json`, takes `stopped.json` and `abort.json`, and whether each
+stands, from the bytes that read held to the seal, and, behind its poll,
+writes
 the restoration with its true time; one dated less than `clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and
@@ -6892,15 +6896,16 @@ equals `4294967295`.
 
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
-and where no commit ahead of the last change declares one, as at the commit
-that first wrote it. Where the history of one parent of the last change
+and where no commit ahead of the last change declares one in a whole history,
+as at the commit that first wrote it. Where, in a whole history, the history of
+one parent of the last change
 declares a `TABLE` and that of another declares none, as where a branch that
 holds the table merges one that never did, the table ahead of the change cannot
 be read on that side. The scan
 then compares nothing, passes, and writes one line to standard error that
 names the head, the last change and each parent that declares none. Where
 each parent of the last change declares a `TABLE`, it refuses, exit 2, with a
-line that names the file and the head:
+line that names the file and the head or the commit it read:
 
 - a `LANDED` that equals the `TABLE` of no parent of the last change, with the
   rows `LANDED` lacks and the rows it holds beside them, parent by parent;
@@ -6913,9 +6918,12 @@ line that names the file and the head:
 - an entry at the path that is no regular file, at the head or at a commit of
   the walk, by the rule the scan holds each path it reads to;
 - a walk that a shallow clone ends ahead of the last change, which the whole
-  history cures.
+  history cures;
+- a commit of the walk behind the head with no `TABLE` at or behind it in a
+  shallow clone, since a commit outside the clone can declare one, which the
+  whole history cures.
 
-The second and the three later refusals hold whatever the parents declare.
+The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 
@@ -7256,6 +7264,29 @@ pull request that cites a mutation report, follow
   no module and no test that a macro's expansion declares, but for a
   `#[test]` fn written in a macro's input, which it asks of the regression
   reader alone.
+- The format check that `REVIEW.md` states protects the read-only review
+  that a reviewer with a shell runs in a pull request's checkout on the
+  reviewer's own host: it starts rustfmt through `rustup run` and the
+  `STABLE` pin of `.github/workflows/agent-checks.yml`, so a toolchain file
+  of that checkout does not choose the program. The hosted review runs its
+  workflow's own format step and has no shell. Take the command from the
+  `REVIEW.md` of the base branch, not from the pull request's. The
+  checkout's `rustfmt.toml` still configures the formatter. The claim holds
+  where the reviewer's path names absolute directories outside the checkout
+  and rustup's home lies outside it: a path entry that is relative or lies
+  inside the checkout lets the checkout choose each program of the command,
+  and no word of the command cures that. A check that did not run prints a
+  line that opens `xargs: rustup:` where `rustup` is missing, and rustup's
+  `error:` line that the toolchain or its rustfmt `is not installed` where
+  the pinned toolchain or its rustfmt is missing; a mismatch prints a
+  `Diff in` header. Those lines tell the two apart on every host. The
+  statuses are those of GNU `xargs` with rustup 1.29.4: 127 where `rustup`
+  is missing, and 123 both where the pinned toolchain or its rustfmt is
+  missing and for a mismatch. Report a check that did not run as not run:
+  start no bare `rustfmt` in its place and install nothing during the
+  review. The entry of 2026-12-24 under "Guidance" in `docs/DECISIONS.md`
+  gives the reason and names the one host shape in which the command starts
+  a plain `rustfmt` of the host.
 
 ### Intake
 
