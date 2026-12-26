@@ -10,7 +10,7 @@ use super::super::device::sim::{
 };
 use super::super::device::{
     Admission, AttachFacts, BufferArena, DeviceAcceptance, DeviceStatus, IO_UNIT, Operation,
-    PoolKind, QuiesceProgress, Quiesced, RefusalReason, SubmitRefusal,
+    PoolKind, QuiesceProgress, Quiesced, Refusal, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
 use super::super::record::RecordConfig;
@@ -579,6 +579,78 @@ fn a_write_and_a_metadata_command_due_at_a_short_read_s_end_go_with_no_following
         (2, 1)
     );
     drop((first, second));
+}
+
+fn offer<'a>(
+    arena: &'a BufferArena<TestPlatform>,
+    scene: &mut Scene<'_, 'a>,
+    set: super::write::WriteSet,
+) -> Result<(), Refusal> {
+    let buffer = arena
+        .acquire(PoolKind::ReceiveWrite)
+        .expect("a free buffer");
+    scene
+        .volume
+        .write_at(set, buffer, 0)
+        .map_err(|(_, refusal)| refusal)
+}
+
+#[test]
+fn a_segment_longer_than_the_join_that_waits_behind_a_run_holds_the_following_read_back() {
+    let storage = storage_joining(4, 4, SMALL);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+    let small = scene.place(0, SMALL, 1);
+
+    scene.get(&small);
+    scene.settle();
+    assert_eq!(
+        scene.sent(),
+        1,
+        "premise: a lone short read of this volume is followed"
+    );
+
+    scene.run_to(10_000);
+    scene.get(&small);
+    scene.volume.begin_write_turn(0);
+    let short = join(&storage, &arena, &mut scene);
+    let (long, set) = write_set(&storage, &mut scene.volume, 3);
+    assert!(
+        matches!(
+            offer(&arena, &mut scene, set),
+            Err(Refusal::TableFull { .. })
+        ),
+        "premise: the three-unit segment is refused behind the run that waits"
+    );
+    assert!(
+        scene.volume.opening_claim == Some(set),
+        "premise: the refused segment's set holds the claim on the next run opening"
+    );
+    scene.run_to(11_000);
+    assert_eq!(
+        (scene.finished.len(), scene.volume.open_runs.len()),
+        (2, 1),
+        "premise: the short read ended while the turn's allowance held the run and the segment behind it"
+    );
+    assert_eq!(
+        (scene.sent(), scene.control.outstanding()),
+        (1, 0),
+        "a segment longer than the join that waits behind a run holds the send back on an idle device"
+    );
+
+    scene.volume.begin_write_turn(8);
+    assert_eq!(
+        offer(&arena, &mut scene, set),
+        Ok(()),
+        "the segment goes out behind the run its flush submits"
+    );
+    scene.settle();
+    assert_eq!(
+        (scene.control.accepted(Operation::Write), scene.sent()),
+        (2, 1),
+        "the run and the segment are two commands, and the send the gate refused is dropped"
+    );
+    drop((short, long));
 }
 
 /// An outstanding following read occupies one of two read-share slots. The volume accepts the first arriving GET's command during its own `read` call, and the GET reads its requested bytes. A second GET waits for a slot.
