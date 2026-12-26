@@ -81,6 +81,7 @@
 //!   a fresh listing that both read the host's instance missing; where the row passes the check and the fresh
 //!   listing omits the instance, the step waits `Reason::Moved` and the next survey decides (CALL-ROTATION in
 //!   `zone_loop::actuate`).
+//!   When the shard record names the spare, `retire_spare` checks that the volume record names the shard before retiring the volume (ACTIVE-NOT-RETIRED in `failover::reconcile`).
 //!   The loop keeps the rejected volume in memory until that retirement settles and repeats it on
 //!   later ticks whatever the listing then shows. A replacement whose record reads retired raises `Reason::Foreign`
 //!   with no listing read, after the settling shard write while the shard record still names it spare. A loop
@@ -163,6 +164,7 @@
 //!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld. An abandon the loop owes
 //!   follows the entry it keeps in place of this tick's listing, under the same unheld receipt and behind the
 //!   same receipt read (ABANDON-OWED).
+//!   When the shard record names a spare short of retired whose record names no shard, `abandon` raises `Reason::Step` with `ForeignVolume` on every repeat, before the receipt write.
 //! - SPARE-HOST-LOST: `spare_host_lost` requires a non-retired `held` record and a lost survey verdict for the host
 //!   named in its attach event.
 //! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. From its write spend the loop
@@ -1331,6 +1333,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `target` when its own shard read names it, writes its retired state and settles. The receipt keeps the volume
     /// as created, and the shard waits for the operator. The volume stays in this loop's memory until the retirement
     /// settles, so a later tick repeats a retirement that failed whatever its listing then shows.
+    /// When the shard record names a spare short of retired whose record names no shard, `judge_spare` returns `ForeignVolume` and `reject` raises `Reason::Step` before its write spend.
     fn reject(
         &mut self,
         (shard, target): (Shard, Target),
@@ -1338,7 +1341,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         trigger: Trigger,
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
+        let Some(request) = Retirement::new(shard, volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
         };
         let judged = match self.reconciler.judge_spare(shard, &request) {
@@ -1819,7 +1822,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (observed, volume): (&Receipt, VolumeId),
         budget: &mut Budget<'_>,
     ) -> Result<Retired, Verdict> {
-        let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
+        let request = Retirement::new(shard, volume, Role::Spare, target, Trigger::VolumeState);
         let Some(request) = request else {
             return Err(self.conflicted());
         };
