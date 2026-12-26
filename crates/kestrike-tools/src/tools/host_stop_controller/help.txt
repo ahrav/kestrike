@@ -84,8 +84,9 @@ The snapshot directory, written by the store's reader:
      the directory itself, as `DIR/../operator.json`, passes. The rule exists for a link or another entry that the
      judge refuses there, which the operator removes; a path through `records/` or `injection/` is refused as well
      and is named again without them; one of those paths longer than the 4095 bytes the system opens, refused ahead
-     of the comparison; one of those paths that cannot be resolved; a snapshot path or alarm name with a
-     control character or no UTF-8 form.
+     of the comparison; one of those paths that cannot be resolved, which includes one with a component whose lookup
+     fails otherwise than for a missing entry, as where its links lead past the 4095 bytes of one lookup; a snapshot
+     path or alarm name with a control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
   3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (the judge
