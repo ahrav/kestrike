@@ -306,3 +306,54 @@ fn a_rollback_whose_disconnect_returns_at_the_attach_s_deadline_parks_the_owner_
         },
     );
 }
+
+#[test]
+fn an_attach_that_succeeds_behind_its_deadline_is_contained_and_ends_the_step_with_the_phase_s_error()
+ {
+    child(
+        "gates::an_attach_that_succeeds_behind_its_deadline_is_contained_and_ends_the_step_with_the_phase_s_error",
+        || {
+            let bdfs = ["0000:5d:11.0", "0000:5d:11.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
+                let preclaimed = bdf.ends_with(".1");
+                let (pause, paused) = pause();
+                let step = apart_live(bdf, Live::Recorded, move |hooks| {
+                    hooks.claimed = preclaimed;
+                    Scripted::entering(Call::RegisterTimeout, paused);
+                });
+                pause.entered();
+                clocked(&step.deadlines, Deadline::Attach, late);
+                pause.resume();
+                let (outcome, log, attached, held) = step
+                    .ended
+                    .recv_timeout(SETTLED)
+                    .expect("the step returned behind its late attach");
+                assert_eq!(
+                    outcome,
+                    Err(Unjudged::Error(
+                        "attach: the phase outlived its deadline".to_owned()
+                    )),
+                    "{how}"
+                );
+                assert_eq!(
+                    log.last(),
+                    Some(&Call::RegisterTimeout),
+                    "{how}: no native call begins behind the crossing: {log:?}"
+                );
+                assert!(attached, "{how}: the controller stays attached");
+                assert_eq!(step.contained(), 1, "{how}: the supervisor contained once");
+                assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
+                assert_eq!(began(&step.deadlines), [Deadline::Attach], "{how}");
+                assert!(
+                    held,
+                    "{how}: the device lock stays held behind the late attach, read on the step's thread"
+                );
+                assert!(
+                    step.held.try_recv().is_err(),
+                    "{how}: the step returned and parked nowhere"
+                );
+            }
+        },
+    );
+}
