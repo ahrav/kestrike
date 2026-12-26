@@ -22,15 +22,16 @@
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
 //!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a value that
-//!   passes its type, under the largest object's key, the entry cap's two keys, the key count's or the
-//!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
-//!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
-//!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
-//!   largest command; and, under the clients' key, a client count the write share of the command table does
-//!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
-//!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
-//!   plan holds two ceilings that no key sets, the engine budget and the guard's limit, and the refusal at each
-//!   says which keys lower the charge and that a sizing which needs them as they are needs more than one owner.
+//!   passes its type, under the largest object's key, the key count's, for the entry cap and for the count, or
+//!   the volume's, the count and the volume's bytes by checked conversions that no value fails on the 64-bit
+//!   targets the storage builds for; a warm load's guard above the plan's own limit and a sizing that keeps no
+//!   object at rest, under the three sizing keys; under the reservation pool's key, a reservation report above
+//!   the storage driver's largest command; and, under the clients' key, a client count the write share of the
+//!   command table does not cover. A reservation command count that leaves a write no slot is refused with no
+//!   key: the count is the command reserve, which no key of the configuration sets, and the refusal's printed
+//!   form says so. The plan holds two ceilings that no key sets, the engine budget and the guard's limit, and
+//!   the refusal at each says which keys lower the charge and that a sizing which needs them as they are needs
+//!   more than one owner.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -225,7 +226,7 @@ use crate::storage::device::MAX_COMMAND;
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
-    CpuSet, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
+    CpuSet, EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig,
     Storage, StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
     VolumeConfig, VolumeWatermarks,
@@ -235,13 +236,11 @@ use crate::storage::{
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 /// The key the volume's units are counted from.
 const VOLUME: [&str; 1] = ["volume_bytes"];
-/// The key the configured key count comes from, which sizes the layout's entries, its delta region and the
+/// The key the configured key count comes from, which sizes the layout's entry cap, its delta region and the
 /// free-slot floor.
 const KEYS: [&str; 1] = ["keys_max"];
-/// The key the largest object's extents are counted from.
+/// The key the largest object's bytes are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
-/// The two keys the layout's entry cap is counted from, a key's entries times the keys.
-const ENTRIES: [&str; 2] = ["keys_max", "object_bytes"];
 /// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
 /// count is the command reserve, which no key of the configuration states, so a refusal of that count names no
 /// key.
@@ -277,9 +276,8 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
-    `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
-    a workload that needs all three as they are needs more than one owner";
+    cap, one more than `keys_max`, and with the units of `volume_bytes`, so fewer keys or a smaller \
+    `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
 /// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
 /// comparison of them passes for every plan.
@@ -403,14 +401,18 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     Ok((cpus, owner))
 }
 
-/// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
-/// slots for the entry cap and, beyond them, a delta block for each of [`CHANGES_A_KEY`] changes a key, held
-/// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
-/// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
-/// of four.
-fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
-    let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
-    let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
+/// The volume record's layout for `keys` keys: [`SLOTS`] checkpoint slots for the entry cap and, beyond them, a
+/// delta block for each of [`CHANGES_A_KEY`] changes a key, held between [`JOURNAL_MIN`] and [`JOURNAL_MAX`],
+/// rounded up to the root's unit. The rounding adds three blocks for every sizing: the slots end one unit past a
+/// multiple of the root's four, and the blocks asked are a multiple of four.
+///
+/// The entry cap is one more than the keys, and the largest object's bytes are no part of it. The cap counts a
+/// checkpoint's rows, a row for each extent of a member. The plan's storage carries no sequence arena, so each
+/// object it places holds one extent and is one row, and the storage takes its object slots from the cap, so a
+/// pool's members are at most the cap's rows. The free-slot floor keeps free the one slot the keys do not take
+/// and one more for each PUT of the cap ([`watermarked`]).
+fn layout(keys: u64) -> Result<Layout, String> {
+    let cap = keys.checked_add(1).ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
@@ -464,9 +466,8 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
     let guard = guard.ok_or_else(|| {
         format!(
             "the warm load's guard for {slots} object slots and {payload} payload units passes its limit of \
-             {GUARD_LIMIT} bytes: it holds a bit for each, so fewer entries, from `keys_max` and `object_bytes`, \
-             lower the slots and a smaller `volume_bytes` the payload units, and a sizing that needs both as \
-             they are needs more than one owner"
+             {GUARD_LIMIT} bytes: it holds a bit for each, so fewer keys lower the slots and a smaller \
+             `volume_bytes` the payload units, and a sizing that needs both as they are needs more than one owner"
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
@@ -565,7 +566,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
 ///
 /// The storage configuration's refusal in its constructor's words, a floor above the placeable ceiling and a
 /// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type, which
-/// the plan's own call does not reach, since its slots are twice its keys or more, and for a sizing that keeps
+/// the plan's own call does not reach, since its slots are one more than its keys, and for a sizing that keeps
 /// no object of that size at rest.
 fn watermarked(
     mut config: StorageConfig,
@@ -656,7 +657,7 @@ impl Plan {
     /// In this order, each with the keys it names (KEYS-NAMED):
     ///
     /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
-    /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
+    /// - The key count's key for an entry cap, a slot or a prefix that passes its type and for an entry cap
     ///   with no prefix floor, in the plan's words: a configuration reaches the entry cap's refusal alone, since
     ///   an entry cap inside its type leaves the others inside theirs. Then the key count's key and the
     ///   volume's key for a value that passes its type, which no value does on the 64-bit targets the storage
@@ -684,7 +685,7 @@ impl Plan {
         let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) =
             largest.ok_or_else(|| typed(&OBJECT, "the largest object passes its type"))?;
-        let layout = layout(config.keys_max, largest as u64).map_err(refused(&ENTRIES))?;
+        let layout = layout(config.keys_max).map_err(refused(&KEYS))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -942,25 +943,20 @@ impl Plan {
     /// Whether the volume record a role read returned fits this plan: it holds the plan's layout
     /// (VET-COMPARES-LAYOUT). The step takes no store client, so it reads no page and writes nothing.
     ///
-    /// A matching layout shows an equal entry cap and, since the plan's storage takes its object slots and its
-    /// index's limit of visible entries from that cap, two counts equal to those of every plan the layout
-    /// fits, so a start under any of them refuses no load for either count. The slot count is the seeded
-    /// volume's own where the volume's seeder took its slots from the entry cap as well. A matching layout
-    /// does not show that a warm load installs. It shows no equal key count, payload range or body cap, since no
-    /// record holds `keys_max`, `volume_bytes` or `object_bytes`, and the load judges each recorded extent
-    /// against the starting storage: a start over a changed volume or a changed body cap can refuse the warm
-    /// load for an extent or a tail past its own geometry, an extent past its payload among them. Where the
-    /// load's refusal is one the cold fallback may drop a checkpoint for, the fallback can then drop an intact
-    /// checkpoint, which loses the warm cache and serves no wrong byte.
+    /// A matching layout shows an equal entry cap and with it an equal key count, the cap less one, and, since
+    /// the plan's storage takes its object slots and its index's limit of visible entries from that cap, two
+    /// counts equal to those of every plan the layout fits, so a start under any of them refuses no load for
+    /// either count. The slot count is the seeded volume's own where the volume's seeder took its slots from the
+    /// entry cap as well. A matching layout does not show that a warm load installs. It shows no equal payload
+    /// range or body cap, since no record holds `volume_bytes` or `object_bytes`, and the load judges each
+    /// recorded extent against the starting storage: a start over a changed volume or a changed body cap can
+    /// refuse the warm load for an extent or a tail past its own geometry, an extent past its payload among
+    /// them. Where the load's refusal is one the cold fallback may drop a checkpoint for, the fallback can then
+    /// drop an intact checkpoint, which loses the warm cache and serves no wrong byte.
     ///
-    /// Two plans of an equal layout differ in their keys where their largest objects, each with its metadata,
-    /// span different extents, and with the body cap in every mark sized from it. The plan of fewer keys holds
-    /// a higher free-slot floor, and its maintenance evicts toward its own count; a case of this module starts
-    /// one warm over the volume the other filled and holds its four evictions. Each eviction of such a start is
-    /// a change of the starting tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus
-    /// that the delta region does not hold leaves the tenure at its journal's bound above its count. The
-    /// module's text on the delta region says what a tenure at its bound refuses and what ends it; each tenure
-    /// behind it evicts further, within its own region.
+    /// Two plans of an equal layout hold equal keys and differ in their largest objects, and with the body cap
+    /// in every mark sized from it. Their free-slot floors are equal, so neither evicts for the other's count; a
+    /// case of this module starts one warm over the volume the other filled and holds the objects it installs.
     ///
     /// # Errors
     ///
