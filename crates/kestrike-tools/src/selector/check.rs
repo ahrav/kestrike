@@ -495,7 +495,9 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
-                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
+                .filter(|(row_cfg, target, id, _)| {
+                    !(row_cfg == "ordinary" && target == "cell_unit" && cell_command(id))
+                })
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -2583,11 +2585,12 @@ fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'s
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
 /// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
-fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+fn command_refusals(item: &UnitTest, counted: Build) -> Vec<&'static str> {
     [
         (item.rules != handing("command_unit_test"), OTHER_COMMAND),
         (item.module.is_some(), OTHER_PLACE),
         (item.after_test, BEHIND_TEST),
+        (item.form != Ok(counted), OTHER_BUILD),
     ]
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
@@ -2888,6 +2891,10 @@ impl TestPrefixes {
     /// for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
         name.starts_with(&self.module) && !self.kept(name)
+    }
+
+    fn names_tree(&self, name: &Text) -> bool {
+        text!(name, "::") == self.module
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
@@ -3782,7 +3789,7 @@ impl Split {
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             let refusals = if self.commands {
-                command_refusals(item)
+                command_refusals(item, counted)
             } else {
                 keeper_refusals(item, placed, counted)
             };
@@ -5265,6 +5272,7 @@ struct Placed {
 /// and the trees' lists would read it by its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let searched = matches!(script.reach, Reach::Searched);
+    let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel {
@@ -5295,6 +5303,21 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         || tests
             .iter()
             .any(|test| held.targets.contains(&test.as_str()));
+    let own = |inner: &&&Split| {
+        let prefixes = inner.prefixes();
+        prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
+    };
+    if let Some(inner) = tree.inner.iter().find(own).filter(|_| ran && !dedicated) {
+        shapes.push(text!(
+            "the test ",
+            name,
+            " of ",
+            inner.module,
+            " that a lane runs in the library's target by name builds in ",
+            inner.target
+        ));
+        return;
+    }
     if selected && held.library {
         if !read {
             shapes.push(text!(
@@ -5464,7 +5487,9 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
                 let shared = path[0] == "ordinary";
                 routings.iter().any(|routing| {
                     let command = routing.prefixes.commands && routing.prefixes.kept(&name);
-                    routing.builds(&name) || (shared && command)
+                    routing.builds(&name)
+                        || routing.prefixes.names_tree(&name)
+                        || (shared && command)
                 })
             };
             if moved {

@@ -22,7 +22,7 @@ use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
-use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::config::{self, GuardError, Service};
 use kestrike_reconciler::install::{self, Order, Real, Stopped};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
@@ -89,6 +89,7 @@ fn main() -> ExitCode {
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
         Ok(service) => service,
@@ -98,6 +99,26 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(serve(&service))
+}
+
+fn help() -> u8 {
+    use std::os::fd::AsFd;
+    let text = format!(
+        "{}guide: {} (in the source repository)\n",
+        cli::USAGE,
+        cli::GUIDE
+    );
+    let written = kestrike::soak::limits_as_errors()
+        .and_then(|()| std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(text.as_bytes()));
+    match written {
+        Ok(()) => cli::EXIT_OK,
+        Err(error) => {
+            cli::report(format_args!("the help text: {error}"));
+            cli::EXIT_OPEN
+        }
+    }
 }
 
 fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
@@ -155,12 +176,19 @@ fn init(service: &Service) -> u8 {
         return cli::EXIT_OPEN;
     }
     let locked = LockedState::create(service.state());
-    if let Err(error) = locked
+    match locked
         .as_ref()
         .map_or(Ok(()), |locked| service.outside(locked))
     {
-        cli::report(format_args!("{error}"));
-        return cli::EXIT_CONFIG;
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => {
+            cli::report(format_args!("{refused}"));
+            return cli::EXIT_CONFIG;
+        }
+        Err(GuardError::State(error)) => {
+            refused_state(service, &error);
+            return cli::EXIT_STATE;
+        }
     }
     match locked
         .and_then(LockedState::swept)
@@ -171,7 +199,7 @@ fn init(service: &Service) -> u8 {
                 std::io::stdout(),
                 "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
                 service.state().display(),
-                service.times()
+                service.opening()
             );
             cli::EXIT_OK
         }

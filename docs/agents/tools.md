@@ -1032,7 +1032,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs` | The time a supervisor takes beside its limit: `OVERHEAD_S` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` is the sum of `PROBE_S`, `LAUNCH`, `GRACE` and `REAP`. The tool imports `PROBE`, `LAUNCH`, `GRACE` and `REAP` from the supervisor. `PROBE_S` is twice `PROBE`, for the two waits of `PROBE` in `probed` of the supervisor; no test holds that count of two. The tool holds each child to a bound of its own, so a supervisor that takes longer is stopped and the command's limit holds. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
-| `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the four before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's seven names. |
+| `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the three before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's six names. |
 | `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
 | `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy, hold a record to that parse, so each record a writer takes names the output `recorded` reads from it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
 | `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
@@ -1051,7 +1051,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable `KESTRIKE_REPLAY_TOOLS` and the words of a start through it: the function `quint` of the lane script sets the variable to the one binary its fresh build leaves, `<directory>/<host>/debug/kestrike-tools`, and `tools` of the Rust module reads it and starts that binary as `<binary> <top> <tool> <arguments>`, with the checkout's canonical top ahead of the tool's name, as the launcher starts it. A name that differs between the two leaves the replay tests on the launcher's shared build. `the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one` in `crates/kestrike-tools/tests/rust_lane_quint.rs` holds the lane's side under stand-ins; `a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top` in `crates/kestrike/src/failover/detect_route_replay_tests.rs` starts a writer under the variable in a child process and reads the stand-in binary's record of its words and working directory; `a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named` in `crates/kestrike/src/bind/fixture_tests.rs` holds the words of both starts. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 | `crates/spdk-sys/build.rs` | `crates/spdk-sys/native/header-digest.sh` | The variables a header digest is computed under, `PATH`, `HOME` and `TMPDIR`: `KEPT` of `Digest` in the build script, under which it starts both digest scripts, and `kept` of the shell script, under which the script starts its compiler for every caller. `the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environment` of `crates/spdk-sys/src/select_tests.rs` runs the build script whole under a `BASH_ENV` that prints and a `CPATH`; no case compares the two lists as text. |
-| `crates/spdk-sys/build.rs` | `scripts/rust-lane.sh` | The measure of an install's archives. The lane takes the SHA-256 of the `Archive: ` lines that `crates/spdk-sys/native/install.sh measure` prints and exports it as `SPDK_SYS_ARCHIVES`; the build script takes the SHA-256 of the `Archive: ` lines of the install's build record, each ended by one line feed, and, where the variable is set, hands the record's patch set to the library only where the two are one value. `the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record` in `crates/spdk-sys/src/select_tests.rs` holds the build script's half to `sha256sum` over a record's lines; `preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_among_them` in `crates/kestrike-tools/tests/rust_lane_native.rs` runs the lane's preflight and holds the variable its cargo starts under to the digest of the measured lines. |
+| `crates/spdk-sys/build.rs` | `scripts/rust-lane.sh` | The measure of an install's archives. The lane takes the SHA-256 of the `Archive: ` lines that `crates/spdk-sys/native/install.sh measure` prints and exports it as `SPDK_SYS_ARCHIVES`; the build script takes the SHA-256 of the `Archive: ` lines of the install's build record, each ended by one line feed, and, where the variable is set, hands the record's patch set to the library only where the two are one value. `the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record` in `crates/spdk-sys/src/select_tests.rs` holds the build script's half to `sha256sum` over a record's lines; `preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_among_them` in `crates/kestrike-tools/tests/rust_lane_native.rs` runs the lane's preflight and holds the variable its cargo starts under to the digest of the measured lines. The lane also exports the lines themselves, each ended by one line feed, as `SPDK_SYS_ARCHIVE_ROWS`; the build script fails unless the SHA-256 of that value is `SPDK_SYS_ARCHIVES` and, where it hands on no patch set, fails for a copy of the link plan whose SHA-256 is another than the one row of its archive's file name states. `the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive` in `crates/spdk-sys/src/select_tests.rs` holds the build script's half, and the preflight case holds the exported lines to the measured ones and to the bytes of `native-archive-rows.txt`. |
 | `crates/spdk-sys/native/select.rs` | `crates/spdk-sys/regenerate.sh` | The lock of the generated tree, the file `lock` under `crates/spdk-sys/src/generated`: `LOCK` and `shared` of the Rust module, by which the build script holds it shared from its read of the install records through its last read of the selected output, and the `flock -x` of the shell script, which holds it from the copy of its output through its sweep. `record` of `crates/spdk-sys/native/install.sh` holds it by the same words around its rename. `the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names`, `the_sweep_waits_for_a_reader_and_the_reader_s_output_stands_at_its_second_read` and `record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran` of `crates/spdk-sys/src/select_tests.rs` hold a lock on that file from the case and read that each script waits for it. While it holds the lock, the build script copies the three files of the selected output into `generated` under `OUT_DIR` and hands that copy to the compiler as `SPDK_SYS_GENERATED`, in a bindings-only build as well, so the compile reads no file under the checkout's `outputs`; `the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_script` of the same file holds that. The copy is stable while one build uses `OUT_DIR`, which Cargo's lock of the build directory gives: a run that fails at a copy leaves the published copy whole, and a later run replaces it. Beside `src/generated` the build script names `installs`, the selected record and the three files of the selected output as rerun inputs, in both builds, so a change of one of them reruns the script in a tree that Cargo can search and not list; the same case reads those lines. `native_identity` of `scripts/rust-lane.sh` and `output_bindings` of `crates/kestrike-tools/src/qualified_envelope/records.rs` read a record and its output without the lock. An account that can open the file can hold the lock; the build then stops after 60 seconds and a writer after 600. A held span starts no build of `spdk-sys`. The one program the shell script starts through the launcher under the lock is the word `unnamed-outputs` of the tool `native-install`, behind its start of the word `scratch` ahead of the lock, and with the lock's descriptor closed for that start; the launcher builds into `target/tools`, a target directory of its own, so its Cargo waits for no lock of a build directory that a build of `spdk-sys` holds. Each start of the launcher in `record` stands ahead of the lock. |
 
 For burst, escrow, gate, grace, lookup, marklog, reclaim, register, settle and watchdog, the family
@@ -4883,11 +4883,31 @@ Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends w
 `prefix PREFIX resolves to PATH`. Neither `build.txt` nor the install record holds such a line, and a
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
 
+`build` runs in the shell that starts it, and runs `configure`, `make` and `make install` as one
+background job under Bash's job control (`set -m`), so the job leads a process group of its own
+and `$!` is that group's id, which `build` records. On HUP, INT or TERM, `build` sends TERM and
+CONT to the recorded group, probes the group up to 50 times at intervals of 0.1 seconds until
+it holds no process, sends KILL to a group that still holds one, waits for the job, removes its
+scratch tree, prints `install.sh: the signal NAME stops the build` and exits with 129, 130 or
+143. A TERM of the script's
+process therefore ends the build it started before the script exits, and nothing is copied into
+PREFIX behind it. A job that fails takes the same road at the job's own exit status. The stop
+reaches the recorded group: a process of the build that leads a group of its own, as a compile
+that Ninja starts, is ended by its starter. A signal that reaches the script alone while another
+step behind the first trap runs, the clone, the
+copy into PREFIX or `record`, takes effect when that step ends; behind a copy that ended whole
+and wrote `build.txt`, `install.sh record PREFIX` writes the lineage where `record`'s own checks
+pass, as the end of this section states. The copy into PREFIX, with the two files `build` writes
+under it, runs with HUP, INT and TERM ignored, so a signal of the script's process group, as a
+terminal sends, ends the script behind a copy that ended whole. `build` and `record` remove the scratch tree and
+the scratch directory with HUP, INT and TERM ignored, and `rm` inherits those dispositions, so
+the removal ends whole under the signals of a closing terminal.
+
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
-PREFIX leads. The script makes a relative `TMPDIR`, `PIP_CONFIG_FILE`, `RUSTUP_HOME` and
+PREFIX leads. The script makes a relative `TMPDIR`, `RUSTUP_HOME` and
 `CARGO_HOME` absolute against its caller's working directory
 ahead of its first `cd`, so the tree, the stage and the scratch directory of
-`record` stand where the caller named them, `make install` reads the pip file the caller named,
+`record` stand where the caller named them,
 and each start of the launcher, from the crate and from the clone, finds one toolchain. It unsets
 `GLOBIGNORE` there as well: a value the caller's `BASH_ENV` file set would drop each matching name
 from the globs over the stage and the archives. The stage stands under `DESTDIR` at
@@ -4896,7 +4916,19 @@ the word's first line otherwise. `build` stops ahead of the clone at an answer w
 component, `.` or `..`, which would name a place outside the stage. Ahead of the clone `build`
 also reads the first line of the compiler's version, which `build-inputs.txt` records, and stops
 with `install.sh: the compiler CC prints no version, which build-inputs.txt records` where the
-probe fails, and with a line of its own where that first line is empty. Behind `make install`,
+probe fails, and with a line of its own where that first line is empty. In the same form, and
+ahead of the clone as well, `build` reads the version of each program of the script's
+`HOST_PROGRAMS`, which are `meson`, `ninja` and `autoreconf`, and on a host whose `uname -m`
+prints `x86_64` of each of `HOST_PROGRAMS_X86_64`, which is `nasm`: it starts
+`PROGRAM --version` through the word `cleared` and stops with
+`install.sh: the program PROGRAM prints no version, and this build starts it` where that start
+fails or its first line is empty. SPDK's `configure` runs ISA-L's `autogen.sh`, which starts
+`autoreconf`; the DPDK build runs `meson`, which starts the first of `ninja`, `ninja-build` and
+`samu` it finds, and the check reads the name `ninja` alone; and on x86-64 ISA-L assembles with
+`nasm`, where the pinned `configure` turns ISA-L off with a warning and goes on unless `nasm -v`
+names version 2.14 or later. A missing `make`
+stops the build behind `configure` with the word's own line,
+`native-install: make cannot be started: <error>`. Behind `make install`,
 `build` refuses a stage that holds, below the prefix `configure` got, an entry other than a link
 whose mode gives its group or others write access, since the copy keeps each mode:
 `install.sh: the stage holds an entry whose mode lets its group or others write it, and the copy keeps each mode`.
@@ -4952,7 +4984,8 @@ and at the same two places that the install's `build.txt` holds the bytes this b
 stops with
 `install.sh: PREFIX no longer names the directory the build installed into` or
 `install.sh: FILE holds other bytes than this build wrote`. Between the two it reads the `Source`
-line and the lineage from the scratch tree's file, so the record holds what this build measured.
+line and the measurement from the scratch tree's file, so the record holds the `Source` and
+`Patches` lines of this build.
 Called alone, `record` reads both from the install's `build.txt`. In both cases it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with
@@ -4976,7 +5009,7 @@ the lock.
 `git apply` and prints the `Patches` digest of that copy. Behind `measure`, which reads the
 checkout's patches through the word `patches`, it requires the `Patches` line of `build.txt` to be the digest of the copy,
 and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
-changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
+changed in between. `measure` exits 1, with no measurement on its standard output, where the patch
 directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
 cannot be read, an archive cannot be listed or hashed, or the sort of the compilers' names fails.
 A `native/patches` that names no entry
@@ -5000,7 +5033,7 @@ for the prefix; the `CONFIGURE_OPTION`s of `build` reach `configure` as the call
 
 `cleared -- COMMAND [ARGUMENT ...]` replaces the tool's process with COMMAND under an environment
 of a fixed list, `KEPT` of `crates/kestrike-tools/src/tools/native_install/cleared.rs`:
-`PATH`, `HOME`, `TMPDIR`, `PIP_CONFIG_FILE`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
+`PATH`, `HOME`, `TMPDIR`, `CC`, `CFLAGS` and `LDFLAGS`, each with the value the tool's own
 environment holds and absent where it holds none. COMMAND runs in the caller's working directory
 on the caller's three streams, with SIGPIPE at its default action, and its exit code is the
 word's. A stream the caller closed reaches COMMAND open on `/dev/null`: the runtime of the tool's
@@ -5014,7 +5047,8 @@ interpreter is missing, and 126 for every other error, as `EACCES` for a file wi
 bit or under a directory the user cannot search and `ENOEXEC` for a file with no interpreter
 line. Neither code alone tells whether the file exists. Each prints
 `native-install: COMMAND cannot be started: <error>`.
-`build` starts `configure`, `make` and the compiler probe of `build-inputs.txt` through the word,
+`build` starts `configure`, `make`, the compiler probe of `build-inputs.txt` and the version
+read of each host program through the word,
 and `record` starts `native/header-digest.sh` through it. `build` exports `CC`, `CFLAGS` and
 `LDFLAGS` ahead of its first start, so the three reach those programs as the script's shell
 holds them, which is how `build-inputs.txt` records them. No other variable and no exported
@@ -5023,16 +5057,19 @@ function of the caller reaches those programs: `DESTDIR`, `prefix`, `bindir`, `l
 configured prefix; `MAKEFLAGS`, `MFLAGS`, `GNUMAKEFLAGS`, `MAKEOVERRIDES`, `MAKEFILES`, `MAKE` and
 `MAKE_COMMAND`, which Make reads; `BASH_ENV`, whose file each Bash script of the build would run;
 and `CXX`, `CXXFLAGS`, `LD`, `TARGET_ARCHITECTURE` and `PKG_CONFIG_PATH`, which `build-inputs.txt`
-does not record. A build that needs another compiler names it through `CC`. `PIP_CONFIG_FILE`
-is kept for one program: the `make install` of the pinned SPDK runs `pip install` for its Python
-package, whose build needs `hatchling`, and pip reads its index, a directory of wheels
-(`no-index` with `find-links`), a proxy and a certificate from the file that variable names.
-Where that file exists pip leaves the user's own file under `HOME` unread and loads the named
-file over the system's and the Python environment's; where the variable is unset or names no
-file, pip reads the user's file, as pip 21.3.1 does. A host that reaches its wheels another way
-than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
-and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
-header, so `build-inputs.txt` holds no line for it. The launcher and the
+does not record. A build that needs another compiler names it through `CC`. `build` starts
+`make install` with `setup_cmd=true` on its command line. The install step of the pinned SPDK's
+`python/Makefile` runs `$(setup_cmd)` on the tree's `python` directory, and its own value is
+`pip install --prefix=PREFIX --root DESTDIR`; a variable of Make's command line replaces the
+makefile's assignments, so the step runs `true`. The build therefore starts no pip and stages no
+Python package: PREFIX holds no `bin/spdk-cli`, `bin/spdk-rpc` or `bin/spdk-sma` and no
+`lib/python*`, and a `spdk` package that an earlier install left in the interpreter's site
+directory stays as it is. The build still starts Python: Meson is a Python program, DPDK's build
+runs Python scripts, and `python/Makefile` asks `python3` for its library directory each time
+Make reads it. `PIP_CONFIG_FILE` and every other variable of pip reach neither `configure` nor
+`make`. `build-inputs.txt` holds no line for `setup_cmd`, which changes no archive and no
+header, so an install built before this form keeps its `Build inputs` digest.
+The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.
 `native/header-digest.sh` starts its compiler under `PATH`, `HOME` and `TMPDIR` alone, whoever

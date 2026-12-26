@@ -36,6 +36,9 @@ pub const EXIT_UNCONFIRMED: u8 = 10;
 
 pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
 
+/// `GUIDE` is relative to the repository root.
+pub const GUIDE: &str = "docs/agents/reconciler.md";
+
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "kestrike-reconciler: {message}");
@@ -45,12 +48,19 @@ pub fn report(message: fmt::Arguments<'_>) {
 pub enum Command {
     /// Validates the configuration and the files it names, creates the state directory when absent, and records
     /// the empty watermark once.
-    Init { config: PathBuf },
+    Init {
+        config: PathBuf,
+    },
     /// Surveys the zone and publishes its status each tick until a stop request, a withdrawn store client, or a
     /// state directory or store table that fails to open.
-    Run { config: PathBuf },
-    /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume.
-    Verdict { config: PathBuf },
+    Run {
+        config: PathBuf,
+    },
+    /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
+    /// neither the state directory nor the store table.
+    Verdict {
+        config: PathBuf,
+    },
     Check {
         config: PathBuf,
         candidate: PathBuf,
@@ -64,6 +74,7 @@ pub enum Command {
         directory: PathBuf,
         words: Words,
     },
+    Help,
 }
 
 fn digest(text: &str) -> Option<String> {
@@ -173,7 +184,9 @@ fn install(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
+/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. It forwards errors
+/// from `check`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
@@ -184,6 +197,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "verdict" => |config| Command::Verdict { config },
         "check" => return check(&args[1..]),
         "install" => return install(&args[1..]),
+        "--help" | "-h" => {
+            return match &args[1..] {
+                [] => Ok(Command::Help),
+                _ => Err(format!("expected no argument after `{command}`")),
+            };
+        }
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {
