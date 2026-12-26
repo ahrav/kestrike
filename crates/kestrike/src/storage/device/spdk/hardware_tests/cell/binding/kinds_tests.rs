@@ -7089,3 +7089,98 @@ fn the_successor_s_cache_name_is_read_under_replace_beside_a_stated_serial_alone
         assert_eq!(read, Err(refused.to_owned()), "{other}");
     }
 }
+
+/// The gated cases' `fill`, `reuse` and `check` hold the stated kind, serial and volume to the cycle's identity
+/// record and to the record its start wrote, ahead of their first request. A wrong implementation that reads
+/// the words for the label alone passes each refused row here.
+#[test]
+fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records() {
+    let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
+    let hdd = [(VOLUME, VOLUME_ID), (KIND, "hdd")];
+    type Change<'r> = (&'r str, Option<&'r str>);
+    type Row<'r> = (
+        &'r str,
+        &'r [(&'r str, &'r str)],
+        &'r str,
+        Record,
+        [(Change<'r>, &'r str); 4],
+    );
+    let rows: [Row<'_>; 2] = [
+        (
+            "nvme",
+            &nvme,
+            LOCAL_SERIAL,
+            Record::local(),
+            [
+                (
+                    (SERIAL, Some(SPARE_SERIAL)),
+                    "another serial than the stated one",
+                ),
+                (
+                    (VOLUME, Some("vol-0a1b2c3d4e5f60719")),
+                    "another cache name or volume ID",
+                ),
+                (
+                    (KIND, Some("hdd")),
+                    "the mappings file records another kind",
+                ),
+                ((KIND, None), "KESTRIKE_CELL_KIND: nvme or hdd"),
+            ],
+        ),
+        (
+            "hdd",
+            &hdd,
+            VOLUME_SERIAL,
+            Record::st1(),
+            [
+                (
+                    (SERIAL, Some(SPARE_SERIAL)),
+                    "another serial than the stated one",
+                ),
+                (
+                    (VOLUME, Some("vol-0123456789abcdef1")),
+                    "another serial than the stated one",
+                ),
+                (
+                    (KIND, Some("nvme")),
+                    "kind nvme: KESTRIKE_CELL_SERIAL is unset",
+                ),
+                ((KIND, None), "KESTRIKE_CELL_KIND: nvme or hdd"),
+            ],
+        ),
+    ];
+    for (word, pairs, serial, own, refusals) in rows {
+        let cycle = Cycle::of(word, pairs, serial);
+        let held = |change: Option<Change<'_>>| {
+            let mut vars = cycle.vars.clone();
+            match change {
+                Some((short, Some(value))) => {
+                    drop(vars.insert(Reader::name(short), value.to_owned()))
+                }
+                Some((short, None)) => drop(vars.remove(&Reader::name(short))),
+                None => {}
+            }
+            let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            super::gated::held_to_cycle(&var, &base, cycle.binder())
+        };
+        let unrecorded = held(None).expect_err("no record of a start");
+        assert!(
+            unrecorded.contains("holds no mappings record"),
+            "{word}: {unrecorded}"
+        );
+        own.write(&cycle.held());
+        assert_eq!(held(None), Ok(()), "{word}");
+        for (change, why) in refusals {
+            let refused = held(Some(change)).expect_err(why);
+            assert!(refused.contains(why), "{word}: {change:?}: {refused}");
+        }
+        let identity = cycle.held().join(super::super::super::record::IDENTITY);
+        std::fs::remove_file(identity).unwrap();
+        let unread = held(None).expect_err("no identity record");
+        assert!(
+            unread.contains("holds no identity record"),
+            "{word}: {unread}"
+        );
+    }
+}

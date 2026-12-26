@@ -1379,6 +1379,12 @@ sets `KESTRIKE_CELL_LIMIT_S=30` on its `kill` step alone waits 30 s there in pla
 owner with no further act: the stop mark is of the earlier boot, and the hold record, the enrollment and
 the local record of the killed tenure are what the restart sequence reads.
 
+**fill, reuse and check.** Each of the three holds the words that the cell states to the cycle's records
+ahead of its first request, and exits 2 on a difference: `KESTRIKE_CELL_KIND` is stated, the stated
+serial is the identity record's, and the kind, the cache's name or volume ID, the serial and the PCI pair
+are those of the mappings record that the cycle's `start` wrote. An identity record or a mappings record
+that does not read refuses the command.
+
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.
 

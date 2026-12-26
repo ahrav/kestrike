@@ -11,14 +11,11 @@ use super::super::super::super::gated::authority::{based, prepare_command as lay
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
-use super::super::super::super::gated::crash::{Signals, kill_by, released_into};
-pub(super) use super::super::super::super::gated::crash::{
-    check_command, fill_command, reuse_command,
-};
+use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{line, recorded};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
-use super::super::super::exercise::record_name;
+use super::super::super::exercise::{identity_serial, record_name};
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us, tagged};
 use super::super::super::owner::FORM;
@@ -26,7 +23,7 @@ use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
-use super::{Local, Stated, VOLUME, labelled, owned, stopping};
+use super::{KIND, Local, Stated, VOLUME, labelled, owned, stopping};
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
@@ -449,6 +446,46 @@ pub(super) fn kill_command(var: Var<'_>) -> i32 {
         (false, true) => OTHER_CAUSE,
         (false, false) => exit,
     }
+}
+
+pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result<(), String> {
+    let unstated = |name: String| format!("{name}: nvme or hdd, the kind this cycle's start bound");
+    let kind = Reader(var).set(KIND).map_err(unstated)?;
+    kind.ok_or_else(|| unstated(Reader::name(KIND)))?;
+    let local = Local::of(var, binder)?;
+    if identity_serial(local.state_dir(), base)? != local.stated.serial {
+        return Err(
+            "the state directory's device has another serial than the stated one".to_owned(),
+        );
+    }
+    let recorded = local.recorded()?;
+    recorded.map(drop).ok_or_else(|| {
+        "the state directory holds no mappings record, which this cycle's start writes".to_owned()
+    })
+}
+
+fn held_first(var: Var<'_>, command: fn(Var<'_>) -> i32) -> i32 {
+    let host = Host::system();
+    let held = commands::stated_as(var, (0, (own_euid(), &host))).and_then(|exercise| {
+        let binder = Binder::new(Host::system(), exercise.base.state.clone());
+        held_to_cycle(var, &exercise.base, binder)
+    });
+    match held {
+        Ok(()) => command(var),
+        Err(why) => usage(&why),
+    }
+}
+
+pub(super) fn fill_command(var: Var<'_>) -> i32 {
+    held_first(var, crash::fill_command)
+}
+
+pub(super) fn reuse_command(var: Var<'_>) -> i32 {
+    held_first(var, crash::reuse_command)
+}
+
+pub(super) fn check_command(var: Var<'_>) -> i32 {
+    held_first(var, crash::check_command)
 }
 
 pub(super) const OTHER_CAUSE: i32 = 3;
