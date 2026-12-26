@@ -1299,11 +1299,10 @@ workspace() {
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
-  # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this checkout's build,
-  # wherever a target triple of the lane's environment puts it, and no file that an earlier run or a lane of
-  # another checkout left at a name the lane assembles. Lanes of other checkouts build into the same directory: a
-  # build that puts its binary at that name between Cargo's link of this one and Cargo's start of the program is
-  # the window that remains.
+  # operand that holds `=` as an assignment. So the lane starts the file Cargo names for this run's build,
+  # wherever a target triple of the lane's environment puts it. No other lane builds into the step's directory,
+  # so no build puts another binary at that name between Cargo's link of this one and Cargo's start of the
+  # program.
   # Three builds of the owner binary's package follow, each of which the guard must refuse: with the marker unset
   # and the step's flags in RUSTFLAGS, with the marker unset and the same flags in CARGO_ENCODED_RUSTFLAGS, whose
   # separator is the unit separator, and with the marker set to the empty string. The lane requires of each
@@ -1316,7 +1315,7 @@ workspace() {
   # the command's environment, whatever a Cargo configuration of the host gave the compiler in the marker's
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
-  # to build again, in this run and for the `lab-owner` of the next run in the directory.
+  # to build again in this run.
   # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
@@ -1330,16 +1329,28 @@ workspace() {
   # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
   # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
+  # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
+  # the launcher builds the tools, and names it to each command of the step and of the lane case as Cargo's
+  # target directory and as its build directory. A trap on the shell's exit removes it: at the lane's end, where
+  # a step fails and where a stop ends the lane, since each leaves through `exit`. A directory that the lanes of
+  # one account shared would hold the owner binary under one name for every checkout: a lane could start, and
+  # judge, the file that a lane of another checkout built there in between, and two lanes would wait on each
+  # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
+  # under `target`, which a clean of the checkout takes. Each run so builds the lab tree from an empty directory,
+  # the state in which the figures above were read.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
-  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  unset -v LAB_DIR
+  trap '[ -z "${LAB_DIR-}" ] || rm -rf "$LAB_DIR"' EXIT
+  LAB_DIR=$(mktemp -d "$PWD/target/lab.XXXXXX") || fail "mktemp could not make the lab step's directory under target"
+  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$LAB_DIR"
+    CARGO_BUILD_BUILD_DIR="$LAB_DIR" "${STABLE_CARGO[@]}")
   lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
-  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  echo "lab: $lab_marker and RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $LAB_DIR"
   lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS "$lab_marker" RUSTFLAGS="$lab_flags"
     RUSTDOCFLAGS="$lab_flags" "${lab_cargo[@]}")
-  echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab"
+  echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR"
   step lab-clippy deadline 1m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
