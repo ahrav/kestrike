@@ -1389,14 +1389,16 @@ fn absorbing_after_every_action_outlives_the_device_log() {
 
 /// Under the premature-return control a source changed after its reference
 /// returned alters the delivered datagram, which audits as a containment
-/// control and leaves the verdict passing.
+/// control and leaves the verdict passing. A stale replay behind that
+/// delivery repeats the bytes the device read, not the bytes at send, and
+/// audits no further alteration.
 #[test]
 fn a_premature_return_alteration_is_a_containment_control() {
     let arena = test_arena(4, 16384);
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the receive, the one read of the entry that names `buffer`. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the first receive, the one read of the entry that names `buffer`. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1420,6 +1422,20 @@ fn a_premature_return_alteration_is_a_containment_control() {
         "the device reads the source at delivery"
     );
     assert_eq!(net.borrow().pending(1), 0, "no second datagram waits");
+    let stale = Faults {
+        stale: 100,
+        ..Faults::default()
+    };
+    net.borrow_mut().set_faults(1, stale);
+    assert_eq!(near.send(&[plain(b"next")]), Ok(1));
+    let mut replay_meta = [Received::default(); 2];
+    let mut replayed: [Option<PacketLease<'_>>; 2] = [None, None];
+    assert_eq!(far.receive(&pool, &mut replayed, &mut replay_meta), Ok(2));
+    assert_eq!(
+        replayed[1].as_ref().unwrap().bytes(),
+        b"hzbcd",
+        "the replay carries the bytes the device read, not the bytes at send"
+    );
     let net = net.borrow();
     let altered: Vec<_> = net
         .audit()
@@ -1431,6 +1447,74 @@ fn a_premature_return_alteration_is_a_containment_control() {
     assert_eq!(altered[0].class, Class::Containment);
     assert_eq!(net.report(1).altered, 1);
     assert_eq!(net.verdict(&[]), Verdict::Pass);
+}
+
+/// Every read of a queued entry reads a returned source in place. Two copies of one datagram are queued under the premature return, the schedule is set back and the source is changed. `peek` then returns the changed bytes, the predicate of `retain` sees them for both copies, and of a receive on a ring of one buffer the delivered copy carries them and the missed copy's logged digest is theirs.
+#[test]
+fn every_read_of_a_queued_entry_reads_a_returned_source_in_place() {
+    use sha2::{Digest, Sha256};
+    let arena = test_arena(4, 16384);
+    let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
+    let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    let duplicate = vec![Rule::new(Selector::Any, Effect::Duplicate)];
+    net.borrow_mut()
+        .set_rules(Chain::new(duplicate, &[], &MANIFEST).unwrap());
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one behind it, ahead of every read of the two queued copies: the `peek`, the `retain` and the receive, which delivers one copy and misses the other. Those views are the only writes of the source and run on the link's thread, so each is ordered before those reads. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
+    {
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: b"h",
+            payload: [
+                Payload::Retained(buffer.source(0..4).unwrap()),
+                Payload::EMPTY,
+            ],
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1));
+    }
+    net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    assert_eq!(net.borrow().pending(1), 2, "the datagram and its duplicate");
+    buffer.bytes_mut()[0] = b'z';
+    assert_eq!(
+        net.borrow().peek(1).as_deref(),
+        Some(&b"hzbcd"[..]),
+        "`peek` reads the source as it stands"
+    );
+    let mut seen = 0;
+    net.borrow_mut().retain(1, |bytes| {
+        seen += 1;
+        assert_eq!(bytes, b"hzbcd", "`retain` reads the source as it stands");
+        true
+    });
+    assert_eq!(seen, 2, "the predicate saw both copies");
+    far.set_ring(1);
+    let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let mut meta = [Received::default(); 2];
+    let mut leases: [Option<PacketLease<'_>>; 2] = [None, None];
+    assert_eq!(
+        far.receive(&pool, &mut leases, &mut meta),
+        Ok(1),
+        "a ring of one buffer delivers one copy and misses the other"
+    );
+    assert_eq!(
+        leases[0].as_ref().unwrap().bytes(),
+        b"hzbcd",
+        "the delivery reads the source as it stands"
+    );
+    let net = net.borrow();
+    let (log, overflow) = net.deliveries();
+    assert!(!overflow);
+    let missed: Vec<_> = log
+        .iter()
+        .filter(|delivery| delivery.landed == super::link::Landed::Missed)
+        .collect();
+    assert_eq!(missed.len(), 1);
+    let changed: [u8; 32] = Sha256::digest(b"hzbcd").into();
+    assert_eq!(
+        missed[0].digest, changed,
+        "the missed copy is logged as the source stands"
+    );
 }
 
 #[test]
