@@ -640,7 +640,8 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .cloned()
                 .or_else(|| std::env::var_os("CAMPAIGN_CGROUP_ROOT"))
                 .ok_or_else(|| {
-                    Error::Rejected("corpus add requires a delegated cgroup root".into())
+                    Error::Rejected("corpus add requires a delegated cgroup root, from --cgroup-root or CAMPAIGN_CGROUP_ROOT"
+                            .into())
                 })?;
             crate::custody::Custody::check_root(std::path::Path::new(&root))?;
             Action::CorpusAdd {
@@ -702,7 +703,8 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .get("--cgroup-root")
                 .cloned()
                 .or_else(|| std::env::var_os("CAMPAIGN_CGROUP_ROOT"))
-                .ok_or_else(|| Error::Rejected("triage requires a delegated cgroup root".into()))?;
+                .ok_or_else(|| Error::Rejected("triage requires a delegated cgroup root, from --cgroup-root or CAMPAIGN_CGROUP_ROOT"
+                            .into()))?;
             crate::custody::Custody::check_root(std::path::Path::new(&root))?;
             Action::Triage {
                 id,
@@ -827,7 +829,8 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .cloned()
                 .or_else(|| std::env::var_os("CAMPAIGN_CGROUP_ROOT"))
                 .ok_or_else(|| {
-                    Error::Rejected("dispatch requires a delegated cgroup root".into())
+                    Error::Rejected("dispatch requires a delegated cgroup root, from --cgroup-root or CAMPAIGN_CGROUP_ROOT"
+                            .into())
                 })?;
             let duration = |key: &str| {
                 args.values

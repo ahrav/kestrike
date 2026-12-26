@@ -146,7 +146,10 @@ fn awaited(inner: &mut std::process::Child) -> Result<ExitStatus, Error> {
 /// [`Error::Rejected`] for a run that exited rejected, a busy store for
 /// one that exited busy, and [`Error::Held`] for every other end than
 /// success: another exit code, a signal, or a `systemd-run` that fails
-/// before it runs the command.
+/// before it runs the command. An exit 1 reaches this function only
+/// without a recorded verdict, and is the code `systemd-run` ends with
+/// where it starts no scope, so its text names the other route to a
+/// cgroup root.
 pub(super) fn ended(command: &str, status: ExitStatus) -> Result<(), Error> {
     use crate::exit::{Exit, Supervisor};
     if status.success() {
@@ -157,6 +160,12 @@ pub(super) fn ended(command: &str, status: ExitStatus) -> Result<(), Error> {
         Error::Rejected(format!("the scoped {command} ended with {status}"))
     } else if exited(Supervisor::Busy) {
         Error::Store(crate::store::Error::Busy)
+    } else if status.code() == Some(1) {
+        Error::Held(format!(
+            "the scoped {command} ended with {status}: systemd-run exits 1 where it starts no \
+             scope, and --cgroup-root or CAMPAIGN_CGROUP_ROOT names a delegated cgroup on a \
+             host where it starts none"
+        ))
     } else {
         Error::Held(format!("the scoped {command} ended with {status}"))
     })

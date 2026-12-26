@@ -6,7 +6,8 @@ use super::*;
 /// rejection or a busy state, so the command exits alike with and
 /// without a cgroup root. Every other end than success is a hold: a
 /// verdict or a hold of the run, a panic's exit, a signal, and with them a
-/// `systemd-run` that fails before it runs the command.
+/// `systemd-run` that fails before it runs the command, whose exit 1
+/// alone names the other route to a cgroup root.
 #[test]
 fn a_scoped_command_ends_in_the_class_of_its_run() {
     use std::os::unix::process::ExitStatusExt;
@@ -28,4 +29,22 @@ fn a_scoped_command_ends_in_the_class_of_its_run() {
     ] {
         assert_eq!(ended("sweep", status).unwrap_err().exit(), Supervisor::Held);
     }
+    // Exit 1 with no recorded verdict is the end of a `systemd-run` that
+    // started no scope: the line names the option and the variable that
+    // give a cgroup root without it. Every other held end keeps the plain
+    // line, so a text that names the route for each of them fails here.
+    assert_eq!(
+        ended("sweep", exited(Supervisor::Verdict))
+            .unwrap_err()
+            .to_string(),
+        "the scoped sweep ended with exit status: 1: systemd-run exits 1 where it starts no \
+         scope, and --cgroup-root or CAMPAIGN_CGROUP_ROOT names a delegated cgroup on a host \
+         where it starts none"
+    );
+    assert_eq!(
+        ended("confirm", exited(Supervisor::Held))
+            .unwrap_err()
+            .to_string(),
+        "the scoped confirm ended with exit status: 4"
+    );
 }

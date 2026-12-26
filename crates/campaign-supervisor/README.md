@@ -422,7 +422,10 @@ under the root, named for the token its outer command gave it, and the
 outer command removes it. An exit 1
 of the scoped run without that file exits 4, also on a root whose totals
 carry the `alarm`, `no_pass`, `unreached` or `no_window` of an earlier
-sweep.
+sweep. The line of that exit 4 says that `systemd-run` exits 1 where it
+starts no scope and names `--cgroup-root` and `CAMPAIGN_CGROUP_ROOT`, the
+route to a delegated cgroup on a host with no systemd user manager to ask,
+where `systemd-run` itself prints `Failed to connect to bus`.
 
 `cluster-swarm` is the profile to give most of the workers. Its seed
 selects the cluster's shape before it drives the run: the owner and key
