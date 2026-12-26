@@ -567,7 +567,7 @@ impl<'a> Takeover<'a> {
         }
         record.within_limit().map_err(Check::PastLimit)?;
         exhausted(record).map_err(Check::Exhausted)?;
-        if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
+        if record.suffix_only() {
             return Err(Check::SuffixOnly);
         }
         self.judge(record, volume.value(), None)?;

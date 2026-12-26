@@ -971,8 +971,7 @@ impl Restart<'_> {
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
-        // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.
-        if shard.checkpoint.is_none() && !shard.ancestry.as_slice().is_empty() {
+        if shard.suffix_only() {
             return Err(Check::SuffixOnly);
         }
         exhausted(shard).map_err(Check::Exhausted)
@@ -1219,7 +1218,7 @@ pub(crate) fn judge_last_read<C>(
     completable: impl FnOnce(&ShardRecord) -> Result<(), C>,
 ) -> Result<(), LastRead<C>> {
     read.within_limit().map_err(LastRead::PastLimit)?;
-    if read.checkpoint.is_none() && !read.ancestry.as_slice().is_empty() {
+    if read.suffix_only() {
         return Err(LastRead::SuffixOnly);
     }
     completable(read).map_err(LastRead::Completion)?;

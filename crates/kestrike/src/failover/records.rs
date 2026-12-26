@@ -1327,6 +1327,12 @@ impl ShardRecord {
         })
     }
 
+    /// Whether the record names suffixes and no checkpoint: a history the warm read cannot replay, since it
+    /// replays suffixes only over a named checkpoint.
+    pub(crate) fn suffix_only(&self) -> bool {
+        self.checkpoint.is_none() && !self.ancestry.as_slice().is_empty()
+    }
+
     /// The session of the record's own tenure, `g·2^32 + 2E`.
     pub(crate) fn current_session(&self) -> u64 {
         session_of(
