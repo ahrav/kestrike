@@ -935,11 +935,15 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 
 /// A run that its turn limit ends after the first healthy phase has rested
 /// less than the first rest's gap: the rest is credited as the clock passes
-/// through it, so the rested time never exceeds the clock's advance.
+/// through it, so the rested time never exceeds the clock's advance. The
+/// four-slot owner admits the upload of cell 0's first client beside that
+/// client's two GETs, so root 7 publishes it and reaches its first healthy
+/// phase between 251 and 275 turns; a limit of 275 ends the run inside the
+/// first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 250, &mut ());
+    let ran = run_for(shape, 7, 275, &mut ());
     assert_eq!(ran.reached.healthy, 1, "{:?}", ran.report.end);
     assert!(
         ran.rested_us < shape.gap_us,
