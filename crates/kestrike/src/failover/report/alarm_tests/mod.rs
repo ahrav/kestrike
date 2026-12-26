@@ -45,6 +45,7 @@ mod flat;
 mod late;
 mod matched;
 mod owner_states;
+mod status_rows;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
