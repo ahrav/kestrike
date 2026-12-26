@@ -24,7 +24,10 @@
 //! Output defaults to the command-named directory under its artifact directory.
 //! Other entries inside that artifact directory are refused before workers run.
 //! Reduce requires an external output directory.
-//! Malformed `sim` arguments exit 2.
+//! Malformed `sim` arguments exit 2 with one line on standard error that
+//! names the subcommand and the word to correct, and then the subcommand's
+//! forms of the usage; `sim` with no word, or with `--help` alone, prints
+//! every form and exits 2.
 
 #![deny(unsafe_code)]
 
@@ -93,7 +96,7 @@ fn admission_probe(args: &[OsString]) -> Sim {
     let mut args = args.to_vec();
     args.insert(0, "capabilities".into());
     match launcher::launcher_args(&args) {
-        Some(launcher::Command::Launch(input, options)) => {
+        Ok(launcher::Command::Launch(input, options)) => {
             campaign_supervisor::sim::sim(&input, &options).class
         }
         _ => Sim::Rejected,
@@ -104,8 +107,8 @@ fn admission_probe(args: &[OsString]) -> Sim {
 fn sim(args: &[OsString]) -> (Sim, bool) {
     use launcher::{Command, launcher_args};
     match launcher_args(args) {
-        Some(Command::Archive { output, cargo }) => (launcher::archive(&output, &cargo), false),
-        Some(Command::Launch(input, options)) => {
+        Ok(Command::Archive { output, cargo }) => (launcher::archive(&output, &cargo), false),
+        Ok(Command::Launch(input, options)) => {
             let ended = campaign_supervisor::sim::sim(&input, &options);
             let refusal = format!("campaign sim: {}", ended.reason);
             match &ended.artifact {
@@ -124,8 +127,8 @@ fn sim(args: &[OsString]) -> (Sim, bool) {
             }
             (ended.class, ended.artifact.is_some())
         }
-        None => {
-            warn(launcher::USAGE);
+        Err(refusal) => {
+            warn(&refusal);
             (Sim::Rejected, false)
         }
     }
@@ -199,23 +202,43 @@ mod launcher {
         }
     }
 
-    /// Unknown, repeated, empty or missing required flags, stray arguments and
-    /// a refused watchdog value return `None`.
-    /// Parses one launcher command with its frozen input and output paths.
-    pub(super) fn launcher_args(args: &[OsString]) -> Option<Command> {
-        let (command, mut rest) = args.split_first()?;
-        let command = command.to_str()?;
-        let mut positional = None;
-        if matches!(command, "inspect" | "branch" | "explore" | "replay-session")
-            || (matches!(command, "replay" | "reduce")
-                && rest
-                    .first()
-                    .is_some_and(|arg| !arg.as_encoded_bytes().starts_with(b"--")))
-        {
-            let (bundle, more) = rest.split_first()?;
-            positional = Some(PathBuf::from(bundle));
-            rest = more;
+    /// The forms of [`USAGE`] that open with `campaign sim COMMAND`, under
+    /// one `usage:` label, or every form where none opens so.
+    fn forms(command: &str) -> String {
+        let opening = format!("campaign sim {command} ");
+        let own: Vec<&str> = USAGE
+            .lines()
+            .map(|line| line.trim_start_matches("usage:").trim_start())
+            .filter(|form| form.starts_with(&opening))
+            .collect();
+        if own.is_empty() {
+            USAGE.to_owned()
+        } else {
+            format!("usage: {}", own.join("\n       "))
         }
+    }
+
+    /// Parses one launcher command with its frozen input and output paths.
+    ///
+    /// # Errors
+    ///
+    /// The lines a refused command line prints. A line with no word, or
+    /// with `--help` alone, gives [`USAGE`]. An unknown subcommand gives
+    /// one line that names it, then [`USAGE`]. Every other refusal gives
+    /// one line that names the subcommand and the word to correct, then
+    /// the subcommand's own [`forms`]: an unknown, repeated, valueless or
+    /// empty option; a word outside its place; a missing input or
+    /// required option; `--from-run` beside a bundle or `--archive`; a
+    /// value that is no UTF-8 where text is read; and a count or a
+    /// watchdog that is none.
+    pub(super) fn launcher_args(args: &[OsString]) -> Result<Command, String> {
+        let Some((first, mut rest)) = args.split_first() else {
+            return Err(USAGE.to_owned());
+        };
+        if first == "--help" && rest.is_empty() {
+            return Err(USAGE.to_owned());
+        }
+        let command = first.to_str().unwrap_or_default();
         let flags: &[&str] = match command {
             "archive" => &["--output", "--cargo"],
             "session" => &[
@@ -281,98 +304,211 @@ mod launcher {
                 "--run-id",
                 "--watchdog",
             ],
-            _ => return None,
+            _ => {
+                return Err(format!(
+                    "campaign sim: no such subcommand {}\n{USAGE}",
+                    first.to_string_lossy()
+                ));
+            }
+        };
+        let refuse =
+            |reason: String| format!("campaign sim {command}: {reason}\n{}", forms(command));
+        let named = if command == "replay-session" {
+            "SESSION"
+        } else {
+            "BUNDLE"
+        };
+        let dashed = |word: &OsString| word.as_encoded_bytes().starts_with(b"--");
+        let mut positional = None;
+        if matches!(command, "inspect" | "branch" | "explore" | "replay-session")
+            || (matches!(command, "replay" | "reduce")
+                && rest.first().is_some_and(|word| !dashed(word)))
+        {
+            let (word, more) = rest
+                .split_first()
+                .ok_or_else(|| refuse(format!("missing {named}")))?;
+            positional = Some(word);
+            rest = more;
+        }
+        // `inspect`, `branch`, `explore` and `replay-session` read their
+        // first word as the input whatever it holds, so a line that opens
+        // with an option has given the option's name as the input. Each
+        // later refusal of such a line is this one.
+        let misplaced = positional.filter(|word| dashed(word)).map(|opening| {
+            refuse(format!(
+                "{named} stands ahead of the options, and the line opens with {}",
+                opening.to_string_lossy()
+            ))
+        });
+        let missing = |what: &str| {
+            misplaced
+                .clone()
+                .unwrap_or_else(|| refuse(format!("missing {what}")))
+        };
+        // The refusal of a word that stands where an option's name belongs.
+        // `swallowed` is the refusal of an earlier option whose value is
+        // itself an option's name, which shifts each later word by one.
+        let unplaced = |word: &OsString, swallowed: Option<String>| {
+            if let Some(refusal) = misplaced.clone().or(swallowed) {
+                return refusal;
+            }
+            let shown = word.to_string_lossy();
+            if dashed(word) {
+                refuse(format!("unknown option {shown}"))
+            } else if positional.is_none() && matches!(command, "replay" | "reduce") {
+                refuse(format!(
+                    "{shown} stands behind an option, and {named} stands ahead of the options"
+                ))
+            } else {
+                refuse(format!("{shown} stands where an option belongs"))
+            }
         };
         let mut values = BTreeMap::new();
+        let mut swallowed = None;
         while let [flag, value, more @ ..] = rest {
-            let flag = flags.iter().find(|known| flag == **known)?;
-            if value.is_empty() || values.insert(*flag, value.clone()).is_some() {
-                return None;
+            let Some(flag) = flags.iter().find(|known| flag == **known) else {
+                return Err(unplaced(flag, swallowed));
+            };
+            if value.is_empty() {
+                return Err(refuse(format!("{flag} requires a nonempty value")));
+            }
+            if values.insert(*flag, value.clone()).is_some() {
+                return Err(refuse(format!("repeated option {flag}")));
+            }
+            if swallowed.is_none() && flags.iter().any(|known| value == *known) {
+                swallowed = Some(refuse(format!(
+                    "{flag} requires a value, and {} follows it",
+                    value.to_string_lossy()
+                )));
             }
             rest = more;
         }
-        if !rest.is_empty() {
-            return None;
+        if let [last] = rest {
+            return Err(match flags.iter().find(|known| last == **known) {
+                Some(flag) if misplaced.is_none() && swallowed.is_none() => {
+                    refuse(format!("{flag} requires a value"))
+                }
+                _ => unplaced(last, swallowed),
+            });
         }
-        let archive = values.remove("--archive").map(PathBuf::from);
-        let mut path = |flag| values.remove(flag).map(PathBuf::from);
+        let mut path = |flag: &str| values.remove(flag).map(PathBuf::from);
+        let text = |flag: &str, value: PathBuf| {
+            value
+                .into_os_string()
+                .into_string()
+                .map_err(|_| refuse(format!("{flag} takes UTF-8 text")))
+        };
+        let count = |flag: &str, value: PathBuf| {
+            value
+                .to_str()
+                .and_then(|digits| digits.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    let shown = value.display();
+                    refuse(format!("{flag} {shown} is refused: it takes a count"))
+                })
+        };
         if command == "archive" {
-            let output = path("--output")?;
+            let output = path("--output").ok_or_else(|| missing("--output"))?;
             let cargo = path("--cargo").unwrap_or_else(|| PathBuf::from("cargo"));
-            return Some(Command::Archive { output, cargo });
+            return Ok(Command::Archive { output, cargo });
         }
+        let archive = path("--archive").ok_or_else(|| missing("--archive"));
+        let positional = positional.map(PathBuf::from);
         let input = match command {
             "run" => Input::Manifest {
                 archive: archive?,
-                manifest: path("--manifest")?,
+                manifest: path("--manifest").ok_or_else(|| missing("--manifest"))?,
             },
             "session" => Input::Session {
                 archive: archive?,
-                manifest: path("--manifest")?,
+                manifest: path("--manifest").ok_or_else(|| missing("--manifest"))?,
                 output: path("--output"),
             },
             "replay-session" => Input::ReplaySession {
                 archive: archive?,
-                source: positional?,
+                source: positional.ok_or_else(|| missing(named))?,
                 output: path("--output"),
             },
             "branch" => Input::Branch {
                 archive: archive?,
-                bundle: positional?,
-                milestone: path("--milestone")?.into_os_string().into_string().ok()?,
-                suffixes: path("--suffixes")?.to_str()?.parse().ok()?,
-                siblings: path("--siblings")
-                    .map(|value| value.to_str().and_then(|text| text.parse().ok()))
-                    .unwrap_or(Some(1))?,
+                bundle: positional.ok_or_else(|| missing(named))?,
+                milestone: match path("--milestone") {
+                    Some(name) => text("--milestone", name)?,
+                    None => return Err(missing("--milestone")),
+                },
+                suffixes: match path("--suffixes") {
+                    Some(suffixes) => count("--suffixes", suffixes)?,
+                    None => return Err(missing("--suffixes")),
+                },
+                siblings: match path("--siblings") {
+                    Some(siblings) => count("--siblings", siblings)?,
+                    None => 1,
+                },
                 output: path("--output"),
             },
             "explore" => Input::Explore {
                 archive: archive?,
-                bundle: positional?,
-                milestone: path("--milestone")?.into_os_string().into_string().ok()?,
+                bundle: positional.ok_or_else(|| missing(named))?,
+                milestone: match path("--milestone") {
+                    Some(name) => text("--milestone", name)?,
+                    None => return Err(missing("--milestone")),
+                },
                 output: path("--output"),
             },
             "inspect" => Input::Bundle {
                 archive: archive?,
-                bundle: positional?,
+                bundle: positional.ok_or_else(|| missing(named))?,
             },
             "capabilities" => Input::Capabilities {
                 archive: archive?,
                 profiles: match path("--profile") {
-                    Some(names) => {
-                        let names = names.into_os_string().into_string().ok()?;
-                        names.split(',').map(str::to_owned).collect()
-                    }
+                    Some(names) => text("--profile", names)?
+                        .split(',')
+                        .map(str::to_owned)
+                        .collect(),
                     None => Vec::new(),
                 },
             },
-            "reduce" => match (positional, path("--from-run")) {
-                (Some(bundle), None) => Input::Reduce {
+            "reduce" | "replay" => match (positional, path("--from-run")) {
+                (Some(_), Some(_)) => {
+                    return Err(refuse(format!(
+                        "{named} and --from-run are two forms, and the line holds both"
+                    )));
+                }
+                (None, None) => return Err(missing(&format!("{named} or --from-run"))),
+                (Some(bundle), None) if command == "reduce" => Input::Reduce {
                     archive: archive?,
                     bundle,
-                    output: path("--output")?,
+                    output: path("--output").ok_or_else(|| missing("--output"))?,
                 },
-                (None, Some(source)) if archive.is_none() => Input::ReduceFromRun {
-                    source,
-                    output: path("--output")?,
-                },
-                _ => return None,
-            },
-            "replay" => match (positional, path("--from-run")) {
                 (Some(bundle), None) => Input::Replay {
                     archive: archive?,
                     bundle,
                 },
-                (None, Some(dir)) if archive.is_none() => Input::FromRun(dir),
-                _ => return None,
+                (None, Some(_)) if archive.is_ok() => {
+                    return Err(refuse(
+                        "--from-run takes no --archive: the run directory records its archive"
+                            .to_owned(),
+                    ));
+                }
+                (None, Some(source)) if command == "reduce" => Input::ReduceFromRun {
+                    source,
+                    output: path("--output").ok_or_else(|| missing("--output"))?,
+                },
+                (None, Some(source)) => Input::FromRun(source),
             },
-            _ => return None,
+            _ => return Err(USAGE.to_owned()),
         };
         let artifacts = path("--artifacts").unwrap_or_else(|| PathBuf::from("target/kestrike-sim"));
-        let mut text = |flag| values.remove(flag).map(OsString::into_string).transpose();
-        let run_id = text("--run-id").ok()?;
-        let watchdog = match text("--watchdog").ok()? {
-            Some(value) => Some(seconds(&value).ok()?),
+        let run_id = match path("--run-id") {
+            Some(id) => Some(text("--run-id", id)?),
+            None => None,
+        };
+        let watchdog = match path("--watchdog") {
+            Some(value) => {
+                let value = text("--watchdog", value)?;
+                Some(seconds(&value).map_err(|reason| refuse(format!("--watchdog {reason}")))?)
+            }
             None => None,
         };
         let options = Options {
@@ -380,7 +516,7 @@ mod launcher {
             run_id,
             watchdog,
         };
-        Some(Command::Launch(input, options))
+        Ok(Command::Launch(input, options))
     }
 
     #[cfg(test)]
@@ -396,7 +532,7 @@ mod launcher {
         }
 
         fn parsed(args: &[&str]) -> Option<Command> {
-            launcher_args(&words(args))
+            launcher_args(&words(args)).ok()
         }
 
         /// `archive` requires `--output` and defaults `--cargo` to `cargo`.
@@ -532,7 +668,14 @@ mod launcher {
             use std::os::unix::ffi::OsStringExt as _;
             let mut bytes = words(&["capabilities", "--archive", "a", "--profile"]);
             bytes.push(OsString::from_vec(vec![b'a', 0xff]));
-            assert_eq!(launcher_args(&bytes), None, "a value that is no UTF-8");
+            assert_eq!(
+                launcher_args(&bytes),
+                Err(format!(
+                    "campaign sim capabilities: --profile takes UTF-8 text\n{}",
+                    super::forms("capabilities")
+                )),
+                "a value that is no UTF-8"
+            );
             for refused in [
                 &["capabilities", "--archive", "a", "--profile"][..],
                 &["capabilities", "--archive", "a", "--profile", ""],
@@ -616,6 +759,106 @@ mod launcher {
                 parsed(&["replay-session", "s", "--archive", "a"]),
                 Some(Command::Launch(Input::ReplaySession { .. }, _))
             ));
+        }
+
+        /// A refused line prints one line that names its subcommand and
+        /// the word to correct, and then the subcommand's own forms. Every
+        /// form of the usage with no cause, which is what each of these
+        /// lines printed where the parser returned no reason, fails each
+        /// row; a reason that names another word fails its row.
+        #[test]
+        fn a_refused_line_names_its_subcommand_and_the_word_to_correct() {
+            let replay = "usage: campaign sim replay BUNDLE --archive DIR [--artifacts DIR] \
+                          [--run-id ID] [--watchdog SECONDS]\n       campaign sim replay \
+                          --from-run DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]";
+            assert_eq!(super::forms("replay"), replay);
+            assert_eq!(super::forms("nosuch"), super::USAGE);
+            assert_eq!(
+                launcher_args(&words(&["replay", "--from-run", "r", "--archive", "a"])),
+                Err(format!(
+                    "campaign sim replay: --from-run takes no --archive: the run directory \
+                     records its archive\n{replay}"
+                ))
+            );
+            assert_eq!(
+                launcher_args(&words(&["nosuch", "--archive", "a"])),
+                Err(format!(
+                    "campaign sim: no such subcommand nosuch\n{}",
+                    super::USAGE
+                ))
+            );
+            for whole in [&[][..], &["--help"]] {
+                assert_eq!(launcher_args(&words(whole)), Err(super::USAGE.to_owned()));
+            }
+            for (line, reason) in [
+                (
+                    &["inspect", "--archive", "a", "b"][..],
+                    "inspect: BUNDLE stands ahead of the options, and the line opens with --archive",
+                ),
+                (
+                    &["inspect", "--archive", "a"],
+                    "inspect: BUNDLE stands ahead of the options, and the line opens with --archive",
+                ),
+                (
+                    &["replay", "--archive", "a", "b"],
+                    "replay: b stands behind an option, and BUNDLE stands ahead of the options",
+                ),
+                (
+                    &["capabilities", "b", "--archive", "a"],
+                    "capabilities: b stands where an option belongs",
+                ),
+                (
+                    &["reduce", "b", "--archive", "a"],
+                    "reduce: missing --output",
+                ),
+                (&["inspect", "b"], "inspect: missing --archive"),
+                (&["run", "--archive", "a"], "run: missing --manifest"),
+                (&["replay"], "replay: missing BUNDLE or --from-run"),
+                (&["replay-session"], "replay-session: missing SESSION"),
+                (
+                    &["replay", "b", "--from-run", "r", "--archive", "a"],
+                    "replay: BUNDLE and --from-run are two forms, and the line holds both",
+                ),
+                (
+                    &["replay", "--from-run", "--artifacts", "x"],
+                    "replay: --from-run requires a value, and --artifacts follows it",
+                ),
+                (&["archive", "--out", "a"], "archive: unknown option --out"),
+                (
+                    &["archive", "--output"],
+                    "archive: --output requires a value",
+                ),
+                (
+                    &["archive", "--output", ""],
+                    "archive: --output requires a nonempty value",
+                ),
+                (
+                    &["archive", "--output", "a", "--output", "b"],
+                    "archive: repeated option --output",
+                ),
+                (
+                    &["inspect", "b", "--archive", "a", "--watchdog", "1m"],
+                    "inspect: --watchdog \"1m\" is no positive number of seconds up to 4294967295",
+                ),
+                (
+                    &[
+                        "branch",
+                        "b",
+                        "--archive",
+                        "a",
+                        "--milestone",
+                        "m",
+                        "--suffixes",
+                        "two",
+                    ],
+                    "branch: --suffixes two is refused: it takes a count",
+                ),
+            ] {
+                let refused = launcher_args(&words(line)).expect_err("the line is refused");
+                let (first, usage) = refused.split_once('\n').expect("a reason and its forms");
+                assert_eq!(first, format!("campaign sim {reason}"), "{line:?}");
+                assert_eq!(usage, super::forms(line[0]), "{line:?}");
+            }
         }
 
         /// A repeated, unknown, misplaced, valueless or empty flag, a

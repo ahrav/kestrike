@@ -33,6 +33,15 @@ where an option belongs included, is refused as `unknown option` with the
 word, an option given twice as `repeated option` with it, and an option
 with no word behind it as in `--state requires a value`.
 
+`campaign sim` with no word, or with `--help` alone, prints the forms of
+its subcommands on standard error and exits 2. A `sim` line it refuses
+exits 2 with one line that names the subcommand and the word to correct,
+as in `campaign sim replay: --from-run takes no --archive: the run
+directory records its archive` or `campaign sim reduce: missing --output`,
+and then that subcommand's forms alone. `inspect`, `branch`, `explore` and
+`replay-session` take their bundle or session as the first word, ahead of
+every option, and so do the bundle forms of `replay` and `reduce`.
+
 ## Host requirements
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
