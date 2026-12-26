@@ -44,17 +44,20 @@
  * size limit: the write's position counts, not the file's length alone. The
  * signal's default action ends the process, with the device as it stood. So
  * a host gives the library an error stream that cannot reach that limit, or
- * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
- * signals bind every write of the library to the error stream but the
- * notices written through the hold, whose thread first blocks both, and
- * SIGTTOU with them, so that a notice of a process in the background of a
- * terminal that has TOSTOP set goes to that terminal and stops no thread:
- * the notice of a start that holds, and the notice of a containment, which
- * the hosted client writes where the port's stop stays unproven, where the
- * teardown passes its deadline, and where a recovery of the port in place
- * passes its own. The containment's one line speaks of a stop in each of
- * the three, and it can come while the runtime serves: it shows no start
- * and no stop under way. The polling thread writes
+ * sets the action of SIGXFSZ to ignore ahead of kestrike_start. Of the
+ * writes this comment names, the two signals bind the panic's report
+ * alone. The polling thread
+ * blocks both on itself as the first act of its body, and SIGTTOU with
+ * them, and a thread that parks through the hold blocks the three ahead of
+ * its notice: a write of such a thread that one of the two would answer
+ * fails as a write, and its line of a process in the background of a
+ * terminal that has TOSTOP set goes to that terminal and stops no thread.
+ * The hold writes the notice of a start that holds, and the notice of a
+ * containment, which the hosted client writes where the port's stop stays
+ * unproven, where the teardown passes its deadline, and where a recovery
+ * of the port in place passes its own. The containment's one line speaks of
+ * a stop in each of the three, and it can come while the runtime serves: it
+ * shows no start and no stop under way. The polling thread writes
  * under the C library's lock of the stream, and a stop waits for that
  * thread: a host holds no lock of its error stream across a call of the
  * library, and keeps that stream drained. The guide
