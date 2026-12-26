@@ -1756,6 +1756,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         ("all(test, unix)", true),
         ("any(test, feature = \"measure\")", false),
         ("feature = \"measure\"", false),
+        ("not(any(test, feature = \"measure\"))", false),
         ("not(test)", false),
     ] {
         let planted = format!("#[cfg({gate})]\nmod seccomp;\n");
