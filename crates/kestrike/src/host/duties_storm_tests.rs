@@ -9,9 +9,12 @@ use crate::storage::{CacheVersion, Decision, FillPublishError, ReceiveError, Wri
 /// All tenures share one parse of the catalog's entry-scoped report rows.
 static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
 
-/// `entries` must contain at least one entry and preserve publication order within one tenure. When
-/// `entries.store.unknown` stays constant throughout a tenure, every time window has zero gain, so
-/// `store-unknown-rate` stays silent.
+/// `entries` must contain at least one entry and preserve publication order within one tenure. The rows are judged
+/// for a monitor whose first report of the writer boot carries the tenure's first entry, so each tenure count's
+/// first reading is its baseline. For that monitor, when `entries.store.unknown` stays constant throughout the
+/// tenure, every time window has zero gain, so `store-unknown-rate` stays silent. A monitor that holds the writer's
+/// report one sequence below with no entry of the tenure counts that first reading from zero, and no case here
+/// judges it.
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     let (counted, timed) = &*ROWS;
     let timed: Vec<(&str, &str)> = (timed.iter())

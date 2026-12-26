@@ -735,7 +735,7 @@ struct World {
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
-    lied: Vec<(u32, u64, Kept)>,
+    lied: Vec<((u32, Lie), u64, Kept)>,
     /// The unit and the acceptance ordinal of each lied read that [`World::lies_spent`] found delivered.
     spent: Vec<(u32, u64)>,
     /// The tenure whose bootstrap took a listed lie.
@@ -1401,12 +1401,12 @@ impl World {
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, kept));
+            self.lied.push(((unit, lie), ordinal, kept));
         }
     }
 
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
-        let armed = |(unit, _): &(u32, Lie)| self.lied.iter().any(|(at, ..)| at == unit);
+        let armed = |listed: &(u32, Lie)| self.lied.iter().any(|(lie, ..)| lie == listed);
         let unread: Vec<(u32, Lie)> = (self.lies.iter().copied())
             .filter(|lie| !armed(lie))
             .collect();
@@ -1420,7 +1420,7 @@ impl World {
         }
         let capture = serving.control.capture();
         let delivered = successes(&capture);
-        for (unit, ordinal, kept) in &self.lied {
+        for ((unit, _), ordinal, kept) in &self.lied {
             // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
             // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
             // `Truncated`.
@@ -1437,7 +1437,7 @@ impl World {
             }
         }
         let mut units: Vec<u32> = Vec::new();
-        for (unit, ordinal, _) in std::mem::take(&mut self.lied) {
+        for ((unit, _), ordinal, _) in std::mem::take(&mut self.lied) {
             self.spent.push((unit, ordinal));
             if !units.contains(&unit) {
                 units.push(unit);
@@ -1724,7 +1724,7 @@ impl World {
             "a history is judged with a lie listed and unarmed: {:?}",
             self.lies
         );
-        let armed = self.lied.iter().map(|(unit, ordinal, _)| (*unit, *ordinal));
+        let armed = (self.lied.iter()).map(|((unit, _), ordinal, _)| (*unit, *ordinal));
         let armed: Vec<(u32, u64)> = armed.collect();
         assert!(
             armed.is_empty(),
@@ -3765,6 +3765,7 @@ fn open<'w>(
         readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     }
     let attached = (authority, own);
+    let clock = (clock, crate::storage::volume_fixture::TICK);
     let (volume, control, registry) =
         attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
@@ -8032,6 +8033,19 @@ fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
     serve_taken(&mut world, c_host(), |_, _, _| {});
 }
 
+#[test]
+fn a_listed_lie_stops_the_history_where_the_bootstrap_armed_another_lie_of_its_unit() {
+    let mut world = World::new(4, false);
+    let unit = row_unit(world.a.named, 0);
+    world.lies.push((unit, Lie::Corrupt));
+    let from = world.lie_about_unit(unit, 0);
+    let stopped = refusal(|| serve_taken(&mut world, c_host(), |_, _, _| {}));
+    let unarmed = format!(
+        "the bootstrap read no unit of [({unit}, Misdirected {{ from: {from} }})] with its lie armed"
+    );
+    assert!(stopped.contains(&unarmed), "{stopped}");
+}
+
 /// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
 /// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
 /// read as an honest run.
@@ -8056,7 +8070,10 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
+    let corrupt = (unit, Lie::Corrupt);
+    world
+        .lied
+        .push((corrupt, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -8128,10 +8145,10 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
     for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        let kept = (unit, world.unit(unit));
+        let (corrupt, kept) = ((unit, Lie::Corrupt), (unit, world.unit(unit)));
         match arm {
-            "listed" => world.lies.push((unit, Lie::Corrupt)),
-            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            "listed" => world.lies.push(corrupt),
+            "undelivered" => world.lied.push((corrupt, u64::MAX, vec![kept.clone()])),
             _ => {}
         }
         let grounds = Grounds::over(storage(1));
@@ -8146,7 +8163,7 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
             other[0] ^= 0xFF;
             world
                 .lied
-                .push((unit, delivered, vec![kept, (copy, other)]));
+                .push((corrupt, delivered, vec![kept, (copy, other)]));
         }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);

@@ -876,14 +876,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
+                self.wrote = vec![submitted];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
-                if matches!(refusal, WriteRefused::Store(_)) {
+                if let WriteRefused::Store(error) = refusal {
                     self.read = None;
+                    // The record may name this checkpoint only where the request may have committed.
+                    if error.may_commit() {
+                        self.wrote.push(submitted);
+                    }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
                             prior,
