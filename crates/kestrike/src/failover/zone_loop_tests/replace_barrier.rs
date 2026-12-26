@@ -631,31 +631,35 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
     assert_eq!(again, Ok(()), "a write-back over a stored mark keeps it");
 }
 
-#[test]
-fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
-    use crate::failover::loss::{FenceMark, JudgedTenure, Receipt, WriterHeld};
-    use crate::failover::records::{CodecError, SuccessorRule};
-    use crate::storage::store::Tracked;
-    let (mut cell, lost) = lost_zone();
-    named(&mut cell);
-    let key = Key::Replacement(shard(1));
-    let unmarked: Receipt = stored(cell.store(), key);
+fn one_mark_each() -> [crate::failover::loss::Receipt; 3] {
+    use crate::failover::loss::tests::{judged, receipt};
+    use crate::failover::loss::{FenceMark, Phase, Receipt};
+    let unmarked = Receipt {
+        phase: Phase::Created(VolumeId::new("vol-0c").unwrap()),
+        ..receipt()
+    };
     let fenced = Receipt {
         fence: Some(FenceMark {
-            volume: lost.active,
+            volume: VolumeId::new("vol-a1").unwrap(),
             streak: 3,
             origin_us: 1,
         }),
         ..unmarked.clone()
     };
     let judged = Receipt {
-        judged: Some(JudgedTenure {
-            owner: lost.owner,
-            attempts: lost.attempts,
-            committed: true,
-        }),
+        judged: Some(judged(11, 4, true)),
         ..unmarked.clone()
     };
+    [unmarked, fenced, judged]
+}
+
+#[test]
+fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
+    use crate::failover::loss::WriterHeld;
+    use crate::failover::records::{CodecError, SuccessorRule};
+    use crate::storage::store::Tracked;
+    let [unmarked, fenced, judged] = one_mark_each();
+    let key = Key::Replacement(unmarked.request.shard);
     let writes =
         || [&fenced, &judged].map(|next| (next.admits(&unmarked), next.creation(&key).map(drop)));
     let (open, held) = (
@@ -674,6 +678,7 @@ fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
 
 #[test]
 fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any_request() {
+    use crate::failover::loss::tests::judged;
     use crate::failover::loss::{JudgedTenure, Receipt, Request, WriterHeld};
     use crate::failover::records::{CodecError, SuccessorRule};
     use crate::net::ownership::ShardGeneration;
@@ -682,11 +687,7 @@ fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any
     let key = Key::Replacement(shard(1));
     let mut client = reconciler_client(cell.store());
     let read = client.read::<Receipt>(key).unwrap();
-    let tenure = JudgedTenure {
-        owner: lost.owner,
-        attempts: lost.attempts,
-        committed: false,
-    };
+    let tenure = judged(lost.owner.get(), lost.attempts, false);
     let with = |tenure| Receipt {
         judged: Some(tenure),
         ..read.value().clone()
@@ -753,25 +754,12 @@ fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any
 
 #[test]
 fn a_create_of_a_receipt_with_both_marks_is_refused_with_no_request() {
-    use crate::failover::loss::{FenceMark, JudgedTenure, Receipt};
+    use crate::failover::loss::Receipt;
     use crate::failover::records::CodecError;
-    let (mut cell, lost) = lost_zone();
-    named(&mut cell);
-    let key = Key::Replacement(shard(1));
-    let fenced = Receipt {
-        fence: Some(FenceMark {
-            volume: lost.active,
-            streak: 3,
-            origin_us: 1,
-        }),
-        ..stored(cell.store(), key)
-    };
+    let [_, fenced, judged] = one_mark_each();
+    let key = Key::Replacement(fenced.request.shard);
     let both = Receipt {
-        judged: Some(JudgedTenure {
-            owner: lost.owner,
-            attempts: lost.attempts,
-            committed: true,
-        }),
+        judged: judged.judged,
         ..fenced.clone()
     };
     let empty = Shared::new();
@@ -795,13 +783,9 @@ fn receipt_formats(cell: &Cell) -> Vec<(u16, usize)> {
 }
 
 fn abandoned(cell: &Cell, spare: VolumeId) -> crate::failover::loss::Receipt {
-    use crate::failover::attachments::Mismatch;
-    use crate::failover::retire::{Retirement, Role, Trigger};
     let mut peer = super::peer(cell);
     let observed = stored(cell.store(), Key::Replacement(shard(1)));
-    let trigger = Trigger::Attachment(Mismatch::Duplicate);
-    let target = Target::of(&cell.shard(1));
-    let request = Retirement::new(shard(1), spare, Role::Spare, target, trigger).unwrap();
+    let request = super::super::owed::rejection(cell, spare);
     let retired = peer.retire_spare(shard(1), &request).unwrap();
     let gate = StandbyGate::qualified();
     let raised = peer.abandon(&gate, shard(1), &observed, &retired, 0);
@@ -811,17 +795,15 @@ fn abandoned(cell: &Cell, spare: VolumeId) -> crate::failover::loss::Receipt {
 #[test]
 fn a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_through_each_phase_and_a_raise()
  {
-    use crate::failover::loss::{JudgedTenure, Phase, Receipt, WriterHeld};
+    use crate::failover::loss::tests::judged;
+    use crate::failover::loss::{Phase, Receipt, WriterHeld};
     use crate::failover::records::Record;
     let (mut cell, lost) = lost_zone();
     let layout = cell.bounds.config().replacement;
     let open = super::open_with(&mut cell, &lost, layout, false);
+    let tenure = judged(lost.owner.get(), lost.attempts, true);
     let judged = Receipt {
-        judged: Some(JudgedTenure {
-            owner: lost.owner,
-            attempts: lost.attempts,
-            committed: true,
-        }),
+        judged: Some(tenure),
         ..open
     };
     let key = Key::Replacement(shard(1));

@@ -665,6 +665,8 @@ mod verification {
         let same_attempt = same && next.attempt == prior.attempt;
         let release_valid = next.released || !prior.released;
         let hold_valid = (prior.held && !next.held) == (next.released && !prior.released);
+        let unmarked = |receipt: &Receipt| receipt.fence.is_none() && receipt.judged.is_none();
+        let marks_valid = unmarked(&prior) && unmarked(&next);
         kani::cover!(admitted.is_ok() && same && prior.held && !next.held);
         kani::cover!(admitted.is_ok() && same && prior.held && next.held);
         // A higher attempt opens without the previous attempt's volume, or records another one.
@@ -688,6 +690,7 @@ mod verification {
         kani::cover!(
             admitted == Err(SuccessorRule::State)
                 && same_attempt
+                && marks_valid
                 && next.layout == prior.layout
                 && next.phase == prior.phase
                 && prior.held
@@ -704,6 +707,7 @@ mod verification {
         kani::cover!(
             admitted == Err(SuccessorRule::State)
                 && same_attempt
+                && marks_valid
                 && next.layout == prior.layout
                 && release_valid
                 && hold_valid

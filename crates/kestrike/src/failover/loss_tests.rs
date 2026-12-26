@@ -1006,7 +1006,7 @@ fn a_fence_marked_receipt_encodes_format_two_and_keeps_its_mark_for_its_attempt(
     }
 }
 
-fn judged(owner: u64, attempts: u32, committed: bool) -> JudgedTenure {
+pub(crate) fn judged(owner: u64, attempts: u32, committed: bool) -> JudgedTenure {
     JudgedTenure {
         owner: Host::new(owner).unwrap(),
         attempts,
@@ -1115,16 +1115,6 @@ fn a_format_three_receipt_refuses_every_other_length_and_version_and_each_tenure
     ] {
         assert_eq!(patched(at, with), Err(refusal), "{name}");
     }
-    let both = Receipt {
-        fence: Some(FenceMark {
-            volume: VolumeId::new("vol-a1").unwrap(),
-            streak: 3,
-            origin_us: 1,
-        }),
-        ..Receipt::decode(&bytes).unwrap()
-    };
-    assert_eq!(both.encode().len(), 126);
-    assert_eq!(Receipt::decode(&both.encode()), Err(CodecError::Length));
 }
 
 #[test]
