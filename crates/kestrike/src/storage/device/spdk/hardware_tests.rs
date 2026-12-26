@@ -588,12 +588,19 @@ fn address(bdf: &str) -> PciAddress {
 }
 
 /// The mappings file `KESTRIKE_MAPPINGS` names, read by its path and held to the running instance and boot. The
-/// read stands ahead of the owner lock, so its case holds it to the lock's own read ([`locked_as_read`]).
+/// read stands ahead of the owner lock, so its case holds it to the lock's own read ([`locked_as_read`]). A path
+/// whose last component is not `mappings` is refused ahead of the read, as [`locked_at`] refuses it: its case
+/// acts on this record ahead of the lock, and the lock reads no other entry of its directory.
 #[cfg(test)]
 fn mapped() -> Mappings {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let mappings = Mappings::read(Path::new(&path)).unwrap();
+    let path = Path::new(&path);
+    assert!(
+        crate::soak::names_mappings(path),
+        "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
+    );
+    let mappings = Mappings::read(path).unwrap();
     let (instance, boot) = Host::system().instance_and_boot().unwrap();
     mappings.check_current(&instance, &boot).unwrap();
     mappings
