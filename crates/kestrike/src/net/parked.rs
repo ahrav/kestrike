@@ -97,7 +97,8 @@
 //!   parked while it stands can find the ring full. Start leaves that
 //!   unchecked, and with it the wider relation, the room for the other
 //!   replies beside those answers. A peer's parked
-//!   GETs that were admitted in one turn resend in one turn. While the
+//!   GETs whose first GET frames the reader handed to its transport in one
+//!   turn resend in one turn. While the
 //!   reader's poll and the owner's receive step cover them and the reader
 //!   sends no other request's frame from a slot between theirs, they
 //!   resend in the same order and the owner takes their frames in one
