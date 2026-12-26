@@ -11,14 +11,14 @@ use super::super::runtime::{OnLoan, Parts, serve};
 use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
-use crate::native::{Burst, Link, PortCounts, Role, Wire};
+use crate::native::{Burst, BurstReport, Link, PortCounts, RecoveryWatch, Role, Wire};
 use crate::net::driver::Outcome;
 use crate::net::driver_tests::heap_arena;
 use crate::net::{PacketPool, Releases};
 use crate::storage::{EngineBudget, PoolKind, PoolSpec};
 
 /// The counts a case's mock port answers: six distinct numbers, so a count carried in another's place shows.
-const SIX: PortCounts = PortCounts {
+pub(super) const SIX: PortCounts = PortCounts {
     allowances: [Some(11), Some(22), Some(33), Some(44), Some(55)],
     rx_missed: Some(66),
 };
@@ -27,18 +27,18 @@ const SIX: PortCounts = PortCounts {
 const INTERVAL_US: u64 = 1_000_000;
 
 /// Scripts the runtime's clock on this thread: a caller's `now_us` and the reading a turn takes with a note answer `now_us` from here on.
-fn clock(now_us: u64) {
+pub(super) fn clock(now_us: u64) {
     SCRIPTED_US.set(Some(now_us));
 }
 
 /// The six counts of `counts`, in the contract's order.
-fn six(counts: PortCounts) -> [Option<u64>; 6] {
+pub(super) fn six(counts: PortCounts) -> [Option<u64>; 6] {
     let [bw_in, bw_out, pps, conntrack, linklocal] = counts.allowances;
     [bw_in, bw_out, pps, conntrack, linklocal, counts.rx_missed]
 }
 
 /// The snapshot's seven members of the port, in the contract's order: the six counts, then the instant.
-fn seven(counters: &Counters) -> [Option<u64>; 7] {
+pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
     [
         counters.bw_in_allowance_exceeded,
         counters.bw_out_allowance_exceeded,
@@ -50,12 +50,24 @@ fn seven(counters: &Counters) -> [Option<u64>; 7] {
     ]
 }
 
-/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
-fn over_mock_port(
+/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false; a body that ends ahead of that step fails the case, so each turn a step names ran. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
+pub(super) fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
-    mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
+    step: impl FnMut(&Counted, &Handle, u32) -> bool,
 ) -> (Link, u64) {
+    let (link, report) = over_watched_mock_port(counts, port, mock::watch(), |_| {}, step);
+    (link, report.resets)
+}
+
+/// [`over_mock_port`] with `watch` as the watch each recovery of the burst runs under, and with `lent` run on the handle once the body stands built, ahead of its first turn. Returns the burst's link and its whole report once the body has ended.
+pub(super) fn over_watched_mock_port(
+    counts: PortCounts,
+    port: impl FnOnce(&mut MockPort),
+    watch: RecoveryWatch,
+    lent: impl FnOnce(&Handle),
+    mut step: impl FnMut(&Counted, &Handle, u32) -> bool,
+) -> (Link, BurstReport) {
     const RING: u32 = 8;
     let mut config = link_config();
     let batch = config.clients[0].batch;
@@ -68,7 +80,7 @@ fn over_mock_port(
     config.idle_sleep_us = 0;
     let valid = config.validate().expect("the configuration is valid");
     let (table, charged) = valid.table();
-    let shell = Shell::new(table);
+    let shell = Shell::new(table, charged.config.clients.len());
     let handle = shell.handle();
     let mut unlimited = EngineBudget::unlimited();
     let arena = heap_arena(&charged.config.dataplane.pools, &mut unlimited);
@@ -94,7 +106,7 @@ fn over_mock_port(
     let wire = Wire::new(LOCAL, &PEERS, &mut unlimited).expect("the wire");
     let translation = &*Box::leak(Box::new(Forged(iova, || true)));
     let pools = [header.state, payload.state, receive.state];
-    let (watch, batch) = (mock::watch(), batch as usize);
+    let batch = batch as usize;
     let burst = Burst::new(
         mock_port,
         wire,
@@ -114,10 +126,11 @@ fn over_mock_port(
         releases,
         arena,
     };
-    let (mut budget, mut turns) = (charged.budget, 0);
+    let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
     let between = |_| {
         turns += 1;
         if !step(&script, &handle, turns) {
+            closed = true;
             shell.lock.close();
         }
     };
@@ -129,12 +142,16 @@ fn over_mock_port(
         parts,
         &mut budget,
         nonce,
-        || {},
+        || lent(&handle),
         between,
     );
     assert_eq!(served, Ok(()), "the body ran to the close of admission");
+    assert!(
+        closed,
+        "the body ended behind {turns} turns, ahead of the step that closes admission"
+    );
     SCRIPTED_US.set(None);
-    (burst.link(), burst.report().resets)
+    (burst.link(), burst.report())
 }
 
 /// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next turn makes the one read. The case scripts the clock: the turn takes the note with the clock at the caller's instant, and the mock port's read moves the clock on inside the read, as a device call takes time. The instant is the reading the turn took with the note, so it is the caller's instant and not the later reading behind the read. A report that wrote every count as zero, or every count absent, fails here, and so does an instant read behind the port's read.
@@ -359,7 +376,7 @@ fn a_recovery_that_leaves_the_link_up_writes_all_seven_absent_over_a_read_s_numb
 }
 
 /// How a case scripts the recovery its mock port runs.
-type Recovery = fn(&mut MockPort);
+pub(super) type Recovery = fn(&mut MockPort);
 
 /// No read is made in the turn of a recovery or behind it. The first look leaves a note, and no read was made yet, so the next turn would read a valid port at once: that turn's poll recovers the port instead, with the link left up, down or lost, and the turn reads nothing though it holds the due note. Each later look leaves a note of its own, no turn reads the port, and every snapshot reads all seven absent.
 #[cfg_attr(

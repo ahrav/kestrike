@@ -51,6 +51,11 @@ const STATEMENT: &str = "verification/e/statements.md";
 const TARGET: &str = "crates/replay/src/lib.rs";
 /// The recorded row of `credit` whose evidence the fixture's lane run holds.
 const RUN: &str = "credit-workspace";
+const PEAK: (&str, &str, &str) = (
+    "e/peak-rss.txt",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n",
+);
 /// The words every judge of the fixture's ledger opens with.
 const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json";
 /// The mutant of the fixture's rows: the one line of the target that the stand-in test
@@ -102,7 +107,7 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
 /// trace.
-const CALLER: [(&str, &str, &str); 27] = [
+const CALLER: [(&str, &str, &str); 30] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -146,6 +151,9 @@ const CALLER: [(&str, &str, &str); 27] = [
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
     ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
+    ("absent-evidence", "EVIDENCE", "{work}/none"),
+    ("file-evidence", "EVIDENCE", "{work}/bin/git"),
+    ("bare-evidence", "EVIDENCE", "{work}/bin"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -391,7 +399,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(UNFROZEN, project(UNFROZEN, PROJECTS[2].0)),
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
         plain(OTHER_ARM, record(OTHER_ARM, "unit-one"))
-            .replace("--job workspace", "--job loom --module credit_model"),
+            .replace("--job workspace", "--job genmc --module pr"),
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
         plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
             .replace("--target lib", "--target replay_it"),
@@ -497,7 +505,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
-const LANE: &str = r#"
+const LANE: &str = r#"LIBRARY_TREE_PEAK_MIB=128
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
@@ -1071,6 +1079,9 @@ pub(super) struct Case {
     /// directory, the checkout, its repository's Git directory and the directory that holds
     /// the evidence directory `e`.
     pub(super) receipt: &'static str,
+    /// Whether the run ends on the refusal of its words, ahead of its reading of the receipt's
+    /// place: the file of an earlier run then stands at the place with its bytes.
+    pub(super) kept: bool,
     pub(super) exit: u8,
     /// A part of the detail line, of the detail line with what the run says beside it, the
     /// two parted by `: ` as on standard error, or of the crash where the run refuses its
@@ -1119,10 +1130,12 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
         panic!("the recorded file holds its checkout and its rows");
     };
     let lane = rows.iter().find(|row| text(member(row, "name")) == RUN);
-    let evidence = member(lane.expect("the recorded run"), "work").clone();
-    let Value::Object(files) = &evidence else {
+    let mut evidence = member(lane.expect("the recorded run"), "work").clone();
+    let Value::Object(files) = &mut evidence else {
         panic!("the recorded run holds its evidence");
     };
+    assert_eq!(files.get(PEAK.0).map(text).as_deref(), Some(PEAK.1));
+    files.insert(PEAK.0, Value::String(PEAK.2.into()));
     let head = built(case, top, git_directory, &checkout, files);
     (head, evidence)
 }
@@ -1814,10 +1827,11 @@ pub(super) fn ran(case: &Case) -> Ran {
     let left: Vec<_> = fs::read_dir(&out).expect("the receipts list").collect();
     // A place that the run refuses for its directory is left as it stood, and so is every
     // place where the run ends ahead of its reading of the place, as under a trace variable
-    // of Git's that names a file: the earlier receipt
+    // of Git's that names a file and on the refusal of the command's words: the earlier receipt
     // stands there with its bytes. The case's own comparison then reads the directory without
     // it, as one that holds no receipt of this run.
-    let untaken = ["shared-receipts", "git-trace", "git-events"].contains(&case.standin);
+    let untaken =
+        ["shared-receipts", "git-trace", "git-events"].contains(&case.standin) || case.kept;
     if untaken {
         let kept = fs::read_to_string(&receipt).ok();
         assert_eq!(
@@ -1926,7 +1940,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
 #[rustfmt::skip]
 pub(super) const GOOD: Case = Case {
     name: "", shows: "", committed: &[], change: &[], evidence: &[], judged: false, revision: None, stored: true,
-    standin: "", row: ONE, words: &[], mutant: [OLD, NEW], mutated: false, receipt: RECEIPT, exit: 0, said: "",
+    standin: "", row: ONE, words: &[], mutant: [OLD, NEW], mutated: false, receipt: RECEIPT, kept: false, exit: 0, said: "",
     leaves: "credited",
 };
 /// A run that refuses its request: exit 2 and no receipt.
@@ -2028,6 +2042,11 @@ const NO_TESTS: &[Edit] = &[(
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
+const NO_REPORT: &[Edit] = &[(
+    "scripts/rust-lane.sh",
+    "cp fixture/e/* \"$EVIDENCE\"/",
+    "echo 'the lane starts' >&2\n    echo 'scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable' >&2\n    echo >&2\n    exit 1",
+)];
 /// The inventory with the package's integration test among its targets, and the lane's
 /// listings and run with that target behind the library: it lists and passes one test of its
 /// own, and none of the library's.
@@ -2309,23 +2328,31 @@ const CASES: &[Case] = &[
         shows: "exit 2 for a ledger argument that names another file",
         words: &["row", "--ledger", STATEMENT, "--row", ONE, "--job", "workspace", "--record", "unit-one"],
         said: "verification/e/statements.md is no verification ledger of the judged commit", ..REFUSED },
+    Case { name: "a ledger path that names no file",
+        shows: "exit 2 for a ledger argument that names no file of the judged commit, by the ledger's read",
+        words: &["row", "--ledger", "verification/e/none.json", "--row", ONE, "--job", "workspace", "--record", "unit-one"],
+        said: "verification/e/none.json is no verification ledger of the judged commit", ..REFUSED },
+    Case { name: "a keyed job's judge with no module over a ledger path that names no file",
+        shows: "the module's check stands ahead of the ledger's read: the words of the row above for a keyed job with no module end at exit 2 by the module's sentence, and an earlier receipt stays; a row that read the ledger ahead of the module's check would say that the path is no verification ledger",
+        words: &["row", "--ledger", "verification/e/none.json", "--row", ONE, "--job", "loom", "--record", "unit-one"], kept: true,
+        said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a statement file that no commit holds",
         shows: "one full commit: a row's file that the checkout holds and the judged commit lacks gives no receipt",
-        row: UNTRACKED, said: "verification/e/later.md is no regular file of the judged commit", ..REFUSED },
+        row: UNTRACKED, said: "the row's statement.path verification/e/later.md is no regular file of the judged commit", ..REFUSED },
     Case { name: "a judge that is none of the form",
         shows: "exit 2 for a row whose judge the pointer rule refuses, told apart from other words",
         words: &["row", "--ledger", LEDGER, "--row", FORMLESS, "--job", "workspace", "--record", "unit-one"],
         said: "the judge of the row e-holds-a-judge-of-no-form is not `scripts/tool.sh verify-receipts row", ..REFUSED },
     Case { name: "words that are none of the form",
-        shows: "exit 2 for words that no judge may hold",
-        row: FORMLESS, receipt: "", said: "the command's words are not `scripts/tool.sh verify-receipts row", ..REFUSED },
+        shows: "exit 2 for words that no judge may hold, ahead of the place: an earlier receipt stays",
+        row: FORMLESS, kept: true, said: "the command's words are not `scripts/tool.sh verify-receipts row", ..REFUSED },
     Case { name: "a word that is an absolute path",
-        shows: "equal keys: exit 2 for a word that a second checkout would hold under another name",
-        words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "/unit-one"], receipt: "",
+        shows: "equal keys: exit 2 for a word that a second checkout would hold under another name; the words are refused ahead of the place, so an earlier receipt stays",
+        words: &["row", "--ledger", LEDGER, "--row", ONE, "--job", "workspace", "--record", "/unit-one"], kept: true,
         said: "the command's words hold an absolute path, /unit-one", ..REFUSED },
     Case { name: "a job given twice",
-        shows: "exit 2 for a shared option given twice: the last is not taken for the judge's; the receipt is the one write: an earlier receipt at the place is cleared ahead of the refusal of the words",
-        words: &["{judge}", "--job", "workspace"], said: "row takes --job once", ..REFUSED },
+        shows: "exit 2 for a shared option given twice: the last is not taken for the judge's; the receipt is the one write: the words are refused ahead of the place, so an earlier receipt at the place stays",
+        words: &["{judge}", "--job", "workspace"], kept: true, said: "row takes --job once", ..REFUSED },
     Case { name: "a receipt named twice",
         shows: "exit 2 for two receipts: the last is not taken for the place",
         words: &["{judge}", "--receipt", "a.json", "--receipt", "b.json"], receipt: "",
@@ -2336,41 +2363,44 @@ const CASES: &[Case] = &[
     Case { name: "a project file that no commit holds",
         shows: "exit 2 in the live mode for a judge whose project file the judged commit lacks",
         row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
+    Case { name: "a project file that no commit holds, over a catalog the admission refuses",
+        shows: "the project file is read ahead of the admission in every run: a run with no mutant on a judge whose project file the judged commit lacks answers with that refusal, and not behind the admission's whole run with the admission's",
+        committed: BASELINE, row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
     Case { name: "assumptions that are no list",
         shows: "an assumed record: assumptions of another form are refused, not read as none",
         row: ASSUMES_TEXT, said: "the assumptions of the row e-assumes-in-a-text are no list of texts", ..REFUSED },
     Case { name: "a mutant of two lines",
         shows: "the mutant: one line; exit 2 for an old text that holds a line feed",
-        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "a mutant is one line", ..REFUSED },
+        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "holds a mutant whose mutant.old holds a line feed: a mutant is one line", ..REFUSED },
     Case { name: "a mutant whose new text is two lines",
         shows: "the mutant: one line; exit 2 for a new text that holds a line feed",
-        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "a mutant is one line", ..REFUSED },
+        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "holds a mutant whose mutant.new holds a line feed: a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
-        row: OTHER_ARM, said: "no arm of row serves the job loom", ..REFUSED },
+        row: OTHER_ARM, said: "no arm of row serves the job genmc", ..REFUSED },
     Case { name: "a keyed job's judge with no module",
-        shows: "exit 2 and no receipt for words of a keyed job that name no module, ahead of the row's read and of the arm's lookup",
-        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--record", "unit-one"],
-        said: "row takes --module by the job: the job loom takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
+        shows: "exit 2 and no receipt for words of a keyed job that name no module, ahead of the place, of the row's read and of the arm's lookup: an earlier receipt stays",
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--record", "unit-one"], kept: true,
+        said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a keyed job's judge with an empty module",
-        shows: "exit 2 and no receipt for an empty module, which names none",
-        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "", "--record", "unit-one"],
-        said: "row takes --module by the job: the job loom takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
+        shows: "exit 2 and no receipt for an empty module, which names none: an earlier receipt stays",
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "", "--record", "unit-one"], kept: true,
+        said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a module given twice",
-        shows: "exit 2 and no receipt for two modules: the last is not taken for the judge's",
-        row: OTHER_ARM, words: &["{judge}", "--module", "credit_model"], said: "row takes --module once", ..REFUSED },
+        shows: "exit 2 and no receipt for two modules: the last is not taken for the judge's, and an earlier receipt stays",
+        row: OTHER_ARM, words: &["{judge}", "--module", "pr"], kept: true, said: "row takes --module once", ..REFUSED },
     Case { name: "a module other than the row's",
         shows: "exit 2 and no receipt for a module that the row's judge does not name: the row is judged on no run of another module",
-        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "grace_model", "--record", "unit-one"],
-        said: "the judge of the row e-names-a-lane-with-no-arm is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-names-a-lane-with-no-arm --job loom --module credit_model --record unit-one`, not the command's words", ..REFUSED },
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "genmc", "--module", "scheduled", "--record", "unit-one"],
+        said: "the judge of the row e-names-a-lane-with-no-arm is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-names-a-lane-with-no-arm --job genmc --module pr --record unit-one`, not the command's words", ..REFUSED },
     Case { name: "a module for a record of the workspace lane",
-        shows: "exit 2 and no receipt for a module on a job that no module keys, for a record",
-        words: &["{judge}", "--module", "credit_model"],
-        said: "row takes --module by the job: the job workspace takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
+        shows: "exit 2 and no receipt for a module on a job that no module keys, for a record: an earlier receipt stays",
+        words: &["{judge}", "--module", "credit_model"], kept: true,
+        said: "row takes --module by the job: the job \"workspace\" takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
     Case { name: "a module for exact tests of the workspace lane",
-        shows: "exit 2 and no receipt for a module on a job that no module keys, for exact tests",
-        row: UNITS, words: &["{judge}", "--module", "credit_model"],
-        said: "row takes --module by the job: the job workspace takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
+        shows: "exit 2 and no receipt for a module on a job that no module keys, for exact tests: an earlier receipt stays",
+        row: UNITS, words: &["{judge}", "--module", "credit_model"], kept: true,
+        said: "row takes --module by the job: the job \"workspace\" takes no --module, which keys the records of another job, and the command's words name the module \"credit_model\"", ..REFUSED },
     Case { name: "the judge's words in another order, one abbreviated",
         shows: "equal keys: the key holds the judge's words in their one order, however the command line spells them",
         words: &["row", "--record=unit-one", "--job", "workspace", "--row", ONE, "--ledg", LEDGER],
@@ -2391,6 +2421,26 @@ const CASES: &[Case] = &[
     Case { name: "a catalog the admission refuses",
         shows: "exit 2 for a catalog the admission refuses",
         committed: BASELINE, said: "the admission refuses the catalog: baseline-mismatch", ..REFUSED },
+    Case { name: "a mutant target no frozen path covers, over a catalog the admission refuses",
+        shows: "the mutant's request is read ahead of the admission: a request that the row and the judged commit alone refuse answers with its own refusal, and not behind the admission's whole run with the admission's",
+        committed: BASELINE, row: UNFROZEN,
+        said: "no item of frozen_paths of the project file verification/unfrozen.yaml covers the mutant's target crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "an unapplied mutant over a catalog the admission refuses",
+        shows: "the mutant's request is read ahead of the admission: an old text that does not stand once is refused by the judged commit's own file",
+        committed: BASELINE, mutant: ["fetch_add(9, Ordering::Relaxed)", NEW],
+        said: "the mutant's old text stands 0 times in crates/replay/src/lib.rs, not once", ..UNJUDGED },
+    Case { name: "an evidence directory that does not stand, over a catalog the admission refuses",
+        shows: "the evidence directory is read ahead of the admission: a path at which nothing stands is the caller's slip, and the refusal names the variable in place of a crash on a receipt.json behind the admission's whole run",
+        committed: BASELINE, stored: false, standin: "absent-evidence",
+        said: "/none, which cannot be read as a directory: No such file or directory (os error 2); name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
+    Case { name: "an evidence path that names a file",
+        shows: "the evidence directory is read ahead of the admission: a file at the path is no evidence directory, where a check that the path stands would pass it",
+        committed: BASELINE, stored: false, standin: "file-evidence",
+        said: "/bin/git, which is no directory; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
+    Case { name: "an evidence directory that holds no receipt of the lane",
+        shows: "the evidence directory is read ahead of the admission: a lane run whose receipt step did not run holds no receipt.json, and the refusal names the step that saves one",
+        committed: BASELINE, stored: false, standin: "bare-evidence",
+        said: "/bin, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, verify-receipts credit, saved in its evidence directory", ..REFUSED },
     Case { name: "a sampled row that assumes a record",
         shows: "an assumed record: resolved in the catalog and named at the detail's end",
         row: ASSUMES, said: "control unit::negative_control ... ok; assumes ledger-one", ..GOOD },
@@ -2438,6 +2488,9 @@ const CASES: &[Case] = &[
     Case { name: "an option of another command",
         shows: "exit 2 for words that are not the judge's, ahead of the reading of the receipt's place",
         words: &["{judge}", "--evidence", "e"], receipt: "", said: "--evidence is no option of row", ..REFUSED },
+    Case { name: "a module with no operand",
+        shows: "exit 2 for --module with no operand, ahead of the option that follows it: the tool's reader refuses the words ahead of row, so no place is read and an earlier receipt stays",
+        words: &["{judge}", "--module"], kept: true, said: "argument --module: expected one argument", ..REFUSED },
     Case { name: "a receipt inside the tree",
         shows: "the receipt is the one write: a written file of the tree",
         receipt: "{top}/r.json", said: "a receipt is written outside the tree", ..REFUSED },
@@ -2572,6 +2625,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "no credit without a judgment: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },
+    Case { name: "a clean-tree run whose lane ends at an error ahead of its report",
+        shows: "a first live judgment names its failure: the lane's own line stands in a file that goes with the scratch copy, so a refusal that says no more than that the lane wrote no report leaves the caller nothing to act on",
+        committed: NO_REPORT, stored: false,
+        said: "unit-one: workspace skipped: the lane wrote no report.json; the lane's first step ended its error stream with: \"scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable\"", ..REFUSED },
     Case { name: "a clean-tree run that a signal interrupts",
         shows: "an interrupted run: exit 3 behind the lane's stop and the copy's removal",
         stored: false, standin: "interrupt", exit: 3,
@@ -2706,7 +2763,7 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
     Case { name: "a mutant that changes nothing",
         shows: "the rejection is the row's own check's: a mutant receipt from a line that was never applied: the new text is the old",
-        mutant: [OLD, OLD], said: "the mutant changes nothing of crates/replay/src/lib.rs", ..UNJUDGED },
+        mutant: [OLD, OLD], said: "holds a mutant whose mutant.new is its mutant.old, so it changes nothing", ..UNJUDGED },
     Case { name: "a signal while the copy that reads a record's targets under --mutant is added",
         shows: "the receipt is the one write: a mutant run on a stored lane run holds its handlers ahead of its first copy, in which it reads the targets of a record's tests from Cargo; exit 3 behind the copy's removal, ahead of the live judgment, and no receipt of a mutant that was never applied",
         standin: "interrupt-copy", mutated: true, exit: 3,

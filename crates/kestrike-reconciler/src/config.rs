@@ -11,6 +11,7 @@
 use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
@@ -22,7 +23,7 @@ use serde::Deserialize;
 
 use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
-use crate::state::LockedState;
+use crate::state::{LockedState, StateError};
 
 pub const FORMAT: u32 = 1;
 pub const LIMIT: u64 = 64 << 10;
@@ -50,13 +51,15 @@ pub struct Service {
 }
 
 pub(crate) struct Input {
-    /// The configuration field that names the file; `None` for the configuration file.
+    /// The configuration field that names the file; `None` for the configuration file, the first input.
     field: Option<&'static str>,
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
-    unread: fn(FileError) -> ConfigError,
-    /// `loaded` holds the directory identities `file::read_passed` returned for `path` in `load`.
-    loaded: Vec<file::Place>,
+    unread: fn(&Path, FileError) -> ConfigError,
+    /// The walk by which [`load`] opened `path`, its directories and its file held open so that their numbers
+    /// name them until [`Service::outside`] takes it; `None` behind that call and for a service of
+    /// [`load_unguarded`].
+    loaded: Mutex<Option<file::Walked>>,
 }
 
 impl Service {
@@ -70,17 +73,44 @@ impl Service {
         &self.bounds
     }
 
-    /// `outside` rejects an input whose path passed an entry of the directory held by `state` in `load`, or
-    /// passes one in this call.
-    pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
-        for input in &self.inputs {
-            let locked = file::passed(&input.path).map_err(input.unread)?;
-            let mut passed = input.loaded.iter().chain(&locked);
-            if passed.any(|directory| state.holds(*directory)) {
-                return Err(ConfigError::InState(input.field, self.state.clone()));
+    /// `outside` rejects an input that `state`'s directory holds: one whose path passed that directory in
+    /// `load` or passes it in this call, by a lookup of any name there, and one whose file is the entry at a
+    /// name the service writes there, as a bind mount of that entry or a hard link to it is. It takes the walks
+    /// of `load` out of the service, compares all of them ahead of its own, so an input that `load` found there
+    /// is refused as such where a walk of this call fails, and closes them on every return.
+    pub fn outside(&self, state: &LockedState) -> Result<(), GuardError> {
+        let [config, ..] = &self.inputs;
+        let unread = |input: &Input, error| {
+            let refused = (input.unread)(&input.path, error);
+            ConfigError::Lookup(config.path.clone(), Box::new(refused))
+        };
+        let outside = |input: &Input, walk: &file::Walked| {
+            let written = state.writes(walk.file.place()).map_err(GuardError::State)?;
+            let passed = walk.passed.iter().any(|held| state.holds(held.place()));
+            let refused = ConfigError::InState(input.field, self.state.clone());
+            match written || passed {
+                true => Err(GuardError::Input(refused)),
+                false => Ok(()),
             }
+        };
+        let taken = self.inputs.each_ref().map(|input| {
+            let mut loaded = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            loaded.take()
+        });
+        for (input, walk) in self.inputs.iter().zip(&taken) {
+            outside(input, walk.as_ref().ok_or(ConfigError::Unguarded)?)?;
+        }
+        for input in &self.inputs {
+            let walk = file::passed(&input.path).map_err(|error| unread(input, error))?;
+            outside(input, &walk)?;
         }
         Ok(())
+    }
+
+    pub fn opening(&self) -> String {
+        let zone = self.bounds.config().zone.0;
+        let writer = self.writer.get();
+        format!("zone={zone} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
@@ -166,23 +196,62 @@ fn seconds(us: u64) -> String {
 #[derive(Debug)]
 pub enum ConfigError {
     File(FileError),
-    /// A JSON parse or shape error; the message names the line, the column and, for an unknown or missing field,
-    /// its name.
+    /// A JSON parse or shape error in `file::shape`'s text: the line, the column and, for an unknown, missing or
+    /// repeated field, its name, and no value of the file.
     Syntax(String),
     Format(u32),
     /// The named field's value is outside its type.
     Value(&'static str),
-    Directory(DirectoryError),
+    Directory(PathBuf, DirectoryError),
     /// The directory lists another zone than the configuration.
     DirectoryZone {
+        path: PathBuf,
         config: Zone,
         directory: Zone,
     },
     Zone(ConfigRefusal),
-    StatusKey(FileError),
+    StatusKey(PathBuf, FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
-    StatusKeyDigits,
+    StatusKeyDigits(PathBuf),
     InState(Option<&'static str>, PathBuf),
+    /// [`Service::outside`] was given a service that holds no walk of its load.
+    Unguarded,
+    /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
+    /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
+    Lookup(PathBuf, Box<ConfigError>),
+}
+
+#[derive(Debug)]
+pub enum GuardError {
+    Input(ConfigError),
+    State(StateError),
+}
+
+impl From<ConfigError> for GuardError {
+    fn from(refused: ConfigError) -> Self {
+        Self::Input(refused)
+    }
+}
+
+impl fmt::Display for GuardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(refused) => write!(f, "{refused}"),
+            Self::State(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+fn named(
+    f: &mut fmt::Formatter<'_>,
+    label: &str,
+    path: &Path,
+    error: &dyn fmt::Display,
+) -> fmt::Result {
+    match path.is_absolute() {
+        true => write!(f, "{label}: {}: {error}", path.display()),
+        false => write!(f, "{label}: {error}"),
+    }
 }
 
 impl fmt::Display for ConfigError {
@@ -194,17 +263,25 @@ impl fmt::Display for ConfigError {
                 write!(f, "configuration file: format {format}, expected {FORMAT}")
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
-            Self::Directory(error) => write!(f, "directory file: {error}"),
-            Self::DirectoryZone { config, directory } => write!(
+            Self::Directory(path, error) => named(f, "directory file", path, error),
+            Self::DirectoryZone {
+                path,
+                config,
+                directory,
+            } => write!(
                 f,
-                "directory file: zone {}, the configuration's zone is {}",
-                directory.0, config.0
+                "directory file: {}: zone {}, the configuration's zone is {}",
+                path.display(),
+                directory.0,
+                config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}"),
-            Self::StatusKey(error) => write!(f, "status key file: {error}"),
-            Self::StatusKeyDigits => {
-                f.write_str("status key file: expected 64 lowercase hexadecimal digits")
-            }
+            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
+            Self::StatusKey(path, error) => named(f, "status key file", path, error),
+            Self::StatusKeyDigits(path) => write!(
+                f,
+                "status key file: {}: expected 64 lowercase hexadecimal digits",
+                path.display()
+            ),
             Self::InState(field, state) => {
                 match field {
                     Some(field) => write!(f, "configuration field {field:?}: its file")?,
@@ -213,9 +290,14 @@ impl fmt::Display for ConfigError {
                 let state = state.display();
                 write!(
                     f,
-                    " stands in the state directory {state}, which the service writes"
+                    " stands in the state directory {state} or is reached through it, which the service \
+                     writes"
                 )
             }
+            Self::Unguarded => f.write_str(
+                "the service holds no walk of its inputs from its load: load the configuration again",
+            ),
+            Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
         }
     }
 }
@@ -338,25 +420,37 @@ fn table_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the directory
-/// identities `file::read_passed` recorded for that read.
-fn status_key(path: &Path) -> Result<(StatusKey, Vec<file::Place>), ConfigError> {
-    let (bytes, passed) =
-        file::read_passed(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
+/// How a loader reads an input file: the bytes, and the read's walk where it made one.
+type Reader = fn(&Path, u64, Access) -> Result<(Vec<u8>, Option<file::Walked>), FileError>;
+
+/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the walk
+/// `read` returned for that read.
+fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Option<file::Walked>), ConfigError> {
+    let (bytes, passed) = read(path, 65, Access::Private)
+        .map_err(|error| ConfigError::StatusKey(path.to_owned(), error))?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let key = std::str::from_utf8(digits)
         .ok()
         .and_then(file::key)
-        .ok_or(ConfigError::StatusKeyDigits)?;
+        .ok_or_else(|| ConfigError::StatusKeyDigits(path.to_owned()))?;
     Ok((StatusKey::derive(&key), passed))
 }
 
 fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
-    let format = file::format(bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let syntax = |error| ConfigError::Syntax(file::shape(&error, true));
+    let format = file::format(bytes).map_err(syntax)?;
     if format != FORMAT {
         return Err(ConfigError::Format(format));
     }
-    serde_json::from_slice(bytes).map_err(|error| ConfigError::Syntax(error.to_string()))
+    serde_json::from_slice(bytes).map_err(syntax)
+}
+
+#[derive(Debug)]
+pub struct Target {
+    pub zone: Zone,
+    pub directory: PathBuf,
+    pub state: PathBuf,
+    pub capped: bool,
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -365,13 +459,19 @@ fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
 ///
 /// Like [`load`], `target` propagates errors from parsing the entire `ConfigFile`, including fields other than
 /// `zone` and `directory`.
-pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
+pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
-    Ok((Zone(parsed.zone), parsed.directory))
+    Ok(Target {
+        zone: Zone(parsed.zone),
+        directory: parsed.directory,
+        state: parsed.state,
+        capped: parsed.population_cap.is_some(),
+    })
 }
 
-/// The service the configuration file at `path` describes.
+/// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
+/// walk of its path (`file::read_passed`), which the service holds for [`Service::outside`].
 ///
 /// # Errors
 ///
@@ -383,8 +483,25 @@ pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
-    let (bytes, config_passed) =
-        file::read_passed(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
+    loaded(path, |path, limit, access| {
+        file::read_passed(path, limit, access).map(|(bytes, walk)| (bytes, Some(walk)))
+    })
+}
+
+/// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
+/// resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`] refuses it.
+///
+/// # Errors
+///
+/// [`load`]'s errors.
+pub fn load_unguarded(path: &Path) -> Result<Service, ConfigError> {
+    loaded(path, |path, limit, access| {
+        file::read(path, limit, access).map(|bytes| (bytes, None))
+    })
+}
+
+fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
+    let (bytes, config_passed) = read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
@@ -398,15 +515,16 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         return Err(ConfigError::Value("state"));
     }
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
-    let directory_file: fn(FileError) -> ConfigError =
-        |error| ConfigError::Directory(DirectoryError::File(error));
-    let (bytes, directory_passed) =
-        file::read_passed(&parsed.directory, directory::LIMIT, Access::Private)
-            .map_err(directory_file)?;
-    let (directory, _) = directory::checked(&bytes).map_err(ConfigError::Directory)?;
+    let directory_file: fn(&Path, FileError) -> ConfigError =
+        |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
+    let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
+        .map_err(|error| directory_file(&parsed.directory, error))?;
+    let (directory, _) = directory::checked(&bytes)
+        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
     if directory.zone() != zone {
         return Err(ConfigError::DirectoryZone {
+            path: parsed.directory,
             config: zone,
             directory: directory.zone(),
         });
@@ -437,15 +555,20 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
-    let (status_key, key_passed) = status_key(&parsed.status_key)?;
-    let input = |field, path: &Path, unread, loaded| Input {
+    let (status_key, key_passed) = status_key(&parsed.status_key, read)?;
+    let input = |field, path: &Path, unread: fn(&Path, FileError) -> ConfigError, loaded| Input {
         field,
         path: path.to_owned(),
         unread,
-        loaded,
+        loaded: Mutex::new(loaded),
     };
     let inputs = [
-        input(None, path, ConfigError::File, config_passed),
+        input(
+            None,
+            path,
+            |_, error| ConfigError::File(error),
+            config_passed,
+        ),
         input(
             Some("directory"),
             &parsed.directory,
@@ -455,7 +578,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         input(
             Some("status_key"),
             &parsed.status_key,
-            ConfigError::StatusKey,
+            |path, error| ConfigError::StatusKey(path.to_owned(), error),
             key_passed,
         ),
     ];

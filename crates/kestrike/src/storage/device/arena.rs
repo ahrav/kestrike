@@ -150,33 +150,42 @@ impl ArenaFailure {
                 "{pages} free {size} {page} on {nodes} beyond the native environment's draw from the same pool"
             ),
         );
-        let line = match self.error {
+        let (failed, act) = match self.error {
             InitError::Os {
                 phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
-            } => format!(
-                "the Map of {asked} failed: {}; reserve {free}, and run again",
-                words(code)
+            } => (
+                format!("the Map of {asked} failed: {}", words(code)),
+                Some(format!("reserve {free}, and run again")),
             ),
             InitError::Os {
                 phase: InitPhase::Populate,
                 code: code @ OsCode(libc::EFAULT),
                 ..
-            } => format!(
-                "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit; reserve {free}, or raise that limit, and run again",
-                words(code)
+            } => (
+                format!(
+                    "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit",
+                    words(code)
+                ),
+                Some(format!(
+                    "reserve {free}, or raise that limit, and run again"
+                )),
             ),
             InitError::Os {
                 phase,
                 region,
                 code,
-            } => format!("the {phase:?} of {region:?} failed: {}", words(code)),
-            error => format!("{error:?}"),
+            } => (
+                format!("the {phase:?} of {region:?} failed: {}", words(code)),
+                None,
+            ),
+            error => (format!("{error:?}"), None),
         };
-        match self.retained {
-            Some(mapping) => format!("{line}; arena rollback retained {mapping:?}"),
-            None => line,
+        match (self.retained, act) {
+            (Some(mapping), _) => format!("{failed}; arena rollback retained {mapping:?}"),
+            (None, Some(act)) => format!("{failed}; {act}"),
+            (None, None) => failed,
         }
     }
 }
@@ -269,6 +278,24 @@ impl ArenaBacking<'_> {
     }
 }
 
+/// `charged` returns a copy of `budget` that holds the backing's charge, then a copy that also holds the pool
+/// metadata's charge.
+///
+/// # Errors
+///
+/// `charged` returns `InitError::Envelope` on the first failed charge.
+pub(crate) fn charged(
+    config: &ValidatedBufferConfig,
+    budget: &EngineBudget,
+) -> Result<[EngineBudget; 2], InitError> {
+    let [backing, metadata] = config.charges();
+    let mut charged = *budget;
+    charged.charge(backing).map_err(InitError::Envelope)?;
+    let backing_charged = charged;
+    charged.charge(metadata).map_err(InitError::Envelope)?;
+    Ok([backing_charged, charged])
+}
+
 impl<P: Platform> BufferArena<P> {
     /// Maps, binds, populates and verifies the backing of `config`, charging it to `budget`.
     ///
@@ -304,15 +331,7 @@ impl<P: Platform> BufferArena<P> {
             .map_err(|code| refused(InitError::TopologyUnavailable(code)))?;
         check_nodes(Region::Buffers, config.nodes(), &topology)
             .map_err(|error| refused(InitError::Placement(error)))?;
-        let [backing, metadata] = config.charges();
-        let mut charged = *budget;
-        charged
-            .charge(backing)
-            .map_err(|exceeded| refused(InitError::Envelope(exceeded)))?;
-        let backing_charged = charged;
-        charged
-            .charge(metadata)
-            .map_err(|exceeded| refused(InitError::Envelope(exceeded)))?;
+        let [backing_charged, charged] = charged(config, budget).map_err(refused)?;
         let pools = Pools::with_capacity(config);
         let base = platform
             .map_hugepages(config.backing_len(), config.hugepage())

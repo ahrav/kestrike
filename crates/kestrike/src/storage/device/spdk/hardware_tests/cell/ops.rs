@@ -240,6 +240,7 @@ impl<'s, 'a> Filling<'s, 'a> {
                 ) => {}
                 Err(_) => return Stage::Failed,
             }
+            super::holds::staged(self.id, || self.fill.progress(volume));
         }
         Stage::Pending
     }
@@ -540,10 +541,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 ended.push((id, Outcome::Error));
                 continue;
             }
+            super::holds::ready(id);
             match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);
+                    super::holds::published(id);
                 }
                 Err(
                     FillPublishError::IndexFull
@@ -582,8 +585,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         reading.matched &= pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
-                            let length = reading.class.metadata + reading.class.body;
-                            if reading.seen > length {
+                            if reading.seen > reading.class.staged() {
                                 reading.kept = Vec::new();
                             } else {
                                 reading.kept.extend_from_slice(chunk.bytes());
@@ -635,10 +637,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` for a chunk mismatch or a byte count above `metadata + body`, even on a failed read. When `reading.pattern` is `Some`, a `Hit` also requires its version to match `identity.version`.
+/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
-    if !reading.matched || reading.seen > metadata + body {
+    let length = reading.class.staged();
+    if !reading.matched || reading.seen > length {
         return Outcome::Mismatched;
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
@@ -648,7 +651,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = split && reading.seen == metadata + body;
+    let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
@@ -727,6 +730,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+        super::holds::polled(|id| {
+            if self.rig.read_failure().is_some() || self.volume.is_lost() {
+                return None;
+            }
+            let filling = self.fills.iter().find(|filling| filling.id == id)?;
+            Some(filling.fill.progress(self.volume))
+        });
     }
 
     fn found(&self) -> bool {

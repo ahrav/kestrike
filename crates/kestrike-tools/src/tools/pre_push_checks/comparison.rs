@@ -554,6 +554,14 @@ mod tests {
             ["new: 'a\\x07b'"]
         );
         assert_eq!(rung().standing(&rung()), ["'a\\x07b'"]);
+        assert_eq!(
+            rung().refusals(&Report::Cases(outcomes(&[("a\u{7}b", Ignored)]))),
+            ["incomplete comparison: the base ignored 'a\\x07b', which fails at the tip"]
+        );
+        assert_eq!(
+            rung().refusals(&Report::Cases(outcomes(&[]))),
+            ["incomplete comparison: the base ran no case 'a\\x07b', which fails at the tip"]
+        );
         assert_eq!(cases(&[("fails", Ignored)]), [""; 0]);
         assert_eq!(cases(&[("other", Failed)]), [""; 0]);
         assert_eq!(tip.standing(&old), [""; 0]);

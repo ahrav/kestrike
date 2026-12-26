@@ -119,6 +119,37 @@ fn a_credit_step_needs_the_tool_s_name_and_if_always() {
     assert!(!workflow_jobs(&script).unwrap()[1].1.credit);
 }
 
+/// A job starts the credit command where one of its steps holds the tool's credit words,
+/// under the exact condition, under another spelling of it and under none, and does not
+/// where no step holds them. `credit` stays the narrower reading, of the exact condition
+/// alone. A reader that took the two members for one would call the job of a step under
+/// another spelling, or under no condition, one that starts no credit command.
+#[test]
+fn a_job_starts_the_credit_command_under_any_condition_of_the_step_that_holds_it() {
+    let exact = "        if: always()\n        run: bash";
+    assert_eq!(WORKFLOW.matches(exact).count(), 1);
+    for (condition, credit) in [
+        ("        if: always()\n", true),
+        ("        if:  always()\n", false),
+        ("        if: ${{ always() }}\n", false),
+        ("", false),
+    ] {
+        let spelled = WORKFLOW.replace(exact, &format!("{condition}        run: bash"));
+        let (_, workspace) = &workflow_jobs(&spelled).unwrap()[1];
+        assert_eq!(
+            (workspace.credit, workspace.starts_credit),
+            (credit, true),
+            "{condition:?}"
+        );
+    }
+    let script = WORKFLOW.replace(
+        "tool.sh verify-receipts credit",
+        "verify-receipts.py credit",
+    );
+    let jobs = workflow_jobs(&script).unwrap();
+    assert!(!jobs[1].1.starts_credit && !jobs[2].1.starts_credit);
+}
+
 #[test]
 fn a_workflow_without_its_jobs_line_is_a_value_error() {
     let fault = workflow_jobs("name: checks\n  workspace:\n").unwrap_err();

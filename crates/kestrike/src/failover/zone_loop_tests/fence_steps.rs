@@ -56,7 +56,8 @@ impl Fence {
         Self::until(|cell, owner| {
             let entry = cell.volume(1).latest_entry(owner).map(|(seq, _)| seq);
             let volume = cell.shard(1).active;
-            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(volume, seq)))
+            let shard = cell.shard(1).shard;
+            entry.is_some_and(|seq| cell.zone.clean.contains_key(&(shard, volume, seq)))
         })
     }
 
@@ -80,7 +81,8 @@ impl Fence {
     /// The survey of the round one settle time behind the kept listing, whose release step writes the mark.
     /// Every release step of the owner before it waits `Settling` and writes none.
     fn mark_round(&mut self) -> Survey {
-        while self.cell.now_us < self.at + self.settle() {
+        let stamped = self.at + self.cell.bounds.config().tick_us;
+        while self.cell.now_us < stamped + self.settle() {
             let outcomes = self.round();
             let waited = self.release(&outcomes);
             assert_eq!(waited, Some(Verdict::Wait(Reason::Settling)));
@@ -319,6 +321,40 @@ fn a_sighting_in_the_release_steps_own_listing_starts_the_owners_two_listings_ag
     );
 }
 
+/// The release step treats a listing failure or an invalid instance ID as an unread answer. The instance can still
+/// be attached, so the owner restarts both listings.
+#[test]
+fn an_unread_answer_of_the_release_steps_own_listing_starts_the_owners_two_listings_again() {
+    for fails in [true, false] {
+        let mut fence = Fence::kept();
+        let (volume, settle) = (fence.volume, fence.settle());
+        let tick = fence.cell.bounds.config().tick_us;
+        let unread_at = fence.cell.now_us;
+        let survey = fence.survey();
+        match fails {
+            true => drop(fence.cell.fixture.world.faults.unlisted.insert(volume)),
+            false => fence.rows().push(String::new()),
+        }
+        let outcomes = fence.cell.actuate(&survey);
+        fence.cell.after_actuate();
+        match fails {
+            true => drop(fence.cell.fixture.world.faults.unlisted.remove(&volume)),
+            false => drop(fence.rows().pop()),
+        }
+        assert_eq!(
+            fence.release(&outcomes),
+            Some(Verdict::Wait(Reason::Unlisted)),
+            "fails {fails}"
+        );
+        let marked_at = fence.marked_at();
+        assert!(
+            marked_at >= unread_at + tick + settle,
+            "fails {fails}: the mark at {marked_at}, the unread answer at {unread_at}"
+        );
+        fence.cell.clean();
+    }
+}
+
 /// SIGHTING-RESETS in a survey: one survey's listing shows the instance one round behind the kept listing, and
 /// the instance is gone again before the next. Planted defect `loop-forget-sighted-owner`: the kept listing
 /// stays and the mark comes one settle time behind it.
@@ -399,6 +435,7 @@ fn an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_bindi
     let end = Step::End {
         shard: cell.shard(1).shard,
         host: owner,
+        fenced: true,
     };
     let plan = survey.edit().plan;
     (plan.steps, plan.refused) = (vec![end], Vec::new());
@@ -523,4 +560,56 @@ fn a_marked_owners_instance_listed_beside_an_instance_no_entry_binds_is_detached
         (Some(Verdict::Alarm(Reason::Fence)), calls + 1)
     );
     assert!(fence.marked(), "the mark stands");
+}
+
+#[test]
+fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
+    use crate::failover::attachments::Unlisted;
+    for (case, shows, read) in [
+        ("the standby listed", true, true),
+        ("the standby gone", false, true),
+        ("an unread answer", true, false),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let bound = instance(third.get());
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+        });
+        cell.fixture.world.attach(volume, bound);
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{case}: {steps:?}");
+        assert!(steps.iter().any(|step| detaches(step, third)), "{case}");
+        steps.sort_by_key(end);
+        let listed = [owner, standby, third].map(|host| instance(host.get()));
+        let mut ids = listed.map(|id| id.as_str().to_owned()).to_vec();
+        if !shows {
+            ids.remove(1);
+        }
+        let answer = if read { Ok(ids) } else { Err(Unlisted) };
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [answer].into());
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = verdict(&outcomes, end);
+        let expected = match (shows, read) {
+            (true, true) => Verdict::Advance,
+            (false, _) => Verdict::Wait(Reason::Moved),
+            (_, false) => Verdict::Wait(Reason::Unlisted),
+        };
+        assert_eq!(ended, Some(expected), "{case}");
+        let live = cell.volume(1).live(owner).is_some();
+        assert_eq!(live, !(shows && read), "{case}");
+    }
 }

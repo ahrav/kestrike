@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses-pending-origin",
+  "kind": "contract-change",
+  "changed": "Eight replacement crash cells on root 1 fire shard-silent, where their silent runs ended one status under its window: the cells that crash behind the landed or unanswered write of the receipt's start, the create, the attach record and the spare naming. A fresh loss fence's settle origin is pending until the next survey, so each cell's flip lands one tick later, and the run of silent statuses behind it reads 9 where it read 5, by where the flip falls in the hosts' report period. No cell's run is short of the window now, so a filled cell's records cut to one status under it hold that side. The invariant names the short run as one the case cuts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses",
+    "reason": "The invariant states the change in \"each other cell's run reaches the window\". net::takeover_history_tests::fleet::alarm_tests::each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_rows_window reads each cell, and net::takeover_history_tests::fleet::alarm_tests::a_replace_cell_fails_its_reading_with_its_silent_statuses_removed_uncounted_or_one_short cuts a run to the window and to one status under it."
+  }
+}

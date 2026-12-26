@@ -45,13 +45,16 @@ use super::super::helpers::PARK;
 pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
-pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
+pub(crate) use super::{
+    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT, SPAWN_REFUSED,
+};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
-    stored_c, takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate,
+    designate_fresh_host, fence_owner, fence_page_zero, stored_b, stored_c, takeover_of, with_c,
+    with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -114,13 +117,41 @@ pub(in crate::storage::volume) fn tenure<'s, 'a>(
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
-pub(crate) const PREFIX: u64 = 40;
+const PREFIX: u64 = 40;
+
+/// The prefix units below the delta region of [`layout`]: `FIRST_SLOT_UNIT` and three slots of three units.
+const SLOTTED: u64 = crate::failover::records::FIRST_SLOT_UNIT + 9;
+
+thread_local! {
+    /// `Some(blocks)` specifies this thread's delta-region size in blocks; `None` selects [`PREFIX`].
+    static REGION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn prefix() -> u64 {
+    REGION
+        .get()
+        .map_or(PREFIX, |blocks| SLOTTED.saturating_add(blocks))
+}
+
+/// `Regioned` holds the `REGION` value that [`regioned`] replaced, and its drop restores that value.
+#[must_use]
+pub(crate) struct Regioned(Option<u64>, std::marker::PhantomData<*const ()>);
+
+pub(crate) fn regioned(blocks: u64) -> Regioned {
+    Regioned(REGION.replace(Some(blocks)), std::marker::PhantomData)
+}
+
+impl Drop for Regioned {
+    fn drop(&mut self) {
+        REGION.set(self.0);
+    }
+}
 
 /// The records layout over the prefix: three slots of three units, so a slot's entries span two data units, and the
 /// rest the delta region.
 pub(crate) fn layout() -> Layout {
     Layout {
-        units: PREFIX,
+        units: prefix(),
         slots: 3,
         slot_units: 3,
         entries: 2 * crate::failover::records::UNIT_ENTRIES as u32,
@@ -151,6 +182,12 @@ pub(super) fn storage_with(
     maintenance: Option<super::super::config::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
     storage_shaped(commands, maintenance, None, (65, [32, 32]), |_| {})
+}
+
+pub(crate) fn storage_bodied(payload_units: usize, body_cap: usize) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (payload_units, [32, 32]), |config| {
+        config.body_cap = body_cap;
+    })
 }
 
 /// [`storage`] whose owner's recovery runs under the host's recovery I/O share `io`.
@@ -252,13 +289,65 @@ fn storage_built(
     (payload_units, shards, fills): (usize, [usize; 2], [usize; 2]),
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
+    use super::super::super::publish_tests::{PAGE, storage_from};
+    let index = index_over(&shards, &fills);
+    let config = config_built(commands, maintenance, io, payload_units, shape);
+    let storage = storage_over(&config, &index);
+    let owner = storage.index().expect("an indexed storage");
+    let mut placed = [0usize; 2];
+    for n in 1..=KEYS {
+        let route = (owner.hasher)
+            .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
+            .expect("an enabled shard");
+        placed[route.shard().0] += 1;
+    }
+    assert!(
+        placed.iter().all(|&count| count <= 32),
+        "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
+    );
+    storage
+}
+
+/// The returned storage routes keys with `PAIR` and starts with the platform's monotonic clock at 1.
+pub(crate) fn storage_over(
+    config: &super::super::super::config::StorageConfig,
+    index: &crate::index::IndexConfig<'_>,
+) -> Storage<TestPlatform> {
+    use super::super::super::publish_tests::{PAGE, storage_from};
+    let mut storage = storage_from(config, index, TestPlatform::heap(PAGE));
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+pub(crate) const SHARDS: [usize; 2] = [32, 32];
+pub(crate) const FILLS: [usize; 2] = [4, 4];
+
+pub(crate) fn index_over<'a>(
+    shards: &'a [usize],
+    fills: &'a [usize],
+) -> crate::index::IndexConfig<'a> {
+    crate::index::IndexConfig {
+        fills,
+        ..super::super::super::publish_tests::index_config(shards, (1, 1), 1)
+    }
+}
+
+pub(crate) fn config_changed(
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> super::super::super::config::StorageConfig {
+    config_built(1, None, None, 65, change)
+}
+
+fn config_built(
+    commands: u32,
+    maintenance: Option<super::super::config::VolumeWatermarks>,
+    io: Option<super::super::super::recovery::HostShare>,
+    payload_units: usize,
+    shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> super::super::super::config::StorageConfig {
     use super::super::super::config::StorageConfig;
-    use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
-    let index = crate::index::IndexConfig {
-        fills: &fills,
-        ..index_config(&shards, (1, 1), 1)
-    };
-    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, PREFIX, 64);
+    let mut volume = super::super::test_volume_with(payload_units * IO_UNIT, prefix(), 64);
     volume.metadata_commands = commands;
     (volume.read_ops, volume.read_commands) = (4, 4);
     volume.maintenance = maintenance;
@@ -278,25 +367,10 @@ fn storage_built(
     let mut config = StorageConfig {
         lease_limit: 16,
         volume,
-        ..storage_config(64)
+        ..super::super::super::publish_tests::storage_config(64)
     };
     shape(&mut config);
-    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
-    let owner = storage.index().expect("an indexed storage");
-    let mut placed = [0usize; 2];
-    for n in 1..=KEYS {
-        let route = (owner.hasher)
-            .route_unpaid(&key(n), &owner.geometry, crate::index::Prefetch::NONE)
-            .expect("an enabled shard");
-        placed[route.shard().0] += 1;
-    }
-    assert!(
-        placed.iter().all(|&count| count <= 32),
-        "keys 1..={KEYS} route {placed:?} under the fixed pair, past a 32-key shard"
-    );
-    storage.platform.ticks(&[Some(1)]);
-    storage
+    config
 }
 
 /// The most keys a test of this module publishes.
@@ -339,6 +413,10 @@ pub(crate) fn tenure_a_untrusted(
     untrusted: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
+    assert!(
+        (1..=count).contains(&untrusted),
+        "object {untrusted} is none of the tenure's {count} objects"
+    );
     let session = predecessor_session();
     tenure_on(
         media(MEDIA),
@@ -350,6 +428,14 @@ pub(crate) fn tenure_a_untrusted(
         Some(untrusted),
     )
     .0
+}
+
+const EVERY: u8 = 0;
+
+pub(crate) fn tenure_a_unpaired(count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
+    let session = predecessor_session();
+    let store = media(MEDIA);
+    tenure_on(store, shard(), session, count, content, None, Some(EVERY)).0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -443,7 +529,9 @@ fn tenure_on(
     let wrote = session.get();
     let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
     let (clock, readings) = ScriptedClock::with_script();
-    readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    if untrusted != Some(EVERY) {
+        readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    }
     let (mut volume, control) = super::super::super::volume_fixture::attach_under_clock(
         &storage, &buffers, &store, authority, clock,
     )
@@ -454,7 +542,7 @@ fn tenure_on(
     for n in (1..=count).filter(|&n| Some(n) != untrusted) {
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    if let Some(n) = untrusted {
+    if let Some(n) = untrusted.filter(|&n| n != EVERY) {
         use super::super::super::portable::{Reading, Untrusted};
         assert!(
             count > 1,
@@ -1135,7 +1223,7 @@ pub(crate) fn checkpoint_entries(
 pub(crate) fn payload_unit(entry: &CaptureEntry) -> u32 {
     let locator = super::ExtentLocator::from_bits(entry.extents[0]);
     assert_eq!((entry.extents.len(), locator.len_units()), (1, 1));
-    let address = PREFIX + locator.start_unit();
+    let address = prefix() + locator.start_unit();
     u32::try_from(address)
         .unwrap_or_else(|_| panic!("the payload unit's address {address} does not fit 32 bits"))
 }
@@ -1212,11 +1300,11 @@ pub(super) fn takeover<R>(
     ),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
-    takeover_with(1, records, store, successor, body)
+    takeover_with((1, TICK), records, store, successor, body)
 }
 
 pub(crate) fn takeover_with<R>(
-    commands: u32,
+    (commands, tick): (u32, super::super::TickConfig),
     records: &Shared,
     store: &Media,
     (host, card, local): (
@@ -1248,7 +1336,9 @@ pub(crate) fn takeover_with<R>(
         (commands, 4096),
         2,
     );
-    let (mut volume, control, _) = attach_successor(&storage, &buffers, store, authority, own);
+    let clock = (ScriptedClock::trusted(), tick);
+    let (mut volume, control, _) =
+        attach_successor_with(&storage, &buffers, store, (authority, own), clock);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);
     PARK.with(|park| park.set(false));
@@ -1269,7 +1359,7 @@ pub(crate) fn attach_successor<'s, 'a>(
     SimControl,
     super::super::gate_fixture::Control,
 ) {
-    let clock = ScriptedClock::trusted();
+    let clock = (ScriptedClock::trusted(), TICK);
     attach_successor_with(storage, buffers, store, (authority, own), clock)
 }
 
@@ -1282,7 +1372,7 @@ pub(crate) fn attach_successor_with<'s, 'a>(
         crate::storage::ServingAuthority,
         crate::failover::evidence::Pair,
     ),
-    clock: Box<dyn PhysicalClock>,
+    (clock, tick): (Box<dyn PhysicalClock>, super::super::TickConfig),
 ) -> (
     Successor<'s, 'a>,
     SimControl,
@@ -1303,7 +1393,7 @@ pub(crate) fn attach_successor_with<'s, 'a>(
         clock,
         authority,
         DEPTH,
-        TICK,
+        tick,
         &mut EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)
@@ -1374,6 +1464,17 @@ pub(crate) fn warm_device<'s, 'a>(
         storage, buffers, media, authority, physical,
     );
     let (mut volume, control) = attached.ok()?;
+    driven(storage, &mut volume, &control);
+    Some(Device { volume, control })
+}
+
+/// `driven` runs at most 1024 bootstrap ticks of `volume` with helper-pool jobs inline on the calling thread. A load
+/// that ends `Open` reaches `Live` and rebases `control`; every other outcome stays as the load ended.
+pub(crate) fn driven(
+    storage: &Storage<TestPlatform>,
+    volume: &mut crate::storage::volume_fixture::TestVolume<'_, '_>,
+    control: &SimControl,
+) {
     inline(|| {
         let mut out = Vec::with_capacity(16);
         for _ in 0..1024 {
@@ -1387,10 +1488,9 @@ pub(crate) fn warm_device<'s, 'a>(
         }
     });
     if volume.metadata_outcome() == MetadataOutcome::Open {
-        live(storage, &mut volume);
+        live(storage, volume);
         control.rebase();
     }
-    Some(Device { volume, control })
 }
 
 /// Runs `body` with the calling thread's inline-recovery flag set, so recovery helper jobs run on this thread, and
@@ -1559,7 +1659,7 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
     let invalidated = entries[7].key;
     acknowledged_invalidation(&records, invalidated);
     let before = manifest(&records);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     takeover(
         &records,
@@ -1584,7 +1684,7 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
             );
             assert!(!served.contains(&invalidated));
             assert_eq!(
-                store.borrow()[..PREFIX as usize * IO_UNIT],
+                store.borrow()[..self::prefix() as usize * IO_UNIT],
                 prefix[..],
                 "the prefix is unchanged"
             );
@@ -1756,11 +1856,14 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
     let (store, entries, named, writer) = tenure_a(3);
     let records = shard_store(named, true);
     let before = manifest(&records);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     // Owner and standby lost: nothing ran on the volume. The function outside the hosts names B.
     designate(&records, Some(b_host()));
     assert_eq!(manifest(&records), before);
-    assert_eq!(store.borrow()[..PREFIX as usize * IO_UNIT], prefix[..]);
+    assert_eq!(
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
+        prefix[..]
+    );
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -1792,7 +1895,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
     // Successor C crashes after its compare-and-swap, before its preempt.
     let (store, entries, named, writer) = tenure_a(3);
     let records = shard_store(named, true);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -1822,7 +1925,10 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         before,
         "the manifest survives the crash"
     );
-    assert_eq!(store.borrow()[..PREFIX as usize * IO_UNIT], prefix[..]);
+    assert_eq!(
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
+        prefix[..]
+    );
     let mut restarting = restart_tests::Card::new();
     restarting.entries = reservation.borrow().entries.clone();
     let refused = restart_tests::restart()
@@ -1837,12 +1943,19 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         (crate::failover::restart::Check::Deposed, None),
         "the predecessor's restart requests no replacement"
     );
-    designate(&records, Some(b_host()));
-    let mut card_b = Card::new(b_pair(), &reservation);
+    fence_page_zero(&records);
+    let fresh = designate_fresh_host(&records);
+    let registered = registrant(fresh.pair(), 4, false);
+    reservation.borrow_mut().entries.push(registered);
+    let mut card_d = Card::new(fresh.pair(), &reservation);
     takeover(
         &records,
         &store,
-        (b_host(), &mut card_b, &stored_b()),
+        (
+            d_host(),
+            &mut card_d,
+            &restart_tests::Stored(Ok(fresh.clone())),
+        ),
         |storage, volume, control| {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
@@ -1856,7 +1969,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         },
     );
     assert_eq!(
-        card_b.log,
+        card_d.log,
         restart_tests::FULL,
         "the named standby preempts the superseded holder"
     );
@@ -1867,14 +1980,14 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         .filter(|e| e.holder)
         .map(|e| e.pair)
         .collect();
-    assert_eq!(holders, [b_pair()]);
+    assert_eq!(holders, [fresh.pair()]);
     assert_eq!(
         manifest(&records),
         before,
         "the takeover keeps the manifest"
     );
     assert_eq!(
-        store.borrow()[..PREFIX as usize * IO_UNIT],
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
         prefix[..],
         "no RESET, no prefix write"
     );
@@ -2118,7 +2231,7 @@ fn restarted<R>(
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =
-        attach_successor_with(&storage, &buffers, store, (authority, own), clock);
+        attach_successor_with(&storage, &buffers, store, (authority, own), (clock, TICK));
     crate::storage::volume::helpers::PARK.with(|park| park.set(true));
     load(&mut volume, &control);
     let result = match volume.metadata_outcome() {

@@ -140,6 +140,11 @@ fn probe(plain: Option<&str>) -> String {
             rustc.arg(format!("-ldylib={value}"));
             continue;
         }
+        // A system library's copy links by the link name that the plan holds for it.
+        if kind == "copy" {
+            rustc.arg(format!("-lstatic={value}"));
+            continue;
+        }
         let path = Path::new(value);
         let file = path.file_name().unwrap().to_str().unwrap();
         let name = file
@@ -156,12 +161,15 @@ fn probe(plain: Option<&str>) -> String {
             "static" => "static",
             _ => panic!("unknown link-plan line {line}"),
         };
-        rustc
-            .arg(format!("-Lnative={}", path.parent().unwrap().display()))
-            .arg(format!(
-                "-l{modifier}={}",
-                crate::metadata::checked_name(name)
-            ));
+        // The probe names the directories that the build names: an archive's own directory only
+        // where the build handed on no digest of the install. Their order is the probe's own.
+        if env!("SPDK_SYS_INSTALL_PATCHES").is_empty() {
+            rustc.arg(format!("-Lnative={}", path.parent().unwrap().display()));
+        }
+        rustc.arg(format!(
+            "-l{modifier}={}",
+            crate::metadata::checked_name(name)
+        ));
     }
     assert_eq!(
         plain_archives,

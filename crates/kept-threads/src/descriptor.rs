@@ -419,7 +419,10 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     Ok(state.si_signo)
 }
 
-pub(crate) const UNWRITTEN: libc::c_int = -1;
+/// A caller stores `UNWRITTEN` in `si_signo` before a `waitid`. If
+/// `waitid` returns 0 and `si_signo` still equals `UNWRITTEN`, the caller
+/// can distinguish an unwritten record from a record containing zero.
+pub const UNWRITTEN: libc::c_int = -1;
 
 /// `names_process` checks that `fd` in the calling thread's descriptor
 /// table is a process descriptor for `pid`: in
@@ -647,6 +650,8 @@ pub(crate) fn identifies(
 /// `adopted` owns the descriptor an open returned as `result`, once
 /// [`returned`] admits it as a descriptor number: the returned `File`
 /// closes it on drop. A failed open and a result of 0 own nothing.
+/// `EBADF` from `F_GETFD` identifies a closed descriptor. `adopted` closes
+/// the descriptor when `F_GETFD` returns `-1` with an `errno` other than `EBADF`.
 /// [`returned`] reads a negative `result` against the calling thread's `errno`, so the caller passes `result` to `adopted` before any other call sets `errno`.
 ///
 /// # Safety
@@ -662,6 +667,13 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
     if flags < 0 {
         let error = failed("fcntl", flags);
+        if error.raw_os_error() != Some(libc::EBADF) {
+            // SAFETY: `close` takes the number by value. The caller's
+            // contract makes `number` the descriptor the open returned, and
+            // a probe error other than `EBADF` leaves the descriptor's
+            // status unknown.
+            let _closed = unsafe { raw(libc::SYS_close, [Word::from(number), 0, 0, 0, 0, 0]) };
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("`{call}` returned {number}, which names no open descriptor: {error}"),

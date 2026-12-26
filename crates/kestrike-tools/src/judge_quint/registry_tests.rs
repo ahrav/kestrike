@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 6] = [
+const CITED: [(&str, &str, &str); 32] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -603,6 +603,136 @@ const CITED: [(&str, &str, &str); 6] = [
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt",
+        "violation waitEnd",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-landing-ignores-issuer",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-takeover-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-arm-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-drops-the-binding",
+        "violation EndBinds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-without-a-row-ends-unbound",
+        "violation EndBinds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-binding-ahead-of-the-end",
+        "violation BindsInTheEndingWrite",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-binds-a-taken-instance-twice",
+        "violation EndBindsAFreeInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-held-end-lands-on-a-moved-record",
+        "violation EndBindsAFreeInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-without-a-row",
+        "violation NoRowRefuses",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-binds-a-taken-instance",
+        "violation TakenRefuses",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-an-ended-entry",
+        "violation EndedTakesNone",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-hidden-attach",
+        "violation NoLiveAttachTakesNone",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-second-instance",
+        "violation BoundTakesNoSecond",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-an-ended-entrys-instance",
+        "violation OneEntryBindsAnInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-binds-a-live-attachs-instance",
+        "violation OneEntryBindsAnInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-moves-a-witnessed-entry",
+        "violation WitnessHolds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-rebinds-a-witnessed-entry",
+        "violation WitnessHolds",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-rule-moves-an-attach-to-gone",
+        "violation KindMovesForward",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-returns-over-a-refused-write-back",
+        "violation EndReturnsBehindItsWriteBack",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-found-end-skips-the-write-back",
+        "violation EndReturnsBehindItsWriteBack",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-drops-its-refusal",
+        "violation RefusedWritesNothing",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-witness-without-an-instance",
+        "violation GoneNamesItsInstance",
+    ),
+    (
+        "binding-end-model",
+        "endbind-mutant-end-counts-a-gone-instance",
+        "ok unreached",
     ),
 ];
 
@@ -683,7 +813,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted(CITED[..5].to_vec());
+    let fewer = sorted([&CITED[..5], &CITED[6..]].concat());
     assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
@@ -691,7 +821,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.extend(again);
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&repeated).len(), 7);
+    assert_eq!(unrecorded_citations(&repeated).len(), CITED.len() + 1);
     let exchanged = edited(&|records, starting, mint| {
         let mut held = controls(&mut records[mint]);
         let at = held.iter().position(cites).expect("the mint's citation");
@@ -702,7 +832,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         placed(&mut records[starting], held);
     });
     let moved = sorted(unrecorded_citations(&exchanged));
-    assert_eq!(moved.len(), 6);
+    assert_eq!(moved.len(), CITED.len());
     assert_ne!(moved, stated);
     let swapped = edited(&|records, starting, _| {
         let mut held = controls(&mut records[starting]);

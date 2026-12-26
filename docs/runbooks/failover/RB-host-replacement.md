@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -25,6 +25,13 @@
   `failover/zone_loop/directory.rs`). So a host is never removed, a replacement machine takes a new host number
   and instance, and a retired host cannot return. A refused reread leaves every shard `Unobserved` with source
   `Succession` (or `Directory` for a file that fails a check) until the file is one the loop admits.
+- A directory lists at most 4,096 hosts (`MAX_HOSTS`, same file), and the retired hosts and the hosts of other
+  zones that it lists count among them. Each replacement adds one host number, and a version that leaves a listed
+  host out is refused by succession (`Departed`), so the count only grows while the loop runs. A file at the bound
+  takes no further host: one host more fails the file's check (`refused: TooMany`) wherever the file is read, at a
+  start, at a tick and in `check`. This runbook holds no step that takes a host out of the directory. The line
+  that `check` prints for an admitted successor ends with the count, as `131 of at most 4096 hosts listed`, and so
+  does the run's `admitted:` line for it.
 - A `draining` host keeps its roles, and a survey that reads it `draining` starts no standby enrollment on it. A
   designation the loop planned on the survey before the drain edit can still name it standby in the tick that
   spans the edit; that role is recorded and escalated, and it keeps the drain open
@@ -40,8 +47,8 @@
   states single reach (`Reach::Instance` or `Reach::Attached`) reads no need: the volume-loss decision
   (`loss::decide`) retains it and the flip (`Reconciler::flip_for`) refuses it with `SingleReach`, so it stays
   with the host and takes no replacement.
-- Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles,
-  releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
+- Once the production gate opens, the loop ends the host's live attaches outside the owner and standby roles, each
+  attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
   census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructors compile
@@ -52,25 +59,35 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. No census
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. `holds.operator`
+  reads false in the zone's document: a host drained under the operator's zone hold keeps its shards until the hold
+  clears (step 2). No census
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
   added host number, and escalate to `{escalation_owner}` as that precondition states.
 - **Target proof:** the host's number and instance in `{directory_file}`.
-- **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
+- **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`. In a replacement, read the count that
+  ends the first line of this edit's `check` ahead of its rename: at 4,096 step 3 can add no host, so stop here and
+  escalate to `{escalation_owner}` with the line.
 - **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
   can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
   drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
   `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
   at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and,
   for a shard record of shared reach, the
-  plan ends its live attach of the active volume (`Zone::ends`); beside a record of single reach the attach
+  plan ends its live attach of the active volume (`Zone::ends`). An attach whose enrolled pair the record holds is
+  ended only once the record's owner reads live and its report entry reads serving at the record's tenure (`end_deferred`,
+  same file): behind a handoff the new owner's restart preempts the old host's reservation on that live attach, and
+  refuses `unfenced` where the entry ended first with no mark. Until then the attach stays live and the host
+  yields the slot. Beside a record of single reach the attach
   stays live and the entry stays listed, which step 1's precondition stops for. A draining slot host whose attach takes no end
-  yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
+  yields its slot: where that end waits for the owner's service, where the entry binds no instance, or its recorded pair is under a key that is neither the
   entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
   slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
-  host, or for the live named standby alone; the attach stays live with no end from that rule. An attach with
+  host, or for the live named standby alone where the loop does not read that standby silent; a named standby
+  the loop reads silent (SILENT-STANDBY in `failover/zone_loop/plan.rs`) is no incumbent, and the slot then goes
+  to another host the plan accepts; the attach stays live with no end from that rule. An attach with
   no enrolled pair that binds no instance is ended once it is in the planner's stuck set, with the instance
   `{directory_file}` lists for its host bound to it, where no attach or ended entry of the record binds that
   instance and the volume's attachment listing admits the directory's rows (`Zone::ends`;
@@ -79,8 +96,8 @@
   names standby keeps that role and its census entry while it holds a live attach. That step's later passes
   still record and escalate a standby role the host gained. And a standby role the host holds can become an
   owner role: a host reads its role from the volume and shard records and reads no directory state (`role` in
-  `host/recover.rs`), so when that shard's owner is lost a nomination starts the draining host's takeover as it
-  starts any named standby's. That step's later passes read the zone's shard records again, and step 2 hands off
+  `host/recover.rs`), so when that shard's owner is lost a nomination, or the takeover fence's mark of that owner,
+  starts the draining host's takeover as it starts any named standby's. That step's later passes read the zone's shard records again, and step 2 hands off
   every shard the host came to own.
 - **Timeout:** one tick.
 - **Deviation:** as that step.
@@ -91,7 +108,10 @@
 ### Step 2: Hand off every shard it owns
 
 - **Effect:** REVERSIBLE
-- **Precondition:** step 1.
+- **Precondition:** step 1, and `holds.operator` reads false in the zone's document ahead of each handoff: the
+  drained host cannot stand by for a shard it hands off, the moved shard's new standby needs a new attach, and
+  under the operator's zone hold the gate refuses the handoff `operator-hold` ([RB-handoff](RB-handoff.md) step 2).
+  Wait for the clear by [RB-zone-hold](RB-zone-hold.md).
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
   single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
@@ -125,17 +145,27 @@
 - **Target proof:** a host number no directory version has listed, the new instance, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
-  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states.
+  and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
+  rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
+  candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
+  edit and open an escalation to `{escalation_owner}` with the line, or add the line to the one that stands for
+  this directory: the directory's host numbers run out, and this runbook holds no step that frees one. The count
+  2,560 is assumed. It is the bound less the host numbers that a fleet adds in 90 days where it lists 512 hosts
+  and replaces each once in 30 days: 4,096 less three times 512. A fleet that adds more host numbers in 30 days
+  opens the escalation from the bound less three times that number.
 - **Expected invariant:** the next document's `directory_version` reads the new version.
 - **Timeout:** one tick.
-- **Deviation:** a refusal: follow the README's rule.
+- **Deviation:** a refusal: follow the README's rule. `refused: TooMany` where the directory lists 4,096 hosts: no
+  edit adds a host. Stop, take no step 4, leave the old host `draining`, and escalate to `{escalation_owner}` with
+  the line: that escalation decides whether step 1's rollback sets the host `active` again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
   directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
   hand off what it owns (step 2) and retire it by step 4, with its stop and its second read. There is no shorter
   way: the host is `active` from this step, so enrollment can give it a role at any tick, and a read that shows
   no role now does not hold until the directory edit.
-- **Evidence:** the version and a SHA-256 of each key, never the key.
+- **Evidence:** the version, the count of listed hosts that `check` printed, and a SHA-256 of each key, never the
+  key.
 
 ### Step 4: Retire the old host
 
@@ -181,15 +211,19 @@
   shard whose record names the old host standby, its owner serves. The directory edit does not end that role: a
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
   named standby. Its takeover commits only behind the zone loop's fence mark of the owner: a detach event of the
-  owner's host with no instance, behind the owner's ended entry on the shard's active volume record. The loop starts
+  owner's host with no instance, behind the owner's ended entry on the shard's active volume record, and only while
+  every other host of that record but the standby reads gone or marked as well. The loop starts
   a fence, the end of the owner's live attach, only behind a nomination of a standby it reads live (`Zone::fences` in
   `failover/zone_loop/plan.rs`): before the edit, while the loop reads the old host live, a nomination can start a
   fence and the takeover can commit behind its mark, which makes the retired host an owner. Once the host reads
   `retired`, the loop reads it lost (`host_evidence` in `failover/zone_loop/evidence.rs`) and starts no new fence
   behind it. A fence whose end the loop already wrote still runs to its mark (`Zone::fences`, its `Ended` arm, reads
   no standby's verdict), the retirement removes no mark already written, and behind that mark the old host's takeover
-  commits. So the old host's takeover refuses `Unfenced` at step 1 with no write (`Check::Unfenced` of `Takeover::run`) only for a
-  shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark.
+  commits once no other host of the record holds a live attach or an unmarked ended entry. So the old host's takeover
+  is sure to refuse `Unfenced` at step 1 with no write (`Check::Unfenced` of `Takeover::run` in
+  `failover/takeover.rs`) only for a
+  shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark:
+  another host's live or unmarked entry refuses it too, and the loop can end and mark that entry at any tick.
   The target proof and the read after the stop read the active volume record of each shard whose record names the
   old host standby for that entry. Where the owner's latest entry reads ended or marked, do not retire the host: keep
   its processes stopped until the loop has enrolled another standby for that shard or the takeover has settled, and
@@ -207,12 +241,31 @@
   disabling their supervisor, which otherwise reruns them. The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
-  (`Agent::seal`), and actuation takes an admitted survey for up to one tick. So once the exit is confirmed, wait
-  before the read after the stop: `STALE_US` plus one report period (`report_period_us` of `{config}`) and one tick
-  while the host agent keeps running, or the fresh window (`report_period_us` times `fresh_periods` of `{config}`)
-  plus one tick when the instance stop ended the agent too, and in both cases one tick more for a survey the loop
-  already admitted. A fence the loop started before that wait ends runs on to its mark, which the read after the
-  wait shows. Use a stop that a start undoes: do not terminate the
+  (`Agent::seal` in `host/agent.rs`), and actuation takes an admitted survey for up to one tick. So once the exit is
+  confirmed, wait before the read after the stop, and count the wait in the loop's own ticks, since a tick that ran
+  over can read the host's last report for the first time long behind its seal. The wait counts from the last report
+  that can carry the nomination. Where the instance stop ended the agent too, that report left before the exit, so
+  count from the exit. Where the host agent keeps running, that report can leave up to `STALE_US` plus one report
+  period (`report_period_us` of `{config}`) behind the exit, so count from that time. At that time read `tick` of
+  `status.json`. The tick two numbers above it is the first that surely started behind the last report. The service
+  replaces `status.json` at each publication, so you can miss that tick's document: take the first document you read
+  of the same run whose `tick` is at least two above the number you read, and record its `observed_us`. Then wait for
+  the document of a later tick of the same run whose `observed_us` is
+  more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
+  Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
+  the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
+  cases, also while the agent keeps running, since its later publications can fail. Where the documents are of two
+  runs, start the count again in the new run. The wait rests on a report source whose read returns the newest sealed
+  report ([RB-activation step 4](RB-activation.md#step-4-the-service-has-a-report-source)). A fence the loop started
+  before that wait ends runs on to its mark, which the read after the wait shows. The end of the owner's attach that
+  starts a fence is a store write, and one whose reply the loop never read can still commit behind the read after
+  the wait;
+  no read bounds that delay. So read `part.store.outcomes.unknown` in `status.json`
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)) before the stop and again behind the
+  wait, in two documents of one run of the service. The count is the zone's and names no write. Where it rose, or the
+  two documents are of two runs, wait one more fresh window and take the read after the stop again. In every case
+  read the owner's latest entry on those volume records once more right before the directory edit, and once behind
+  it. Use a stop that a start undoes: do not terminate the
   instance before this step's read after the stop is clean and the host reads `retired`. The stop:
   `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). Confirm that they have exited:
   for a stopped instance, it reads stopped in
@@ -232,26 +285,35 @@
   host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
   volume record is a live attach with no ended entry and no mark, since the loop reads a retired host lost and starts
   no fence behind it, and the shard keeps a standby that cannot act until the loop enrolls another. A fence whose end
-  the loop wrote before the retirement still runs to its mark, and behind that mark their takeover commits and makes
-  the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
-  opens, the loop ends the host's remaining live attaches outside the owner and standby roles
-  (`TBD - BLOCKS EXECUTION` on this tree).
-- **Timeout:** the wait above, then one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
-- **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
-  `Directory`): apply the README's rule for a refusal. Only where that rule restored the previous content,
+  the loop wrote before the retirement still runs to its mark, and behind that mark and those of the record's other displaced hosts their takeover
+  commits and makes the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
+  opens, the loop ends the host's remaining live attaches outside the owner and standby roles, an attach whose
+  enrolled pair the record holds only once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`;
+  `TBD - BLOCKS EXECUTION` on this tree).
+- **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
+- **Deviation:** The directory edit is refused (a document that counts reads `refused` under
+  `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
+  README's rule for a refused file. Only where that rule restored the previous content, and a later document
+  that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
-  which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
+  which the reversible stop allows, and enter this step again. Hold `{directory_lock}` from the restore through
+  that start, in place of the release of part 6: where the lock was released or its shell is gone, take it
+  again and read the host's `state` in `{directory_file}` afresh, and start nothing where it reads `retired`.
+  The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
-  outcome of the rule the new directory file stands: keep the processes stopped, and wait or escalate as the rule
-  states. While they stay
+  outcome of the rule keep the processes stopped, and wait or escalate as the rule states: with no restore
+  made, the new directory file stands; with a restore renamed and no such document, the restored file is on
+  disk and its admission is not shown, so escalate with the `version` on disk. While they stay
   stopped, each shard that names the host standby runs without a standby that can act, and so it does once the host
   reads `retired`: its takeovers refuse `Unfenced` where the owner's latest entry on the active volume record is a
   live attach with no ended entry and no mark, until the loop enrolls another standby, and behind an ended entry or a
   mark they commit once the processes start. The read after the stop shows an ended entry or a mark of the owner on
   the active volume record of a shard that names the old host standby: do not retire the host, keep its processes
   stopped until the loop has enrolled another standby for that shard or the takeover has settled, and escalate to
-  `{escalation_owner}` with the shard record and the volume record. The read after the stop names the old host owner of a shard: do
+  `{escalation_owner}` with the shard record and the volume record. The read behind the directory edit shows such an
+  entry: an end of the owner's attach committed late, and the retirement stands. Keep the old host's processes stopped
+  for good, since behind the mark their takeover would commit, and escalate with the same two records. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
@@ -407,11 +469,17 @@ For the shard of each role, the named host:
 5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
-   `entries.recovery.check` reads `recorded-holder` and whose `entries.recovery.kind` is not `lineage`), one whose
+   `entries.recovery.check` reads `recorded-holder` or `unfenced` and whose `entries.recovery.kind` is not `lineage`), one whose
    withdrawal reads `unheld` or `unverified` or whose check reads `unheld`, and the diagnostic entry of a restart
-   held after a bump whose reply is unknown. `hold-device` pages on nine of the checks only. A held entry outside
+   held after a bump whose reply is unknown or that was not sent, and one that reads `entries.metadata`
+   `collided` or `metadata-failed`
+   with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
+   [RB-hold-device](RB-hold-device.md) step D1. `hold-device` pages on
+   nine of the checks only. A held entry outside
    them bars the host the same way: a `lineage` attempt refused `recorded-holder`, which `hold-recorded-holder`
-   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
+   pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check, in each
+   case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
+   instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
@@ -531,15 +599,13 @@ For the shard of each role, the named host:
    reads at least `debt_max_us` and that the running reconciler published. A document from before a restart
    stays in place until the new loop's first tick, and neither `started_us` nor `tick` tells one run from
    another: each run counts both from its own start.
-   Tell a run by its start on the wall clock, `observed_at_us - observed_us`: within one run that difference
-   moves only as the wall clock is adjusted, and a restart moves it forward by the time between the two starts,
-   on a wall clock that is not set back between them.
-   So take a document only where a later one, read behind it, gives the same difference within 1 s and a higher
-   `tick`. Where the wall clock stepped by more inside one run the two read as two runs: read a third. A changed
-   difference alone shows no restart. Read a
+   Tell a run by `run.invocation`: take a document only where that member equals the `InvocationID` of an
+   `active` reply read ahead of it and of one read behind it, and order two documents of that run by their
+   `tick`. A document whose `run.invocation` reads `null` or another value, as a document below format 8
+   does, counts for nothing. Read a
    run's start from a document's own pair: `started_us` and `observed_us` count on that run's clock, so
    `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
-   clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
+   clock that was set back. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
    the first document's read take the unit's state and `InvocationID` from one reply
@@ -552,7 +618,9 @@ For the shard of each role, the named host:
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
    documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
-   restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
+   restart, and a stopped unit keeps the `InvocationID` and the exit status of its last run only where it is
+   enabled or ended `failed`; a unit that is not enabled and reads `inactive (dead)` holds neither, and its
+   last run's end stands in the journal's `Main process exited` line alone: the documents count for nothing, and
    the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
@@ -578,27 +646,25 @@ For the shard of each role, the named host:
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
    alone. At the hold's first document record the unit's `InvocationID`, from one reply with the unit's state
    as this item's check takes it
-   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), beside the
-   shard, that document's `tick` and `observed_us`, and the `debt_max_us` that the running unit loaded, all in
-   `{evidence_store}`: the person who closes the hold, the same one or another behind a
+   (`systemctl show -p ActiveState -p InvocationID kestrike-reconciler` on `{reconciler_host}`), taken ahead of
+   the document's read and again behind it. Keep the opening document whole and both replies as printed in
+   `{evidence_store}`, beside the shard: the person who closes the hold, the same one or another behind a
    hand-over, takes there the record that names this shard and this hold, and a record of another hold shows
-   no restart. Each reading of the `InvocationID` for the hold, the first and each closing one, is one reply
+   no restart. The record holds the document whole and no single values copied from it, so a value that was
+   copied wrongly is found at the close. Each reading of the `InvocationID` for the hold, the first and each
+   closing one, is one reply
    of that command with the unit's state, and a reply that lacks one of the two is a reading that failed.
-   `debt_max_us` is, here and wherever this item names it, the value that the running unit loaded at its
-   start, by which the loop charges: the `debt_max_us` of `{config}` or, where `{config}` holds none, the
-   larger of 900000000 and three times the `detach_settle_us` in force
-   ([the reconciler guide](../../agents/reconciler.md#configuration-file)), and `{config}` shows it only where
-   that file has not changed
-   since the unit's start, by the comparison that
-   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-   makes. Take the unit's state, `InvocationID` and start in one reply first, as that step takes them, read
-   the value behind it, the two change times of `{config}` behind the value, and the same reply again last,
-   and take no earlier reading of the value or of the times: a change of `{config}` between a reading of the
-   times and the read of the value passes the comparison, and so does a change with a restart between the
-   read of the value and the first reading of the start, and a lower `debt_max_us` then ends the hold early.
-   The value is that of the invocation whose `InvocationID` both replies carry, and it counts for the hold's
-   record only where that is the one recorded at the hold's first document. The comparison counts only with the
-   resolution of the path of `{config}` shown unchanged, as that step asks. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   `debt_max_us` is, here and wherever this item names it, `run.debt_max_us` of a document that counts, read
+   at the start of each pass through this item, with a hold or with none:
+   the bound as the running loop uses it, with every default applied
+   ([the reconciler guide](../../agents/reconciler.md#status-output)). A hold takes its deadline from the
+   bound of its own opening document. The value is the running unit's only
+   where that document counts: both replies read `active` and print one `InvocationID`, and the document's
+   `run.invocation` equals it, as
+   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   compares them. This item reads no `{config}` for the value. Behind a restart read it again, from a document
+   of the new run that counts. Where the document does not count, or prints `null` for
+   `run.debt_max_us`, as a document below format 8 does, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
    deadline is
@@ -611,11 +677,14 @@ For the shard of each role, the named host:
    the run's start and gives no time of day, and `debt_max_us` counts microseconds as well:
    `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
    reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
-   on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
-   The hold has run once two documents of one run, told as this item states, each read a run age of at least
+   on, whatever a clock reads.
+   The hold has run once two documents that count for the recorded `InvocationID`, each by its own
+   `run.invocation` between two replies as this item states, each read a run age of at least
    `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
    `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
-   fresh document that omits the shard. Read the hold's end from these tick times and not from the
+   fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no
+   `InvocationID`, is such a reading; where the unit's reply fails again at the new beginning, stop the
+   capacity proof and escalate to `{escalation_owner}`. Read the hold's end from these tick times and not from the
    time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
    shows nothing of the hold's end. A host with room for one
    more attach takes one role of the list. A host with a live attach there that this item counts a debt against

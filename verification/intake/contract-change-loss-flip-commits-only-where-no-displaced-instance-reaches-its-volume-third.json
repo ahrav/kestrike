@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-third",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume adds the abandon of the attempt whose named spare's attaching host a loop reads lost (SPARE-HOST-LOST in the zone loop): the spare's retirement and the receipt's next attempt write the shard record and the receipt, so a committed flip is one of the attempt the receipt stands at (FlipOfAttempt) and the flip names only a spare whose host its loop's survey read live (FlipOnLive). The record's transition adds the abandon; its tests add LfNoNextFlip, a flip that commits on the attempt after an abandon, and its controls add abandon-without-its-writes and flip-on-a-lost-host. The model had no step for a spare whose host is lost, so a fenced flip whose spare's host was lost inside the fence's wait had no successor in it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The invariant states the change in the clause that begins \"a loop whose survey reads the named spare's attaching host lost\" and ends \"standing on a live host\". loss-fence (21934214 distinct states) and loss-fence-turning (45663004) pass with Safety, now six invariants, at the cases' bounds with one abandon (Abandons = 1); LfNoNextFlip reaches a flip on the next attempt with its last step Land; abandon-without-its-writes violates FlipOfAttempt and flip-on-a-lost-host violates FlipOnLive, each with its last step Land."
+  }
+}
