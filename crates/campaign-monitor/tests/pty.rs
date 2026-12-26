@@ -170,12 +170,15 @@ fn a_usage_error_echoes_its_argument_without_control_characters() {
 #[test]
 fn watch_with_no_terminal_on_standard_output_names_check_and_writes_nothing_there() {
     let path = snapshot("no-terminal");
+    let history = path.with_extension("history.jsonl");
     let output = std::process::Command::new(BIN)
-        .args(["--file", path.to_str().unwrap(), "--no-history"])
+        .args(["--file", path.to_str().unwrap(), "--history"])
+        .arg(&history)
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(!history.exists(), "the refused start made {history:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "campaign-monitor: watch draws on a terminal, and standard output is not one; \

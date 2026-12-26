@@ -23,9 +23,8 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(Usage::Error(error)) => {
-            // The message stands on the last three lines the error stream
-            // holds: behind the whole usage text it would leave a terminal
-            // of 24 rows.
+            // Three lines, so the message stays on a terminal of 24 rows
+            // when the prompt returns; `--help` prints the whole text.
             eprintln!(
                 "campaign-monitor: {}\n{}\n{}",
                 check::printable(&error),

@@ -130,6 +130,6 @@ campaign-monitor check --state /data/dst/state --json   # one JSON object
 | 2 | a critical signal |
 | 3 | the snapshot failed |
 | 4 | the history file is unusable |
-| 5 | `watch` lost its terminal or poller |
+| 5 | `watch` has no terminal on standard output, or lost its terminal or poller |
 | 64 | usage error |
 | 128 + signal | `watch` stopped by `SIGHUP` (129), `SIGINT` (130) or `SIGTERM` (143) |

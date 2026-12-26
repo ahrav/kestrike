@@ -46,8 +46,8 @@ watch (the default) opens the terminal monitor. check prints the signals
 once. Exit codes: 0 no signal above info, 1 a warning, 2 a critical
 signal, 3 the snapshot failed, 4 the history file is unusable (check
 prints its full report first when only recording the sample failed),
-5 watch stopped because its terminal or its snapshot poller failed,
-64 a usage error.
+5 watch has no terminal on standard output, or stopped because its
+terminal or its snapshot poller failed, 64 a usage error.
 ";
 
 /// The line a usage error ends in, behind its message and the first line
