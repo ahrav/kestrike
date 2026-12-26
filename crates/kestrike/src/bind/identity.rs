@@ -2264,13 +2264,14 @@ impl Host {
     /// the mounts path lookup reaches whose mount points are at or below
     /// `sys` and at or above the resolved entry path, or at or above a
     /// place where a name is looked up on the way to it, the one
-    /// [on top](Mounts::on_top) by parent links decides coverage; list
-    /// order decides only between mounts the links leave unordered, and
+    /// [on top](Mounts::on_top) decides coverage, and
     /// mounts the table leaves [tied](Mounts::tied) count as coverage. Bind
     /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
     /// strictly below `sys` counts as coverage regardless of type, and a
     /// mount at `sys` counts unless it is a `sysfs` mount whose root is
-    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Where the
+    /// `/`, parent links [place it above](Mounts::over_each) every other
+    /// of those mounts and `sys` as spelled [stands on](Self::stands_on)
+    /// it: list order places no mount on another. Where the
     /// table holds no record at or below the resolved `sys` on that way,
     /// the entry counts as coverage unless `sys` as spelled is the root of
     /// a mount, the table names that mount by its ID as a `sysfs` mount
@@ -2285,8 +2286,10 @@ impl Host {
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
-    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`
-    /// and `proc` as spelled [stands on](Self::stands_on) it.
+    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`,
+    /// parent links [place it above](Mounts::over_each) every other mount
+    /// the lookup reaches at or below `proc` and `proc` as spelled
+    /// [stands on](Self::stands_on) it.
     ///
     /// One layout below `proc` shows the kernel's own entries and counts as
     /// no cover. The entry's lookup reaches one mount below `proc`, and
@@ -2297,7 +2300,8 @@ impl Host {
     /// layout. Where [`Mounts::on_top`], which takes the last candidate in
     /// list order that is no parent-link ancestor of another, selects a
     /// mount at `proc` and not the bind, the rule for a mount at `proc`
-    /// judges the entry. A
+    /// judges the entry, and that rule passes no mount the links leave
+    /// unordered against another candidate. A
     /// container runtime keeps `/proc/sys` read-only by
     /// binding the directory on itself and remounting the bind read-only,
     /// and that bind has this record. It shows the `sys` directory of the
@@ -2623,12 +2627,17 @@ impl Host {
     /// are at or below `base` and at or above `entry`. The candidate
     /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry
     /// unless it is a mount of `own`, the type of the file system the kernel
-    /// mounts there, with root `/`, and a mount strictly below `base` covers
+    /// mounts there, with root `/`, and parent links
+    /// [place it above](Mounts::over_each) every other candidate, and a
+    /// mount strictly below `base` covers
     /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
     /// is the only candidate below `base`, it is the
     /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
     /// and `entry` is absolute and names no `..`, the exception
-    /// [`procfs_covered`](Self::procfs_covered) states. An
+    /// [`procfs_covered`](Self::procfs_covered) states. The order of the
+    /// table's records places no mount on another: a mount at `base` that
+    /// the links leave unordered against another candidate answers for no
+    /// entry, wherever the table lists it. An
     /// entry whose mounts at or below `base` are all
     /// [hidden](Mounts::hidden) counts as covered. An entry that is not
     /// absolute or that names a `..` counts as covered where the table
@@ -2830,7 +2839,11 @@ impl Host {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
                 if at_base {
-                    !table[top].whole(own) || !self.stands_on(base, table[top].id)
+                    // The mount on top at `base` answers only where parent
+                    // links place it above every other candidate.
+                    !table[top].whole(own)
+                        || !mounts.over_each(top, indices.iter().copied())
+                        || !self.stands_on(base, table[top].id)
                 } else {
                     // The admitted bind is attached to the whole mount at
                     // `base`, the mount `base` must stand on.
@@ -2926,6 +2939,10 @@ impl Host {
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
     /// the whole file system, so an entry that no mount
     /// [covers](Self::shown) is absent at the corresponding path in `own`.
+    /// The mount [on top](Mounts::on_top) at `base` answers only where
+    /// parent links [place it above](Mounts::over_each) every other mount
+    /// path lookup reaches there: a mount that the order of the table's
+    /// records alone places on top certifies nothing.
     pub(super) fn whole(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<u64> {
         let (_, named) = self.placed(mounts, base)?;
         let relative =
@@ -2947,7 +2964,11 @@ impl Host {
             .copied()
             .collect();
         match mounts.on_top(&at) {
-            Top::Mount(top) if table[top].whole(own) => Some(table[top].id),
+            Top::Mount(top)
+                if table[top].whole(own) && mounts.over_each(top, at.iter().copied()) =>
+            {
+                Some(table[top].id)
+            }
             _ => None,
         }
     }
@@ -3942,6 +3963,18 @@ impl<'a> Mounts<'a> {
         top.map_or(Top::Absent, |(&candidate, _)| Top::Mount(candidate))
     }
 
+    /// Whether parent links place the mount at `top` above each mount of
+    /// `others`: each of them is `top` itself or a mount that `top` is
+    /// attached above, through one parent link or more. The order of the
+    /// table's records places no mount on another, so a mount that
+    /// [`on_top`](Self::on_top) selects among candidates the links leave
+    /// unordered is not above the rest of them.
+    fn over_each(&self, top: usize, others: impl IntoIterator<Item = usize>) -> bool {
+        let under: Vec<usize> =
+            std::iter::successors(self.parent(top), |&lower| self.parent(lower)).collect();
+        (others.into_iter()).all(|index| index == top || under.contains(&index))
+    }
+
     /// Two mounts of `reached` that name one parent ID, other than their
     /// own, at one decoded mount point are tied: the table leaves the path
     /// lookup result between them ambiguous.
@@ -4065,19 +4098,13 @@ impl<'a> Mounts<'a> {
         let Some(whole) = self.parent(top).filter(based) else {
             return false;
         };
-        let under: Vec<usize> =
-            std::iter::successors(self.parent(whole), |&lower| self.parent(lower)).collect();
+        let at_base = (candidates.iter()).filter_map(|&(index, at_base)| at_base.then_some(index));
         table[top].shows(own, "/sys")
             && table[whole].whole(own)
             && table[top].device == table[whole].device
             && table[top].point() == table[whole].point().join("sys")
-            && (candidates.iter()).all(|&(index, at_base)| {
-                if at_base {
-                    index == whole || under.contains(&index)
-                } else {
-                    index == top
-                }
-            })
+            && self.over_each(whole, at_base)
+            && (candidates.iter()).all(|&(index, at_base)| at_base || index == top)
     }
 }
 
