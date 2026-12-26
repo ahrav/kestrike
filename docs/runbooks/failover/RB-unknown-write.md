@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -121,8 +121,8 @@ The capture makes the decoder's key check as the store read does and prints `pk:
 `issued:` and `saved:` with the name it saves under. It then makes the one request and prints `replied:`. The
 reply's bytes stand in `<name>.reply` as they came, and the key with the two times in `<name>.read`. The capture
 creates both files new, writes each once and refuses a name that exists. `key refused` and `no decoder` end it
-ahead of the request, as in the store read, with the first line of the key check on standard error ahead of the
-word; a key of another record kind than a shard record's prints `key refused` alone. `read failed` leaves the record unread: the request failed, or a
+ahead of the request, as in the store read; behind a key read whole, the first line of the key check stands on
+standard error ahead of the word, and a key of another record kind than a shard record's prints `key refused` alone. `read failed` leaves the record unread: the request failed, or a
 file could not be created or written, which the message on standard error names; what the request printed stays
 in `<name>.reply`. The request asks for the consumed capacity and for JSON output, so a reply that holds no item
 is still a JSON object, and an empty output is no reply.

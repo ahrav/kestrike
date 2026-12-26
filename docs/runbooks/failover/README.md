@@ -623,13 +623,11 @@ configuration names, so behind a build that ends with status 0 a file at
 `target/release/kestrike-record` is the one that build made. Where the build
 fails, or no file stands there behind it, as under a configuration that names a
 build target, stop: correct the configuration and build again. Give that
-command the checkout's revision in `KESTRIKE_SOURCE_REVISION`, which the lines
-under `--version` in `crates/kestrike/help/kestrike-bind.md` read from the
-checkout, with this command in the place of their last line's:
-`kestrike-record --version` then prints `kestrike-record` and that commit as
-its first line and exits 0, where a build given no value prints
-`kestrike-record unrecorded` and exits 1; record that first line beside the
-commit. Record that
+command the checkout's revision: enter the lines that
+`crates/kestrike/help/kestrike-bind.md` holds under `--version`, in a subshell
+at the checkout's root, with
+`KESTRIKE_SOURCE_REVISION="$revision" cargo build --release -p kestrike --bin kestrike-record --target-dir target`
+as their last line. Record that
 checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
 `target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
@@ -642,7 +640,12 @@ the file `kestrike-record` in that checkout's `target/release` directory;
 record that line with the decode. The line shows what the name resolved to
 when it was entered, and a file replaced behind it is not shown. Where it
 names a function, an alias or another file, the decode is of an unknown
-build: correct the shell or `PATH`, and decode again. A first decode needs no
+build: correct the shell or `PATH`, and decode again. Behind that line,
+`kestrike-record --version` prints `kestrike-record` and the commit the build
+was given as its first line and exits 0, where a build given no revision
+prints `kestrike-record unrecorded` and exits 1: record that first line with
+the decode as well. A first line that ends in `-dirty` is a build of a
+checkout that was not clean: build again in a clean one. A first decode needs no
 store: in the checkout's root,
 `kestrike-record 'volume#vol-0b' < crates/kestrike/src/failover/fixtures/volume-v3.rec`
 prints `key: volume#vol-0b`, `format: 3` and the fields of a stored volume
@@ -733,12 +736,14 @@ a decode that ends with another status, or that a signal ends, prints the
 `val:` line and no field, and leaves the record undecoded. Each outcome word
 above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
 the operator's host: correct the key or the decoder's build, and read again.
-Behind a key read whole, the commands write the first line the key check
-printed on standard error, ahead of either word. For a key the decoder takes
-for none that is the decoder's line, which quotes the key as the decoder read
-it, a space at its end among its characters. For a decoder that did not run it
-is the shell's message. An empty line there is a check that printed nothing, as
-the decoder's failed setup does, and names no fault of the key.
+Behind a key read whole, the commands write on standard error the first line
+the key check printed, ahead of either word. For a key the decoder takes
+for none that is the decoder's line, which quotes the key as read, with a
+control character, `"` and `\` in escaped form and a space at its end among its
+characters. For a decoder that did not run it
+is the shell's message. An empty line there is a check that printed nothing or
+whose first line is empty, as
+the decoder's failed setup prints nothing, and names no fault of the key.
 The commands read no whole key line where the line ends without its newline;
 where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on

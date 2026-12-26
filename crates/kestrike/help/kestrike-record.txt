@@ -75,11 +75,13 @@ key check ended with another status, and no read is made. The key check runs
 the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
 `no decoder` whatever status it gives. Behind a key they read whole, the
-commands write the first line the key check printed on standard error,
+commands write on standard error the first line the key check printed,
 ahead of either word: for a key the command takes for none, the command's
-line, which quotes the key as it read it, a space at its end among its
-characters; for a command that did not run, the shell's message. An empty
-line there is a check that printed nothing. `read failed` leaves the record
+line, which quotes the key as read, with a control character, `"` and `\`
+in escaped form and a space at its end among its characters; for a command
+that did not run, the shell's message. An empty line there is a check that
+printed nothing or whose first line is empty, as the command's failed setup
+prints nothing, and names no fault of the key. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
 key as written: the strongly consistent read shows that no item stands
 under it. `item unreadable` leaves the record unread as well: the reply

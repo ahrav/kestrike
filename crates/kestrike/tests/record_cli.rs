@@ -1315,11 +1315,14 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     }
 }
 
-/// Behind a key read whole, the example and the capture of RB-unknown-write write the first line their key check
-/// printed on standard error, ahead of `key refused` and of `no decoder`: the decoder's line, which quotes the key
+/// Behind a key read whole, the example and the capture of RB-unknown-write write on standard error the first line
+/// their key check printed, ahead of `key refused` and of `no decoder`: the decoder's line, which quotes the key
 /// as entered, for a key the decoder takes for none; the first line of the help for `-h`; the shell's message for
-/// a decoder that did not run. A form that prints its word alone fails each case. An expected line that opens
-/// with `*` gives the line's end: the shell numbers the line of its message by the form.
+/// a decoder that did not run; an empty line for a check that printed nothing. Each case joins the form's two
+/// streams, so the line stands ahead of the word in what the case reads. A form that prints its word alone, one
+/// that prints the word first, one that skips an empty line and one that gives the line to `printf` as its
+/// format each fail a case. An expected line that opens with `*` gives the line's end: the shell numbers the
+/// line of its message by the form.
 #[test]
 fn the_key_check_s_first_line_stands_on_standard_error_ahead_of_a_refusing_word() {
     let dir = example_dir("refusing");
@@ -1338,7 +1341,14 @@ fn the_key_check_s_first_line_stands_on_standard_error_ahead_of_a_refusing_word(
                 "key refused\n",
                 "kestrike-record: \"vol-0a\" is no key of a store record\n",
             ),
+            (
+                "",
+                "shard#7%s\\",
+                "key refused\n",
+                "kestrike-record: \"shard#7%s\\\\\" is no key of a store record\n",
+            ),
             ("", "-h", "key refused\n", "kestrike-record <key> < value\n"),
+            ("DECODER=false", "shard#7", "no decoder\n", "\n"),
             (
                 "DECODER=/nonexistent",
                 "shard#7",
@@ -1346,18 +1356,18 @@ fn the_key_check_s_first_line_stands_on_standard_error_ahead_of_a_refusing_word(
                 "*: /nonexistent: No such file or directory\n",
             ),
         ] {
+            let joined = format!("exec 2>&1\n{prefix}");
             let line = format!("{entered}\n");
-            let output = run_script(&dir, prefix, &body, line.as_bytes(), "exit 97");
+            let output = run_script(&dir, &joined, &body, line.as_bytes(), "exit 97");
             let case = format!("{form} {prefix} {entered:?}");
-            let stderr = text(&output.stderr);
-            assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
-            assert_eq!(text(&output.stdout), word, "{case}");
+            let printed = text(&output.stdout);
+            assert_eq!(output.status.code(), Some(2), "{case}: {printed}");
             match said.strip_prefix('*') {
                 Some(end) => assert!(
-                    stderr.ends_with(end) && stderr.lines().count() == 1,
-                    "{case}: {stderr}"
+                    printed.ends_with(&format!("{end}{word}")) && printed.lines().count() == 2,
+                    "{case}: {printed}"
                 ),
-                None => assert_eq!(stderr, said, "{case}"),
+                None => assert_eq!(printed, format!("{said}{word}"), "{case}"),
             }
             let _ = decodes(&dir);
         }

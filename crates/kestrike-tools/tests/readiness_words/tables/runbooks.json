@@ -3813,7 +3813,7 @@
   {"case": "the_committed_store_reads_export_the_c_locale_to_the_programs_they_start",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"row": "Revision"}],
-   "equals": "25"},
+   "equals": "26"},
   {"case": "the_committed_readme_joins_the_zone_s_two_volume_listings_and_four_steps_link_the_form",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Joining the zone's two volume listings"}],
