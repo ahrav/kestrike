@@ -3389,6 +3389,7 @@ fn control_a_probe_whose_last_serving_turn_unwinds_fails_the_warm_sweep_at_every
 #[test]
 fn control_a_capture_that_overflowed_fails_the_sweep_at_the_first_cut_that_finds_a_write_waiting() {
     use crate::host::serve::tests::inline;
+    const WAITING: u64 = 19;
     let base = warm_volume_certified(0);
     let cut_at = |offset| {
         let volume = (copied_store(&base.0), copied_media(&base.1));
@@ -3407,17 +3408,21 @@ fn control_a_capture_that_overflowed_fails_the_sweep_at_the_first_cut_that_finds
         })
         .unwrap_or_else(|failure| panic!("a cut {offset} rounds in: {failure}"))
     };
-    let waiting = (0..).map(cut_at).find(|left| !left.waiting.is_empty());
-    let first = waiting.expect("a cut that finds a write waiting");
-    assert!(
-        first.cut && first.rounds > first.first,
-        "cuts ahead of the first write"
+    let first = (0..)
+        .map(cut_at)
+        .map_while(|left| left.cut.then_some(left))
+        .find(|left| !left.waiting.is_empty())
+        .expect("a cut ahead of the clean stop of seed 1's tenure that finds a write waiting");
+    assert!(first.rounds > first.first, "cuts ahead of the first write");
+    assert_eq!(
+        first.rounds, WAITING,
+        "the round of the first cut, taken round by round from the tenure's first, that finds a write waiting"
     );
     let warm = planted(Planted::Overflow, || {
         inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
     });
     let failure = warm.expect_err("the capture of the planted tenure overflows");
-    let opening = format!("round {} cut seed 0: the capture overflowed", first.rounds);
+    let opening = format!("round {WAITING} cut seed 0: the capture overflowed");
     assert!(failure.starts_with(&opening), "{failure}");
 }
 
