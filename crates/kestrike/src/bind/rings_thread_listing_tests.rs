@@ -515,6 +515,11 @@ const TABLES: [usize; 2] = [8, 1000];
 /// Bounds the fresh child of the case of the kernel's record, which
 /// registers two tables with one ring and reads the record of each.
 const RECORD_DEADLINE: Duration = Duration::from_secs(60);
+/// The readings the case of the kernel's record makes of one table's
+/// record while a reading shows no slot's line, and the pause between two
+/// of them.
+const RECORD_READS: usize = 8;
+const RECORD_PAUSE: Duration = Duration::from_millis(1);
 
 /// The kernel renders a ring's record into a buffer of its own, which the
 /// reader's bound does not cover and which grows with the ring's table.
@@ -564,29 +569,43 @@ fn the_kernel_s_record_stays_under_a_ceiling_of_its_slots() {
     let printed: usize = (path.as_os_str().as_encoded_bytes().iter())
         .map(|byte| if escaped(byte) { 4 } else { 1 })
         .sum();
+    // A slot's line: blanks, the slot's number, a colon and a blank.
+    let slot = |line: &&[u8]| {
+        let number = line.trim_ascii_start();
+        let digits = number
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        digits > 0 && number[digits..].starts_with(b": ")
+    };
+    let shown = |text: &[u8]| text.split(|byte| *byte == b'\n').any(|line| slot(&line));
     let mut lengths = Vec::new();
     for slots in TABLES {
         register(&held, &vec![&file; slots]);
         let line = 5.max(slots.to_string().len()) + 2 + printed + 1;
         let ceiling = page + slots * line;
         let mut whole = vec![0u8; 2 * ceiling];
-        let read = io::Read::read(&mut File::open(&info).unwrap(), &mut whole).unwrap();
-        let record = fs::read(&info).unwrap();
+        // The kernel prints a ring's slots only where it takes the ring's
+        // lock without a wait, so a reading made while another reader of
+        // the ring holds the lock, as a scan of the host's rings does,
+        // shows no slot's line. The two readings are made again, behind a
+        // pause, while either shows none.
+        let mut readings = 0;
+        let (read, record) = loop {
+            let read = io::Read::read(&mut File::open(&info).unwrap(), &mut whole).unwrap();
+            let record = fs::read(&info).unwrap();
+            readings += 1;
+            if readings == RECORD_READS || (shown(&whole[..read]) && shown(&record)) {
+                break (read, record);
+            }
+            thread::sleep(RECORD_PAUSE);
+        };
         unregister(&held);
         assert_eq!(
             &whole[..read],
             record,
             "premise: one read returned the record of {slots} slots whole"
         );
-        // A slot's line: blanks, the slot's number, a colon and a blank.
-        let slot = |line: &&[u8]| {
-            let number = line.trim_ascii_start();
-            let digits = number
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            digits > 0 && number[digits..].starts_with(b": ")
-        };
         let listed: Vec<&[u8]> = record.split(|byte| *byte == b'\n').filter(slot).collect();
         assert_eq!(
             listed.len(),
