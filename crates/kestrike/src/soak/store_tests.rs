@@ -2543,6 +2543,7 @@ fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
             covered.map(|cover| match cover {
                 Cover::Done => "done",
                 Cover::Unresolved => "unresolved",
+                Cover::Throttled => "throttled",
                 Cover::Rebased => "rebased",
                 Cover::Next(_) => "next",
             })

@@ -4927,6 +4927,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         after: Option<u16>,
         now_us: u64,
     ) -> Result<Option<PageRequest>, Withdraw> {
+        self.cover_begin_past(after, &[], now_us)
+    }
+
+    /// `cover_begin_past` follows [`Owner::cover_begin`]'s selection rules and treats pages in `waiting` as having writes in flight for page selection.
+    ///
+    /// # Errors
+    ///
+    /// `cover_begin_past` returns the same errors as [`Owner::cover_begin`].
+    pub fn cover_begin_past(
+        &mut self,
+        after: Option<u16>,
+        waiting: &[u16],
+        now_us: u64,
+    ) -> Result<Option<PageRequest>, Withdraw> {
         if !self.cover_open() {
             return Ok(None);
         }
@@ -4940,7 +4954,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let flights = &self.flights;
         let next = (self.invalidations.iter()).position(|held| {
             let on = page(held);
-            after.is_none_or(|after| on > after) && !flights.iter().any(|&(flying, _)| flying == on)
+            after.is_none_or(|after| on > after)
+                && !flights.iter().any(|&(flying, _)| flying == on)
+                && !waiting.contains(&on)
         });
         let Some(from) = next else {
             return Ok(None);

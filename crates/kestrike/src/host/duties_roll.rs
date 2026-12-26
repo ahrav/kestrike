@@ -416,7 +416,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     false => Transferred::Unknown,
                 }
             }
-            Err(StoreError::Unknown) => Transferred::Unknown,
+            Err(StoreError::Unknown | StoreError::Throttled) => Transferred::Unknown,
             Err(
                 StoreError::Refused(_)
                 | StoreError::Stale(_)

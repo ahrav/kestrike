@@ -1124,7 +1124,7 @@ impl From<&StoreError> for StoreClass {
         match error {
             StoreError::Unavailable => Self::Unavailable,
             StoreError::Refused(_) => Self::Refused,
-            StoreError::Unknown => Self::Unknown,
+            StoreError::Unknown | StoreError::Throttled => Self::Unknown,
             StoreError::Absent => Self::Absent,
             StoreError::Codec(_) => Self::Codec,
             StoreError::Successor(_) => Self::Successor,

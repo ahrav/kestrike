@@ -1198,19 +1198,29 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
                 Dynamo(table).write(&key, &create),
                 Outcome::NotCommitted(Refusal::Denied)
             ),
-            "throttling" | "provisioned-throughput-exceeded" => {
-                let expected = if name == "throttling" {
-                    code("ThrottlingException")
-                } else {
-                    code("ProvisionedThroughputExceededException")
-                };
-                assert_eq!(classify(&expected), Outcome::Unknown, "{name}");
+            "throttling" => {
+                let expected = code("ThrottlingException");
+                let sentence = "a write the store refuses for its request rate is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
                 assert_eq!(
                     table.write("shard#7", &create),
                     Err(Fault::Error(expected)),
                     "{name}"
                 );
-                assert_eq!(store.write(&key, &create), Outcome::Unknown, "{name}");
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
+                assert_eq!(second.sent(), 1, "{name}: one request through the store");
+            }
+            "provisioned-throughput-exceeded" => {
+                let expected = code("ProvisionedThroughputExceededException");
+                let sentence =
+                    "a write the store refuses for its provisioned capacity is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
+                assert_eq!(
+                    table.write("shard#7", &create),
+                    Err(Fault::Error(expected)),
+                    "{name}"
+                );
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
                 assert_eq!(second.sent(), 1, "{name}: one request through the store");
             }
             "internal-server-error" => {
