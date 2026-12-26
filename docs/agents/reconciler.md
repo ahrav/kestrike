@@ -578,16 +578,29 @@ shard.
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
+One more status ends a start of any command ahead of the command's own
+first instruction. The executable holds the cache crate's native layer,
+whose CPU check (`crates/spdk-sys/src/lib.rs`, under "CPU check") compares
+the host's CPU with the features the executable's native install requires.
+On a host whose CPU lacks one, the process prints one line on standard
+error and exits 126:
+`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`.
+The features stand under the kernel's names for them in the `Features`
+line of `/proc/cpuinfo`. The same file is refused at every start on that
+host, and the remedy is an executable built on a host of that host's CPU
+line.
+
 Under the unit the service manager names an ended run's exit in the
 journal, as
 `kestrike-reconciler.service: Main process exited, code=exited, status=2/INVALIDARGUMENT`.
 `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are its names for
-the numbers 2, 3 and 4, and `FAILURE` for 1. The words carry no cause of
+the numbers 2, 3 and 4, and `FAILURE` for 1; it has none for 126, whose
+line reads `status=126/n/a`. The words carry no cause of
 their own: the cause is the program's line ahead of that one, and the
 table above gives each number's meaning. `systemctl status` and
 `systemctl show` hold an ended run's exit status and `InvocationID` only on
-an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
-it; a unit that is installed, not enabled and stopped reads
+an enabled unit or on one that ended `failed`, as exit 2, 3, 4 or 126
+leaves it; a unit that is installed, not enabled and stopped reads
 `inactive (dead)` with neither, and that journal line is the one read of
 its last run's end.
 
@@ -1732,16 +1745,20 @@ others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new
 path.
 
-The unit restarts the service after every exit except 2, 3 and 4, which
-need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A restart follows the run's end by 75 s
+The unit restarts the service after every exit except 2, 3, 4 and 126,
+which need an operator: a configuration or state directory to repair, a
+withdrawn store client to diagnose, or an executable built for another CPU
+than the host's to replace. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
 on a new executable, run that executable's `verdict` over the installed
 configuration as the service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
-unit at that restart, so correct the value first; `verdict` makes one
+unit at that restart, so correct the value first; exit 126 with the CPU
+check's line ([Exit codes](#exit-codes)) says that the executable is built
+for another CPU than this host's, and the unit would stop on it as well;
+`verdict` makes one
 provider read, and it compares no input with the state directory. A
 `verdict` that loads does not show that `run` will load. `verdict` opens
 the configuration file, the directory file and the status key file through

@@ -1,13 +1,13 @@
 {
  "rows": [
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
    "region": [],
-   "in": ["\nRestart=always\n", "\nRestartSec=75\n", "\nRestartPreventExitStatus=2 3 4\n"]
+   "in": ["\nRestart=always\n", "\nRestartSec=75\n", "\nRestartPreventExitStatus=2 3 4 126\n"]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "crates/kestrike-reconciler/src/cli.rs",
    "region": [],
    "in": [
@@ -19,19 +19,19 @@
    ]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"section": "## What the code does"}],
-   "in": ["The unit restarts it after 75 s on every exit but 2, 3 and 4"]
+   "in": ["The unit restarts it after 75 s on every exit but 2, 3, 4 and 126"]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Precondition"}],
-   "in": ["restarting after an exit 1 or any other exit outside 2 to 4 (`Restart=always`, `RestartSec=75`)"]
+   "in": ["restarting after an exit 1 or any other exit outside 2 to 4 and 126 (`Restart=always`, `RestartSec=75`)"]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": [
@@ -41,26 +41,87 @@
    ]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Verification"}],
-   "in": ["(the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`)"]
+   "in": ["(the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4 126`)"]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "in": [
-    "it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`, `RestartSec=75`, `RestartPreventExitStatus=2 3 4`)"
+    "it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`, `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`)"
    ]
   },
   {
-   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_three_that_wait_for_an_operator",
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"section": "## Store restore"}],
    "in": [
-    "The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3 (`RestartPreventExitStatus=2 3 4`)",
+    "The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3 (`RestartPreventExitStatus=2 3 4 126`)",
     "(`Restart=always` leaves the unit `activating` between two runs)"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "crates/spdk-sys/native/cpu.c",
+   "region": [],
+   "in": [
+    "\n#define SPDK_SYS_CPU_REFUSED 126\n",
+    "\": refused: this host's CPU lacks \"",
+    "\", which the native install in this process is compiled for (\" RTE_MACHINE",
+    "\"); start a build made on a host of this host's CPU\\n\""
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "the check prints one line on standard error and the process exits 126",
+    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`",
+    "`status=4/NOPERMISSION` or `status=126/n/a`"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": [
+    "`failed`, behind exit 2, 3, 4 or 126, which the unit does not restart (`RestartPreventExitStatus=2 3 4 126`)",
+    "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
+    "This step has no repair for it and issues no start",
+    "The remedy is an executable built on a host of this host's CPU line",
+    "this step gives a running unit no start, and a hold of step R1 stands as the Action reads it"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "it reads `failed` after exit 2, 4 or 126",
+    "Exit 126 with the line `kestrike-reconciler: refused: this host's CPU lacks ...` is another",
+    "the remedy is an executable built on a host of this host's CPU line"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Exit codes"}],
+   "in": [
+    "On a host whose CPU lacks one, the process prints one line on standard error and exits 126",
+    "`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU`",
+    "it has none for 126, whose line reads `status=126/n/a`"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_stops_on_the_cpu_check_s_refusal_and_the_runbooks_give_its_line_and_its_remedy",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "The unit restarts the service after every exit except 2, 3, 4 and 126, which need an operator"
    ]
   },
   {
