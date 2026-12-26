@@ -4487,7 +4487,7 @@ fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(
                 .map_err(failed)?;
             owned(&rewritten)
                 .write_all(text.replace(from, to).as_bytes())
-                .map_err(failed)?;
+                .map_err(|error| std::format!("{}: {error}", rewritten.display()))?;
         }
     }
     Ok(())
@@ -7238,6 +7238,15 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
+    executable(
+        &stub,
+        "rm",
+        "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+         [[ $(command -v rm) != \"$0\" ]] || exit 97\n\
+         case \"$*\" in *src/generated/outputs/*)\n\
+         if flock -n src/generated/lock true; then echo free; else echo held; fi \
+         >> \"$here/rm.lock\" ;;\nesac\nexec rm \"$@\"\n",
+    );
     let mut sweep = started(regenerating(&own, &stub, &[]));
     let waited = waits_at_the_lock(&mut sweep, &stub);
     std::fs::rename(&pending, tree_of.join("installs/second")).unwrap();
@@ -7252,6 +7261,12 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     );
     assert!(waited, "the sweep ran while the case held the lock");
     assert_eq!(standing, BTreeSet::from([first, second.to_string()]));
+    let locked = std::fs::read_to_string(stub.join("rm.lock")).unwrap_or_default();
+    assert_eq!(
+        locked, "held\n",
+        "(what a second open of the lock read at each removal of an output): the sweep's one \
+         removal, of {unnamed}, runs while the script holds the lock"
+    );
 }
 
 /// The reader holds the shared lock between its read of the records and its read of the
@@ -7647,6 +7662,21 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         copied(),
         chosen,
         "the handed files are the ones selected ahead of the sweep"
+    );
+    let (passed, _, stderr, again) = script();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "a second build into one OUT_DIR: {again:?} {stderr}"
+    );
+    let names = output_names(&krate);
+    let named = names.first().expect("the second regeneration's output");
+    let second = generated.join(OUTPUTS).join(named);
+    let renewed = files.map(|name| std::fs::read(second.join(name)).ok());
+    assert_ne!(renewed, chosen, "the record names another output");
+    assert_eq!(
+        copied(),
+        renewed,
+        "a second build replaces the copy with the output the record names now"
     );
 }
 
