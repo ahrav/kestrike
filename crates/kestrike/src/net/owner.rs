@@ -89,6 +89,8 @@ pub struct OwnerConfig {
     /// Retries one GET's lookup may make.
     pub lookup_retries: usize,
     /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps, which [`ParkedReport::work_exhausted`] counts.
+    ///
+    /// With joins on (`follow.followers` above zero) and an indexed storage, start refuses a `lookup_work` below `F + 14 + 15 (1 + D)` by [`OwnerError::LookupWork`], whose text gives the terms: `F` is the records of the largest fill table of a shard ([`IndexConfig::fills`](crate::index::IndexConfig::fills)) and `D` the index's depth. Below that bound no join succeeds. At or above it a join can still end on its budget: behind a dearer miss (a retried attempt pays its scan bound again, and each candidate of the key's chain one or two comparisons), behind a busy gate's further tries, over further records of the key's fingerprint, each one comparison, or through the mapping walk that a departed publication newer than every live upload asks.
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
@@ -1414,7 +1416,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `LookupWork`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1521,6 +1523,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
+        }
+        if config.follow.followers > 0
+            && let Some(minimum) = storage.index_geometry().map(join_minimum)
+            && config.lookup_work < minimum
+        {
+            return refuse(OwnerError::LookupWork { minimum }, bundle, transport);
         }
         let (replies, peer_followers) = (config.serve.replies, config.follow.peer_followers);
         if config.follow.followers > 0 && replies < peer_followers {
@@ -5543,6 +5551,15 @@ fn is_get(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::Get as u8))
 }
 type OwnershipReply = (Header, Option<super::ownership::Tenure>);
+
+/// The least `lookup_work` that funds a GET's join over `geometry`: the least proved miss and the least join over the largest fill table, `F + 14 + 15 (1 + D)`, each term at the charge the storage's lookup and join make for it. [`OwnerError::LookupWork`] states the terms.
+fn join_minimum(geometry: &crate::index::ValidatedIndex) -> usize {
+    // The guard bundle and the hash pass, one attempt's scan bound (a visit for each bucket of the chain, a comparison for each of its pairs and the two sequence validations) and the absence bracket's two comparisons.
+    let miss = AHEAD + (1 + geometry.depth()) + (geometry.chain_pairs() + 2) + 2;
+    // One gate try, a visit for each record, the comparison of the key's own upload and the observer count's update.
+    let join = 1 + geometry.fill_max() + 1 + 1;
+    miss + join
+}
 
 /// The receive window's capacity `C = min(batch, BatchMax)`, `BatchMax` zero without an index, when `C >= 2` and `lookup_work >= AHEAD`; otherwise zero.
 fn window_width<P: Platform>(config: &OwnerConfig, storage: &crate::storage::Storage<P>) -> usize {

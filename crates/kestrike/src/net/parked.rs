@@ -280,7 +280,10 @@ pub struct ParkedReport {
     /// GETs refused `RequestPressure` at their fill's cap.
     pub fill_saturated: u64,
     /// GETs answered `Missing` whose join ran out of the lookup work behind
-    /// the proved miss, with no cap reached.
+    /// the proved miss, with no cap reached. Start refuses a lookup work
+    /// below the least join's (`OwnerError::LookupWork`); at or above it a
+    /// dearer miss, a busy gate's further tries or further records of the
+    /// key's fingerprint can still end a join on its budget.
     pub work_exhausted: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
