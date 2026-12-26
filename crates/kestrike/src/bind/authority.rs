@@ -584,13 +584,17 @@ impl OwnerLock {
     /// ([`named`](Self::named)), links as written, and requires the walk to end at the directory the lock holds,
     /// by device and inode. The walk holds the directory it ends at, so the owner and mode it judged there are
     /// the held directory's, and the comparison is of that descriptor with the lock's: it resolves no name. A
-    /// lock given by the entry of a descriptor of the calling thread (`/proc/thread-self/fd/<n>`, the form
-    /// [`HeldDirectory::anchors`] tells) was given by no path of the file system; for it the check walks the
-    /// canonical path the acquisition saved. The locality and durability checks use the same file system type
-    /// reading. A failed read or a type that `local_fs::local` rejects yields `StateDirectory` before the
-    /// durability check. These checks establish the directory and path conditions only at the time of the reads.
-    /// The lock's record reads, writes and removals that follow the check resolve their names in the held
-    /// directory, whatever directory the path names by then.
+    /// lock whose [`named`](Self::named) form is the entry of a descriptor of the calling thread
+    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by no path of the file
+    /// system; for it the check walks the canonical path the acquisition saved. `named` is the absolute form of
+    /// the given path, so a spelling that form folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts,
+    /// and one it keeps apart, as a trailing `/` or a `..`, is walked as given. The check holds the saved
+    /// canonical path to the lock's directory for such a lock alone; for every other lock it holds the path the
+    /// lock was given by, whatever the saved path names by then. The locality and durability checks use the
+    /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
+    /// `StateDirectory` before the durability check. These checks establish the directory and path conditions
+    /// only at the time of the reads. The lock's record reads, writes and removals that follow the check
+    /// resolve their names in the held directory, whatever directory the path names by then.
     ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:

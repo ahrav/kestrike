@@ -233,10 +233,12 @@ impl HeldDirectory {
     }
 
     /// Whether `path` has, byte for byte, the form of a path [`anchored`](Self::anchored) gives: the entry of
-    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. The kernel leads
-    /// such an entry to the descriptor's own directory, and no user's link or directory stands on the way. A
-    /// spelling with anything more, a trailing `/` or a doubled one among them, has no such form.
-    pub(crate) fn anchors(path: &Path) -> bool {
+    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. Where `/proc` is
+    /// the kernel's process file system, the kernel leads such an entry to the descriptor's own directory,
+    /// and no user's link or directory stands on the way. The answer is of the spelling alone: it reads no
+    /// descriptor. A spelling with anything more, a trailing `/` or a doubled one among them, has no such
+    /// form.
+    pub(super) fn anchors(path: &Path) -> bool {
         let spelled = path.as_os_str().as_bytes();
         let number = spelled
             .strip_prefix(ANCHOR.as_bytes())

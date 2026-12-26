@@ -457,7 +457,7 @@ impl Trusted {
     /// an entry of another kind that is no link, a regular file among them, which this rule judged as it
     /// judges each entry.
     pub(crate) fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
-        self.caller(state_dir)?;
+        self.mapped(state_dir)?;
         canonical_where(state_dir, |component, opened| {
             self.private(component, opened)
         })
@@ -480,7 +480,7 @@ impl Trusted {
         state_dir: &Path,
         proc_mounts: &[PathBuf],
     ) -> Result<(PathBuf, File), Untrusted> {
-        self.caller(state_dir)?;
+        self.mapped(state_dir)?;
         canonical_where(state_dir, |component, opened| {
             if component.starts_with("/proc")
                 || proc_mounts.iter().any(|mount| component.starts_with(mount))
@@ -491,11 +491,12 @@ impl Trusted {
         })
     }
 
-    /// The caller's refusal, where each walk of this rule starts. A caller whose own user reads as the
-    /// overflow user ID cannot tell its entries from those of a user its namespace leaves unmapped, so the
-    /// rule trusts no path for it: the walk refuses `state_dir` as given, as `Overflow` of the caller's ID,
-    /// ahead of the proc arm and with no entry opened.
-    fn caller(self, state_dir: &Path) -> Result<(), Untrusted> {
+    /// The refusal where each walk of this rule starts: `owner`, the user this rule trusts beside root, reads
+    /// as the overflow user ID. Every caller but the binder's tool, which trusts root alone, gives its own user
+    /// as `owner`, and a user of that ID cannot tell its entries from those of a user its namespace leaves
+    /// unmapped. So the rule trusts no path for it: the walk refuses `state_dir` as given, as `Overflow` of
+    /// `owner`, ahead of the proc arm and with no entry opened.
+    fn mapped(self, state_dir: &Path) -> Result<(), Untrusted> {
         match self.owner == self.overflow {
             true => Err(Untrusted::at(state_dir, PathFault::Overflow(self.owner))),
             false => Ok(()),
@@ -550,9 +551,9 @@ pub enum PathFault {
     Owner(u32),
     /// `Overflow` carries the entry's UID, which equals the overflow UID. The
     /// kernel reports that UID for an owner outside the caller's UID mapping,
-    /// and for an owner whose mapped UID equals the overflow UID. A walk for
-    /// a caller whose own UID equals the overflow UID answers `Overflow` of
-    /// that UID over the path it was given.
+    /// and for an owner whose mapped UID equals the overflow UID. Where the
+    /// expected owner's UID itself equals the overflow UID, a walk answers
+    /// `Overflow` of that UID over the path it was given.
     Overflow(u32),
     /// The permission bits of an entry that grants its group or others write
     /// permission.

@@ -8035,7 +8035,8 @@ fn the_directory_check_holds_a_lock_given_by_a_descriptor_s_entry_to_the_directo
 /// open of that `state` puts the first back. A rule that judged the path's entry by name ahead of its walk and
 /// opened the path again behind it finds one directory at both readings and admits it, below a parent its
 /// walk never read. With no act the rule refuses the writable parent, and with that parent private it admits
-/// the directory.
+/// the directory. The walk alone, under the same script, admits its chain and ends at the stand-in, and opens
+/// nothing behind the second act: so the refusal is the rule's comparison and no refusal of the walk.
 #[test]
 fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_read_a_stand_in() {
     use std::cell::Cell;
@@ -8053,24 +8054,39 @@ fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_rea
             .create(directory)
             .unwrap();
     }
+    let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
+    let stood_in = place(fs::metadata(&stand_in).unwrap());
     let _roots = stand_in_roots(&state);
     let alone = super::authority_directory(&state);
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     let below_a_shared_parent = super::authority_directory(&state);
-    let acts = Rc::new(Cell::new(0_usize));
-    let (ran, above, last) = (Rc::clone(&acts), base.clone(), state.clone());
-    let (from, held, to) = (shared.clone(), aside.clone(), private.clone());
-    super::binder::OPENED.set(Some(Box::new(move |opened: &Path| {
-        if opened == above && ran.get() == 0 {
-            fs::rename(&from, &held).unwrap();
-            fs::rename(&to, &from).unwrap();
-            ran.set(1);
-        } else if opened == last && ran.get() == 1 {
-            fs::rename(&from, &to).unwrap();
-            fs::rename(&held, &from).unwrap();
-            ran.set(2);
-        }
-    })));
+    // Counts 1 at the swap, 2 at the put-back, and 3 where the walk opens an entry behind the put-back.
+    let script = || {
+        let acts = Rc::new(Cell::new(0_usize));
+        let (ran, above, last) = (Rc::clone(&acts), base.clone(), state.clone());
+        let (from, held, to) = (shared.clone(), aside.clone(), private.clone());
+        super::binder::OPENED.set(Some(Box::new(move |opened: &Path| {
+            if opened == above && ran.get() == 0 {
+                fs::rename(&from, &held).unwrap();
+                fs::rename(&to, &from).unwrap();
+                ran.set(1);
+            } else if opened == last && ran.get() == 1 {
+                fs::rename(&from, &to).unwrap();
+                fs::rename(&held, &from).unwrap();
+                ran.set(2);
+            } else if ran.get() == 2 {
+                ran.set(3);
+            }
+        })));
+        acts
+    };
+    let walk_acts = script();
+    let walked = super::binder::Trusted::read(owner).unwrap().judged(&state);
+    super::binder::OPENED.set(None);
+    let walked = walked
+        .map(|(path, held)| (path, place(held.metadata().unwrap())))
+        .map_err(|refused| (refused.path, refused.fault));
+    let rule_acts = script();
     let behind_a_stand_in = super::authority_directory(&state);
     super::binder::OPENED.set(None);
     let back = fs::metadata(&shared)
@@ -8079,10 +8095,16 @@ fn the_path_rule_refuses_a_directory_put_back_at_its_path_behind_a_walk_that_rea
     fs::remove_dir_all(&base).unwrap();
     let refused = Err(AdmissionError::StateDirectory);
     assert_eq!(
-        (alone, below_a_shared_parent, acts.get(), back),
-        (Ok(owner), refused, 2, Some(0o777)),
+        (alone, below_a_shared_parent, back),
+        (Ok(owner), refused, Some(0o777)),
         "the premise: (the rule over the directory below a private parent, the same below a parent others \
-         can write, the acts that ran in the third walk, the mode of the parent at the path behind them)"
+         can write, the mode of the parent at the path behind both scripts)"
+    );
+    assert_eq!(
+        (walked, walk_acts.get(), rule_acts.get()),
+        (Ok((state, stood_in)), 2, 2),
+        "the premise: (the walk alone under the script: its path and the directory it ends at, the acts \
+         that ran in it, the acts that ran in the rule's walk)"
     );
     assert_eq!(
         behind_a_stand_in, refused,
