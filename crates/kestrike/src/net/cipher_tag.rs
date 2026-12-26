@@ -67,7 +67,8 @@ const SBOX: [u8; 256] = {
 /// AES-256 encryption of single blocks under one key, as its fifteen round keys.
 pub(super) struct Cipher {
     round_keys: [[u8; BLOCK]; ROUND_KEYS],
-    /// Whether the rounds run as AES instructions: runtime detection reported every CPU feature the instruction rounds enable.
+    /// Whether the rounds run as AES instructions: runtime detection reported every CPU feature the instruction rounds enable. A build without the instruction rounds holds no such field and runs the table rounds.
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(super) instructions: bool,
 }
 
@@ -101,7 +102,8 @@ impl Cipher {
         }
         Self {
             round_keys,
-            instructions: detected(),
+            #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+            instructions: instructions::detected(),
         }
     }
 
@@ -160,21 +162,18 @@ const fn doubled(byte: u8) -> u8 {
     (byte << 1) ^ (if byte & 0x80 != 0 { 0x1B } else { 0 })
 }
 
-/// Whether the CPU reports every feature the instruction rounds enable; false on a build that has none.
-pub(super) fn detected() -> bool {
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    return std::arch::is_aarch64_feature_detected!("neon")
-        && std::arch::is_aarch64_feature_detected!("aes");
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
-    false
-}
-
 /// The rounds as aarch64 AES instructions.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 mod instructions {
     use std::arch::aarch64::{uint8x16_t, vaeseq_u8, vaesmcq_u8, veorq_u8, vld1q_u8, vst1q_u8};
 
     use super::{BLOCK, ROUND_KEYS};
+
+    /// Whether the CPU reports every feature [`encrypt`] enables.
+    pub(super) fn detected() -> bool {
+        std::arch::is_aarch64_feature_detected!("neon")
+            && std::arch::is_aarch64_feature_detected!("aes")
+    }
 
     /// The AES-256 encryption of each of `blocks` under `round_keys`, in place, the blocks' rounds side by side: `AESE` adds a round key, shifts the rows and substitutes, `AESMC` mixes the columns of every round but the last, and the last round key is added alone.
     #[target_feature(enable = "neon,aes")]

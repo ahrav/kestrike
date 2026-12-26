@@ -2,7 +2,7 @@
 
 use super::auth::{KEY_LEN, keyed};
 use super::auth_tests::{ENDPOINT, KEY, rings};
-use super::cipher_tag::{CIPHER_LABEL, Cipher, CipherTags, HASH_LABEL, derived, detected};
+use super::cipher_tag::{CIPHER_LABEL, Cipher, CipherTags, HASH_LABEL, derived};
 use super::datagram::PeerId;
 use super::frame::{AUTHENTICATED_LEN, Direction, KIND_AT, Kind, MacInput};
 
@@ -33,19 +33,18 @@ fn stream(mut state: u64) -> impl FnMut() -> u8 {
     }
 }
 
-/// The cipher is AES-256 on the path a tag takes and on the table rounds: the example of FIPS 197, appendix C.3, and the four blocks of SP 800-38A, section F.1.5, alone and as one group. On a host whose CPU reports `neon` and `aes` the path a tag takes is the instruction rounds, so both paths meet the vectors there. A wrong S-box entry, key word, row shift, column mix or round count fails a vector.
+/// The cipher is AES-256 on the path a tag takes and on the table rounds: the example of FIPS 197, appendix C.3, and the four blocks of SP 800-38A, section F.1.5, alone and as one group. On an aarch64 host whose CPU reports `neon` and `aes` the path a tag takes is the instruction rounds, which the cipher's own flag shows, so both paths meet the vectors there. A wrong S-box entry, key word, row shift, column mix or round count fails a vector.
 #[test]
 fn both_round_paths_are_aes_256_of_the_published_vectors() {
     let example = Cipher::new(&hex(
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
     ));
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    let host = std::arch::is_aarch64_feature_detected!("neon")
-        && std::arch::is_aarch64_feature_detected!("aes");
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
-    let host = false;
-    assert_eq!(example.instructions, host);
-    assert_eq!(detected(), host);
+    assert_eq!(
+        example.instructions,
+        std::arch::is_aarch64_feature_detected!("neon")
+            && std::arch::is_aarch64_feature_detected!("aes")
+    );
     let plain: [u8; 16] = hex("00112233445566778899aabbccddeeff");
     let sealed: [u8; 16] = hex("8ea2b7ca516745bfeafc49904b496089");
     assert_eq!(example.table_rounds(plain), sealed);
