@@ -2730,7 +2730,9 @@ lands no unit fails `ceWarm` at state 1 on `content`; and one that skips the
 `read` fails `cxA2` at state 3. An image that loses slot 0 behind the setup
 fails `cxA2` at state 0 on `content`. A store that applies a write whatever
 its condition fails `cxA2f` at state 8 on `named`, and one that refuses a
-parked write on its size fails `cxA2` at state 7. A set that abandons a write
+parked write on its size fails `cxA2` at state 7. The replay's own store,
+where it hands out a parked write and keeps it parked, fails `cxA2` at
+state 7 on `inflight`. A set that abandons a write
 of unknown outcome fails `cxA2` at state 1 on `possible`. At state 4 of
 `ceWarm` a flipped byte in what the slot reader reads fails on `recovered`,
 and a stored checkpoint of no unit, a chain with a suffix the layout has no

@@ -176,6 +176,8 @@ enum Fault {
     Unconditional,
     /// The store refuses a parked write on its size.
     ParkedOversized,
+    /// The store hands out a parked write and keeps it parked.
+    ParkedKept,
     /// The set takes a write of unknown outcome for one that was never sent.
     UnknownAbandoned,
     /// The slot reader is given a flipped byte in the named slot's first data unit.
@@ -358,6 +360,20 @@ struct Parking {
     /// The number the next write parks under.
     next: Rc<Cell<Option<i64>>>,
     parked: Rc<RefCell<BTreeMap<i64, (Key, Write)>>>,
+    /// The departure the replay runs under.
+    fault: Fault,
+}
+
+impl Parking {
+    /// Hands out the write parked under `id`, the one way a write leaves the store. Under [`Fault::ParkedKept`] the
+    /// write stays parked.
+    fn take(&self, id: i64) -> Option<(Key, Write)> {
+        let mut parked = self.parked.borrow_mut();
+        match self.fault {
+            Fault::ParkedKept => parked.get(&id).cloned(),
+            _ => parked.remove(&id),
+        }
+    }
 }
 
 impl Store for Parking {
@@ -389,11 +405,12 @@ struct World {
 }
 
 impl World {
-    fn new() -> Self {
+    fn new(fault: Fault) -> Self {
         let store = Parking {
             double: seeded(),
             next: Rc::default(),
             parked: Rc::default(),
+            fault,
         };
         let layout = layout(3);
         Self {
@@ -661,7 +678,7 @@ impl Driver {
                 call.reply = Some(reply.map_err(|error| format!("write {id}: {error:?}"))?);
             }
             None => {
-                let parked = world.store.parked.borrow_mut().remove(&id);
+                let parked = world.store.take(id);
                 let (key, write) = parked.ok_or("apply of a write not parked")?;
                 match world.store.double.write(&key, &write) {
                     Outcome::Committed(_) | Outcome::NotCommitted(Refusal::Condition) => {}
@@ -848,7 +865,7 @@ struct Replayed {
 fn replay((json, recipe): (&str, &str), fault: Fault) -> Result<Replayed, String> {
     let trace = opened::<i64>(json, MODEL, "prefix")?;
     let steps = steps(&trace, recipe)?;
-    let mut world = World::new();
+    let mut world = World::new(fault);
     let mut driver = Driver::new(&mut world, fault);
     PLANT.set((fault == Fault::UnknownAbandoned).then_some(Plant::AbandonUnknown));
     let mut state = |i: usize| {
@@ -949,6 +966,7 @@ fn a_departure_of_the_driver_the_store_the_set_or_the_reader_fails_at_its_state(
             Fault::ParkedOversized,
             "state 7: parked write 1: NotCommitted(Rejected)",
         ),
+        ("cxA2", Fault::ParkedKept, "state 7: inflight"),
         ("cxA2", Fault::UnknownAbandoned, "state 1: possible"),
         ("ceWarm", Fault::UnitDamaged, "state 4: recovered"),
         ("ceWarm", Fault::UnitsZero, "state 4: recover: Slot"),
