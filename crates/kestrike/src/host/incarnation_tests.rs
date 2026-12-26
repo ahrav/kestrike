@@ -409,8 +409,6 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
-    /// The incarnation starts with this volume recovery status.
-    recovery: RecoveryStatus,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -487,7 +485,6 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
-            recovery: RecoveryStatus::NO_ATTEMPT,
         }
     }
 }
@@ -752,7 +749,6 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
-        recovery,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
