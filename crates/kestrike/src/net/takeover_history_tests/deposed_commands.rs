@@ -85,8 +85,10 @@
 //! the history with the Reservation Conflict script cleared for the held write, as the standing no-fence control
 //! clears it: the write lands after the fence, and the judgment fails "a deposed tenure's medium command, accepted
 //! after its successor's fence, succeeded". A second control runs the history over a store that commits the
-//! takeover's write without C's suffix, the version and the checkpoint of that write kept ([`Dropping`]): it fails
-//! at the reading of the record D takes over.
+//! takeover's write without C's suffix, the version and the checkpoint of that write kept ([`Dropping`]): D's
+//! takeover refuses that store at its last shard read, whose record's suffixes do not extend the ones its write
+//! committed (LAST-READ-JUDGED in `failover::takeover`), ahead of [`run`]'s own reading of the record D takes over,
+//! which no control reaches.
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
 //! three, and a failure names its root ([`Rooted`]). The history's test runs its first pinned root twice and requires
@@ -913,12 +915,16 @@ fn control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time() 
 }
 
 /// The control of the takeover's record: the history under its first pinned root, over a store that commits D's
-/// takeover write without C's suffix ([`Dropping`]). D's takeover succeeds, the record it leaves is at the
-/// version of its write and names the seeded checkpoint, which [`run`] asserts ahead of the failing line, and
-/// [`run`] fails at its reading of C's suffix in the record D takes over, ahead of D's attach.
+/// takeover write without C's suffix ([`Dropping`]). D's takeover refuses that store at its last shard read: the
+/// record the read returns holds suffixes that do not extend the ones the takeover's write committed, so the
+/// takeover returns `Records(Successor(Ancestry))` with its own tenure as the recovery hint (LAST-READ-JUDGED in
+/// `failover::takeover`), ahead of D's attach and ahead of [`run`]'s reading of C's suffix in the record D takes
+/// over.
 #[test]
-#[should_panic(expected = "the record D takes over holds C's suffix as step 2 noted it")]
-fn control_a_takeover_record_that_drops_the_deposed_suffix_fails_the_reading_of_that_record() {
+#[should_panic(
+    expected = "the takeover around the window: Refused { check: Records(Successor(Ancestry))"
+)]
+fn control_a_takeover_refuses_a_store_that_commits_its_write_without_the_deposed_suffix() {
     let root = ROOTS[0];
     let _rooted = Rooted(root);
     run(Drawn::under(root), Window::Fenced, Carried::Dropped);

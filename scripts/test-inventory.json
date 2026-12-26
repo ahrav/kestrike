@@ -4645,7 +4645,7 @@
             "net::takeover_history_tests::deposed_commands::a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot",
             "net::takeover_history_tests::deposed_commands::a_takeover_whose_window_holds_no_deposed_command_serves_every_object",
             "net::takeover_history_tests::deposed_commands::control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time",
-            "net::takeover_history_tests::deposed_commands::control_a_takeover_record_that_drops_the_deposed_suffix_fails_the_reading_of_that_record",
+            "net::takeover_history_tests::deposed_commands::control_a_takeover_refuses_a_store_that_commits_its_write_without_the_deposed_suffix",
             "net::takeover_history_tests::each_strategy_reads_as_declared",
             "net::takeover_history_tests::failed_tail::a_later_start_applies_no_block_of_a_closed_suffix_whose_first_blocks_read_whole_again",
             "net::takeover_history_tests::failed_tail::control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_that_read_whole_again",
