@@ -4369,7 +4369,10 @@ these cases have no verdict.
   rustup's homes as they were, since each defaults to a directory below `HOME`:
   `HOME=<directory> CARGO_HOME=<Cargo's home> RUSTUP_HOME=<rustup's home> cargo test ...`.
   The gated cases of `cell_unit` also bound the length of the home directory's path, and their
-  panic names the bound under a longer one.
+  panic names the bound under a longer one. In a checkout below `/home`, cases of `cell_unit` end
+  as well in `soak store: the state directory must be a 0700 directory of this user`, with the
+  rule's other words and `StateDirectory` behind them: they pass with a target directory of your
+  own beside that `HOME`, named as the next item names it.
   A `TMPDIR` of your own without that `HOME` gives the scratch base and leaves the state
   directories refused.
 - **A case of the `tools` test executable of `kestrike-tools`** that takes the scratch root works
