@@ -3455,7 +3455,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt(
         "relative",
         &run,
-        "--job and --output with ./ ahead of them or as absolute paths",
+        "--job \"relative.fio\" stands with no ./ ahead of it and as no absolute path",
     );
     let closed = dir.join("closed");
     fs::create_dir(&closed).expect("the directory is made");
@@ -3653,7 +3653,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let receipt = dir.join("one.receipt").to_str().expect("UTF-8").to_owned();
     let relative_fio = ["./fio", &fio];
     let reasons = [
-        "--fio stands as an absolute path",
+        "measure-judge: fio-run: --fio \"./fio\" stands as no absolute path\n",
         "the receipt's .part name are one file",
     ];
     for (fio, reason) in relative_fio.into_iter().zip(reasons) {
@@ -4095,6 +4095,69 @@ impl<'a> RunArgs<'a> {
             self.receipt,
         ]
     }
+}
+
+#[test]
+fn fio_run_names_the_one_flag_whose_path_is_of_the_wrong_form() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (workload, device) = (path("workload.json"), scratch.file("a.img", b""));
+    let at = |name: &str| scratch_path(&dir, name);
+    let (job, output, receipt) = (at("one.fio"), at("one.json"), at("one.receipt"));
+    let unanchored = |flag: &str, path: &str| {
+        format!(
+            "measure-judge: fio-run: {flag} {path:?} stands with no ./ ahead of it and as no \
+             absolute path\n"
+        )
+    };
+    let cases = [
+        (
+            ["fio", &job, &output],
+            "measure-judge: fio-run: --fio \"fio\" stands as no absolute path\n".to_owned(),
+        ),
+        (["/fio", "one.fio", &output], unanchored("--job", "one.fio")),
+        (["/fio", &job, "one.json"], unanchored("--output", "one.json")),
+        (["/fio", "j", "o"], unanchored("--job", "j")),
+    ];
+    for ([fio, job, output], said) in cases {
+        let run = judge(
+            &RunArgs {
+                workload: &workload,
+                device: &device,
+                fio,
+                job,
+                output,
+                receipt: &receipt,
+            }
+            .args(),
+        );
+        assert_eq!((run.status.code(), stderr(&run)), (Some(1), said));
+        assert!(run.stdout.is_empty());
+    }
+    unmade(&dir, "one");
+}
+
+#[test]
+fn the_fio_word_says_that_an_output_ended_early_and_at_which_byte() {
+    let scratch = Bench::new();
+    let golden_output = read(&golden("fio.json"));
+    let notice = b"\nfio: terminating on signal 2\n";
+    let ended = scratch.file("ended.json", &[&notice[..], &golden_output[..]].concat());
+    let cut = scratch.file("cut.json", &golden_output[..golden_output.len() / 2]);
+    let workload = path("workload.json");
+    let judged = |output: &str| judge(&["fio", "--workload", &workload, "--output", output]);
+    let run = judged(&ended);
+    let early = format!(
+        "measure-judge: {ended:?}: byte 1: the output ended early: fio wrote there that a signal \
+         ended its run\n"
+    );
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), early));
+    assert!(run.stdout.is_empty());
+    let run = judged(&cut);
+    let short = "the input ends before a whole value\n";
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert!(stderr(&run).ends_with(short), "{}", stderr(&run));
+    assert!(run.stdout.is_empty());
 }
 
 #[test]
@@ -4690,10 +4753,22 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("rel.json.report", named_output(&device).as_bytes());
     let workload = path("workload.json");
-    for names in [
-        ["bare.fio", "./bare.json", "bare.receipt"],
-        ["./bare.fio", "bare.json", "bare.receipt"],
+    for (names, flag, bare) in [
+        (
+            ["bare.fio", "./bare.json", "bare.receipt"],
+            "--job",
+            "bare.fio",
+        ),
+        (
+            ["./bare.fio", "bare.json", "bare.receipt"],
+            "--output",
+            "bare.json",
+        ),
     ] {
+        let unanchored = format!(
+            "measure-judge: fio-run: {flag} {bare:?} stands with no ./ ahead of it and as no \
+             absolute path\n"
+        );
         let [job, output, receipt] = names;
         let bare = RunArgs {
             workload: &workload,
@@ -4709,11 +4784,7 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
             .output()
             .expect("the binary starts");
         assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-        let text = stderr(&refused);
-        assert!(
-            text.contains("--job and --output with ./ ahead of them"),
-            "{names:?}: {text}"
-        );
+        assert_eq!(stderr(&refused), unanchored, "{names:?}");
         for made in ["bare.fio", "bare.json", "bare.json.args", "bare.receipt"] {
             assert!(!dir.join(made).exists(), "{names:?}: {made}");
         }

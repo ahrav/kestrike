@@ -1303,12 +1303,15 @@ fn fitted(run: &FioRun) -> Result<Fitted<'_>, String> {
     if let Target::Device(device) = &run.target {
         utf8(device, "--device")?;
     }
-    if !anchored_invocation(program, output, job) {
-        return Err(
-            "--fio stands as an absolute path, and --job and --output with ./ ahead of them or \
-             as absolute paths"
-                .to_owned(),
-        );
+    if !program.starts_with('/') {
+        return Err(format!("--fio {program:?} stands as no absolute path"));
+    }
+    for (flag, path) in [("--job", job), ("--output", output)] {
+        if !anchored(path) {
+            return Err(format!(
+                "{flag} {path:?} stands with no ./ ahead of it and as no absolute path"
+            ));
+        }
     }
     let read =
         |path: &Path| input::file(path, FILE_MAX_BYTES).map_err(|reason| at_path(path, reason));
