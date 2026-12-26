@@ -2761,7 +2761,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Rollback or roll-forward"}],
-   "in": ["The same command takes `--volume {volume_id}` behind `--release`: the release then compares that ID with the volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and where the record names another volume, or none, as the record of an ENI alone does, it prints `kestrike-bind: OtherVolume { expected: \"<volume>\", recorded: Some(\"<volume>\") }`, with `recorded: None` for a record that names none, restores and clears nothing and keeps the record; behind that print, make no further release and escalate to `{escalation_owner}` with the output."]},
+   "in": ["The same command takes `--volume {volume_id}` behind `--release`: the release then compares that ID with the volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and where the record names another volume, or none, as the record of an ENI alone does, it prints `kestrike-bind: OtherVolume { expected: \"<volume>\", recorded: Some(\"<volume>\") }`, with `recorded: None` for a record that names none, restores and clears nothing and keeps the record; behind that print, and over the tool's remedy line, make no further release and escalate to `{escalation_owner}` with the output."]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}, {"after": "fn released("}, {"before": "fn check_clear("}],

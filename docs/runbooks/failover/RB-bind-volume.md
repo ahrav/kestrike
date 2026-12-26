@@ -2268,8 +2268,8 @@ What the read does not see:
   volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and
   where the record names another volume, or none, as the record of an ENI alone does, it prints
   `kestrike-bind: OtherVolume { expected: "<volume>", recorded: Some("<volume>") }`, with `recorded: None` for a
-  record that names none, restores and clears nothing and keeps the record; behind that print, make no further
-  release and escalate to `{escalation_owner}` with the output.
+  record that names none, restores and clears nothing and keeps the record; behind that print, and over the tool's
+  remedy line, make no further release and escalate to `{escalation_owner}` with the output.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where

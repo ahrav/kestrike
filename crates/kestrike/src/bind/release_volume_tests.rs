@@ -24,8 +24,10 @@ use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::identity::ControllerIdentity;
 
-/// A volume ID of the tool's grammar that no record of these cases names.
+/// A volume ID of the tool's grammar that no record of these cases names,
+/// in its `vol-` form and in its `vol` form.
 const OTHER: &str = "vol-0fedcba9876543210";
+const OTHER_BARE: &str = "vol0fedcba9876543210";
 
 const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
@@ -135,11 +137,12 @@ fn a_release_that_names_the_recorded_volume_ends_as_a_release_that_names_none() 
 }
 
 /// The case of another volume, over `release`, the release under test. The
-/// record names [`VOLUME`], the call names [`OTHER`], and another holder has
-/// the controller's device lock: the refusal is `OtherVolume` and not the
-/// lock's, so the comparison stands ahead of the device locks, and it leaves
-/// the record, the kernel's logs and the controller as they stood. The same
-/// call with the recorded volume reaches the held lock.
+/// record names [`VOLUME`], the call names [`OTHER`] in each form of its ID,
+/// and another holder has the controller's device lock: the refusal is
+/// `OtherVolume` and not the lock's, so the comparison stands ahead of the
+/// device locks, it names the expected volume in its `vol-` form, and it
+/// leaves the record, the kernel's logs and the controller as they stood.
+/// The same call with the recorded volume reaches the held lock.
 fn another_volume_refuses_ahead_of_the_device_locks(
     release: impl Fn(&Binder<FakeKernel>, &str) -> Result<Released, BindError>,
 ) {
@@ -150,14 +153,17 @@ fn another_volume_refuses_ahead_of_the_device_locks(
         let binder = new_binder(&fixture);
         let held = fixture.lock_device(BDF);
         let before = left(&fixture, &binder, &record, BDF);
-        assert_eq!(
-            ended(release(&binder, OTHER)),
-            Ended::OtherVolume {
-                expected: OTHER.to_owned(),
-                recorded: Some(VOLUME.to_owned()),
-            },
-            "{boot:?}: a release that names another volume than its record's, under a held device lock"
-        );
+        for named in [OTHER, OTHER_BARE] {
+            assert_eq!(
+                ended(release(&binder, named)),
+                Ended::OtherVolume {
+                    expected: OTHER.to_owned(),
+                    recorded: Some(VOLUME.to_owned()),
+                },
+                "{boot:?}, {named}: a release that names another volume than its record's, under a held \
+                 device lock"
+            );
+        }
         assert_eq!(
             left(&fixture, &binder, &record, BDF),
             before,
@@ -189,10 +195,10 @@ fn negative_control_a_release_that_compares_no_volume_meets_the_held_device_lock
 }
 
 /// A record of an ENI alone names no volume, so a release that names one
-/// refuses it and leaves the ENI on `vfio-pci`, also where the name is no
-/// volume ID, which an implementation that compares two absent IDs as equal
-/// would pass; the same record is one that a release with no volume named
-/// restores.
+/// refuses it ahead of the ENI's device lock, which another holder has, and
+/// leaves the ENI on `vfio-pci`, also where the name is no volume ID, which
+/// an implementation that compares two absent IDs as equal would pass; the
+/// same record is one that a release with no volume named restores.
 #[test]
 fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
     let fixture = Fixture::new(4096);
@@ -200,6 +206,7 @@ fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind of the ENI alone");
     let record = mappings_path(&fixture.state_dir());
     aged(&record);
+    let held = fixture.lock_device(ENI_BDF);
     let before = left(&fixture, &binder, &record, ENI_BDF);
     for named in [VOLUME, "volume-1"] {
         assert_eq!(
@@ -216,6 +223,12 @@ fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
         before,
         "the record's entry, time and bytes, the kernel's logs and the ENI"
     );
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        Ended::Locked,
+        "control: a release that names no volume meets the held lock"
+    );
+    drop(held);
     assert_eq!(
         ended(binder.release_kept(&[]).0),
         Ended::Released(Released::Restored),

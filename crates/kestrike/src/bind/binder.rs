@@ -2011,7 +2011,7 @@ impl<K: Kernel> Binder<K> {
     /// The errors of [`release`](Self::release), and `OtherVolume` where the record names another volume
     /// than `volume`, or none, as the record of an ENI alone does, and where `volume` is no volume ID.
     /// `OtherVolume` follows a refusal of the owner lock, of the record's read, of the host's instance or
-    /// boot ID and of the record's instance or boot, and precedes every other refusal. It keeps the
+    /// boot ID and of the record's instance or boot, and precedes every device lock. It keeps the
     /// record, takes no device lock, reads no other owner's record, writes no driver file and runs no
     /// command.
     pub fn release_expecting(
