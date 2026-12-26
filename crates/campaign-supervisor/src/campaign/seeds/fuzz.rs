@@ -1205,11 +1205,12 @@ fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
     root.replace(&entry("fuzz.json"), &bytes)
 }
 
-fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
+fn tail_of(opened: &crate::store::Opened) -> io::Result<Vec<u8>> {
     let start = opened.len().saturating_sub(TAIL);
-    let mut bytes = vec![0; usize::try_from(opened.len() - start).ok()?];
-    opened.read_exact_at(&mut bytes, start).ok()?;
-    Some(bytes)
+    let length = usize::try_from(opened.len() - start).map_err(io::Error::other)?;
+    let mut bytes = vec![0; length];
+    opened.read_exact_at(&mut bytes, start)?;
+    Ok(bytes)
 }
 
 /// `opening` decodes up to `bound` bytes from the start of `log` as UTF-8,
@@ -1288,7 +1289,7 @@ fn ending(control: &Control, stop: Option<&'static str>) -> Result<Option<&'stat
 /// The last counts line of the `campaign` target among the last [`TAIL`]
 /// bytes of the file `log`.
 fn counts(log: &crate::store::Opened) -> Option<String> {
-    String::from_utf8_lossy(&tail_of(log)?)
+    String::from_utf8_lossy(&tail_of(log).ok()?)
         .lines()
         .rev()
         .find(|line| line.starts_with(COUNTS))
@@ -1296,7 +1297,7 @@ fn counts(log: &crate::store::Opened) -> Option<String> {
 }
 
 fn attempts(log: &crate::store::Opened) -> Option<u64> {
-    let tail = tail_of(log)?;
+    let tail = tail_of(log).ok()?;
     String::from_utf8_lossy(&tail)
         .lines()
         .rev()
