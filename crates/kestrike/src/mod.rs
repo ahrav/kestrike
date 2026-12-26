@@ -74,7 +74,7 @@ mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod records_tests;
+crate::library_unit_test! { mod records_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -83,13 +83,13 @@ mod scratch;
 use bind::local_fs;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod scratch_tests;
+crate::library_unit_test! { mod scratch_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lease;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod lease_tests;
+crate::library_unit_test! { mod lease_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
@@ -101,13 +101,13 @@ mod seccomp_tests;
 mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod exact_child_tests;
+crate::library_unit_test! { mod exact_child_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
 mod own_peak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
-mod own_peak_tests;
+crate::library_unit_test! { mod own_peak_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
@@ -117,7 +117,7 @@ mod oracle;
 mod clients_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod gates_closed_tests;
+crate::library_unit_test! { mod gates_closed_tests; }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]
@@ -132,13 +132,13 @@ mod sim;
 pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod soak_tests;
+crate::library_unit_test! { mod soak_tests; }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod version;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod version_tests;
+crate::library_unit_test! { mod version_tests; }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;

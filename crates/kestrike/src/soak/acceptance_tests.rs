@@ -34,7 +34,7 @@ use crate::storage::{
     RefusalReason, ReservationCommand, SpdkAttachError, Unreported,
 };
 
-mod gates;
+crate::library_unit_test! { mod gates; }
 
 const OFF: Given<bool> = Given {
     value: false,

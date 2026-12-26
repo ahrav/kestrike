@@ -284,10 +284,14 @@ pub(crate) fn stop_event(end: End, composed: Option<Composed>) -> Event {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+crate::net_unit_test! { pub(crate) mod tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod tests; }
 
 #[cfg(test)]
-pub(crate) mod chaos_tests;
+crate::net_unit_test! { pub(crate) mod chaos_tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod chaos_tests; }
 
 /// How far the world's emission has reached.
 #[derive(Debug, Default)]

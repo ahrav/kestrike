@@ -1228,4 +1228,4 @@ fn the_long_run_roots_and_their_picks_match_the_inventory_row_and_the_closing_li
     assert_eq!(RUNS.get(), before, "the test starts no history");
 }
 
-mod late_landing;
+crate::net_unit_test! { mod late_landing; }

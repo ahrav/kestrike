@@ -853,4 +853,4 @@ pub(super) fn run_planted(
 }
 
 #[cfg(test)]
-mod tests;
+crate::net_unit_test! { mod tests; }

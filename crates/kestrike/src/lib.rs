@@ -104,6 +104,7 @@ extern crate unit_test_attribute;
 
 #[cfg(test)]
 macro_rules! library_unit_test {
+    ($(#[$($attribute:tt)*])* $visibility:vis mod $name:ident;) => { $(#[$($attribute)*])* $visibility mod $name; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 #[cfg(test)]
@@ -143,6 +144,14 @@ macro_rules! command_unit_test {
 }
 #[cfg(test)]
 pub(crate) use command_unit_test;
+
+// The simulation worker's root alone keeps a test module that names this macro.
+#[cfg(test)]
+macro_rules! worker_unit_test {
+    ($($module:tt)*) => {};
+}
+#[cfg(test)]
+pub(crate) use worker_unit_test;
 
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the

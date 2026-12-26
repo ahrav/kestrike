@@ -449,4 +449,4 @@ pub(crate) fn resolve(hash: &[u8]) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests;
+crate::net_unit_test! { mod tests; }

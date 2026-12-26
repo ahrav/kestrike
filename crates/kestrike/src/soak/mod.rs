@@ -39,7 +39,7 @@ mod monitor;
 mod open;
 mod output;
 #[cfg(test)]
-mod output_tests;
+crate::library_unit_test! { mod output_tests; }
 mod partial;
 mod policy;
 
@@ -47,24 +47,24 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
-mod full_ledger_tests;
+crate::library_unit_test! { mod full_ledger_tests; }
 #[cfg(test)]
-mod held_lease_tests;
+crate::library_unit_test! { mod held_lease_tests; }
 #[cfg(test)]
-mod monitor_tests;
+crate::library_unit_test! { mod monitor_tests; }
 #[cfg(test)]
-mod reach_tests;
+crate::library_unit_test! { mod reach_tests; }
 mod receipt;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]
-mod second_failure_tests;
+crate::library_unit_test! { mod second_failure_tests; }
 #[cfg(test)]
 mod stepped;
 pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
-mod writer_tests;
+crate::library_unit_test! { mod writer_tests; }
 
 pub use acceptance::{
     Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,

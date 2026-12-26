@@ -42,14 +42,14 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
-mod emitters;
-mod first_reading;
-mod flat;
-mod late;
-mod matched;
-mod owner_states;
-mod rises;
-mod status_rows;
+crate::failover_unit_test! { mod emitters; }
+crate::failover_unit_test! { mod first_reading; }
+crate::failover_unit_test! { mod flat; }
+crate::failover_unit_test! { mod late; }
+crate::failover_unit_test! { mod matched; }
+crate::failover_unit_test! { mod owner_states; }
+crate::failover_unit_test! { mod rises; }
+crate::failover_unit_test! { mod status_rows; }
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");

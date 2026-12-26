@@ -89,122 +89,128 @@ pub mod withhold;
 pub mod zone_loop;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod add_spare_tests;
+crate::failover_unit_test! { mod add_spare_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod admission_tests;
+crate::failover_unit_test! { mod admission_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod admitted_record_tests;
+crate::failover_unit_test! { mod admitted_record_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod assignment_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod attach_event_tests;
+crate::failover_unit_test! { mod attach_event_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod earlier_volume_tests;
+crate::failover_unit_test! { mod earlier_volume_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fence_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod fence_search_tests;
+crate::failover_unit_test! { mod fence_search_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod fencing_tests;
+crate::failover_unit_test! { mod fencing_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod flip_for_tests;
+crate::failover_unit_test! { mod flip_for_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod flip_tenure_tests;
+crate::failover_unit_test! { mod flip_tenure_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod late_ended_preempt_tests;
+crate::failover_unit_test! { mod late_ended_preempt_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod poll_no_observation_tests;
+crate::failover_unit_test! { mod poll_no_observation_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod poll_own_ended_tests;
+crate::failover_unit_test! { mod poll_own_ended_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod reconcile_deposition_tests;
+crate::failover_unit_test! { mod reconcile_deposition_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod reconcile_witness_tests;
+crate::failover_unit_test! { mod reconcile_witness_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod record_tests;
+crate::failover_unit_test! { mod record_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod request_shard_tests;
+crate::failover_unit_test! { mod request_shard_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod restart_local_fault_tests;
+crate::failover_unit_test! { mod restart_local_fault_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod retained_refusal_tests;
+crate::failover_unit_test! { mod retained_refusal_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_boundary_tests;
+crate::failover_unit_test! { mod serving_boundary_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_record_tests;
+crate::failover_unit_test! { mod serving_record_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_window_tests;
+crate::failover_unit_test! { mod serving_window_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod tenure_replay_tests;
+crate::library_unit_test! { mod tenure_replay_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod tenure_search_tests;
+crate::failover_unit_test! { mod tenure_search_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod unfenced_exit_tests;
+crate::failover_unit_test! { mod unfenced_exit_tests; }
 
 #[cfg(test)]
-mod attachment_key_tests;
+crate::failover_unit_test! { mod attachment_key_tests; }
 #[cfg(test)]
-mod bounds_tests;
+crate::failover_unit_test! { mod bounds_tests; }
 #[cfg(test)]
-mod bounds_window_tests;
+crate::failover_unit_test! { mod bounds_window_tests; }
 #[cfg(test)]
-mod encoded_key_order_tests;
+crate::failover_unit_test! { mod encoded_key_order_tests; }
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
-mod field_lanes_tests;
+crate::failover_unit_test! { mod field_lanes_tests; }
 #[cfg(test)]
-mod identity_tests;
+crate::failover_unit_test! { mod identity_tests; }
 #[cfg(test)]
-mod registrants_holder_tests;
+crate::failover_unit_test! { mod registrants_holder_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod admission_rerun_tests;
+crate::failover_unit_test! { mod admission_rerun_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod arbiter_tests;
+crate::library_unit_test! { mod arbiter_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod census_live_attach_tests;
+crate::failover_unit_test! { mod arbiter_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod create_shard_tests;
+crate::failover_unit_test! { mod census_live_attach_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod detect_route_replay_tests;
+crate::failover_unit_test! { mod create_shard_tests; }
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::library_unit_test! { mod detect_route_replay_tests; }
 #[cfg(test)]
-mod detect_tests;
+crate::library_unit_test! { mod detect_tests; }
+#[cfg(test)]
+crate::failover_unit_test! { mod detect_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod flip_record_tests;
+crate::failover_unit_test! { mod flip_record_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod nominate_pure_tests;
+crate::failover_unit_test! { mod nominate_pure_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod reach_readers_tests;
+crate::failover_unit_test! { mod reach_readers_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod report_gauge_tests;
+crate::failover_unit_test! { mod report_gauge_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod restart_warm_source_tests;
+crate::failover_unit_test! { mod restart_warm_source_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod route_conflict_tests;
+crate::failover_unit_test! { mod route_conflict_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod route_high_water_tests;
+crate::failover_unit_test! { mod route_high_water_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod route_order_tests;
+crate::failover_unit_test! { mod route_order_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod route_tests;
+crate::library_unit_test! { mod route_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod stale_suspicion_tests;
+crate::failover_unit_test! { mod route_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod successor_rule_tests;
+crate::failover_unit_test! { mod stale_suspicion_tests; }
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::failover_unit_test! { mod successor_rule_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod supersede_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod superseded_flip_tests;
+crate::failover_unit_test! { mod superseded_flip_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod token_admission_tests;
+crate::failover_unit_test! { mod token_admission_tests; }

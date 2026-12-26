@@ -49,76 +49,84 @@ mod area;
 mod area_kani;
 mod arena;
 #[cfg(test)]
-mod arena_tests;
+crate::library_unit_test! { mod arena_tests; }
 mod config;
 mod custody;
 #[cfg(test)]
 pub(crate) mod custody_witness;
 #[cfg(test)]
-mod custody_witness_tests;
+crate::storage_unit_test! { mod custody_witness_tests; }
 mod disk;
 #[cfg(test)]
 mod disk_contract;
 #[cfg(test)]
-mod disk_contract_control_tests;
+crate::storage_unit_test! { mod disk_contract_control_tests; }
 #[cfg(test)]
-mod dropped_posting_tests;
+crate::cell_unit_test! { mod disk_contract_control_tests; }
 #[cfg(test)]
-mod fault_tests;
+crate::storage_unit_test! { mod dropped_posting_tests; }
 #[cfg(test)]
-mod fidelity_tests;
+crate::storage_unit_test! { mod fault_tests; }
 #[cfg(test)]
-mod fit_tests;
+crate::storage_unit_test! { mod fidelity_tests; }
+#[cfg(test)]
+crate::storage_unit_test! { mod fit_tests; }
 mod geometry;
 mod identify;
 #[cfg(test)]
-mod identify_bytes_tests;
+crate::storage_unit_test! { mod identify_bytes_tests; }
 #[cfg(test)]
-mod identify_capture_tests;
+crate::storage_unit_test! { mod identify_capture_tests; }
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
-pub(crate) mod loss_pairing;
+crate::library_unit_test! { pub(crate) mod loss_pairing; }
 #[cfg(test)]
-mod nic_held_return_tests;
+crate::storage_unit_test! { pub(crate) mod loss_pairing; }
 #[cfg(test)]
-mod nic_tests;
+crate::cell_unit_test! { pub(crate) mod loss_pairing; }
 #[cfg(test)]
-mod nvme_status_table_tests;
+crate::storage_unit_test! { mod nic_held_return_tests; }
 #[cfg(test)]
-mod own_record_count_tests;
+crate::library_unit_test! { mod nic_tests; }
+#[cfg(test)]
+crate::storage_unit_test! { mod nvme_status_table_tests; }
+#[cfg(test)]
+crate::storage_unit_test! { mod own_record_count_tests; }
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
-mod persistence_tests;
+crate::storage_unit_test! { mod persistence_tests; }
 mod pool;
 #[cfg(test)]
-mod pool_census_tests;
+crate::storage_unit_test! { mod pool_census_tests; }
 #[cfg(test)]
-mod pool_replay_tests;
+crate::storage_unit_test! { mod pool_replay_tests; }
 #[cfg(test)]
-mod pool_tests;
+crate::library_unit_test! { mod pool_tests; }
 #[cfg(test)]
-mod power_cut_tests;
+crate::storage_unit_test! { mod power_cut_tests; }
 mod profile;
 #[cfg(test)]
-mod profile_tests;
+crate::storage_unit_test! { mod profile_tests; }
 mod reach;
 #[cfg(test)]
-mod refused_report_bytes_tests;
+crate::storage_unit_test! { mod refused_report_bytes_tests; }
 #[cfg(test)]
-mod report_over_bound_tests;
+crate::storage_unit_test! { mod report_over_bound_tests; }
 mod reservation;
 #[cfg(test)]
-mod reserved_completion_tests;
+crate::storage_unit_test! { mod reserved_completion_tests; }
 mod shape;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
-mod sim_tests;
+crate::storage_unit_test! { mod sim_tests; }
+#[cfg(test)]
+crate::cell_unit_test! { mod sim_tests; }
 #[allow(
     clippy::disallowed_methods,
     clippy::disallowed_types,
@@ -128,23 +136,23 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
-mod table_admit_tests;
+crate::storage_unit_test! { mod table_admit_tests; }
 #[cfg(test)]
-mod table_cancel_closed_tests;
+crate::storage_unit_test! { mod table_cancel_closed_tests; }
 #[cfg(test)]
-mod table_capacity_tests;
+crate::storage_unit_test! { mod table_capacity_tests; }
 #[cfg(test)]
-mod table_charge_tests;
+crate::storage_unit_test! { mod table_charge_tests; }
 #[cfg(test)]
-mod table_custody_tests;
+crate::storage_unit_test! { mod table_custody_tests; }
 #[cfg(test)]
-mod table_driver_refusal_tests;
+crate::storage_unit_test! { mod table_driver_refusal_tests; }
 #[cfg(test)]
-mod table_stopped_drain_tests;
+crate::storage_unit_test! { mod table_stopped_drain_tests; }
 #[cfg(test)]
-mod table_tests;
+crate::storage_unit_test! { mod table_tests; }
 #[cfg(test)]
-mod table_unaligned_tests;
+crate::storage_unit_test! { mod table_unaligned_tests; }
 mod torn_write;
 #[cfg(test)]
 mod write_cache;

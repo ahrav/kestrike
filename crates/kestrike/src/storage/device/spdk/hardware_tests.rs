@@ -52,24 +52,30 @@ macro_rules! unit_test {
 }
 
 #[cfg(test)]
-mod batch;
+crate::library_unit_test! { mod batch; }
+#[cfg(test)]
+crate::cell_unit_test! { mod batch; }
 mod cell;
 #[cfg(test)]
 mod fence_premise;
 #[cfg(test)]
-mod gated;
+crate::library_unit_test! { mod gated; }
 #[cfg(test)]
-mod io2;
+crate::cell_unit_test! { mod gated; }
 #[cfg(test)]
-mod io2_journal;
+crate::library_unit_test! { mod io2; }
 #[cfg(test)]
-mod pair;
+crate::cell_unit_test! { mod io2; }
 #[cfg(test)]
-mod quiet_route;
+crate::library_unit_test! { mod io2_journal; }
 #[cfg(test)]
-mod raw_volume;
+crate::library_unit_test! { mod pair; }
 #[cfg(test)]
-mod warm_cycle;
+crate::library_unit_test! { mod quiet_route; }
+#[cfg(test)]
+crate::library_unit_test! { mod raw_volume; }
+#[cfg(test)]
+crate::library_unit_test! { mod warm_cycle; }
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;

@@ -38,7 +38,7 @@ thread_local! {
 }
 
 #[cfg(all(test, loom))]
-mod hosted_model;
+crate::library_unit_test! { mod hosted_model; }
 #[cfg(all(test, not(loom)))]
 pub(crate) mod probe;
 

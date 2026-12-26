@@ -166,15 +166,19 @@ pub use serve::{
 };
 
 #[cfg(test)]
-mod agent_composed_tests;
+crate::failover_unit_test! { mod agent_composed_tests; }
 #[cfg(test)]
-pub(crate) mod exit_tests;
+crate::library_unit_test! { pub(crate) mod exit_tests; }
+#[cfg(test)]
+crate::failover_unit_test! { pub(crate) mod exit_tests; }
+#[cfg(test)]
+crate::cell_unit_test! { pub(crate) mod exit_tests; }
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
-mod first_end_tests;
+crate::failover_unit_test! { mod first_end_tests; }
 #[cfg(test)]
-mod held_shape_key_tests;
+crate::failover_unit_test! { mod held_shape_key_tests; }
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
@@ -184,6 +188,6 @@ mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
 #[cfg(test)]
-mod starting_replay_tests;
+crate::failover_unit_test! { mod starting_replay_tests; }
 #[cfg(test)]
 mod wait_tests;

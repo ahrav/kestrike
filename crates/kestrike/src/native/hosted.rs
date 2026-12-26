@@ -323,10 +323,10 @@ mod config;
 mod config_tests;
 mod handle;
 #[cfg(all(test, not(loom)))]
-mod handle_tests;
+crate::library_unit_test! { mod handle_tests; }
 mod lock;
 #[cfg(all(test, not(loom)))]
-mod lock_tests;
+crate::library_unit_test! { mod lock_tests; }
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;

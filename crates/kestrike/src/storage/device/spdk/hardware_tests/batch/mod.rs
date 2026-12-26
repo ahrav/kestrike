@@ -9,16 +9,16 @@ macro_rules! unit_test {
 }
 
 mod given;
-mod given_tests;
+crate::cell_unit_test! { mod given_tests; }
 mod judged;
-mod judged_tests;
+crate::cell_unit_test! { mod judged_tests; }
 mod kept;
 mod measure;
-mod measure_tests;
+crate::cell_unit_test! { mod measure_tests; }
 mod record;
-mod record_tests;
+crate::cell_unit_test! { mod record_tests; }
 mod requests;
 mod run;
-mod run_tests;
+crate::cell_unit_test! { mod run_tests; }
 mod sums;
-mod sums_tests;
+crate::cell_unit_test! { mod sums_tests; }

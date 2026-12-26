@@ -264,106 +264,106 @@
 
 mod authority;
 #[cfg(test)]
-mod authority_mounts_tests;
+crate::library_unit_test! { mod authority_mounts_tests; }
 #[cfg(test)]
 pub(crate) mod authority_tests;
 mod behind_open;
 #[cfg(test)]
-mod behind_open_tests;
+crate::library_unit_test! { mod behind_open_tests; }
 mod binder;
 #[cfg(test)]
 mod binder_tests;
 mod block_device;
 #[cfg(test)]
-mod block_device_tests;
+crate::library_unit_test! { mod block_device_tests; }
 mod boot_mark;
 #[cfg(test)]
-mod boot_mark_tests;
+crate::library_unit_test! { mod boot_mark_tests; }
 #[cfg(test)]
-mod capture_closing_tests;
+crate::library_unit_test! { mod capture_closing_tests; }
 #[cfg(test)]
-mod changed_pci_identity_tests;
+crate::library_unit_test! { mod changed_pci_identity_tests; }
 mod changes;
 mod checkpoint;
 #[cfg(test)]
 pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
-mod count_cut_tests;
+crate::library_unit_test! { mod count_cut_tests; }
 #[cfg(test)]
-mod cut_tests;
+crate::library_unit_test! { mod cut_tests; }
 #[cfg(test)]
-mod derived_flags_tests;
+crate::library_unit_test! { mod derived_flags_tests; }
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+crate::library_unit_test! { mod descriptor_tests; }
 mod eni;
 #[cfg(test)]
-mod eni_classes_tests;
+crate::library_unit_test! { mod eni_classes_tests; }
 #[cfg(test)]
-mod eni_listings_tests;
+crate::library_unit_test! { mod eni_listings_tests; }
 #[cfg(test)]
-mod eni_preflight_tests;
+crate::library_unit_test! { mod eni_preflight_tests; }
 #[cfg(test)]
-mod eni_tests;
+crate::library_unit_test! { mod eni_tests; }
 #[cfg(test)]
-mod eni_thread_view_tests;
+crate::library_unit_test! { mod eni_thread_view_tests; }
 #[cfg(test)]
-mod entering_ring_tests;
+crate::library_unit_test! { mod entering_ring_tests; }
 #[cfg(test)]
-mod entering_task_tests;
+crate::library_unit_test! { mod entering_task_tests; }
 #[cfg(test)]
-mod expected_identity_tests;
+crate::library_unit_test! { mod expected_identity_tests; }
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
-mod fault_tests;
+crate::library_unit_test! { mod fault_tests; }
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
-mod fixture_tests;
+crate::library_unit_test! { mod fixture_tests; }
 #[cfg(test)]
-mod fuse_base_tests;
+crate::library_unit_test! { mod fuse_base_tests; }
 mod group;
 #[cfg(test)]
-mod group_hardware_tests;
+crate::library_unit_test! { mod group_hardware_tests; }
 #[cfg(test)]
-mod guest_tests;
+crate::library_unit_test! { mod guest_tests; }
 mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
 #[cfg(test)]
-mod held_sysfs_tests;
+crate::library_unit_test! { mod held_sysfs_tests; }
 mod host;
 mod identity;
 #[cfg(test)]
-mod identity_tests;
+crate::library_unit_test! { mod identity_tests; }
 #[cfg(test)]
-mod identity_thread_view_tests;
+crate::library_unit_test! { mod identity_thread_view_tests; }
 #[cfg(test)]
-mod interrupted_listing_tests;
+crate::library_unit_test! { mod interrupted_listing_tests; }
 mod joined_threads;
 #[cfg(test)]
-mod joined_threads_tests;
+crate::library_unit_test! { mod joined_threads_tests; }
 #[cfg(test)]
-mod judged_walk_tests;
+crate::library_unit_test! { mod judged_walk_tests; }
 mod kind;
 #[cfg(test)]
-mod kind_guard_tests;
+crate::library_unit_test! { mod kind_guard_tests; }
 #[cfg(test)]
-mod kind_tests;
+crate::library_unit_test! { mod kind_tests; }
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
-mod lock_contention_tests;
+crate::library_unit_test! { mod lock_contention_tests; }
 #[cfg(test)]
 mod lock_directory_tests;
 #[cfg(test)]
-mod lock_file_tests;
+crate::library_unit_test! { mod lock_file_tests; }
 #[cfg(test)]
-mod lock_held_tests;
+crate::library_unit_test! { mod lock_held_tests; }
 #[cfg(test)]
-mod lock_link_tests;
+crate::library_unit_test! { mod lock_link_tests; }
 #[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
@@ -371,72 +371,72 @@ mod mappings;
 pub(crate) mod mappings_tests;
 mod metadata;
 #[cfg(test)]
-mod metadata_tests;
+crate::library_unit_test! { mod metadata_tests; }
 #[cfg(test)]
-mod mount_order_tests;
+crate::library_unit_test! { mod mount_order_tests; }
 #[cfg(test)]
-mod network_tests;
+crate::library_unit_test! { mod network_tests; }
 #[cfg(test)]
-mod next_hop_recheck_tests;
+crate::library_unit_test! { mod next_hop_recheck_tests; }
 #[cfg(test)]
-mod next_hop_refusal_tests;
+crate::library_unit_test! { mod next_hop_refusal_tests; }
 #[cfg(test)]
-mod other_format_tests;
+crate::library_unit_test! { mod other_format_tests; }
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
-mod reading_order_tests;
+crate::library_unit_test! { mod reading_order_tests; }
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
-mod record_exchange_tests;
+crate::library_unit_test! { mod record_exchange_tests; }
 mod record_reads;
 #[cfg(test)]
-mod record_reads_tests;
+crate::library_unit_test! { mod record_reads_tests; }
 #[cfg(test)]
-mod record_removal_tests;
+crate::library_unit_test! { mod record_removal_tests; }
 pub(crate) mod record_step;
 #[cfg(test)]
-mod refusal_marker_tests;
+crate::library_unit_test! { mod refusal_marker_tests; }
 #[cfg(test)]
-mod release_record_states_tests;
+crate::library_unit_test! { mod release_record_states_tests; }
 #[cfg(test)]
-mod release_replay_tests;
+crate::library_unit_test! { mod release_replay_tests; }
 #[cfg(test)]
-mod release_retry_record_tests;
+crate::library_unit_test! { mod release_retry_record_tests; }
 #[cfg(test)]
-mod release_same_key_tests;
+crate::library_unit_test! { mod release_same_key_tests; }
 #[cfg(test)]
-mod release_two_owners_tests;
+crate::library_unit_test! { mod release_two_owners_tests; }
 #[cfg(test)]
-mod reloaded_module_tests;
+crate::library_unit_test! { mod reloaded_module_tests; }
 #[cfg(test)]
-mod rename_tests;
+crate::library_unit_test! { mod rename_tests; }
 #[cfg(test)]
 mod replay_control;
 #[cfg(test)]
-mod replay_tests;
+crate::library_unit_test! { mod replay_tests; }
 #[cfg(test)]
-mod restore_second_read_tests;
+crate::library_unit_test! { mod restore_second_read_tests; }
 #[cfg(test)]
-mod restore_target_tests;
+crate::library_unit_test! { mod restore_target_tests; }
 mod rings;
 #[cfg(test)]
-mod rings_closing_tests;
+crate::library_unit_test! { mod rings_closing_tests; }
 #[cfg(test)]
-mod rings_tests;
+crate::library_unit_test! { mod rings_tests; }
 #[cfg(test)]
-mod round_trip_tests;
+crate::library_unit_test! { mod round_trip_tests; }
 #[cfg(test)]
-mod route_step_lock_tests;
+crate::library_unit_test! { mod route_step_lock_tests; }
 #[cfg(test)]
-mod shown_ids_tests;
+crate::library_unit_test! { mod shown_ids_tests; }
 #[cfg(test)]
-mod staging_sweep_tests;
+crate::library_unit_test! { mod staging_sweep_tests; }
 mod starts;
 #[cfg(test)]
-mod starts_tests;
+crate::library_unit_test! { mod starts_tests; }
 // The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
@@ -444,35 +444,35 @@ mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
 #[cfg(test)]
-mod unused_again_tests;
+crate::library_unit_test! { mod unused_again_tests; }
 #[cfg(test)]
-mod uptime_tests;
+crate::library_unit_test! { mod uptime_tests; }
 mod walk;
 #[cfg(test)]
-mod walk_thread_capability_tests;
+crate::library_unit_test! { mod walk_thread_capability_tests; }
 mod wc;
 #[cfg(test)]
-mod wc_bar_rows_tests;
+crate::library_unit_test! { mod wc_bar_rows_tests; }
 #[cfg(test)]
-mod wc_first_check_tests;
+crate::library_unit_test! { mod wc_first_check_tests; }
 #[cfg(test)]
-mod wc_kernel_release_tests;
+crate::library_unit_test! { mod wc_kernel_release_tests; }
 #[cfg(test)]
-mod wc_loaded_tests;
+crate::library_unit_test! { mod wc_loaded_tests; }
 #[cfg(test)]
-mod wc_manifest_link_tests;
+crate::library_unit_test! { mod wc_manifest_link_tests; }
 #[cfg(test)]
-mod wc_manifest_scope_tests;
+crate::library_unit_test! { mod wc_manifest_scope_tests; }
 #[cfg(test)]
-mod wc_module_digest_tests;
+crate::library_unit_test! { mod wc_module_digest_tests; }
 #[cfg(test)]
-mod wc_module_srcversion_tests;
+crate::library_unit_test! { mod wc_module_srcversion_tests; }
 #[cfg(test)]
-mod wc_repeated_module_tests;
+crate::library_unit_test! { mod wc_repeated_module_tests; }
 #[cfg(test)]
-mod wc_tests;
+crate::library_unit_test! { mod wc_tests; }
 #[cfg(test)]
-mod wc_value_equals_tests;
+crate::library_unit_test! { mod wc_value_equals_tests; }
 
 pub use authority::FreshRecords;
 #[cfg(test)]

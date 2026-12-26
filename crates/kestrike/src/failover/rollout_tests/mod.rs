@@ -24,28 +24,28 @@ use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod baseline;
-mod changed;
+crate::failover_unit_test! { mod changed; }
 mod complete;
-mod detail;
+crate::failover_unit_test! { mod detail; }
 mod gate;
 mod handed;
 mod handover;
-mod host_move;
-mod landed;
-mod moved;
-mod moves;
-mod operator_hold;
-mod presumed;
+crate::failover_unit_test! { mod host_move; }
+crate::failover_unit_test! { mod landed; }
+crate::failover_unit_test! { mod moved; }
+crate::failover_unit_test! { mod moves; }
+crate::failover_unit_test! { mod operator_hold; }
+crate::failover_unit_test! { mod presumed; }
 mod refused;
-mod release;
-mod reopen;
+crate::failover_unit_test! { mod release; }
+crate::failover_unit_test! { mod reopen; }
 mod rules;
-mod send;
-mod succession;
-mod unknown_build;
-mod wait;
-mod ways_on;
-mod wide;
+crate::failover_unit_test! { mod send; }
+crate::failover_unit_test! { mod succession; }
+crate::failover_unit_test! { mod unknown_build; }
+crate::failover_unit_test! { mod wait; }
+crate::failover_unit_test! { mod ways_on; }
+crate::failover_unit_test! { mod wide; }
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 

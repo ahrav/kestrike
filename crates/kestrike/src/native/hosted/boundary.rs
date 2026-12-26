@@ -7,15 +7,15 @@
 mod abi;
 mod calls;
 #[cfg(all(test, not(loom)))]
-mod calls_tests;
+crate::library_unit_test! { mod calls_tests; }
 mod checks;
 mod configuration;
 #[cfg(all(test, not(loom)))]
-mod configuration_tests;
+crate::library_unit_test! { mod configuration_tests; }
 mod reads;
 mod requests;
 #[cfg(all(test, not(loom)))]
-mod requests_tests;
+crate::library_unit_test! { mod requests_tests; }
 mod tables;
 
 #[cfg(kani)]

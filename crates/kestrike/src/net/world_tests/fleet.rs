@@ -271,4 +271,4 @@ pub(super) fn judge(ran: &Ran) -> (Terminal, Option<Violated>) {
 }
 
 #[cfg(test)]
-mod tests;
+crate::net_unit_test! { mod tests; }

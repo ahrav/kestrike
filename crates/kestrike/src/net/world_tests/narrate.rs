@@ -1033,4 +1033,8 @@ mod failure;
 pub(crate) mod rules;
 
 #[cfg(test)]
-pub(crate) mod tests;
+crate::net_unit_test! { pub(crate) mod tests; }
+#[cfg(test)]
+crate::storage_unit_test! { pub(crate) mod tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod tests; }

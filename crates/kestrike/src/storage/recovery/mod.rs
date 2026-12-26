@@ -80,29 +80,29 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
-mod capture_membership_tests;
+crate::storage_unit_test! { mod capture_membership_tests; }
 #[cfg(test)]
 pub(crate) mod capture_tests;
 #[cfg(test)]
 #[path = "capture_trace_tests.rs"]
 pub(crate) mod capture_trace;
 #[cfg(test)]
-mod capture_unrecorded_leave_tests;
+crate::storage_unit_test! { mod capture_unrecorded_leave_tests; }
 #[cfg(test)]
-mod cause_tests;
+crate::storage_unit_test! { mod cause_tests; }
 pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]
 pub(crate) mod compact_unit_tests;
 #[cfg(test)]
-mod confirm_read_tests;
+crate::storage_unit_test! { mod confirm_read_tests; }
 #[cfg(test)]
-mod confirm_rule_tests;
+crate::storage_unit_test! { mod confirm_rule_tests; }
 #[cfg(test)]
-mod corruption_tests;
+crate::storage_unit_test! { mod corruption_tests; }
 #[cfg(test)]
-mod damaged_slot_tests;
+crate::storage_unit_test! { mod damaged_slot_tests; }
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
 #[cfg(test)]
@@ -111,55 +111,55 @@ pub(crate) mod delta_replay_tests;
 pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
-mod first_landing_tests;
+crate::storage_unit_test! { mod first_landing_tests; }
 #[cfg(test)]
-mod guarded_load_cold_tests;
+crate::storage_unit_test! { mod guarded_load_cold_tests; }
 pub(crate) mod io_share;
 #[cfg(test)]
-mod io_share_tests;
+crate::storage_unit_test! { mod io_share_tests; }
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
 mod journal;
 #[cfg(test)]
-pub(crate) mod label_tests;
+crate::storage_unit_test! { pub(crate) mod label_tests; }
 mod layout;
 #[cfg(test)]
-mod layout_tests;
+crate::storage_unit_test! { mod layout_tests; }
 #[cfg(test)]
-mod load_guard_tests;
+crate::storage_unit_test! { mod load_guard_tests; }
 mod persisted;
 #[cfg(test)]
-mod persisted_tests;
+crate::storage_unit_test! { mod persisted_tests; }
 mod root;
 #[cfg(test)]
-mod root_tests;
+crate::storage_unit_test! { mod root_tests; }
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
 #[cfg(kani)]
 mod sector_kani;
 #[cfg(test)]
-mod sector_tests;
+crate::storage_unit_test! { mod sector_tests; }
 mod session;
 #[cfg(test)]
-mod session_move_tests;
+crate::storage_unit_test! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
-mod slot_counts_tests;
+crate::storage_unit_test! { mod slot_counts_tests; }
 #[cfg(test)]
-mod stale_root_tests;
+crate::storage_unit_test! { mod stale_root_tests; }
 #[cfg(test)]
-mod stored_generation_tests;
+crate::storage_unit_test! { mod stored_generation_tests; }
 pub(crate) mod suffix;
 #[cfg(test)]
-mod suffix_margin_tests;
+crate::storage_unit_test! { mod suffix_margin_tests; }
 #[cfg(test)]
-mod suffix_refusal_tests;
+crate::storage_unit_test! { mod suffix_refusal_tests; }
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
-mod tail_confirm_tests;
+crate::storage_unit_test! { mod tail_confirm_tests; }
 #[cfg(test)]
 pub(crate) mod unwritten_tests;
 #[cfg(test)]

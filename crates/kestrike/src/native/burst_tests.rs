@@ -1,6 +1,6 @@
 //! The burst logic over mock pools and a mock port.
 
-mod custody;
+crate::library_unit_test! { mod custody; }
 
 use std::cell::Cell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -39,9 +39,9 @@ const PEER: Station = Station {
 };
 pub(super) const PEERS: [Station; 1] = [PEER];
 
-mod replay;
+crate::library_unit_test! { mod replay; }
 
-mod late;
+crate::library_unit_test! { mod late; }
 
 struct Fixture {
     arena: &'static BufferArena<TestPlatform>,

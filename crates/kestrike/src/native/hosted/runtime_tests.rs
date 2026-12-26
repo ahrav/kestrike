@@ -44,8 +44,8 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
-mod further_counts;
-mod port_counts;
+crate::library_unit_test! { mod further_counts; }
+crate::library_unit_test! { mod port_counts; }
 
 const KEY: [u8; 32] = [9; 32];
 

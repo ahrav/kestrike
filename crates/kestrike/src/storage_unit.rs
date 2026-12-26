@@ -31,6 +31,7 @@ macro_rules! failover_unit_test {
 pub(crate) use failover_unit_test;
 
 macro_rules! storage_unit_test {
+    ($(#[$($attribute:tt)*])* $visibility:vis mod $name:ident;) => { $(#[$($attribute)*])* $visibility mod $name; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use storage_unit_test;
@@ -44,3 +45,9 @@ macro_rules! command_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use command_unit_test;
+
+// The simulation worker's root alone keeps a test module that names this macro.
+macro_rules! worker_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use worker_unit_test;

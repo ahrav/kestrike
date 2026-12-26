@@ -10,25 +10,25 @@
 mod clock;
 mod clock_record;
 #[cfg(test)]
-mod clock_record_tests;
+crate::storage_unit_test! { mod clock_record_tests; }
 mod clock_writer;
 #[cfg(test)]
-mod clock_writer_tests;
+crate::storage_unit_test! { mod clock_writer_tests; }
 mod contract;
 #[cfg(test)]
-mod contract_provider_tests;
+crate::storage_unit_test! { mod contract_provider_tests; }
 mod expiry;
 #[cfg(test)]
-mod expiry_tests;
+crate::storage_unit_test! { mod expiry_tests; }
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
-mod reason_tests;
+crate::storage_unit_test! { mod reason_tests; }
 pub(crate) mod recovery;
 #[cfg(test)]
-mod recovery_tests;
+crate::storage_unit_test! { mod recovery_tests; }
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) mod scripted;
 mod segment_v2;

@@ -5,27 +5,27 @@ macro_rules! unit_test {
 }
 
 mod authority;
-mod authority_tests;
+crate::cell_unit_test! { mod authority_tests; }
 mod check;
-mod check_tests;
+crate::cell_unit_test! { mod check_tests; }
 pub(super) mod commands;
-mod commands_tests;
+crate::cell_unit_test! { mod commands_tests; }
 pub(super) mod crash;
-mod crash_tests;
+crate::cell_unit_test! { mod crash_tests; }
 mod endings;
-mod endings_tests;
+crate::cell_unit_test! { mod endings_tests; }
 mod hold;
-mod hold_tests;
+crate::cell_unit_test! { mod hold_tests; }
 mod instant;
-mod instant_tests;
+crate::cell_unit_test! { mod instant_tests; }
 pub(super) mod instants;
-mod instants_tests;
+crate::cell_unit_test! { mod instants_tests; }
 mod ops;
-mod ops_tests;
+crate::cell_unit_test! { mod ops_tests; }
 pub(super) mod owner;
-mod owner_tests;
+crate::cell_unit_test! { mod owner_tests; }
 mod reading;
-mod reading_tests;
+crate::cell_unit_test! { mod reading_tests; }
 mod relay;
-mod relay_tests;
+crate::cell_unit_test! { mod relay_tests; }
 pub(super) mod sizing;

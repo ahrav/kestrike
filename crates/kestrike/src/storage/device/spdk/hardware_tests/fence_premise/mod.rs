@@ -256,7 +256,7 @@ mod scan;
 mod session;
 mod stamp;
 pub(super) mod tap;
-mod tests;
+crate::library_unit_test! { mod tests; }
 mod writer;
 
 pub(super) use record::LINE_BOUND;

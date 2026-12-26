@@ -18,7 +18,7 @@ use loom::sync::MutexGuard;
 use statistics_model::{Flag as AtomicBool, Lock as Mutex};
 
 #[cfg(all(test, loom))]
-mod statistics_model;
+crate::library_unit_test! { mod statistics_model; }
 
 pub(super) const LOG_PAGE: u8 = 0xD0;
 pub(super) const PAGE_LEN: usize = 4096;

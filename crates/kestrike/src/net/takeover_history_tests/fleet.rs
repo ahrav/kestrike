@@ -158,57 +158,57 @@ pub(crate) mod waves;
 pub(crate) mod zones;
 
 #[cfg(test)]
-mod alarm_tests;
+crate::net_unit_test! { mod alarm_tests; }
 #[cfg(test)]
-mod cut_standby_tests;
+crate::net_unit_test! { mod cut_standby_tests; }
 #[cfg(test)]
-mod degraded_tests;
+crate::net_unit_test! { mod degraded_tests; }
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
-mod ended_tests;
+crate::net_unit_test! { mod ended_tests; }
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
-mod handoff_tests;
+crate::net_unit_test! { mod handoff_tests; }
 #[cfg(test)]
-mod handoff_wave_tests;
+crate::net_unit_test! { mod handoff_wave_tests; }
 #[cfg(test)]
-mod held_attach_tests;
+crate::net_unit_test! { mod held_attach_tests; }
 #[cfg(test)]
-mod hold_tests;
+crate::net_unit_test! { mod hold_tests; }
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
-mod owner_tests;
+crate::net_unit_test! { mod owner_tests; }
 #[cfg(test)]
-mod park_tests;
+crate::net_unit_test! { mod park_tests; }
 #[cfg(test)]
-mod planned_handoff_tests;
+crate::net_unit_test! { mod planned_handoff_tests; }
 #[cfg(test)]
-mod repair_tests;
+crate::net_unit_test! { mod repair_tests; }
 #[cfg(test)]
-mod rerun_tests;
+crate::net_unit_test! { mod rerun_tests; }
 #[cfg(test)]
-mod restarting_tests;
+crate::net_unit_test! { mod restarting_tests; }
 #[cfg(test)]
-mod returned_owner_tests;
+crate::net_unit_test! { mod returned_owner_tests; }
 #[cfg(test)]
-mod serving_tests;
+crate::net_unit_test! { mod serving_tests; }
 #[cfg(test)]
-mod successive_tests;
+crate::net_unit_test! { mod successive_tests; }
 #[cfg(test)]
 pub(super) mod tests;
 #[cfg(test)]
-mod undelivered_transfer_tests;
+crate::net_unit_test! { mod undelivered_transfer_tests; }
 #[cfg(test)]
-mod unlisted_standby_tests;
+crate::net_unit_test! { mod unlisted_standby_tests; }
 #[cfg(test)]
-mod volume_tests;
+crate::net_unit_test! { mod volume_tests; }
 #[cfg(test)]
-mod wave_tests;
+crate::net_unit_test! { mod wave_tests; }
 #[cfg(test)]
-mod zone_tests;
+crate::net_unit_test! { mod zone_tests; }
 
 use self::draws::{Draws, Refusal, Tag};
 use self::faults::{Faults, Hostile, Reach};

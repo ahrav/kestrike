@@ -383,4 +383,4 @@ fn shortfall(
 }
 
 #[cfg(test)]
-mod tests;
+crate::net_unit_test! { mod tests; }

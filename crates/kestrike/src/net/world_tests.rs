@@ -75,13 +75,18 @@ pub(crate) mod boundary;
 
 pub(crate) mod branch;
 
-pub(crate) mod long_run;
+crate::library_unit_test! { pub(crate) mod long_run; }
+crate::net_unit_test! { pub(crate) mod long_run; }
+crate::worker_unit_test! { pub(crate) mod long_run; }
 
-mod parked;
+crate::library_unit_test! { mod parked; }
+crate::net_unit_test! { mod parked; }
+crate::worker_unit_test! { mod parked; }
 
 pub(crate) mod bundle;
 
-pub(crate) mod campaign_fuzz;
+crate::net_unit_test! { pub(crate) mod campaign_fuzz; }
+crate::worker_unit_test! { pub(crate) mod campaign_fuzz; }
 pub(crate) mod catalog;
 pub(crate) mod cluster;
 pub(crate) mod fleet;
@@ -89,17 +94,20 @@ mod peer;
 mod recovery;
 mod relation;
 mod relaunch;
-pub(crate) mod session;
+crate::net_unit_test! { pub(crate) mod session; }
+crate::worker_unit_test! { pub(crate) mod session; }
 
 pub(crate) mod replay;
 
-pub(crate) mod schedule;
+crate::net_unit_test! { pub(crate) mod schedule; }
+crate::worker_unit_test! { pub(crate) mod schedule; }
 
 pub(crate) mod histories;
 
 pub(crate) mod narrate;
 
-pub(crate) mod suffix;
+crate::net_unit_test! { pub(crate) mod suffix; }
+crate::worker_unit_test! { pub(crate) mod suffix; }
 
 /// Bytes of the object the world uploads and fills: three fragments, the
 /// last short.

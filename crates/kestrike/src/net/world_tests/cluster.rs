@@ -137,13 +137,14 @@ use super::{
     ticks, upload_code,
 };
 
-pub(crate) mod causes;
+crate::net_unit_test! { pub(crate) mod causes; }
+crate::storage_unit_test! { pub(crate) mod causes; }
 mod order;
 #[cfg(test)]
-mod order_tests;
+crate::net_unit_test! { mod order_tests; }
 mod swarm;
 #[cfg(test)]
-mod tests;
+crate::net_unit_test! { mod tests; }
 
 /// The generator version every cluster profile's record names.
 pub(crate) const GENERATOR: u8 = 4;

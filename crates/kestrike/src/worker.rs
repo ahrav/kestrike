@@ -36,6 +36,43 @@
 
 ::core::include!("mod.rs");
 
+// A test module of the tree names the root macro of each root that loads it. This root keeps
+// the modules that name `worker_unit_test!` and drops the ones that name another root's macro.
+macro_rules! library_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($module:tt)*) => {};
+}
+pub(crate) use command_unit_test;
+
+macro_rules! worker_unit_test {
+    ($(#[$($attribute:tt)*])* $visibility:vis mod $name:ident;) => { $(#[$($attribute)*])* $visibility mod $name; };
+}
+pub(crate) use worker_unit_test;
+
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
     crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));

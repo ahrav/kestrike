@@ -22,7 +22,7 @@ mod child;
 mod record;
 mod shell;
 #[cfg(test)]
-mod tests;
+crate::library_unit_test! { mod tests; }
 
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, Waited, word};
 pub use shell::{

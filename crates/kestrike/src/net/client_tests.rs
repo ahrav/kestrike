@@ -3971,7 +3971,7 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
     frames
 }
 
-mod accepted;
-mod packed;
-mod policy_items;
-mod request_numbers;
+crate::library_unit_test! { mod accepted; }
+crate::library_unit_test! { mod packed; }
+crate::library_unit_test! { mod policy_items; }
+crate::library_unit_test! { mod request_numbers; }

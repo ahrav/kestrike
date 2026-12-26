@@ -41,13 +41,13 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
-mod full_volume;
-mod invalidates;
-mod occupied;
-mod offers;
+crate::net_unit_test! { mod full_volume; }
+crate::net_unit_test! { mod invalidates; }
+crate::net_unit_test! { mod occupied; }
+crate::net_unit_test! { mod offers; }
 mod owners;
-mod session_limits;
-mod sessions;
+crate::net_unit_test! { mod session_limits; }
+crate::net_unit_test! { mod sessions; }
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {

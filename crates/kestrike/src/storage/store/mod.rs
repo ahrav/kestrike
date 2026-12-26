@@ -11,12 +11,12 @@ pub mod dynamo;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
 #[cfg(test)]
-mod sim_tests;
+crate::storage_unit_test! { mod sim_tests; }
 #[cfg(test)]
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
-mod watermark_tests;
+crate::storage_unit_test! { mod watermark_tests; }
 
 pub(crate) use client::Naming;
 #[cfg(test)]

@@ -25,13 +25,13 @@ pub(crate) mod action;
 pub(crate) mod choice;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod activation_tests;
+crate::library_unit_test! { mod activation_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod attach_tests;
+crate::library_unit_test! { mod attach_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod capture_tests;
+crate::library_unit_test! { mod capture_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod coverage_tests;
+crate::library_unit_test! { mod coverage_tests; }
 
 pub(crate) mod chaos;
 
@@ -39,25 +39,31 @@ pub(crate) mod chaos;
 pub(crate) mod chaos_guard_tests;
 
 #[cfg(test)]
-pub(crate) mod choice_tests;
+crate::library_unit_test! { pub(crate) mod choice_tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod choice_tests; }
 
 #[cfg(test)]
 pub(crate) mod cut;
 
 #[cfg(test)]
-pub(crate) mod cut_guard_tests;
+crate::library_unit_test! { pub(crate) mod cut_guard_tests; }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod device_tests;
+crate::library_unit_test! { mod device_tests; }
 
 #[cfg(test)]
-pub(crate) mod cut_tests;
+crate::library_unit_test! { pub(crate) mod cut_tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod cut_tests; }
 
 #[cfg(test)]
 pub(crate) mod entropy;
 
 #[cfg(test)]
-pub(crate) mod entropy_tests;
+crate::library_unit_test! { pub(crate) mod entropy_tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod entropy_tests; }
 
 #[cfg(test)]
 #[allow(
@@ -80,13 +86,17 @@ pub(crate) mod fuzz;
 pub(crate) mod ledger;
 
 #[cfg(test)]
-pub(crate) mod ledger_tests;
+crate::library_unit_test! { pub(crate) mod ledger_tests; }
 
 #[cfg(test)]
-mod lint_tests;
+crate::library_unit_test! { mod lint_tests; }
 
 #[cfg(test)]
-pub(crate) mod long_run_tests;
+crate::library_unit_test! { pub(crate) mod long_run_tests; }
+#[cfg(test)]
+crate::net_unit_test! { pub(crate) mod long_run_tests; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod long_run_tests; }
 
 #[cfg(test)]
 pub(crate) mod manifest;
@@ -98,28 +108,32 @@ pub(crate) mod manifest_tests;
 pub(crate) mod recovery;
 
 #[cfg(test)]
-pub(crate) mod recovery_tests;
+crate::library_unit_test! { pub(crate) mod recovery_tests; }
 
 #[cfg(test)]
 pub(crate) mod round;
 
 #[cfg(test)]
-pub(crate) mod round_tests;
+crate::library_unit_test! { pub(crate) mod round_tests; }
 
 #[cfg(test)]
 pub(crate) mod trace;
 
 #[cfg(test)]
-pub(crate) mod trace_tests;
+crate::library_unit_test! { pub(crate) mod trace_tests; }
 
 #[cfg(test)]
 pub(crate) mod turn;
 
 #[cfg(test)]
-pub(crate) mod turn_tests;
+crate::library_unit_test! { pub(crate) mod turn_tests; }
 
 #[cfg(test)]
 pub(crate) mod unwind;
 
 #[cfg(test)]
-pub(crate) mod window;
+crate::library_unit_test! { pub(crate) mod window; }
+#[cfg(test)]
+crate::net_unit_test! { pub(crate) mod window; }
+#[cfg(test)]
+crate::worker_unit_test! { pub(crate) mod window; }

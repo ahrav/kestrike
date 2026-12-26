@@ -2883,7 +2883,7 @@ fn ended(exit: &Exit) -> bool {
 pub(crate) mod alarm_tests;
 mod sha256;
 #[cfg(test)]
-mod sha256_tests;
+crate::library_unit_test! { mod sha256_tests; }
 pub mod status;
 #[cfg(test)]
 pub(crate) mod tests;

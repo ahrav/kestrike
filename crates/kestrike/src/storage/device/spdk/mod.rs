@@ -79,70 +79,74 @@
 //!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
-mod accepted_submit_tests;
+crate::storage_unit_test! { mod accepted_submit_tests; }
 mod admin;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
-mod authority_tests;
+crate::storage_unit_test! { mod authority_tests; }
 mod certify;
 mod checks;
 #[cfg(test)]
-mod checks_tests;
+crate::storage_unit_test! { mod checks_tests; }
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
-mod ctratt_attach_tests;
+crate::storage_unit_test! { mod ctratt_attach_tests; }
 #[cfg(test)]
-mod deposition_tests;
+crate::storage_unit_test! { mod deposition_tests; }
 #[cfg(test)]
-mod device_request_tests;
+crate::storage_unit_test! { mod device_request_tests; }
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 #[cfg(test)]
-mod host_id_tests;
+crate::storage_unit_test! { mod host_id_tests; }
 #[cfg(test)]
-mod inline_refusal_tests;
+crate::storage_unit_test! { mod inline_refusal_tests; }
 mod limits;
 #[cfg(test)]
-mod limits_tests;
+crate::storage_unit_test! { mod limits_tests; }
 mod native;
 #[cfg(test)]
-mod notice_tests;
+crate::storage_unit_test! { mod notice_tests; }
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
-mod quiet;
+crate::library_unit_test! { mod quiet; }
 #[cfg(test)]
-mod reach_tests;
+crate::storage_unit_test! { mod quiet; }
 #[cfg(test)]
-mod record_tests;
+crate::storage_unit_test! { mod reach_tests; }
 #[cfg(test)]
-mod report_share_tests;
+crate::storage_unit_test! { mod record_tests; }
+#[cfg(test)]
+crate::storage_unit_test! { mod report_share_tests; }
 #[cfg(test)]
 mod reservation_tests;
 #[cfg(test)]
-mod rollback_tests;
+crate::storage_unit_test! { mod rollback_tests; }
 mod staging;
 #[cfg(test)]
-mod staging_tests;
+crate::library_unit_test! { mod staging_tests; }
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
+crate::storage_unit_test! { mod statistics_picks_tests; }
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
-mod stop_register_tests;
+crate::storage_unit_test! { mod stop_register_tests; }
 #[cfg(test)]
-mod stop_tests;
+crate::library_unit_test! { mod stop_tests; }
+#[cfg(test)]
+crate::storage_unit_test! { mod stop_tests; }
 #[cfg(any(test, kestrike_lab))]
 pub(crate) mod withheld;
 #[cfg(test)]
-mod withheld_tests;
+crate::storage_unit_test! { mod withheld_tests; }
 
 #[cfg(test)]
 pub(crate) use attach_tests::{

@@ -41,9 +41,9 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
-mod judged_directory;
-mod two_mounts;
-mod unread_causes;
+crate::library_unit_test! { mod judged_directory; }
+crate::library_unit_test! { mod two_mounts; }
+crate::library_unit_test! { mod unread_causes; }
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =

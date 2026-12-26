@@ -56,7 +56,7 @@ use crate::storage::{
     ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
-mod runner;
+crate::library_unit_test! { mod runner; }
 
 /// The acquisition order.
 pub(super) const UP: [Stage; 16] = [

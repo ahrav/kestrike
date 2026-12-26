@@ -63,13 +63,13 @@ use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
 #[cfg(test)]
-mod ack_tests;
+crate::storage_unit_test! { mod ack_tests; }
 #[cfg(test)]
-mod crash_tests;
+crate::storage_unit_test! { mod crash_tests; }
 #[cfg(test)]
-mod index_tests;
+crate::storage_unit_test! { mod index_tests; }
 #[cfg(test)]
-mod tests;
+crate::storage_unit_test! { mod tests; }
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
 /// `u64`. A page's entry bytes are its entries' encodings in order; the page record's format version covers this
