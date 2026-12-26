@@ -4966,6 +4966,42 @@ fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_kn
     }
 }
 
+/// The final entry of a hold on a collided or metadata-failed load lists its volume as every entry of that volume
+/// does: beside a known attachment gauge, the second report of one boot that holds such an entry of the debt's
+/// volume ends the debt, and the first leaves it.
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_holds_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        requested(&mut cell);
+        let generation = cell.shard(1).generation.get();
+        let held = held_unrefused(&entry(first.as_str(), 1, generation, 1), ending);
+        let listing = |cell: &mut Cell| {
+            cell.survey_of(|at| match crate::failover::sim::host(at) == owner {
+                true => vec![held],
+                false => Vec::new(),
+            })
+        };
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, None)],
+            "{ending:?}: the first report"
+        );
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, Some(owner))],
+            "{ending:?}: the boot's second report"
+        );
+    }
+}
+
 #[test]
 fn a_named_spare_its_host_reports_owes_no_slot_on_the_surveys_behind_the_count() {
     use crate::failover::report::RecordedRole;
