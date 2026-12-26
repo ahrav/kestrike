@@ -210,20 +210,25 @@ fn a_crash_at_each_step_of_the_label_s_life_opens_or_formats_at_the_next_run() {
         assert!(opened.code("opened cold"), "{landed}: {opened:?}");
         assert_eq!(opened.label, committed, "{landed}");
     }
-    for garbage in [false, true] {
-        device.borrow_mut().fill(0);
-        device.borrow_mut()[..512].fill(if garbage { 0xA5 } else { 0 });
-        label("pending", format);
-        let again = run(&mut lock, &device, &table);
-        assert_eq!(again.failure, None, "garbage {garbage}: {again:?}");
-        assert!(again.code("opened fresh"), "garbage {garbage}: {again:?}");
-        assert_eq!(again.label, label_text("committed", again.format));
-        assert_ne!(again.format, Some(format), "a format of the run's own");
-    }
     device.borrow_mut().fill(0);
-    device.borrow_mut()[..512].fill(0xA5);
-    std::fs::write(label_path(&state), label_text("none", None)).unwrap();
-    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::Unformatted);
+    label("pending", format);
+    let again = run(&mut lock, &device, &table);
+    assert_eq!(again.failure, None, "{again:?}");
+    assert!(again.code("opened fresh"), "{again:?}");
+    assert_eq!(again.label, label_text("committed", again.format));
+    assert_ne!(again.format, Some(format), "a format of the run's own");
+    let (pending, none) = (
+        label_text("pending", Some(format)),
+        label_text("none", None),
+    );
+    for (slot, kept) in [(0, &pending), (4096, &pending), (0, &none)] {
+        device.borrow_mut().fill(0);
+        device.borrow_mut()[slot..slot + 512].fill(0xA5);
+        std::fs::write(label_path(&state), kept).unwrap();
+        refused_unchanged(&mut lock, &device, &table, MetadataOutcome::Unformatted);
+        let held = std::fs::read_to_string(label_path(&state)).unwrap();
+        assert_eq!(&held, kept, "slot byte {slot}");
+    }
     device.borrow_mut().copy_from_slice(&roots);
     label("pending", FormatId([9; 16]));
     refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);

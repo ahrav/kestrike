@@ -131,7 +131,7 @@ pub(super) struct Metadata<'a> {
     pub(super) confirming: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
-    pub(super) occupied: bool,
+    pub(super) occupied: [bool; 2],
     pub(super) guarded: bool,
     pub(super) looked: Option<Looked>,
     /// `held` stores the longer slot A read deferred by a warm probe.
@@ -402,7 +402,7 @@ impl<'a> Metadata<'a> {
             refused: None,
             confirming: false,
             wide_gate: false,
-            occupied: false,
+            occupied: [false; 2],
             guarded: false,
             looked: None,
             held: None,
@@ -549,10 +549,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     pub(crate) fn first_format_barred(&mut self) -> bool {
-        let pending = matches!(self.authority.label, Labeled::Pending(_))
-            || matches!(self.authority.store_label, StoreLabel::Pending(_));
+        let torn = self.metadata.area.block_write() == BlockWrite::Sealed
+            && matches!(self.authority.label, Labeled::Pending(_));
+        let [a, b] = self.metadata.occupied;
         let clear = self.metadata.looked == Some(Looked::Clear);
-        let barred = !clear || (self.metadata.occupied && !pending);
+        let barred = !clear || b || (a && !torn);
         if barred && self.format_admitted() {
             self.end(MetadataOutcome::Unformatted);
         }
@@ -1056,7 +1057,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 if recorded.block == slot.block() {
                     let sector = self.table.geometry().block_size() as usize;
-                    metadata.occupied |= occupied(block, sector, metadata.area.block_write());
+                    let mark = &mut metadata.occupied[slot.block() as usize];
+                    *mark |= occupied(block, sector, metadata.area.block_write());
                 }
                 metadata.copies.keep(command.recorded.block, block);
                 let step = match metadata.wider.take() {

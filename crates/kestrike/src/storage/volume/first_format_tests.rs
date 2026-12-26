@@ -147,10 +147,16 @@ fn planted(at: usize, bytes: &[u8]) -> Media {
     store
 }
 
-fn barred_unchanged(store: &Media, case: &str) {
+fn barred_unchanged(store: &Media, authority: ServingAuthority, case: &str) {
     let before = store.borrow().clone();
-    assert_eq!(start(store, under(2)), BARRED, "{case}");
+    assert_eq!(start(store, authority), BARRED, "{case}");
     assert!(*store.borrow() == before, "{case}: a byte changed");
+}
+
+fn drawn() -> FormatId {
+    let mut id = [0; 16];
+    fixture_format(&mut id).expect("the fixture's format ID");
+    FormatId(id)
 }
 
 #[test]
@@ -159,21 +165,25 @@ fn a_crash_at_each_write_and_sector_landing_of_a_first_format_formats_or_opens_a
         let _held = stand_in.hold();
         let roots = formatted();
         let sectors = unit() as usize / SECTOR;
-        for slot in 0..2 {
-            for cut in 0..=sectors {
-                let first = landing(&roots, slot, |sector| sector < cut);
-                let case = format!("{stand_in:?} slot {slot} sector {cut}");
-                assert_eq!(start(&first, under(2)), OPENED, "{case}: the sectors below");
-                let alone = landing(&roots, slot, |sector| sector == cut);
-                assert_eq!(start(&alone, under(2)), OPENED, "{case}: that sector alone");
+        for label in [Labeled::Shared, Labeled::Pending(drawn())] {
+            let next = || under(2).labeled(label);
+            for slot in 0..2 {
+                for cut in 0..=sectors {
+                    let first = landing(&roots, slot, |sector| sector < cut);
+                    let case = format!("{stand_in:?} {label:?} slot {slot} sector {cut}");
+                    assert_eq!(start(&first, next()), OPENED, "{case}: the sectors below");
+                    let alone = landing(&roots, slot, |sector| sector == cut);
+                    assert_eq!(start(&alone, next()), OPENED, "{case}: that sector alone");
+                }
             }
+            let both = landing(&roots, 2, |_| false);
+            assert_eq!(start(&both, next()), OPENED, "{stand_in:?} {label:?}");
         }
-        assert_eq!(start(&roots, under(2)), OPENED, "{stand_in:?} both roots");
     }
 }
 
 #[test]
-fn a_garbage_sector_in_a_root_slot_bars_the_format_unless_the_label_is_pending() {
+fn a_garbage_sector_bars_the_format_except_in_slot_a_of_a_sealed_area_under_a_pending_label() {
     let pending = Labeled::Pending(FormatId([7; 16]));
     for stand_in in STAND_INS {
         let _held = stand_in.hold();
@@ -194,9 +204,14 @@ fn a_garbage_sector_in_a_root_slot_bars_the_format_unless_the_label_is_pending()
                 let over_root = planted(slot * unit, &torn);
                 let alone = planted(slot * unit + sector * SECTOR, &[0xA5; SECTOR]);
                 for store in [over_root, alone] {
-                    barred_unchanged(&store, &case);
+                    barred_unchanged(&store, under(2), &case);
                     let labeled = under(2).labeled(pending);
-                    assert_eq!(start(&store, labeled), OPENED, "{case}: pending");
+                    match (stand_in, slot) {
+                        (StandIn::Sealed, 0) => {
+                            assert_eq!(start(&store, labeled), OPENED, "{case}: pending");
+                        }
+                        _ => barred_unchanged(&store, labeled, &format!("{case}: pending")),
+                    }
                 }
             }
         }
@@ -221,7 +236,8 @@ fn the_look_bars_each_signature_at_its_place_and_passes_every_other_byte_of_its_
     for stand_in in STAND_INS {
         let _held = stand_in.hold();
         for (at, bytes) in &signatures {
-            barred_unchanged(&planted(*at, bytes), &format!("{stand_in:?} byte {at}"));
+            let case = format!("{stand_in:?} byte {at}");
+            barred_unchanged(&planted(*at, bytes), under(2), &case);
         }
         for (at, bytes) in &misses {
             let started = start(&planted(*at, bytes), under(2));
