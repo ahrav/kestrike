@@ -609,6 +609,7 @@
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"cells": "need-fresh", "cell": 3}],
    "in": ["Take that bound from `part.needs.fresh` of the document that holds the rows: record each undecided row as undecided, with the bound, and take no number of fresh rows below it",
+          "A record whose `reach:` line reads `instance` or `attached`, or whose `attempts:` line reads 0, has no need, fresh or standby (`need` in `failover/standbys.rs`): such a row is neither.",
           "`zones.needs.fresh`, which `status.json` prints as `part.needs.fresh`",
           "`RetirementRequested`",
           "`Replacing`",
