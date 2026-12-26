@@ -44,6 +44,7 @@ fn a_thread_kcmp_reports_on_the_leader_s_table_is_left_to_the_reads_of_that_tabl
 }
 
 fn a_thread_on_the_leader_s_table_is_left_to_the_reads_of_that_table() {
+    crate::exact_child::child_only();
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one uses the leader's table and one holds its own after
     // `unshare(CLONE_FILES)`. procfs shows a shared table identically under
