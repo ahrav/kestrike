@@ -1239,14 +1239,9 @@ impl Watch {
         })
     }
 
-    /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
-    /// owner is silent to this observer.
-    ///
     /// The arbiter refuses for want of a quorum ahead of its gray and clock checks, and a cycle with no counting vote
     /// never reaches it. The second arm therefore reads those checks here: the observer is healthy, its clock is
-    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class. A silent
-    /// suspicion outlives heartbeats that arrive in every other window, so the arm also asks that [`Watch::hears`]
-    /// reads false.
+    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
         let braked = self.braked();
         match self.answer(n, now, clock, healthy) {
@@ -1259,9 +1254,13 @@ impl Watch {
                     && clock.trusted(&self.bounds.arbiter, now)
                     && own.is_some()
                     && (own.into_iter().chain(votes)).all(|s| !s.failure.needs_second_class())
-                    && !self.hears(p.host, now)
+                    && !self.recent(p, now)
             }
-            Some((_, answer)) => answer == Ok(n.nomination),
+            Some((p, answer)) => {
+                let gray =
+                    (self.suspicion(p, braked)).is_some_and(|s| s.failure.needs_second_class());
+                answer == Ok(n.nomination) && (gray || !self.recent(p, now))
+            }
             None => false,
         }
     }
@@ -1345,16 +1344,20 @@ impl Watch {
     /// keep `hears` true between arrivals where `2·jitter + tau < (D - 1)·h`; under bounds with a larger jitter or
     /// clock error the second limit reads false for the rest of such a gap.
     pub fn hears(&self, host: Host, now: u64) -> bool {
+        self.peers.iter().find(|p| p.host == host).is_some_and(|p| {
+            let peer = peer_of(&self.detector, p.slot);
+            self.recent(p, now) && !peer.failing(&self.bounds.detect)
+        })
+    }
+
+    fn recent(&self, p: &Watched, now: u64) -> bool {
         let b = &self.bounds.detect;
         // Invariant: `new` validated `d * h > tau + jitter + h`, so neither term overflows and the second is at least
         // `h`.
         let limit = (b.h + b.jitter).min(u64::from(b.d) * b.h - b.tau - b.jitter - 1);
-        self.peers.iter().find(|p| p.host == host).is_some_and(|p| {
-            let peer = peer_of(&self.detector, p.slot);
-            let recent = p.heard.is_some_and(|(generation, at)| {
-                generation == peer.generation() && now.saturating_sub(at) <= limit
-            });
-            recent && !peer.failing(b)
+        let current = peer_of(&self.detector, p.slot).generation();
+        p.heard.is_some_and(|(generation, at)| {
+            generation == current && now.saturating_sub(at) <= limit
         })
     }
 

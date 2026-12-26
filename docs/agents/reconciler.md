@@ -666,26 +666,34 @@ a refused takeover only while its failure detector stands behind a
 nomination of that shard at that `(g, owner, E)`, and the loop ends no owner
 on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
-with one difference: where the quorum of the probers has lapsed, the
+with two differences. Where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
-host reads itself healthy, its clock is trusted, neither the agent's own
+host reads itself healthy, its clock is trusted, and neither the agent's own
 suspicion of the owner nor a vote that still counts needs a second observer
-class, and no healthy heartbeat of the owner reached the agent within about
-one detector window (`Watch::hears`). It is a reading alone: it mints no
-witness and starts no takeover. A vote that reads the owner alive, a
-detector window that reads it alive and an unobserved window each end the
-cycle, and the owner's heartbeats turn the suspicion gray, which one
-observer class does not nominate on. The reading therefore ends with the
-owner's first healthy heartbeat where the quorum has lapsed, and about two
-detector windows behind its return where the quorum stands, later where
-messages are lost. The owner keeps its attach on every report sealed from
-then on.
+class. And with a quorum or without one, the nomination stands no more while
+the agent hears the owner: the newest heartbeat it admitted from the owner is
+healthy and at most about one detector window old (`Watch::recent`). One
+nomination stands while the owner is heard, the one that the arbiter accepts
+under the agent's gray suspicion, on the counted votes of two observer
+classes: the heartbeats of an owner whose progress stands still keep
+arriving. It is a reading alone: it mints no witness and starts no takeover.
+A vote that reads the owner alive, a detector window that reads it alive and
+an unobserved window each end the cycle.
 
-Two limits stay. An owner that is heard again behind the seal, or so shortly
-ahead of it that the reading still stands, is ended on that report. A
-standby that hears neither the owner nor a prober, while too few hosts are
-suspected for its agent to suspect itself, keeps the age until the attempt
-passes the silent window.
+The reading therefore ends with the owner's first healthy heartbeat, whether
+or not the quorum stands, and the owner keeps its attach on every report
+sealed while it is heard, that gray suspicion aside. Its suspicion clears
+later: a silent one lasts for `exit_windows` windows in a row that each bring
+a healthy heartbeat, and for at least `dwell`. That time matters in two
+cases. Where heartbeats are lost ahead of that exit, the reading comes back
+once the last one is older than about one window. And an owner that was
+silent and then sends heartbeats while its progress stands still gives no
+nomination until that exit turns its suspicion gray.
+
+Two limits stay. An owner whose first heartbeat reaches the agent behind the
+seal is ended on that report. A standby that hears neither the owner nor a
+prober, while too few hosts are suspected for its agent to suspect itself,
+keeps the age until the attempt passes the silent window.
 
 The silent window bounds the age that the loop counts. The attempt's real age
 at the end's last reading of the clock can exceed it by up to one report

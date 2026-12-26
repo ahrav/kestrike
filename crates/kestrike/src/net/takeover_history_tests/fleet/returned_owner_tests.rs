@@ -195,7 +195,8 @@ impl Ran {
 
 /// The round of the seal whose report the End's tick reads.
 const SEAL: u64 = 20;
-const RETURN_READ_ROUNDS: u64 = 3;
+const RETURN_READ_ROUNDS: u64 = 1;
+const READ_BEHIND_THE_SEAL: u64 = SEAL - RETURN_READ_ROUNDS;
 
 #[test]
 fn an_owner_heard_again_ahead_of_the_standby_s_seal_keeps_its_shard_and_one_heard_behind_it_is_ended()
@@ -232,6 +233,28 @@ fn an_owner_heard_again_ahead_of_the_standby_s_seal_keeps_its_shard_and_one_hear
 }
 
 #[test]
+fn an_owner_cut_off_from_round_33_keeps_its_attach_unless_it_is_silent_at_the_seal_of_round_40() {
+    const CUT: u64 = 33;
+    const NEXT_SEAL: u64 = 2 * SEAL;
+    let cut = |heal| episode(Trigger::AtTime(CUT), vec![AT], Action::Partition, heal);
+    for rounds in [4, 5] {
+        let ran = ran(vec![cut(Some(rounds))], |_, _| {});
+        assert_eq!(ran.changed, Some(CUT + rounds));
+        let row = format!("silent for {rounds} rounds");
+        let refusals = ran.refusals();
+        let sealed = refusals.iter().find(|of| of.0 == NEXT_SEAL);
+        let expected = (NEXT_SEAL, BOOT, None);
+        assert_eq!(sealed, Some(&expected), "{row}: a refusal with no age");
+        ran.keeps_its_owner(&[BOOT], &row);
+    }
+    let ran = ran(vec![cut(None)], |_, _| {});
+    assert_eq!(ran.ends(), [(NEXT_SEAL, StepVerdict::Advance)]);
+    assert_eq!(ran.mark(), Some(NEXT_SEAL + 50));
+    assert_eq!(ran.tenures(), [(H3, BOOT), (H0, BOOT + 1)]);
+    assert_eq!(taken(&ran.report), [(ran.before.shard.get(), H0)]);
+}
+
+#[test]
 fn a_raise_ahead_of_the_end_s_parked_volume_write_is_taken_over_at_the_mark_with_no_new_nomination()
 {
     let release = episode(
@@ -240,7 +263,11 @@ fn a_raise_ahead_of_the_end_s_parked_volume_write_is_taken_over_at_the_mark_with
         Action::StoreWrite(Arm::Pass),
         None,
     );
-    let script = vec![silent(17), kill(Trigger::When(parked)), release];
+    let script = vec![
+        silent(READ_BEHIND_THE_SEAL),
+        kill(Trigger::When(parked)),
+        release,
+    ];
     let ran = ran(script, |fleet, volume| {
         let effects = Rc::clone(&fleet.reconcilers[0].effects);
         let park = park_each(Rc::clone(&effects), fleet.store.clone(), volume);
@@ -252,7 +279,8 @@ fn a_raise_ahead_of_the_end_s_parked_volume_write_is_taken_over_at_the_mark_with
 #[test]
 fn a_raise_inside_the_end_s_requests_is_taken_over_at_the_mark_with_no_new_nomination() {
     let raised = Trigger::When(|fleet| fleet.record_now(AT).attempts == RAISED);
-    let ran = ran(vec![silent(17), kill(raised)], |fleet, volume| {
+    let script = vec![silent(READ_BEHIND_THE_SEAL), kill(raised)];
+    let ran = ran(script, |fleet, volume| {
         let shard = Key::Shard(fleet.record_now(AT).shard);
         let store = fleet.store.clone();
         let raises: Hook = Box::new(move || {
@@ -269,7 +297,8 @@ fn a_raise_inside_the_end_s_requests_is_taken_over_at_the_mark_with_no_new_nomin
 #[test]
 fn an_owner_whose_restart_commits_ahead_of_the_end_s_requests_serves_and_no_fence_follows() {
     let nominated = Trigger::When(|fleet| fleet.log.addressed == 10);
-    let ran = ran(vec![silent(17), kill(nominated)], |_, _| {});
+    let script = vec![silent(READ_BEHIND_THE_SEAL), kill(nominated)];
+    let ran = ran(script, |_, _| {});
     ran.keeps_its_owner(&[BOOT, RAISED], "a restart ahead of the End");
     let refusals = ran.refusals();
     let sealed = refusals.iter().find(|of| of.0 == SEAL);

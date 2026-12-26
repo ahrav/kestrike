@@ -2985,3 +2985,153 @@ fn the_tenures_a_full_heartbeat_omits_are_nominated() {
     let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
     assert_eq!(shards, [owned - 1, owned]);
 }
+
+fn stands(w: &Watch, n: &Nominated, t: u64) -> bool {
+    w.stands(n, t, clock(t), true)
+}
+
+fn silent_and_nominated() -> (Watch, Nominated) {
+    let mut w = watch(&[record(1, 11, 2)]);
+    w.heartbeat(&stalled(11, 1), key, 5).unwrap();
+    for t in [10, 20, 30, 40] {
+        tick(&mut w, t);
+    }
+    answer(&mut w, 40, SILENT);
+    tick(&mut w, 50);
+    let [n] = w.published() else {
+        panic!("one nomination: {:?}", w.published());
+    };
+    let n = *n;
+    assert!(valid(&w, &n, 50) && stands(&w, &n, 50));
+    (w, n)
+}
+
+fn own(w: &Watch) -> Option<Failure> {
+    match w.liveness(host(11)) {
+        Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
+        _ => None,
+    }
+}
+
+#[test]
+fn an_owner_heard_under_a_standing_quorum_is_nominated_no_more_until_its_heartbeat_ages_out() {
+    let (mut w, n) = silent_and_nominated();
+    answer(&mut w, 50, SILENT);
+    assert!(stands(&w, &n, 54));
+    w.heartbeat(&beat(11, 7, 2, &[]), key, 55).unwrap();
+    tick(&mut w, 60);
+    tick(&mut w, 70);
+    assert_eq!(own(&w), Some(Failure::Silent));
+    for t in [70, 71] {
+        assert!(valid(&w, &n, t), "{t}: the quorum stands");
+    }
+    assert!(
+        !stands(&w, &n, 70),
+        "one empty window, 15 behind the receipt"
+    );
+    assert!(stands(&w, &n, 71), "h + jitter = 15 has passed");
+    w.heartbeat(&beat(11, 7, 3, &[]), key, 72).unwrap();
+    assert!(valid(&w, &n, 72) && !stands(&w, &n, 72));
+}
+
+#[test]
+fn a_stalled_owner_that_is_heard_is_nominated_by_a_gray_suspicion_of_two_classes_alone() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let mut n = None;
+    for window in 1..=30 {
+        let t = window * H;
+        w.heartbeat(&stalled(11, window), key, t - 5).unwrap();
+        answer(&mut w, t - 5, GRAY);
+        for at in t - 5..t {
+            assert!(n.is_none_or(|n| stands(&w, &n, at)), "{at}");
+        }
+        tick(&mut w, t);
+        n = n.or(w.published().first().copied());
+        for at in t..t + 5 {
+            assert!(n.is_none_or(|n| stands(&w, &n, at)), "{at}");
+        }
+        assert_eq!(n.is_some(), t >= 50, "{t}: nominated on four flat windows");
+    }
+
+    let (mut w, n) = silent_and_nominated();
+    for t in (60..=120).step_by(H as usize) {
+        w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+        answer(&mut w, t - 5, GRAY);
+        let gray = |w: &Watch| own(w) == Some(Failure::Gray);
+        assert!(valid(&w, &n, t - 5), "{t}: the arbiter accepts the votes");
+        assert_eq!(stands(&w, &n, t - 5), gray(&w), "{t}: ahead of the close");
+        tick(&mut w, t);
+        assert_eq!(
+            gray(&w),
+            t >= 70,
+            "{t}: two exit windows, and a dwell of 30 from 40"
+        );
+        assert!(valid(&w, &n, t));
+        assert_eq!(stands(&w, &n, t), gray(&w), "{t}: behind the close");
+    }
+}
+
+#[test]
+fn a_lapsed_quorum_keeps_no_nomination_of_an_owner_heard_in_every_other_window_with_flat_counters()
+{
+    let (mut w, n) = silent_and_nominated();
+    answer(&mut w, 50, Reading::Unknown);
+    assert!(!valid(&w, &n, 54) && stands(&w, &n, 54), "a silent owner");
+    for t in (60..=200).step_by(H as usize) {
+        if t % 20 == 0 {
+            w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+        }
+        answer(&mut w, t - 5, Reading::Unknown);
+        tick(&mut w, t);
+        assert_eq!(
+            own(&w),
+            Some(Failure::Silent),
+            "{t}: no two exit windows in a row"
+        );
+        assert!(!w.hears(host(11), t), "{t}: three stalled windows");
+        assert!(!valid(&w, &n, t), "{t}: the quorum has lapsed");
+        assert!(!stands(&w, &n, t), "{t}: the owner is heard");
+    }
+}
+
+#[test]
+fn a_stalled_owner_heard_in_every_other_window_never_turns_gray_and_is_nominated_no_more() {
+    for votes in [SILENT, GRAY] {
+        let (mut w, n) = silent_and_nominated();
+        for t in (60..=300).step_by(H as usize) {
+            if t % 20 == 0 {
+                w.heartbeat(&stalled(11, t / H), key, t - 5).unwrap();
+            }
+            answer(&mut w, t - 5, votes);
+            tick(&mut w, t);
+            assert_eq!(own(&w), Some(Failure::Silent), "{t}: not gray");
+            assert_eq!(w.stalled(host(11)), Some(t as u32 / 10 - 1), "{t}");
+            assert!(valid(&w, &n, t), "{t}: two classes count");
+            assert!(!stands(&w, &n, t), "{t}: heard, and not gray");
+        }
+    }
+}
+
+#[test]
+fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_behind_the_return() {
+    let mut w = watch(&[record(1, 11, 2)]);
+    let mut n = None;
+    for window in 1..=9 {
+        let t = window * H;
+        if window <= 6 {
+            w.heartbeat(&stalled(11, window), key, t - 5).unwrap();
+        }
+        answer(&mut w, t - 5, GRAY);
+        tick(&mut w, t);
+        n = n.or(w.published().first().copied());
+    }
+    let n = n.expect("the stalled owner's nomination");
+    assert_eq!(own(&w), Some(Failure::Silent), "three empty windows");
+    assert!(stands(&w, &n, 90));
+    w.heartbeat(&stalled(11, 10), key, 95).unwrap();
+    answer(&mut w, 95, GRAY);
+    assert!(valid(&w, &n, 99) && !stands(&w, &n, 99));
+    tick(&mut w, 100);
+    assert_eq!(own(&w), Some(Failure::Gray));
+    assert!(stands(&w, &n, 100));
+}

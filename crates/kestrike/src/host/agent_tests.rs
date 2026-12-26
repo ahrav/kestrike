@@ -6001,7 +6001,22 @@ fn refused_seals(
     beats: impl Fn(u64) -> Option<Header>,
     own: impl Fn(u64) -> (Clock, Phase),
 ) -> Vec<(u64, Option<u64>, bool)> {
-    let records = [record(1, 11, Some(OWN)), record(2, OWN, Some(11))];
+    refused_seals_beside(|_| Some(true), until, reads, beats, own)
+}
+
+fn refused_seals_beside(
+    health_of_12_and_14: impl Fn(u64) -> Option<bool>,
+    until: u64,
+    reads: impl Fn(u64) -> [Reading; 2],
+    beats: impl Fn(u64) -> Option<Header>,
+    own: impl Fn(u64) -> (Clock, Phase),
+) -> Vec<(u64, Option<u64>, bool)> {
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, OWN, Some(11)),
+        record(3, 12, None),
+        record(4, 14, None),
+    ];
     let target = Target::of(&records[0]);
     let mut agent = synced(&records, &[]);
     let mut seals = Vec::new();
@@ -6013,8 +6028,14 @@ fn refused_seals(
                 voted.map(move |(prober, read)| answer(request, prober, host(OWN), read))
             })
             .collect();
-        let beats: Vec<_> = (beats(now).iter())
-            .map(|beat| sealed(beat, &[], OWN))
+        let others = [12, 14].into_iter().filter_map(|owner| {
+            health_of_12_and_14(now).map(|healthy| Header {
+                healthy,
+                ..header(owner, 1, now / H)
+            })
+        });
+        let beats: Vec<_> = (beats(now).into_iter().chain(others))
+            .map(|beat| sealed(&beat, &[], OWN))
             .collect();
         let (clock, phase) = own(now);
         let waits = waiting(target, RecoveryOutcome::Refused, Some(now));
@@ -6067,7 +6088,7 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
         _ => [SILENT; 2],
     };
     let lapsed: Reads = |now| match now {
-        ..60 => [SILENT; 2],
+        ..=60 => [SILENT; 2],
         _ => [Reading::Unknown; 2],
     };
     let healthy: Beats = |now| (now >= 50).then(|| header(11, 1, now / H));
@@ -6081,30 +6102,30 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
     };
     let returned: Beats = |now| {
         let beat = header(11, 1, now / H);
-        [50, 70, 80].contains(&now).then_some(Header {
+        [10, 60, 70].contains(&now).then_some(Header {
             io: 1,
             completions: 1,
             ..beat
         })
     };
     let silent: Reads = |_| [SILENT; 2];
-    let rows: [(&str, Reads, Beats, u64, Option<u64>); 5] = [
-        ("silence", silent, |_| None, 90, Some(ATTEMPT_US)),
-        ("a vote ALIVE", vetoed, |_| None, 60, None),
-        ("heartbeats with progress", silent, healthy, 90, None),
-        ("heartbeats with none", silent, stalled, 90, None),
+    let stood = Some(ATTEMPT_US);
+    let rows: [(&str, Reads, Beats, [Option<u64>; 2]); 5] = [
+        ("silence", silent, |_| None, [stood; 2]),
+        ("a vote ALIVE at 50", vetoed, |_| None, [None, stood]),
+        ("heartbeats with progress", silent, healthy, [None; 2]),
+        ("heartbeats with none", silent, stalled, [None; 2]),
         (
-            "a gray suspicion with no quorum",
+            "a gray suspicion with no quorum, last heard at 70",
             lapsed,
             returned,
-            90,
-            None,
+            [None; 2],
         ),
     ];
-    for (row, reads, beats, until, age) in rows {
-        let seals = refused_seals(until, reads, beats, sound);
-        let last = seals.last().map(|&(at, age, _)| (at, age));
-        assert_eq!(last, Some((until, age)), "{row}: {seals:?}");
+    for (row, reads, beats, [next, later]) in rows {
+        let seals = refused_seals(90, reads, beats, sound);
+        let ages: Vec<_> = seals.iter().map(|&(at, age, _)| (at, age)).collect();
+        assert_eq!(ages, [(60, next), (90, later)], "{row}: {seals:?}");
     }
 }
 
@@ -6183,6 +6204,36 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
     for (row, reads, beats, own, age) in rows {
         let seals = refused_seals(90, reads, beats, own);
         assert_eq!(seals.last(), Some(&(90, age, false)), "{row}: {seals:?}");
+    }
+
+    type Health = fn(u64) -> Option<bool>;
+    let declared: Beats = |now| {
+        Some(Header {
+            healthy: false,
+            ..header(11, 1, now / H)
+        })
+    };
+    let declaring: Health = |now| Some(now < 50);
+    let falling_silent: Health = |now| (now <= 50).then_some(true);
+    let rows: [(&str, Beats, Health, Option<u64>); 3] = [
+        ("a declared suspicion", declared, |_| Some(true), stood),
+        (
+            "a declared suspicion, braked by three declarations",
+            declared,
+            declaring,
+            None,
+        ),
+        (
+            "an observer that suspects itself on three silent owners",
+            none,
+            falling_silent,
+            None,
+        ),
+    ];
+    for (row, beats, health, age) in rows {
+        let seals = refused_seals_beside(health, 90, lapsed, beats, sound);
+        let expected = [(60, stood, false), (90, age, false)];
+        assert_eq!(seals, expected, "{row}");
     }
 }
 
