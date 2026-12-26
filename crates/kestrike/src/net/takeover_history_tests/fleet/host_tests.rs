@@ -19429,3 +19429,33 @@ fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_settle_under_a
     assert_eq!(both.credit(), Verdict::Pass, "H0 and H3 hold");
     assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
 }
+
+/// On `small` H0 serves shards 1 to 3. The stall of shard 1's volume holds H0, and its processes for shards 2 and 3
+/// restart at an ended attach and park. The stall of shard 2's volume meets H0 as the cell's holder while the
+/// store is away. Each of the two processes parks once.
+#[test]
+fn a_stall_that_meets_a_parked_holder_starts_no_second_incarnation_of_its_process() {
+    let config = Config::settle(1);
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let episodes = [
+        (6, Action::Stall(0), 1),
+        (30, Action::Stall(1), 20),
+        (38, Action::Outage, 6),
+    ];
+    for (at, action, heal) in episodes {
+        fleet.faults.push(Episode {
+            trigger: Trigger::AtTime(at),
+            scope: Vec::new(),
+            action,
+            heal: Some(heal),
+        });
+    }
+    let admitted = fleet.faults.admit(config.profile);
+    admitted.expect("a script the profile admits");
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let parked = report.hosts.parks.iter().filter(|park| park.host == H0);
+    let parked: Vec<u32> = parked.map(|park| park.shard).collect();
+    assert_eq!(parked, [2, 3]);
+}

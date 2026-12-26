@@ -442,7 +442,7 @@ impl Fleet<'_> {
     /// The injector's stall or loss of cell `at`'s volume: the serving tenure drops without quiesce, the holder's
     /// incarnation runs its role read and `host::recover` over a device that completes no reservation command, and a
     /// loss window opens for the shards that serve. The faulted shard has no tenure, so the episode offers it no
-    /// GET.
+    /// GET. A holder whose process is parked on the cell stays parked.
     pub(super) fn fail_volume<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -488,6 +488,10 @@ impl Fleet<'_> {
         }
         self.crashes += 1;
         let member = self.cells[at].holder;
+        // A parked holder's process stays parked through the fault.
+        if self.parked_on(at).contains(&member) {
+            return self.open_loss(live, vec![at], super::hosts::Ends::Hosts);
+        }
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
@@ -942,10 +946,12 @@ impl Fleet<'_> {
         let ended = self.rerun_starts.remove(&(at, member));
         let recurred = self.recurred.remove(&(at, member));
         // A host that stopped runs no incarnation, and one that already serves the cell needs none. A host whose
-        // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat.
+        // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat. A
+        // parked process is the member's running process for the shard.
         let serves = live[at].is_some() && self.cells[at].holder == member;
         let returns = self.returns.contains(&(at, member));
-        if self.hosts[member].up != Up::Running || serves || returns {
+        let parked = self.parked_on(at).contains(&member);
+        if self.hosts[member].up != Up::Running || serves || returns || parked {
             self.log.rerun_dropped += 1;
             return Ok(());
         }
