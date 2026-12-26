@@ -46,10 +46,9 @@
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs with `setup_cmd=true`: the install step of
 # the pinned SPDK's python/Makefile runs `$(setup_cmd)`.
-# `build` keeps the effective build inputs (the
-# configure options, make variables, compiler version, compiler environment
-# and, where PREFIX as spelled differs from its resolved path, both paths) as
-# PREFIX/share/spdk-sys/build-inputs.txt, writes
+# `build` records its build inputs in
+# PREFIX/share/spdk-sys/build-inputs.txt, whose lines "The tool native-install"
+# of docs/agents/tools.md lists, writes
 # PREFIX/share/spdk-sys/build.txt (the `Source` line of the checked-out
 # commits and the measurement `measure` takes of the fresh install), and runs
 # `record`.
@@ -159,12 +158,12 @@
 #       calls, a trap, another option, another variable of the shell, a name
 #       a function declares `local` under the option `localvar_inherit`, and
 #       an attribute on a name of the caller's that the script reads or
-#       exports, as TMPDIR, RUSTUP_HOME and CARGO_HOME. The script checks
-#       none of it and, beyond the options it sets by `set` and `shopt`, the
-#       mask of `build` and the traps of its stop, resets none of it. The
-#       file is its caller's own text and runs as the caller does: what it
-#       changes is the caller's to answer for, as a program ahead on PATH
-#       is.
+#       exports, as TMPDIR, RUSTUP_HOME and CARGO_HOME, and as CC, which the
+#       job of `build` exports in its own subshell. The script checks none
+#       of it and, beyond the options it sets by `set` and `shopt`, the mask
+#       of `build` and the traps of its stop, resets none of it. The file is
+#       its caller's own text and runs as the caller does: what it changes
+#       is the caller's to answer for, as a program ahead on PATH is.
 #
 # Of the entries of native/patches, which `measure` and `build` read through
 # the words `patches` and `apply` of the tool `native-install`:
@@ -217,9 +216,9 @@ plain() {
     shift
   done
 }
-plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED RECORD_BYTES_MAX CONFIGURE \
-  MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock group stopped \
-  starting earlier tree work probes
+plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED TREE_NAME RECORD_BYTES_MAX \
+  CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock \
+  group stopped starting earlier tree work probes
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
 # to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
 # root. With the option off, every match of this script reads the bytes it names.
@@ -253,6 +252,8 @@ NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
 # LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
 LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
+# TREE_NAME gives the build tree's paths in an archive one name across builds.
+TREE_NAME=/spdk-sys-build
 # The most bytes of an install's build record that `record` reads, 1 MiB: `RECORD_BYTES_MAX` of native/select.rs,
 # under which the crate's build reads the same record.
 RECORD_BYTES_MAX=1048576
@@ -549,7 +550,7 @@ module_absent() {
 
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held machine program programs version status=0
+  local applied entry new compiler shared held machine program programs version status=0 physical map
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -602,6 +603,12 @@ build() {
   tree=$(mktemp -d)
   # `group` identifies the process group shared by `configure`, `make` and `make install` while that job runs.
   stop_traps "the build"
+  physical=$(cd -P -- "$tree" && pwd -P) || die "the build tree $tree does not resolve"
+  [[ $tree != *[!$LISTED]* && $physical != *[!$LISTED]* ]] \
+    || die "the build tree $tree, which resolves to $physical, holds a byte outside $LISTED, and the compilers' prefix map names it as one word; set TMPDIR to a directory of those bytes"
+  map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
+  [ "$physical" = "$tree" ] \
+    || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
@@ -616,8 +623,9 @@ build() {
   # With `set -m`, the background subshell leads its process group, so `$!` is the process group ID.
   earlier=${!-} starting=1
   set -m
-  (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
-    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
+  (cd "$tree/spdk" && export CC="${CC:-cc} $map" \
+    && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
+    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" "CXX=c++ $map" \
     && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage" setup_cmd=true) &
   group=$! starting=
   set +m
@@ -679,6 +687,7 @@ build() {
       printf 'make %s\n' "${variables[@]}"
       printf 'cc %s\n' "$compiler"
       printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
+      printf 'map -ffile-prefix-map=TREE=%s -fdebug-prefix-map=TREE=%s\n' "$TREE_NAME" "$TREE_NAME"
       [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
       > "$new"
     chmod 0644 -- "$new"

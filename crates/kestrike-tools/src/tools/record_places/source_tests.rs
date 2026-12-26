@@ -11,17 +11,25 @@ use std::{
     path::Path,
 };
 
+use super::committed;
 #[cfg(target_os = "linux")]
 use super::in_tree;
-use super::{committed, standing};
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use crate::tools::no_python::WHOLE;
+
+fn standing(text: &[u8], words: &str) -> Vec<usize> {
+    super::standing(text, words, usize::MAX).expect("the lines fit")
+}
 
 #[test]
 fn words_stand_on_each_line_that_holds_them_whole() {
     let text = b"first line\nthe words here\nagain the words\nthe\nwords\n";
     assert_eq!(standing(text, "the words"), [2, 3]);
+    assert_eq!(super::standing(text, "the words", 2), Some(vec![2, 3]));
+    assert_eq!(super::standing(text, "the words", 1), None);
+    assert_eq!(super::standing(text, "absent", 0), Some(Vec::new()));
+    assert_eq!(super::standing(text, "first line", 0), None);
     assert_eq!(standing(text, "first line"), [1]);
     assert_eq!(standing(text, "the\nwords"), []);
     assert_eq!(standing(text, "absent"), []);
@@ -33,6 +41,7 @@ fn words_stand_on_each_line_that_holds_them_whole() {
     assert_eq!(standing(b"one\r\ntwo\r\n", "two\r"), [2]);
     assert_eq!(standing(b"ab", "abc"), []);
     assert_eq!(standing(b"a\n\nb\n", "\n"), []);
+    assert_eq!(standing(b"a\0b\n\xff\0words\n", "words"), [2]);
 }
 
 #[cfg(target_os = "linux")]
@@ -213,6 +222,7 @@ fn the_size_git_states_decides_whether_a_blob_is_read() {
     let unstated = "src/a.rs: git cat-file -s states no size of the file".to_owned();
     for size in [
         "",
+        "\\n",
         "5",
         "+5\\n",
         " 5\\n",
@@ -235,6 +245,24 @@ fn past(size: u64) -> String {
     format!(
         "git cat-file blob {ID}: Git wrote more than {size} bytes to standard output and is stopped"
     )
+}
+
+#[test]
+fn a_reply_of_one_line_that_runs_past_its_cap_is_refused() {
+    let long = "printf '%0200d\\n' 5";
+    let stopped = "Git wrote more than 128 bytes to standard output and is stopped";
+    let typed = format!("case $2 in -t) {long};; esac");
+    let sized = format!("case $2 in -t) printf 'blob\\n';; -s) {long};; esac");
+    let replies = [
+        blob(&typed, 9).map(drop),
+        blob(&sized, 9).map(drop),
+        super::commit(&stand_in(long), ID),
+        super::resolved(&stand_in(long), ID, "src/a.rs", ID),
+    ];
+    for (at, reply) in replies.into_iter().enumerate() {
+        let refused = reply.expect_err("a reply past the cap");
+        assert!(refused.ends_with(stopped), "{at}: {refused}");
+    }
 }
 
 #[test]

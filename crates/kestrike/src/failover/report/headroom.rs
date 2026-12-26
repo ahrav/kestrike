@@ -7,7 +7,8 @@ use core::cmp::Ordering;
 use core::num::NonZeroU64;
 
 use super::{Detector, Gauge, Headroom, Members, RecoveryStatus};
-use crate::bind::Mappings;
+use crate::bind::{Host, Mappings};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::host::WatchCensus;
 use crate::failover::records::VolumeId;
 use crate::storage::{HostShare, Reading};
@@ -286,6 +287,10 @@ pub fn host_recovery_io(peaks: impl IntoIterator<Item = Gauge>, share: HostShare
         Gauge::Unavailable => None,
     });
     slots(sum, NonZeroU64::new(share.bytes.saturating_mul(2)))
+}
+
+pub fn shown_instance(host: &Host) -> Option<InstanceId> {
+    InstanceId::new(&host.shown_instance()?)
 }
 
 impl Detector {
