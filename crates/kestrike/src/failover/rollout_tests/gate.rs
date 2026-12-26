@@ -1935,6 +1935,44 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
     );
 }
 
+/// The final entry of a hold on a collided or metadata-failed load names its pair under a shard the view omits,
+/// as every entry that may hold a role does. Host 1's report holds the one entry of shard 6, which the view omits
+/// and whose record names no standby: the agent seals one entry a volume, so the hold's final entry stands in the
+/// place of the entry its process reported before. A serving entry, an unloadable hold's final entry and the
+/// hold's entry with no refusal each hold the host's restart `Inventory`, where a report with no entry of the
+/// shard lets the gate admit it.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_names_its_pair_under_an_omitted_shard() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::{held_unloadable, held_unrefused};
+    let restarted = |change: &dyn Fn(&mut World)| {
+        let mut world = solo();
+        world.put(shard_record(6, 1, None));
+        world.inputs.inventory = false;
+        world.omitted.push(shard(6));
+        change(&mut world);
+        let mut gate = gate_with(2, 2);
+        let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        (restart.state, restart.reason, admitted_pairs(&restart))
+    };
+    let held = (State::Held, Some(Reason::Inventory), Vec::new());
+    assert_eq!(restarted(&|_| {}), held, "a serving entry");
+    let unloadable = |world: &mut World| {
+        let serving = *world.entry(6);
+        *world.entry(6) = held_unloadable(&serving);
+    };
+    assert_eq!(restarted(&unloadable), held, "an unloadable hold's entry");
+    let absent = restarted(&|world| world.unreported.push(shard(6)));
+    assert_eq!(absent.2, [(1, 1)], "no entry of the shard");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let unrefused = |world: &mut World| {
+            let serving = *world.entry(6);
+            *world.entry(6) = held_unrefused(&serving, ending);
+        };
+        assert_eq!(restarted(&unrefused), held, "{ending:?}");
+    }
+}
+
 #[test]
 fn a_transfer_by_the_owner_of_an_omitted_shard_is_refused_inventory() {
     let mut world = World::new();
@@ -2088,6 +2126,60 @@ fn assert_refused_inventory((restart, transfer): &(TickOutcome, TickOutcome), ca
 fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str) {
     assert_eq!(admitted_pairs(restart), [(1, 1)], "{case}");
     assert_eq!(admitted_pairs(transfer), [(3, 3)], "{case}");
+}
+
+/// Each of the gate's two inventory reads counts the final entry of a hold on a collided or metadata-failed load,
+/// in a scene the other read does not decide.
+///
+/// - The names (`omitted`): host 2's report holds the final entry in the place of its entry of shard 6, host 1's
+///   own report holds no entry of the shard, and the listing shows host 1 attached to the volume. The entry names
+///   the volume, so host 1's restart and the transfer onto it are refused `Inventory`; with the listing showing
+///   host 1 detached both are admitted. A `Removed` command of shard 6 is refused `Inventory` by the same name,
+///   and accepted where no report holds an entry of the shard.
+/// - The admission's read of the acting host's own report: host 1's report holds the final entry of the shard's
+///   volume and the listing shows host 1 detached, so no name refuses. The report's own entry does.
+#[test]
+fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata::{Collided, MetadataFailed};
+    use crate::failover::report::tests::held_unrefused;
+    let named: [Spoil; 2] = [
+        |world| *world.entry(6) = held_unrefused(world.entry(6), Collided),
+        |world| *world.entry(6) = held_unrefused(world.entry(6), MetadataFailed),
+    ];
+    for spoil in named {
+        let removal = |spoil: Spoil| {
+            let (mut gate, mut world) = owner_in_flight(false);
+            world.unlisted.push(shard(6));
+            spoil(&mut world);
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(20);
+            let command = Command::Removed {
+                shard: shard(6),
+                directory: world.directory,
+            };
+            tick(&mut gate, &mut world, vec![command]).decisions
+        };
+        assert_eq!(removal(spoil), [Decision::Refused(Reason::Inventory)]);
+        let unreported: Spoil = |world| world.unreported.push(shard(6));
+        assert_eq!(removal(unreported), [Decision::Accepted], "no entry");
+        let attached = standby_outcomes(None, Some, spoil);
+        assert_refused_inventory(&attached, "named by another host's report");
+        assert_admitted(&standby_outcomes(None, owner_alone, spoil), "detached");
+    }
+    let own: [Spoil; 2] = [
+        |world| {
+            let held = held_unrefused(world.entry(6), Collided);
+            world.departed.push((host(1), held));
+        },
+        |world| {
+            let held = held_unrefused(world.entry(6), MetadataFailed);
+            world.departed.push((host(1), held));
+        },
+    ];
+    for spoil in own {
+        let detached = standby_outcomes(None, owner_alone, spoil);
+        assert_refused_inventory(&detached, "listed by the host's own report");
+    }
 }
 
 /// Host 1's report holds no entry of shard 6's volume, and the listing shows that volume attached to host 1.

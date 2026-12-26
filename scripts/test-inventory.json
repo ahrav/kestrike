@@ -2916,6 +2916,7 @@
             "host::agent::tests::a_reply_to_a_request_of_an_earlier_boot_never_binds",
             "host::agent::tests::a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_held_host_unhealthy",
             "host::agent::tests::a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key",
+            "host::agent::tests::a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row",
             "host::agent::tests::a_retracked_prober_answers_unknown_until_it_admits_a_heartbeat_of_the_new_generation",
             "host::agent::tests::a_self_suspecting_prober_answers_unknown",
             "host::agent::tests::a_sent_request_unanswered_past_its_vote_lifetime_takes_no_reply",
