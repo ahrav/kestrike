@@ -151,11 +151,12 @@ bash scripts/tool.sh judge-tlc pins --evidence evidence
 
 `pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
 The TLC lane writes the runner evidence, identity and command records. `pins`
-reads the profile from `tlc.argv`, applies every check of
-`judge` except the comparisons with the `cases` map and with the lane's
-`commit.txt`, and prints each entry,
+reads the profile from `tlc.argv`, judges the run as `judge` does except for
+the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
-those checks credit. Every other section of the registry must already hold,
+that judgment credits. It reads none of the inputs that `judge` binds in its
+receipt alone, `pins.txt` and the lane's `commit.txt` among them, so `judge` can
+refuse a run that `pins` prints. Every other section of the registry must already hold,
 so a new case is in its tier's `profiles` list before `pins` prints its entry.
 Every case is in the `pr` tier, so a `pr` run prints every entry.
 
@@ -232,9 +233,12 @@ TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. The runner bounds each Java start. The lane gives the runner command the time left from twice
-`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace
-and judgment follow that command. The constant records the longest scheduled
+earns no TLC credit. The runner bounds each Java start, and a start that passes
+its bound ends the runner with 124, which the judge reads as an interrupted run.
+The lane gives the runner command the time left from twice
+`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace,
+the judgment and the closing checks of the lock and the checkout
+follow that command. The constant records the longest scheduled
 run used to set the allowance.
 
 ### Unreached spans
