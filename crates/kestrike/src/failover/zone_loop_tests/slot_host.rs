@@ -788,6 +788,61 @@ fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_na
     cell.clean();
 }
 
+#[test]
+fn an_enrolled_slot_host_the_listing_omits_takes_its_attach_request_ahead_of_its_designation() {
+    use super::world::AttachFault;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let designates =
+        move |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
+    let due = cell.planned(designates);
+    let before = cell.shard(1);
+    let (active, listed) = (before.active, instance(next.get()));
+    assert!(cell.volume(1).enrolled(next).is_some());
+    assert_eq!(before.standby, Some(first));
+    assert_eq!(state(&restored(&due)), ShardState::Protected);
+    cell.fixture.world.detach(active, listed);
+    let unlanded = [AttachFault::Unlanded; 64];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    let sent = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|call| **call == (active, listed))
+            .count()
+    };
+    let requests = sent(&cell);
+    let request = Step::Attach {
+        shard: shard(1),
+        host: next,
+        target: Target::of(&before),
+    };
+    for tick in 0..12 {
+        let (survey, _) = cell.tick();
+        assert_eq!(steps(&survey), [request], "tick {tick}");
+        assert_eq!(
+            cell.shard(1),
+            before,
+            "tick {tick}: the listed standby stays named"
+        );
+        assert!(
+            cell.listed(1)
+                .iter()
+                .any(|id| id == instance(first.get()).as_str())
+        );
+    }
+    assert!(
+        sent(&cell) > requests,
+        "the provider takes the entry host's attach request"
+    );
+    cell.fixture.world.faults.attach.clear();
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    cell.run_until(stuck + 4, |cell| cell.shard(1).standby == Some(next));
+    assert!(cell.listed(1).iter().any(|id| id == listed.as_str()));
+    cell.clean();
+}
+
 pub(super) fn part_tick(cell: &mut Cell) -> Tick {
     publishing_tick(cell, None)
 }
@@ -1160,4 +1215,38 @@ fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
     assert_eq!(unread, 3);
     assert_eq!(ended_us, Some(sighted_us + stuck_us));
     yields_to(&mut cell, first, next, writes);
+}
+
+#[test]
+fn a_capacity_end_gives_way_to_the_takeover_fence_s_end_of_the_same_host() {
+    use super::takeover_fence::{FRESH_US, nomination};
+    use crate::failover::records::MAX_ATTACHED;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let owner = cell.shard(1).owner;
+    let third = (1..=6)
+        .map(host)
+        .find(|host| ![owner, first, next].contains(host));
+    let third = third.unwrap();
+    super::takeover_set::attach(&mut cell, third);
+    assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
+    let end = |fenced| Step::End {
+        shard: shard(1),
+        host: third,
+        fenced,
+    };
+    let ends = |survey: &Survey| -> Vec<Step> {
+        let steps = survey.plan().steps.iter().copied();
+        steps
+            .filter(|step| [end(true), end(false)].contains(step))
+            .collect()
+    };
+    assert_eq!(ends(&cell.survey()), [end(false)], "the capacity end alone");
+    let entry = nomination(&cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == first.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert_eq!(ends(&survey), [end(true)], "the fence's end alone");
 }

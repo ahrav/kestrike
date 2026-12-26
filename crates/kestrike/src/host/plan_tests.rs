@@ -59,10 +59,10 @@ use crate::storage::{
     PoolKind, ReservationLimits, Storage, VolumeWatermarks,
 };
 
-/// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls: the
-/// values of the owner binary's lab configuration but for the largest object, which here fills one extent with
-/// its metadata, since the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB,
-/// 253,952 bytes, and the object's metadata takes 64 of them; the binary's lab file states an object of 1 MiB.
+/// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
+/// values of the owner binary's lab configuration: its largest object fills one extent with its metadata, since
+/// the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB, 253,952 bytes, and
+/// the object's metadata takes 64 of them.
 fn configured() -> Config {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
@@ -196,24 +196,40 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     assert_eq!(admitted, Ok(()));
 }
 
-/// The recovery CPUs are the thread's permitted CPUs less one, the CPU it ran on at the read: a set of one CPU
-/// fewer and inside the permitted ones. A thread that is permitted one CPU has none apart from its own.
+/// The recovery CPUs are the thread's permitted CPUs less one, and the CPU the read returns beside them is that
+/// one: it lies inside the permitted set and outside the recovery set, and no other CPU is left out. A thread
+/// bound to the returned CPU, as a start binds its thread ahead of the dataplane, runs on it, so on no CPU of
+/// the recovery set. Such a thread is permitted one CPU, and the read from it refuses and names that CPU. A
+/// read that leaves out another CPU than the one it returns, or that returns a CPU of the set, fails it.
 #[test]
-fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
-    let permitted = CpuSet::current().expect("the thread's affinity mask");
-    match recovery_cpus() {
-        Ok(recovery) => {
-            assert_eq!(recovery.len() + 1, permitted.len());
-            assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
-        }
-        Err(words) => {
-            assert_eq!(permitted.len(), 1, "{words}");
-            assert!(
-                words.starts_with("recovery CPUs: none apart from"),
-                "{words}"
-            );
-        }
-    }
+fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
+    // On a thread of its own: the case binds the thread it reads on.
+    let case = std::thread::spawn(|| {
+        let permitted = CpuSet::current().expect("the thread's affinity mask");
+        let (recovery, owner) = match recovery_cpus() {
+            Ok(read) => read,
+            Err(words) => {
+                assert_eq!(permitted.len(), 1, "{words}");
+                assert!(
+                    words.starts_with("recovery CPUs: none apart from"),
+                    "{words}"
+                );
+                return;
+            }
+        };
+        let left_out: Vec<usize> = (permitted.cpus())
+            .filter(|&cpu| !recovery.contains(cpu))
+            .collect();
+        assert_eq!(left_out, [owner as usize]);
+        assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
+        let one = CpuSet::from_cpus(&[owner as usize]).expect("a CPU of the mask");
+        one.apply_current().expect("the bind to the owner's CPU");
+        assert_eq!(crate::soak::current_cpu(), Some(owner));
+        let refused = recovery_cpus().expect_err("a thread of one CPU has no recovery CPU");
+        let words = format!("recovery CPUs: none apart from the owner's CPU {owner}");
+        assert_eq!(refused, words);
+    });
+    case.join().expect("the case's thread");
 }
 
 /// Two sizings whose layouts are equal hold equal slot counts and equal index limits. 600 keys of 1 KiB objects
@@ -340,28 +356,24 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&crowded), (vec!["client"], words));
 }
 
-/// A configuration that puts its host on the no-IOMMU allowlist is refused with that key and the plan's words,
-/// ahead of every other refusal: the same configuration with an object whose length passes its type, which
-/// the first check of the sizing refuses, is refused for the key and not for the sizing. With the key unset
-/// the configuration plans, and its dataplane's DMA policy is that of an unset key.
+/// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
+/// with `no_iommu` unset the plan's policy is closed, and with it set the policy is open, each read from the
+/// plan with no second look at the configuration. A listed host plans as an unlisted one does, with the same
+/// layout, so the key moves nothing but the policy. A plan that hands the policy a constant, either one, fails
+/// it.
 #[test]
-fn a_host_on_the_no_iommu_allowlist_is_refused_with_its_key() {
+fn the_dma_policy_admits_a_host_without_an_iommu_only_where_the_configuration_lists_it() {
     let unlisted = configured();
     assert!(!unlisted.no_iommu);
-    let plan = planned(&unlisted).expect("a host that is not listed plans");
-    let dataplane = plan.dataplane();
-    assert!(!dataplane.dma.allow_no_iommu);
+    let closed = planned(&unlisted).expect("a host that is not listed plans");
+    assert!(!closed.dataplane().dma.allow_no_iommu);
     let listed = Config {
         no_iommu: true,
         ..configured()
     };
-    let words = "no host without an IOMMU is admitted yet".to_owned();
-    assert_eq!(refusal(&listed), (vec!["no_iommu"], words.clone()));
-    let endless = Config {
-        object_bytes: u64::MAX,
-        ..listed
-    };
-    assert_eq!(refusal(&endless), (vec!["no_iommu"], words));
+    let open = planned(&listed).expect("a listed host plans");
+    assert!(open.dataplane().dma.allow_no_iommu);
+    assert_eq!(open.layout(), closed.layout());
 }
 
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's

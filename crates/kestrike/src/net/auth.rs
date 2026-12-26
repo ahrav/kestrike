@@ -14,7 +14,7 @@
 //!   # }
 //!   ```
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
-//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame gets two batches before the header's middle blocks, then, with a covered body, one before each run of up to 16 whole body blocks or before the one block of a 16-byte single-slice body, or, with no covered body, one before each of the last two compressions. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
+//! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, START, DATA, ACK and COMPLETE, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding; a covered body whose first slice holds 16 bytes and whose second is empty, a DATA frame's digest among them, ends its inner hash on one block copied from the constant [`PAD_DATA`] in [`KeyRing::tag`], [`KeyRing::authenticate`] and the one input [`KeyRing::tags`] hashes alone; the group path, which serves [`KeyRing::tag_pair`], [`KeyRing::authenticate_pair`], [`KeyRing::authenticate_group`] and the groups of four, three and two of [`KeyRing::tags`], and the vector pass assemble the same block in the stack buffer. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame with body bytes to hint gets up to two batches before the header's middle blocks, then one before each run of up to 16 whole body blocks while lines remain. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
 //! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. The header's middle blocks take one pass. When every covered body is shorter than 56 bytes, as for header-only frames and DATA digests, each chain's one last inner block takes one pass; otherwise the whole blocks at the start of each body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose covered bodies are all empty, the shape of GET, ACK and CANCEL frames, runs as one kernel pass from each chain's middle blocks through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
 //! - [`KeyRing::tags`] gives each input the tag [`KeyRing::tag`] gives it. On x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`, groups of fifteen or sixteen inputs run their inner hash chains in the sixteen 32-bit lanes of AVX-512 registers, one message block per lane per step, while every lane has a block left; each chain then finishes and takes its outer hash alone. The other inputs, on every architecture, hash through the group path [`KeyRing::authenticate_group`] uses: four chains at a time, with a remainder of five as three chains and two, of three as three chains and of two as two chains, and an input alone only when it is the one input left.
 //! - Boot nonces come from the operating system's entropy through `getrandom`, and an all-zero nonce is refused, because zero marks an absent nonce on the wire.
@@ -994,51 +994,64 @@ fn verified<'f, 'b>(
 
 /// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
 fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN] {
+    if ahead.is_empty() {
+        return unhinted(key, input);
+    }
     let mut ahead = Ahead::new(ahead);
     let mut inner = first_state(key, input);
     ahead.step();
     ahead.step();
+    if let Some(block) = digest_block(input) {
+        return ended(key, &inner, rest_blocks(input), &block);
+    }
     sha_lanes::lone(&mut inner, rest_blocks(input));
-    if input.body_len() == 0 {
-        ahead.step();
-        sha_lanes::lone(&mut inner, &[PAD_HEADER]);
-        ahead.step();
-    } else if let Some(block) = digest_block(input) {
-        ahead.step();
-        sha_lanes::lone(&mut inner, &[block]);
-    } else {
-        let mut body = Body::of(input);
-        loop {
-            let run = body.run(RUN);
-            if !run.is_empty() {
-                ahead.step();
-                sha_lanes::lone(&mut inner, run);
-                continue;
-            }
-            let Some(block) = body.next_block() else {
-                break;
-            };
-            sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+    let mut body = Body::of(input);
+    loop {
+        let run = body.run(RUN);
+        if !run.is_empty() {
+            ahead.step();
+            sha_lanes::lone(&mut inner, run);
+            continue;
         }
+        let Some(block) = body.next_block() else {
+            break;
+        };
+        sha_lanes::lone(&mut inner, std::slice::from_ref(block));
     }
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 
-/// [`truncated`] with no bytes to hint, each run of whole blocks compressed in one call so the hash keeps its state in registers across the run.
+/// An empty covered body or a single 16-byte slice needs one final inner block after the header's middle blocks.
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     let mut inner = first_state(key, input);
-    sha_lanes::lone(&mut inner, rest_blocks(input));
     if input.body_len() == 0 {
-        sha_lanes::lone(&mut inner, &[PAD_HEADER]);
-    } else if let Some(block) = digest_block(input) {
-        sha_lanes::lone(&mut inner, &[block]);
-    } else {
-        let mut body = Body::of(input);
-        sha_lanes::lone(&mut inner, body.run(usize::MAX));
-        while let Some(block) = body.next_block() {
-            sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+        return ended(key, &inner, rest_blocks(input), &PAD_HEADER);
+    }
+    if let Some(block) = digest_block(input) {
+        return ended(key, &inner, rest_blocks(input), &block);
+    }
+    sha_lanes::lone(&mut inner, rest_blocks(input));
+    let mut body = Body::of(input);
+    sha_lanes::lone(&mut inner, body.run(usize::MAX));
+    while let Some(block) = body.next_block() {
+        sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+    }
+    tag_of(&outer_hash(&key.keyed, &inner))
+}
+
+/// `inner` is the inner hash state before `middle`, the blocks preceding `last`, the final padded inner block.
+fn ended(key: &PeerKey, inner: &[u32; 8], middle: &[Block], last: &Block) -> [u8; TAG_LEN] {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+    {
+        let pad = PAD_DIGEST.last_chunk().expect("a block's second half");
+        let mut tag = [0; TAG_LEN];
+        if sha_lanes::lone_tail(inner, middle, last, &key.keyed.outer, pad, &mut tag) {
+            return tag;
         }
     }
+    let mut inner = *inner;
+    sha_lanes::lone(&mut inner, middle);
+    sha_lanes::lone(&mut inner, std::slice::from_ref(last));
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 

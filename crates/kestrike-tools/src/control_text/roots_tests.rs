@@ -424,6 +424,30 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
     assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
 }
 
+#[test]
+fn a_root_within_the_limit_once_spliced_reads_whatever_the_order_of_its_includes() {
+    let limit: usize = 8 << 20;
+    let (grow, shrink) = ("include!(\"grow\");", "include!(\"a_part_with_no_text\");");
+    for calls in [[grow, shrink], [shrink, grow]] {
+        let scratch = Scratch::new("root-sum-order");
+        let package = scratch.0.join("package");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("grow"), "a".repeat(grow.len() + 8)).unwrap();
+        fs::write(source.join("a_part_with_no_text"), "").unwrap();
+        let padding = "/".repeat(limit - grow.len() - shrink.len() - 3);
+        let text = format!("{}\n{padding}\n{}\n", calls[0], calls[1]);
+        assert_eq!(text.len(), limit);
+        fs::write(source.join("lib.rs"), &text).unwrap();
+        let spliced = limit + 8 - shrink.len();
+        let roots = crate_roots(&package).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].1.len(), spliced, "{calls:?}");
+        let (_, placed) = placed_root(&package, false).unwrap().unwrap();
+        assert_eq!(placed.text.len(), spliced, "{calls:?}");
+    }
+}
+
 /// In CR CR LF, the second CR pairs with LF and the first is lone. `placed_root` checks an
 /// included sibling before CRLF normalization, so the first CR triggers `InvalidData` with the
 /// sibling's path and line. A sibling whose lines end in CR LF is the control.
