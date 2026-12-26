@@ -825,6 +825,9 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
             let standing = record.owner == action.host
                 && record.generation == generation
                 && record.attempts == attempts;
+            if !standing {
+                return None;
+            }
             let need = need_of(records, lost);
             let slot = (view.census.as_ref().ok()).and_then(|census| census.slot(shard));
             let live = |host| reads(host, HostEvidence::Live);
@@ -832,7 +835,7 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeM
                 || record.standby != Some(to)
                 || displaced(records, slot, live).is_some();
             let undelivered = unserved && idle(view, action, record.active);
-            (standing && need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
+            (need != Some(Need::Fresh) && !undelivered).then_some((shard, to))
         })
         .collect()
 }
