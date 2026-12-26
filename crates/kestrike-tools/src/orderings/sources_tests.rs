@@ -10594,6 +10594,8 @@ type Rooted = (
 /// attribute's target stands outside the crate's source directory excludes the leaf in each.
 /// A `main` whose body names the module's `main` ahead of an empty brace group holds a struct
 /// literal and no call: a reader that takes any group for the call's arguments lifts the stop.
+/// Between the parameters of `main` and its body the shape holds a return type behind `->` or
+/// nothing: a reader that passes any words there lifts the stop for a `where` clause.
 #[test]
 fn a_binary_root_of_another_shape_keeps_its_stop() {
     let declared = "#[path = \"../../program/mod.rs\"]\nmod program;\n";
@@ -10717,6 +10719,14 @@ fn a_binary_root_of_another_shape_keeps_its_stop() {
             "an empty struct literal where the call stands",
             root(format!(
                 "{declared}\nfn main() -> program::main {{\n    program::main {{}}\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a `where` clause where a return type may stand",
+            root(format!(
+                "{declared}\nfn main() where u8: Copy {{\n    program::main()\n}}\n"
             )),
             "bin/tool.rs:1",
             super::BINARY,
