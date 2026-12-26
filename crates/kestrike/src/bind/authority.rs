@@ -253,7 +253,7 @@ pub(super) const RAMFS_MAGIC: super::local_fs::Magic = 0x8584_58f6;
 /// `walk` walks `path` for the calling thread's user, which procfs reports as the owner of `/proc/thread-self`
 /// (`/proc/self` names the thread-group leader, whose credentials can differ). The walk refuses every path for a
 /// user that is the overflow user ID. `walk` returns that user, the walk's canonical path and the descriptor the
-/// walk holds of the directory it ends at.
+/// walk holds of the entry it ends at, a directory or another entry that is no link.
 fn walk(path: &Path) -> Result<(u32, std::path::PathBuf, fs::File), AdmissionError> {
     let refused = |_| AdmissionError::StateDirectory;
     let owner = fs::metadata("/proc/thread-self").map_err(refused)?.uid();
@@ -599,25 +599,26 @@ impl OwnerLock {
     /// nothing and can only refuse. Ahead of the walk the check judges the path the lock was given by
     /// ([`named`](Self::named)) by the rule's walk alone ([`walk`]), each entry on the way and each link's
     /// target as that walk judges an entry, so a lock given through a directory or a link another user can
-    /// change is refused. The directory that walk ends at is one more entry to it and no state directory, and
-    /// it is not compared with the lock's: the path's owner and root may lead their own link elsewhere behind
-    /// the acquisition, and the lock's records stay in the directory it holds. Where the given path is the
-    /// saved path, one walk reads both. A lock whose [`named`](Self::named) form is the entry of a descriptor of
-    /// the calling thread (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by
-    /// no path of the file system and has none to judge. `named` is the absolute form of the given path, so a
-    /// spelling that form folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart,
-    /// as a trailing `/` or a `..`, is walked as given. The locality and durability checks use the same file
-    /// system type reading. A failed read or a type that `local_fs::local` rejects yields `StateDirectory`
-    /// before the durability check. These checks establish the directory and path conditions only at the time
-    /// of the reads. The lock's record reads, writes and removals that follow the check resolve their names in
-    /// the held directory, whatever directory the path names by then.
+    /// change is refused. The entry that walk ends at, a directory or another entry that is no link, is one
+    /// more entry to it and no state directory, and it is not compared with the lock's: the path's owner and
+    /// root may lead their own link elsewhere behind the acquisition, and the lock's records stay in the
+    /// directory it holds. Where the given path is the saved path, one walk reads both. A lock whose
+    /// [`named`](Self::named) form is the entry of a descriptor of the calling thread
+    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by no path of the file
+    /// system and has none to judge. `named` is the absolute form of the given path, so a spelling that form
+    /// folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart, as a trailing `/`
+    /// or a `..`, is walked as given. The locality and durability checks use the same file system type reading.
+    /// A failed read or a type that `local_fs::local` rejects yields `StateDirectory` before the durability
+    /// check. These checks establish the directory and path conditions only at the time of the reads. The
+    /// lock's record reads, writes and removals that follow the check resolve their names in the held
+    /// directory, whatever directory the path names by then.
     ///
     /// Before walking a path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
     /// replacing an ancestor can redirect the walk outside the volatile root. `held_volatile` follows the held
-    /// directory's ancestry even when the saved path names a different directory. Behind the walk, [`volatile`]
-    /// reads the walk's canonical path against the volatile roots. Each reading describes the names and
-    /// directories at its own lookups.
+    /// directory's ancestry even when the saved path names a different directory. Behind the saved path's walk,
+    /// [`volatile`] reads that walk's canonical path against the volatile roots. Each reading describes the names
+    /// and directories at its own lookups.
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
