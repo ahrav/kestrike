@@ -1181,11 +1181,12 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
  * session again behind a restart of the owner in place. A get that a
  * cancel ends ahead of its wait enters that reading from one boundary on,
  * the configuration's `silence_floor_us`: where a frame of the get was
- * sent and the cancel ends it at or past one floor behind its admission,
- * it reads as a get its own wait ended at that instant. A get that a
- * cancel ends sooner is left out, also where a frame of it was sent. A
- * program that cancels every get sooner than its floor, as 5 ms behind
- * the submit under a floor of one second, can therefore stay on the
+ * sent in a turn ahead of the one that takes the cancel, and the turn
+ * that takes the cancel comes at or past one floor behind the get's
+ * admission, it reads as a get its own wait ended at that instant. A get
+ * that a cancel ends sooner is left out, also where a frame of it was
+ * sent. A program that cancels every get sooner than its floor, as 5 ms
+ * behind the submit under a floor of one second, can therefore stay on the
  * session of the owner that left, for as long as it cancels so: its later
  * gets draw no answer and its invalidates end KESTRIKE_OUTCOME_EXPIRED. A
  * caller gives each get the deadline it is willing to wait and lets the
