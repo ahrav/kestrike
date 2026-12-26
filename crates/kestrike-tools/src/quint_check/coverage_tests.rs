@@ -312,7 +312,16 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
         let binds = DISPATCH.family_checks(&case).unwrap().binds_traces;
         if declared.command == Command::Replay && !matches!(binds, Traces::None) {
-            assert_eq!(result.unwrap()[..2], ["cargo", "test"], "{row:?}");
+            let listed = DISPATCH.family_cases(&case, None).unwrap();
+            let own = listed
+                .iter()
+                .find(|case| case.fields().command == Command::Replay);
+            let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
+            assert_eq!(result, own, "{row:?}");
+            assert!(
+                matches!(row.get("result"), Some(Value::Array(_))),
+                "{row:?}"
+            );
             continue;
         }
         let no_invariant = format!("stray: the {family} command names no invariant");
