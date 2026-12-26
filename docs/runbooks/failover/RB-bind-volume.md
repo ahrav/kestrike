@@ -1662,8 +1662,8 @@ What the read does not see:
     70,000, where 40 microseconds a process give 16.2 ms and 40.2 ms. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
     descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. With the walk's 300 passes at the
-    later run's times, the first two of those are 3 s and 46 s longer, and no run timed the walk's pass on the
-    third table. The tool makes that check again
+    later run's times, the first two of those are 3 s and 46 s longer; the later run did not time the third
+    table and gives no rate for a table beyond those two. The tool makes that check again
     where a device event fell between its two loop readings or a reading of the processes ended on a listing,
     through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
     waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
@@ -1672,8 +1672,10 @@ What the read does not see:
     46 s that the later run's times for the walk add, the first two are 530 s and 1,442 s. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
     reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
-    the fit of four checks and three waits, with what the later run's times for the walk add to it, for the largest table of its
-    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    the fit of four checks and three waits, with what the later run's times for the walk add to it, for the largest
+    table of its hosts, since a shorter wait escalates a bind that can still answer. For a table beyond the first
+    two the later run gives no such addition, and a site measures the check's time on a host of that table before
+    it sets the wait. The fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
