@@ -312,9 +312,10 @@ struct Named {
     place: usize,
 }
 
-/// The offers and turns a rig takes from one driver, some ten times those of the longest case. A
-/// driver that never ends its run fails its case at this count in place of hanging it.
-const CALLS: usize = 100_000;
+/// The offers, turns and clock reads a rig takes from one driver, some ten times those of the
+/// longest case. A driver that never ends its run, also one that waits on the clock and takes no
+/// turn, fails its case at this count in place of hanging it.
+pub(super) const CALLS: usize = 100_000;
 
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
@@ -366,7 +367,10 @@ pub(super) struct Rig {
     places: HashMap<(Call, u64), usize>,
     /// The decisions the rig holds back, each with the clock that hands it over.
     held: Vec<(u64, Decided)>,
+    /// The count of the driver's offers and turns.
     calls: usize,
+    /// The count of the driver's reads of the rig's clock.
+    reads: Cell<usize>,
 }
 
 impl Rig {
@@ -414,11 +418,23 @@ impl Rig {
     /// Counts one offer or one turn of the driver against [`CALLS`].
     fn spend(&mut self) {
         self.calls += 1;
+        self.bounded();
+    }
+
+    /// Holds the driver's offers, turns and reads of the clock to [`CALLS`].
+    fn bounded(&self) {
+        let spent = self.calls + self.reads.get();
         let (now_us, flying) = (self.inner.now_us(), self.named.len() + self.held.len());
         assert!(
-            self.calls <= CALLS,
-            "the driver has not ended its run in {CALLS} offers and turns: the clock reads {now_us} us with {flying} requests in flight"
+            spent <= CALLS,
+            "the driver has not ended its run in {CALLS} offers, turns and clock reads: the clock reads {now_us} us with {flying} requests in flight"
         );
+    }
+
+    /// The rig's clock: the stand-in's behind the rig's origin, and what a [`Slow`] writer and
+    /// the reads of the rig's counters have added to it.
+    fn clock_us(&self) -> u64 {
+        ORIGIN_US + self.inner.now_us() + self.written_us.get() + self.read_us
     }
 
     fn admitted(&mut self, token: u64, call: Call, key: u64) -> Admission {
@@ -435,7 +451,7 @@ impl Rig {
             place: *place,
         };
         *place += 1;
-        let shared = self.named.insert(token, (named, self.now_us()));
+        let shared = self.named.insert(token, (named, self.clock_us()));
         assert_eq!(shared, None, "two requests in flight share token {token}");
         let held = self.named.len() + self.held.len();
         self.admissions.push((call, key, held));
@@ -559,8 +575,12 @@ impl Client for Rig {
         second.chain([(MEMBER.0.to_owned(), MEMBER.1)]).collect()
     }
 
+    /// A read of the clock is the driver's and counts against [`CALLS`]: a driver that waits on
+    /// the clock and takes no turn ends its case at that bound.
     fn now_us(&self) -> u64 {
-        ORIGIN_US + self.inner.now_us() + self.written_us.get() + self.read_us
+        self.reads.set(self.reads.get() + 1);
+        self.bounded();
+        self.clock_us()
     }
 
     fn unix_us(&self) -> u64 {
@@ -575,7 +595,7 @@ impl Client for Rig {
     /// that turns its poll as [`Rig::runtime`] states it. The read takes [`Rig::bound_us`] on
     /// the rig's clock.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
-        let at_us = self.now_us();
+        let at_us = self.clock_us();
         self.read_us += self.bound_us;
         let (turns, reads) = (self.turns.len() as u64, self.bounds.len() as u64);
         let falling = 1_000 - reads;

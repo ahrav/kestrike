@@ -13,6 +13,7 @@ mod bytes_tests;
 mod closed_tests;
 mod command_tests;
 mod content_tests;
+mod fixture_tests;
 mod flush_tests;
 mod generation_tests;
 mod load_tests;
