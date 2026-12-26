@@ -1,3 +1,5 @@
+use std::num::{NonZeroU16, NonZeroU32};
+
 use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
@@ -6,6 +8,7 @@ use crate::failover::records::{
 };
 use crate::failover::sim::{host, layout};
 use crate::net::ownership::Shard;
+use crate::storage::page_coverage::page_len;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Item, Key, Store, StoreError, Write};
 use crate::storage::store_tests::{record, shard};
@@ -17,6 +20,14 @@ fn creation(reach: Reach) -> ShardRecord {
         spare: None,
         reach,
         ..record()
+    }
+}
+
+fn paged(reach: Reach, pages: u16, entries: usize) -> ShardRecord {
+    ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+        ..creation(reach)
     }
 }
 
@@ -180,7 +191,27 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
     let no_delta = ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 });
     let format = StoreError::Codec(CodecError::Version);
     let single = creation(Reach::Instance);
+    let ceiling = 7 * (1 << 19) - 1;
+    let over = |entries| StoreError::Codec(CodecError::Coverage { entries, ceiling });
     let rows = [
+        (
+            "one page more than the ceiling's five",
+            paged(Reach::Shared, 6, 734_003),
+            layout(),
+            over(4_404_018).into(),
+        ),
+        (
+            "a page cap one entry above the ceiling's",
+            paged(Reach::Shared, 5, 734_004),
+            layout(),
+            over(3_670_020).into(),
+        ),
+        (
+            "the entries that fill the ceiling's table one at a time",
+            paged(Reach::Shared, 3_584, 1_024),
+            layout(),
+            over(3_670_016).into(),
+        ),
         (
             "an unclean record",
             unclean,
@@ -219,4 +250,35 @@ fn an_era_below_the_least_is_refused_conflict_before_any_request() {
     let refused = provisioner(store.clone()).create_first(record, layout(), MIN_ERA - 1);
     assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
     assert_eq!(store.0.borrow().asked(), 0);
+}
+
+#[test]
+fn the_act_creates_a_record_whose_pages_hold_the_entries_of_the_ceiling() {
+    let short = NonZeroU32::new(u32::try_from(page_len(734_004) - 1).unwrap());
+    for reach in REACHES {
+        let full = paged(reach, 5, 734_003);
+        let a_byte_short_of_an_entry_more = ShardRecord {
+            page_cap: short.unwrap(),
+            ..full
+        };
+        for record in [full, a_byte_short_of_an_entry_more] {
+            let store = Shared::new();
+            let cap = record.page_cap;
+            assert_eq!(act(&store, record), Ok(record), "{reach:?} {cap}");
+            assert_eq!(held(&store).len(), 7, "{reach:?} {cap}");
+        }
+    }
+}
+
+#[test]
+fn a_single_reach_record_past_the_ceiling_is_refused_under_the_admission_of_its_format() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        let entries = 3_670_016;
+        let ceiling = entries - 1;
+        let refusal = StoreError::Codec(CodecError::Coverage { entries, ceiling });
+        let refused = act(&store, paged(reach, 3_584, 1_024));
+        assert_eq!(refused, Err(refusal.into()), "{reach:?}");
+        assert_eq!(store.0.borrow().asked(), 0, "{reach:?}");
+    }
 }

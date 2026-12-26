@@ -621,6 +621,7 @@ impl Tracked for ShardRecord {
         if !self.names_own_session() {
             return Err(CodecError::Field);
         }
+        self.loadable()?;
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),

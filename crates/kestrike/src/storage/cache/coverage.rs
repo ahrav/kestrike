@@ -81,6 +81,41 @@ pub fn page_len(entries: usize) -> usize {
     CoveragePage::default().encoded_len() + entries * ENTRY_LEN
 }
 
+pub fn capacity(record: &ShardRecord) -> u64 {
+    let cap = u64::from(record.page_cap.get());
+    let page = cap.saturating_sub(page_len(0) as u64) / ENTRY_LEN as u64;
+    u64::from(record.pages.get()) * page
+}
+
+/// The table for `entries` fits when its group count times `GROUP_BYTES` fits in `usize` and is at most `room`.
+const fn table_within(entries: usize, room: usize) -> bool {
+    match Coverage::groups_for(entries).checked_mul(GROUP_BYTES) {
+        Some(table) => table <= room,
+        None => false,
+    }
+}
+
+/// Returns the largest entry count that fits in `bytes` after budgeting for the per-page vectors of `u16::MAX`
+/// pages, or 0 when no count fits.
+pub const fn loaded_within(bytes: usize) -> usize {
+    let pages = u16::MAX as usize * (size_of::<usize>() + size_of::<bool>());
+    let room = bytes.saturating_sub(pages);
+    if !table_within(0, room) {
+        return 0;
+    }
+    let (mut within, mut past) = (0, room / size_of::<Entry>() + 1);
+    assert!(!table_within(past, room));
+    while past - within > 1 {
+        let entries = within + (past - within) / 2;
+        if table_within(entries, room) {
+            within = entries;
+        } else {
+            past = entries;
+        }
+    }
+    within
+}
+
 /// An inclusive interval of one key's versions, with `low <= high`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Interval {
@@ -595,6 +630,8 @@ const DELETED: u8 = 0x80;
 const LANES: u64 = 0x0101_0101_0101_0101;
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const REMOVAL_SHARE: usize = 16;
+/// The heap bytes of one table group: one control word and eight slots.
+const GROUP_BYTES: usize = size_of::<u64>() + 8 * size_of::<Entry>();
 
 /// The 64-bit keyed hash of a key: its top 32 bits choose the key's first group and bits 24 to 30 are its control
 /// byte.
@@ -1160,12 +1197,18 @@ impl Coverage {
         }
     }
 
+    /// [`Coverage::reserve`] uses this group count when rebuilding for `self.full + more` entries.
+    const fn groups_for(entries: usize) -> usize {
+        let wanted = entries * 8 / 7 + 1;
+        let groups = wanted.div_ceil(8).next_power_of_two();
+        if groups < 2 { 2 } else { groups }
+    }
+
     /// Grows or rebuilds the table so that `more` further entries fit within seven eighths of its slots.
     fn reserve(&mut self, more: usize) {
         let slots = self.control.len() * 8;
         if (self.full + self.deleted + more) * 8 > slots * 7 {
-            let wanted = (self.full + more) * 8 / 7 + 1;
-            self.rebuild((wanted.div_ceil(8)).next_power_of_two().max(2));
+            self.rebuild(Self::groups_for(self.full + more));
         }
     }
 
