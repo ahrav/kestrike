@@ -368,7 +368,7 @@ fn preflight_under(
     machine: &str,
     lineage: &str,
     patches: Option<&[(&str, &str)]>,
-    pins: &[(&str, &str)],
+    pins: &[(&str, Option<&str>)],
 ) -> (Run, PathBuf, PathBuf) {
     let root = lane.path("root");
     let evidence = lane.path("evidence");
@@ -401,8 +401,13 @@ fn preflight_under(
     command
         .env("STUB_EXIT", "0")
         .env("STUB_ENV_DUMP", lane.path("cargo-env"))
-        .env("GITHUB_OUTPUT", lane.path("github-output"))
-        .envs(pins.iter().copied());
+        .env("GITHUB_OUTPUT", lane.path("github-output"));
+    for (name, value) in pins {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     (lane.run_within(command, PREFLIGHT), record, evidence)
 }
 
@@ -721,17 +726,19 @@ fn preflight_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
     let absolute = lane.path("pkgconfig");
     let absolute = absolute.to_str().expect("the scratch path is UTF-8");
     for value in [
-        "pkgconfig".to_owned(),
-        format!("{absolute}:pkgconfig"),
-        format!("{absolute}:"),
-        String::new(),
+        Some("pkgconfig".to_owned()),
+        Some(format!("{absolute}:pkgconfig")),
+        Some(format!("{absolute}:")),
+        Some(String::new()),
+        None,
     ] {
-        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_str())];
+        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_deref())];
         let (step, _, evidence) = preflight_under(lane, machine, lineage, None, &metadata);
         assert_eq!(step.code, Some(1), "{value:?}: {}", step.stderr);
-        let failure = kept(&evidence.join("failure.txt"), &step, &value);
+        let failure = kept(&evidence.join("failure.txt"), &step, &format!("{value:?}"));
         let reason = format!(
-            "SPDK_PKG_CONFIG_PATH is `{value}`; each of its entries must be an absolute path"
+            "SPDK_PKG_CONFIG_PATH is `{}`; each of its entries must be an absolute path",
+            value.as_deref().unwrap_or_default()
         );
         assert!(failure.contains(&reason), "{value:?}: {failure}");
         assert!(
@@ -1931,9 +1938,10 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
     let built: String = built.map(|line| format!("{line}\n")).collect();
     assert_eq!(built.lines().count(), 2, "{other_recorded}");
     let pins = [
-        ("SPDK_COMMIT", rig.spdk.as_str()),
-        ("DPDK_COMMIT", rig.dpdk.as_str()),
+        ("SPDK_COMMIT", Some(rig.spdk.as_str())),
+        ("DPDK_COMMIT", Some(rig.dpdk.as_str())),
     ];
+    fs::remove_file(lane.bin().join("git")).expect("the build's stand-in git is removed");
     let (step, record, evidence) =
         preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);
     let failure = kept(&evidence.join("failure.txt"), &step, "part 0xd84");
@@ -2449,6 +2457,33 @@ fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
     assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
     let written = fs::metadata(record).expect("the record stands");
     assert_eq!(written.permissions().mode() & 0o7777, 0o640);
+}
+
+#[test]
+fn record_refuses_a_lineage_that_takes_a_record_of_one_mebibyte_past_the_readers_bound() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let line = "Note: n\n";
+    let room = (1 << 20) - recorder.head.len();
+    let notes = format!(
+        "{}{}",
+        "N".repeat(room % line.len()),
+        line.repeat(room / line.len())
+    );
+    let record = format!("{}{notes}", recorder.head);
+    assert_eq!(record.len(), 1 << 20, "the record holds one mebibyte");
+    written(&recorder.record, record);
+    recorder.refused_keeping("it holds more than 1048576 bytes");
+    let shorter = format!("{}{}", recorder.head, &notes[line.len() * 64..]);
+    written(&recorder.record, &shorter);
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let kept = read(&recorder.record);
+    let lineage = kept.strip_prefix(shorter.as_str());
+    assert!(
+        lineage.is_some_and(|lineage| lineage.starts_with(&recorder.source())),
+        "a record with room for its lineage did not take it"
+    );
 }
 
 #[test]

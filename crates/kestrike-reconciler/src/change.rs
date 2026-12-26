@@ -1,8 +1,8 @@
-//! Phrases for the change between two checked directories. Key-replacement phrases contain only fixed text and
-//! the host number.
+//! This module formats initial directory listings and changes between checked directories.
 
+use kestrike::failover::records::{Host, Layout};
 use kestrike::failover::zone_loop::directory::{
-    Directory, DirectoryState, HostEntry, ReconcilerProjection,
+    Directory, DirectoryState, HostEntry, MAX_HOSTS, ReconcilerProjection,
 };
 
 use crate::directory::Keys;
@@ -10,12 +10,59 @@ use crate::directory::Keys;
 /// A directory with the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
 
+const BYTES: &str = "SHA-256 of its 32 bytes";
+
 fn state(state: DirectoryState) -> &'static str {
     match state {
         DirectoryState::Active => "active",
         DirectoryState::Draining => "draining",
         DirectoryState::Retired => "retired",
     }
+}
+
+fn fields(layout: Layout) -> [(&'static str, u64); 4] {
+    let Layout {
+        units,
+        slots,
+        slot_units,
+        entries,
+    } = layout;
+    [
+        ("units", units),
+        ("slots", u64::from(slots)),
+        ("slot_units", u64::from(slot_units)),
+        ("entries", u64::from(entries)),
+    ]
+}
+
+fn values(layout: Layout) -> String {
+    let words = fields(layout).map(|(name, value)| format!("{name} {value}"));
+    words.join(", ")
+}
+
+fn moved(from: Layout, to: Layout) -> String {
+    let pairs = fields(from).into_iter().zip(fields(to));
+    let words: Vec<String> = pairs
+        .filter(|((_, from), (_, to))| from != to)
+        .map(|((name, from), (_, to))| format!("{name} {from} -> {to}"))
+        .collect();
+    words.join(", ")
+}
+
+fn digest(key: Option<String>) -> String {
+    key.unwrap_or_else(|| "absent".to_owned())
+}
+
+fn placed(entry: &HostEntry, keys: &Keys, word: &str) -> String {
+    let (number, state, placed) = (entry.host.get(), state(entry.state), entry.placement);
+    let instance = entry.instance.as_str();
+    let report = digest(keys.report_digest(entry.host));
+    let request = digest(keys.request_digest(entry.host));
+    format!(
+        "host {number} {word}, {state}, instance {instance}, zone {}, partition {}, color {}, report key {BYTES} \
+         {report}, request key {BYTES} {request}",
+        placed.zone.0, placed.partition.0, placed.color.0
+    )
 }
 
 fn host(next: &HostEntry, prior: &HostEntry, out: &mut Vec<String>) {
@@ -35,7 +82,8 @@ fn host(next: &HostEntry, prior: &HostEntry, out: &mut Vec<String>) {
     }
 }
 
-/// `phrases` always reports the version first, even when `next` and `prior` have the same version.
+/// `phrases` always reports the version first, even when `next` and `prior` have the same version, and the host
+/// count of `next` last, even when the two list the same hosts.
 pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     let ((next, next_keys), (prior, prior_keys)) = (next, prior);
     let mut out = vec![format!("version {} -> {}", prior.version(), next.version())];
@@ -50,22 +98,21 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     for entry in next.hosts() {
         match prior.host(entry.host) {
             Some(earlier) => host(entry, earlier, &mut out),
-            None => {
-                let (number, state, placed) =
-                    (entry.host.get(), state(entry.state), entry.placement);
-                let instance = entry.instance.as_str();
-                out.push(format!(
-                    "host {number} added, {state}, instance {instance}, zone {}, partition {}, color {}",
-                    placed.zone.0, placed.partition.0, placed.color.0
-                ));
-            }
+            None => out.push(placed(entry, next_keys, "added")),
         }
     }
     let (reports, requests) = next_keys.replaced(prior_keys);
-    for (kind, hosts) in [("report", reports), ("request", requests)] {
-        for host in hosts {
-            out.push(format!("host {} {kind} key replaced", host.get()));
-        }
+    for host in reports {
+        let (number, digest) = (host.get(), digest(next_keys.report_digest(host)));
+        out.push(format!(
+            "host {number} report key replaced, {BYTES} {digest}"
+        ));
+    }
+    for host in requests {
+        let (number, digest) = (host.get(), digest(next_keys.request_digest(host)));
+        out.push(format!(
+            "host {number} request key replaced, {BYTES} {digest}"
+        ));
     }
     let listed = |directory: &Directory<ReconcilerProjection>, shard| {
         let at = directory
@@ -76,9 +123,10 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     for entry in next.shards() {
         let number = entry.shard.get();
         match listed(prior, entry.shard) {
-            None => out.push(format!("shard {number} added")),
+            None => out.push(format!("shard {number} added, {}", values(entry.layout))),
             Some(layout) if layout != entry.layout => {
-                out.push(format!("shard {number} layout changed"));
+                let words = moved(layout, entry.layout);
+                out.push(format!("shard {number} layout changed, {words}"));
             }
             Some(_) => {}
         }
@@ -88,7 +136,35 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
             out.push(format!("shard {} removed", entry.shard.get()));
         }
     }
+    let hosts = next.hosts().len();
+    out.push(format!("{hosts} of at most {MAX_HOSTS} hosts listed"));
     out
+}
+
+pub fn listing(first: &Keyed) -> Vec<String> {
+    let (first, keys) = first;
+    let mut out = vec![
+        format!("version {}", first.version()),
+        format!("zone_hold {}", first.zone_hold()),
+        format!("host_roles_max {}", first.host_roles_max()),
+    ];
+    let hosts = first.hosts().iter();
+    out.extend(hosts.map(|entry| placed(entry, keys, "listed")));
+    for entry in first.shards() {
+        let number = entry.shard.get();
+        out.push(format!("shard {number} listed, {}", values(entry.layout)));
+    }
+    out
+}
+
+pub fn retired(next: &Keyed, prior: Option<&Keyed>) -> Vec<Host> {
+    let retired = |entry: &HostEntry| entry.state == DirectoryState::Retired;
+    let before = |host| prior.and_then(|(prior, _)| prior.host(host));
+    let hosts = next.0.hosts().iter().filter(|entry| retired(entry));
+    hosts
+        .filter(|entry| !before(entry.host).is_some_and(retired))
+        .map(|entry| entry.host)
+        .collect()
 }
 
 #[cfg(test)]
