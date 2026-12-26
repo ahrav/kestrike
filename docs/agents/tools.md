@@ -4835,7 +4835,8 @@ each read with `EIO`, at the start of the text and behind a whole register text.
 `prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
 the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
 the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
-`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`, and returns
+ahead of those lookups, with no line, under a scratch root whose path holds a byte outside the list; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
 and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in
