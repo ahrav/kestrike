@@ -905,8 +905,11 @@ new one. A build that `current.json` does not name is not fetched: its
 roots' `confirm` fails and their snapshots are named under
 `upload_error`, with the path, until a person puts a fresh copy in
 place: a new file whose content that person has checked, made with a
-safe mode from its creation and renamed over the path, as `install -m`
-does. A `chmod` in place is not enough, for the reason above.
+safe mode from its creation beside the path and renamed over it, as
+`install -m 0755 CHECKED PATH.new` followed by `mv -T PATH.new PATH`
+does. GNU `install` alone unlinks the old file and writes the new one
+under the path itself, with no rename, so a reader can meet a part of
+it. A `chmod` in place is not enough, for the reason above.
 
 ## A stint
 
@@ -1032,8 +1035,11 @@ The runner starts `campaign confirm` for a root of this instance when its
 `suspects.jsonl` holds more complete lines than `confirm/confirmed`
 records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
-empty, or when its confirmation is `failed`. A list or cursor that cannot
-be read also starts one, so `campaign` names the fault. A symlink at the
+empty, or when its confirmation is `failed`. A list that cannot
+be read also starts one, so `campaign` names the fault, and so does a
+cursor that reads and holds no count, or more than 64 bytes. A cursor
+that the runner refuses or cannot read starts none, as
+[Snapshots and root deletion](#snapshots-and-root-deletion) states. A symlink at the
 list's path starts none, since `campaign` reads it without a fault; the
 store pass names it under `upload_error` and keeps the root. A root
 whose queued jobs or failed `confirm` call for one over such a link
@@ -1273,8 +1279,10 @@ place.
    `a stop was requested, so no command of the build was started`, for
    each root whose listing `retire` reached after it had seen a SIGTERM
    or SIGINT. A signal that comes behind that look meets a started
-   command, which `retire` then ends: a cut listing is an error of its
-   row, and a cut `dispose` is exit 10. The listings of one document
+   command. `retire` ends a command that still runs at its next look:
+   a cut listing is an error of its
+   row, and a cut `dispose` is exit 10. A command that has ended by
+   then keeps its outcome. The listings of one document
    hold at most 268,435,456 bytes together, the bound of one listing.
    A listing that `retire` rejects, such as one without its two
    arrays, counts no byte toward the total.
@@ -1314,11 +1322,15 @@ place.
    `campaign findings` on that root's
    `confirm/state` once more, directly ahead of the write, and compares
    the number of the finding's `dispositions` in that listing with
-   `COUNT`. Where they differ, it starts no `dispose` and exits 15: an
+   `COUNT`. Where they differ, it starts no `dispose` and exits 15. A
+   listing that holds more entries than `COUNT` shows that an
    entry was added since your listing, a `harness` or a
    `release-blocker` that another person recorded, which a `resolved`
    would clear, or the `resolved` of an earlier call of yours that
-   landed. A repeat behind an exit 10, 12, 13 or 14 names the same
+   landed. A listing that holds fewer shows that the call named a
+   count this finding's history never held, such as the count of
+   another finding's or another root's row, since a history only
+   grows. A repeat behind an exit 10, 12, 13 or 14 names the same
    `COUNT` as the first call, so a call that landed is not written
    twice. The comparison narrows the time in which another person's
    decision goes unseen and does not close it. What is left is the time
@@ -1350,14 +1362,14 @@ place.
 
    | Exit | What to do |
    | --- | --- |
-   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold `COUNT` and one entries, the last a `resolved` with the call's evidence. Where they hold more, an entry was written between the read of `retire` and the write of `dispose`. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where the `resolved` of this call stands behind such an entry, it has cleared that decision: append the decision again at once with the build's own `campaign dispose`, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says |
+   | 0 | `dispose` printed the disposition it recorded. List the root again, as after exit 10: the finding's `dispositions` hold `COUNT` and one entries, the last a `resolved` with the call's evidence. Where they hold more, an entry was written between the read of `retire` and the write of `dispose`, or behind that write. Read every entry added since that listing, not the last one alone: a `harness` or a `release-blocker` among them is a decision a person reads. Where such an entry stands ahead of the `resolved` of this call and that `resolved` is the finding's last entry, this call has cleared that decision: append the decision again with the build's own `campaign dispose`, directly behind a listing that still shows this call's `resolved` last, and read whether it landed ahead of the root's `deleting` mark, as the paragraph on a `resolved` recorded in error below says. Where an entry stands behind the `resolved` of this call, a later decision is in force: append nothing, and a person reads the finding's whole history |
    | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `builds/<build>/archive/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, the root's `confirm/confirmed` is refused, the listing ahead of the write failed or holds no one row of the finding with its `dispositions`, `retire` had seen a SIGTERM or SIGINT at its last look ahead of a command of the build, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. The exit is 2 also where the refusal's own line could not be written. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, or the line reads `build <BUILD> is not on disk`, check that `STATE` is the runner's `--state` and `BUILD` the build of step 1's listing, its `build` member |
-   | 15 | the listing that `retire` read ahead of the write holds another number of `dispositions` for the finding than `COUNT`; no `dispose` started and no disposition was written. The line on standard error reads `sim-host retire: finding <ID> of root <CAMPAIGN> holds <N> dispositions and the call names <COUNT>; no disposition was written`. Run step 1 again and read every entry of the finding's `dispositions` behind the first `COUNT`: a `resolved` with this procedure's evidence is an earlier call that landed, and the finding needs no further call; a `harness` or a `release-blocker` is a decision a person reads first. Call again with the new number only behind that reading |
+   | 15 | the listing that `retire` read ahead of the write holds another number of `dispositions` for the finding than `COUNT`; no `dispose` started and no disposition was written. The line on standard error reads `sim-host retire: finding <ID> of root <CAMPAIGN> holds <N> dispositions and the call names <COUNT>; no disposition was written`. Run step 1 again. Where `N` is above `COUNT`, read every entry of the finding's `dispositions` behind the first `COUNT`: a `resolved` with this procedure's evidence is an earlier call that landed, and the finding needs no further call; a `harness` or a `release-blocker` is a decision a person reads first. Where `N` is below `COUNT`, the call named a count that this finding never held: check `STATE`, `BUILD`, `CAMPAIGN` and `ID` against the listing and read the finding's whole row. Call again with the number of that row's `dispositions` only behind that reading |
    | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
-   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2, and behind that look exit 10 |
+   | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2. Behind that look they meet a started `dispose`: `retire` ends one that still runs at its next look, which is exit 10, and a `dispose` that has ended by then keeps the exit this table gives its code |
    | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
 
    The first form exits 0 with every root listed, 1 where a root's
