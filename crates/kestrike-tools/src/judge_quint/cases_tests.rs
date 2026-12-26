@@ -450,6 +450,7 @@ fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
     for variables in [GITHUB, HOSTED] {
         let host = r#"{"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}"#;
         let ci = r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "4"}"#;
+        let numbers = r#"{"GITHUB_RUN_ID": 42, "GITHUB_RUN_ATTEMPT": 3}"#;
         for (path, value) in [
             (&["shard"][..], ""),
             (&["shard"], "[]"),
@@ -460,6 +461,8 @@ fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
             (&["shard", "index"], r#""1""#),
             (&["shard", "host"], host),
             (&["shard", "ci"], ci),
+            (&["shard", "ci"], numbers),
+            (&["shard", "ci"], "{}"),
         ] {
             assert_eq!(
                 edited(variables, &[(path, value)]),
@@ -860,6 +863,10 @@ fn the_first_breach_of_a_results_record_ends_its_judgment() {
         (
             &[(&["failure"], "false")],
             "mismatch: the runner's record names a failure: False".into(),
+        ),
+        (
+            &[(&["failure"], r#"["x"]"#), partial],
+            "mismatch: the runner's record names a failure: ['x']".into(),
         ),
         (&[partial, modified], incomplete.into()),
         (&[(&["complete"], "1")], incomplete.into()),

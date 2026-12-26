@@ -342,7 +342,10 @@ written by hand. They require the violation of each control that an
 obligation record of the Quint job cites to be the outcome that the runner
 and the committed entry give for its case. A control of an added case, or of
 a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
-lists, is cited once by its own record. `verify-receipts admit` requires the
+lists, is cited once by its own record. The table `CITED` of that file holds
+one row for each such control, its record, its case and its violation, so a
+change that adds such a control to a record or takes one out changes the
+table. `verify-receipts admit` requires the
 control's violation text to equal its `control_text` at the time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit

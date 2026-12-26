@@ -550,8 +550,8 @@ fn a_retained_file_that_is_unreadable_or_another_text_is_refused() {
         }
     };
     let differs = "tool failure: passing: executed input differs from the declared instance";
-    for file in ["m.qnt", "case.qnt"] {
-        for text in ["another text\n", "module m {}\r\n", ""] {
+    for (file, own) in [("m.qnt", MODEL), ("case.qnt", INSTANCE)] {
+        for text in ["another text\n", &own.replace('\n', "\r\n"), ""] {
             let judged = changed("passing", |made| replaced(file, made, text));
             assert_eq!(judged, Err(differs.into()), "{file}: {text:?}");
         }

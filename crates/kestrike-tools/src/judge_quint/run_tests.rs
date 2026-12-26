@@ -215,6 +215,12 @@ fn a_record_s_run_members_are_written_for_a_run_and_read_from_a_record() {
         ("host", host, named),
         ("ci", ci, "null"),
         ("ci", ci, job),
+        (
+            "ci",
+            ci,
+            r#"{"GITHUB_RUN_ID": 42, "GITHUB_RUN_ATTEMPT": 3}"#,
+        ),
+        ("ci", ci, "{}"),
     ] {
         let record = format!(r#"{{"{name}": {held}}}"#);
         assert_eq!(read(&record), nothing.replace(member, held), "{record}");

@@ -1248,7 +1248,7 @@ fn the_quint_judge_s_library_selects_the_admission() {
     for path in [
         "crates/kestrike-tools/src/judge_quint",
         "crates/kestrike-tools/src/judge_quint/command.rs",
-        "crates/kestrike-tools/src/judge_quint/registry_recorded.json",
+        "crates/kestrike-tools/src/judge_quint/registry_tests.rs",
     ] {
         assert_eq!(
             selected(path, Held::default()),

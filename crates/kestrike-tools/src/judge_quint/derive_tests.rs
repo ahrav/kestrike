@@ -578,7 +578,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
     for (variables, ci, host) in [
         (
             GITHUB,
-            r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_JOB": null}"#,
+            r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_JOB": "quint"}"#,
             None,
         ),
         (
@@ -588,6 +588,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         ),
     ] {
         let mut built = joined(variables);
+        built.environ.push(("GITHUB_JOB".into(), "quint".into()));
         built.write("evidence/pins.txt", "- an earlier join's pin\n");
         built.write("evidence/quint-shards.json", "{}\n");
         let (report, receipt) = Call::plain().derived(&built);
@@ -703,7 +704,13 @@ fn a_join_judges_the_given_run_or_the_one_its_variables_name() {
 
     call.run = Some(run_of(HOSTED));
     for mut built in [joined(HOSTED), single()] {
-        built.environ.push(("GITHUB_RUN_ID".into(), "42".into()));
+        for (name, value) in [
+            ("GITHUB_RUN_ID", "42"),
+            ("GITHUB_RUN_ATTEMPT", "3"),
+            ("GITHUB_JOB", "quint"),
+        ] {
+            built.environ.push((name.into(), value.into()));
+        }
         let (report, receipt) = call.derived(&built);
         assert_eq!(string(get(&report, "verdict")), "credited");
         assert_eq!(
@@ -818,7 +825,6 @@ fn a_refused_read_of_the_receipt_s_inputs_replaces_the_judgment_s_ending() {
         "{reason}"
     );
     let (_, receipt) = call.derived(&alone);
-    let names: Vec<String> = bound(&receipt).into_keys().collect();
     let evidence = [
         "identity.json",
         "pins.txt",
@@ -827,7 +833,11 @@ fn a_refused_read_of_the_receipt_s_inputs_replaces_the_judgment_s_ending() {
         "quint.txt",
         "results.json",
     ];
-    assert_eq!(names, evidence);
+    let digests = evidence.map(|name| {
+        let bytes = &alone.written[&format!("evidence/{name}")];
+        (name.to_owned(), hexdigest(bytes))
+    });
+    assert_eq!(bound(&receipt), BTreeMap::from(digests));
     assert_eq!(
         get(object(get(&receipt, "bounds")), "constants"),
         &Value::Null

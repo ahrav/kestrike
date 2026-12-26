@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::result::RunnerView;
 use super::view::NativeView;
 use crate::genmc::refusal::Error;
-use crate::json::{self, Integer};
+use crate::json;
 use crate::paths::tests::Scratch;
 use crate::quint_check::Case;
 
@@ -21,7 +21,7 @@ fn top() -> PathBuf {
 struct Row {
     name: &'static str,
     port: Option<u16>,
-    argv: &'static str,
+    argv: &'static [&'static str],
     model: &'static str,
     module: &'static str,
     constants: &'static [(&'static str, &'static str)],
@@ -32,7 +32,7 @@ const ROWS: [Row; 3] = [
     Row {
         name: "typecheck",
         port: None,
-        argv: "/q/quint typecheck session.qnt",
+        argv: &["/q/quint", "typecheck", "session.qnt"],
         model: "session",
         module: "q1case",
         constants: &session("2"),
@@ -41,8 +41,21 @@ const ROWS: [Row; 3] = [
     Row {
         name: "safety",
         port: Some(7001),
-        argv: "/q/quint verify case.qnt --main q1case --backend tlc --server-endpoint 127.0.0.1:7001 \
-               --tlc-config /out/safety/tlc.json --invariant safety",
+        argv: &[
+            "/q/quint",
+            "verify",
+            "case.qnt",
+            "--main",
+            "q1case",
+            "--backend",
+            "tlc",
+            "--server-endpoint",
+            "127.0.0.1:7001",
+            "--tlc-config",
+            "/out/safety/tlc.json",
+            "--invariant",
+            "safety",
+        ],
         model: "session",
         module: "q1case",
         constants: &session("3"),
@@ -51,8 +64,18 @@ const ROWS: [Row; 3] = [
     Row {
         name: "detect-replay",
         port: None,
-        argv: "cargo test -p kestrike --lib -- --ignored --exact \
-               failover::detect_route_replay_tests::generated_detect_traces_replay --nocapture",
+        argv: &[
+            "cargo",
+            "test",
+            "-p",
+            "kestrike",
+            "--lib",
+            "--",
+            "--ignored",
+            "--exact",
+            "failover::detect_route_replay_tests::generated_detect_traces_replay",
+            "--nocapture",
+        ],
         model: "detect",
         module: "coreCase",
         constants: &[("BOUND", "7")],
@@ -99,7 +122,7 @@ fn the_view_gives_the_argv_the_input_texts_and_the_constants_of_a_case_of_each_k
         let argv = view.command(case, Path::new("/q/quint"), &directory, row.port);
         let argv = argv.unwrap();
         let argv: Vec<&str> = argv.iter().map(|word| word.to_str().unwrap()).collect();
-        assert_eq!(argv.join(" "), row.argv, "{name}");
+        assert_eq!(argv, row.argv, "{name}");
         let bound: Vec<String> = row
             .constants
             .iter()
@@ -126,9 +149,21 @@ fn the_view_gives_the_runner_s_constants_and_the_session_model_s_actions_and_wit
     let view = NativeView::load(&top()).unwrap();
     assert_eq!(json::line(view.runner_constants()), object(&session("2")));
     assert_eq!((view.replay_traces(), view.samples()), (60, "400".into()));
-    let actions = "init retry deliverToOwner deliverToClient clientData ownerData reboot reopen lose \
-                   duplicate rekey stabilize";
-    assert_eq!(view.replay_actions().unwrap().join(" "), actions);
+    let actions = [
+        "init",
+        "retry",
+        "deliverToOwner",
+        "deliverToClient",
+        "clientData",
+        "ownerData",
+        "reboot",
+        "reopen",
+        "lose",
+        "duplicate",
+        "rekey",
+        "stabilize",
+    ];
+    assert_eq!(view.replay_actions().unwrap(), actions);
     let model = fs::read_to_string(top().join("quint/session.qnt")).unwrap();
     let defined: Vec<&str> = model
         .lines()
@@ -143,12 +178,20 @@ fn the_view_gives_the_runner_s_constants_and_the_session_model_s_actions_and_wit
 const PASSED: &str = "[ok] No violation found\n\
                       Model checking completed. No error has been found.\n\
                       7 states generated, 4 distinct states found, 0 states left on queue\n";
+const VIOLATED: &str = "[violation] Found an issue\n\
+                        Error: Invariant q_inv is violated.\n\
+                        State 1: <Initial predicate>\n/\\ x = 0\n\n\
+                        State 2: <step>\n/\\ x = 1\n\n\
+                        5 states generated, 3 distinct states found, 1 states left on queue\n";
 
 #[test]
 fn the_view_gives_the_runner_s_facts_of_a_log_and_its_refusal_s_sentence() {
     let view = NativeView::load(&top()).unwrap();
-    let judged = |name: &str, exit: u64, log: &str| {
-        let judged = view.judge(case(&view, name), log, &Integer::from(exit));
+    let judged = |name: &str, exit: &str, log: &str| {
+        let Ok(json::Value::Integer(exit)) = json::parse(exit) else {
+            panic!("{name}: {exit} is no integer");
+        };
+        let judged = view.judge(case(&view, name), log, &exit);
         judged
             .map(|facts| json::line(&json::Value::Object(facts)))
             .map_err(|error| match error {
@@ -156,21 +199,26 @@ fn the_view_gives_the_runner_s_facts_of_a_log_and_its_refusal_s_sentence() {
                 other => panic!("{name}: another class: {other:?}"),
             })
     };
-    assert_eq!(judged("typecheck", 0, "ok\n"), Ok("{}".into()));
+    assert_eq!(judged("typecheck", "0", "ok\n"), Ok("{}".into()));
     let facts = r#"{"states": [7, 4, 0], "depth": null}"#;
-    assert_eq!(judged("safety", 0, PASSED), Ok(facts.into()));
+    assert_eq!(judged("safety", "0", PASSED), Ok(facts.into()));
+    let violation = "mutant-reuse-epoch";
+    let facts = r#"{"states": [5, 3, 1], "depth": null, "trace": 2}"#;
+    assert_eq!(judged(violation, "1", VIOLATED), Ok(facts.into()));
     for (name, exit, log, reason) in [
-        ("typecheck", 0, "error\n", "the model does not typecheck"),
+        ("typecheck", "0", "error\n", "the model does not typecheck"),
         (
             "safety",
-            0,
+            "0",
             "no outcome\n",
             "expected a completed check without violation (exit 0)",
         ),
-        ("safety", 124, "", "interrupted exit 124"),
+        ("safety", "124", "", "interrupted exit 124"),
+        (violation, "-1", VIOLATED, "interrupted exit -1"),
+        (violation, "137", VIOLATED, "interrupted exit 137"),
         (
             "detect-replay",
-            0,
+            "0",
             "no replay report\n",
             "core replay failed or reported no agreement",
         ),
