@@ -6246,3 +6246,67 @@ fn an_account_s_two_disputed_counts_stand_in_the_entry_s_last_four_bytes_and_65_
         );
     }
 }
+
+fn answer_bases() -> Vec<VolumeEntry> {
+    let serving = owner_serving().1[0];
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let restart = crate::host::agent::tests::held_final(&read, run).entry;
+    let mut bases = vec![
+        serving,
+        standby_unavailable().1[0],
+        replacement_restarting().1[0],
+        distinct(),
+        largest(0),
+        restart.expect("the held restart's entry"),
+        held_unloadable(&serving),
+        held_unrefused(&serving, Metadata::Collided),
+    ];
+    bases.extend(CLASSES.iter().map(|(class, ..)| clocked(Some(*class))));
+    bases
+}
+
+fn answers() -> (String, [usize; 3]) {
+    let mut hash = Sha256::new();
+    let mut counts = [0; 3];
+    for (base, entry) in answer_bases().iter().enumerate() {
+        let bytes = entry.encode().expect("a base entry encodes");
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(*entry), "base {base}");
+        for at in 0..ENTRY_LEN {
+            for bit in 0..8 {
+                let mut edited = bytes;
+                edited[at] ^= 1 << bit;
+                let (kind, answer) = match VolumeEntry::decode(&edited) {
+                    Ok(entry) => (0, entry_view(&entry).to_string()),
+                    Err(ReportError::Field) => (1, "field".to_owned()),
+                    Err(ReportError::Flag) => (2, "flag".to_owned()),
+                    Err(other) => panic!("base {base} byte {at} bit {bit}: {other:?}"),
+                };
+                counts[kind] += 1;
+                hash.update(format!("{base} {at} {bit} {answer}\n"));
+            }
+        }
+    }
+    let sum = hash.finalize();
+    let digest = sum.iter().map(|byte| format!("{byte:02x}"));
+    (digest.collect(), counts)
+}
+
+const ANSWERS: (u16, u16, &str) = (
+    9,
+    10,
+    "7ad1c23123fa95efbe989cde11ff6ea3015d5fc253986d4340b81ae53e68cb7c",
+);
+
+#[test]
+fn the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_moves_only_with_the_schema_and_the_link_version()
+ {
+    let (digest, counts) = answers();
+    assert!(counts.iter().all(|count| *count != 0), "{counts:?}");
+    assert_eq!(
+        (SCHEMA, crate::host::link::VERSION, digest.as_str()),
+        ANSWERS,
+        "the reader answers an encoded entry otherwise than it did ({counts:?}): the report's schema and the \
+         link's version move with such a change, and this pin moves with them"
+    );
+}
