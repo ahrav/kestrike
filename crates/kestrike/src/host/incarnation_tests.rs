@@ -86,6 +86,9 @@ mod standby;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_lineage_hold_tests.rs"]
+mod lineage_hold;
+
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 

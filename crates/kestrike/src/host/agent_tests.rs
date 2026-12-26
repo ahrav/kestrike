@@ -4709,6 +4709,82 @@ fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncre
     );
 }
 
+/// The final status [`held_status`](super::super::recover::held_status) builds for the run `run` of `record`'s
+/// shard whose restart read `record` and refused in its lineage arm at a full registrant table, ahead of its
+/// bump.
+pub(crate) fn lineage_hold_final(record: &ShardRecord, run: Run) -> Status {
+    use crate::failover::restart::{Check, Lineage, Refused};
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(host(OWN))
+    };
+    let full = crate::failover::report::RecoveryRefusal::from(&Refused {
+        check: Check::Lineage(Lineage::Full),
+        flip: None,
+        recovery: Some(Target::of(record)),
+    });
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    recovery.start(crate::failover::report::RecoveryKind::Restart, 0);
+    recovery.refuse(full);
+    let exit = Exit::Held {
+        recovery: Target::of(record),
+    };
+    super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
+        .expect("the final status of a restart refused in its lineage arm")
+}
+
+/// A latched entry of a restart refused in its lineage arm credits no owned role in the producer-missing gauge: it
+/// is the final entry of an attempt whose process has ended. The agent owns the shard and takes the final status
+/// in a turn. Two later reports, read in their order through one reader, each hold the entry, at the record's
+/// tenure with phase `held` and a recovery part of kind `lineage`, and read the one owned role missing: the one
+/// sealed a report period later, while the status is fresh, and the one sealed past the status's freshness bound.
+#[test]
+fn a_latched_lineage_hold_s_entry_counts_its_owned_role_missing() {
+    use crate::failover::report::RecoveryKind;
+    let records = [record(1, OWN, None)];
+    let held = lineage_hold_final(&records[0], run(7));
+    let mut agent = synced(&records, &[held]);
+    let mut reader = Reader::default();
+    for now in [REPORT_US, 10 * STALE_US] {
+        let out = at(&mut agent, now, &[]);
+        let report = reader
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let [entry] = report.entries.as_slice() else {
+            panic!("at {now}: one entry: {:?}", report.entries);
+        };
+        assert_eq!(
+            (entry.tenure, entry.phase, entry.recovery.kind),
+            (
+                held_tenure(Target::of(&records[0])),
+                Some(Phase::Held),
+                Some(RecoveryKind::Lineage)
+            ),
+            "at {now}"
+        );
+        assert_eq!(
+            report.host.producer_missing,
+            Members::Known { used: 1, limit: 1 },
+            "at {now}"
+        );
+    }
+}
+
+/// The control: under the plant `held-credit` the gauge credits the final held entry of a restart refused in its
+/// lineage arm, so the case above reads the entry's owned role produced in the first report it checks and fails on
+/// its comparison of the gauge. The expected text opens with that comparison's label, the turn at `REPORT_US`, so
+/// a failure at the later report alone does not pass.
+#[test]
+#[should_panic(
+    expected = "at 30\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_lineage_hold_s_case() {
+    planted(
+        "held-credit",
+        a_latched_lineage_hold_s_entry_counts_its_owned_role_missing,
+    );
+}
+
 /// `VolumeEntry::held_restart` takes the entry `held_status` builds and refuses each departure from it.
 #[test]
 fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {

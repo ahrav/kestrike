@@ -16,14 +16,14 @@ use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
 /// What one turn of an agent sealed: every entry of the report, its producer gauge and its health bit.
-struct Sealed {
-    entries: Vec<VolumeEntry>,
-    missing: Members,
-    health: Option<Health>,
+pub(super) struct Sealed {
+    pub(super) entries: Vec<VolumeEntry>,
+    pub(super) missing: Members,
+    pub(super) health: Option<Health>,
 }
 
 /// The gauge of a host whose one owned role no sealed entry credits.
-const MISSING: Members = Members::Known { used: 1, limit: 1 };
+pub(super) const MISSING: Members = Members::Known { used: 1, limit: 1 };
 
 /// One turn of `agent` at `now` over `statuses` and a sync of `store`'s shard record, and what the report it
 /// seals reads through the report's reader.
@@ -57,7 +57,7 @@ fn turned(
 
 /// What the agent of the volume's owner seals of one incarnation over `world`: the status the link's cell holds
 /// once the incarnation returned, which is its last, taken into the agent's first turn, which is due a report.
-fn sealed_behind(world: &World, drive: Drive<'_>) -> (Ran, Status, Sealed) {
+pub(super) fn sealed_behind(world: &World, drive: Drive<'_>) -> (Ran, Status, Sealed) {
     sealed_over(world, &Link::default(), drive)
 }
 
