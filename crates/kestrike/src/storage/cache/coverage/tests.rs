@@ -908,3 +908,45 @@ fn stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing() {
         );
     }
 }
+
+#[test]
+fn outside_how_many_invalidated_keys_saturate_a_shard() {
+    for (pages, page_bytes) in [(4_u16, 65_536_usize), (16, 65_536), (16, 400 * 1024)] {
+        let pages = NonZeroU16::new(pages).unwrap();
+        let count = usize::from(pages.get());
+        let limits = Limits {
+            intervals: 4,
+            page_bytes,
+        };
+        let mut held = vec![CoveragePage::default(); count];
+        let mut rng = SplitMix64::new(0x5a7);
+        let (mut keys, mut saturated) = (0_u64, 0_usize);
+        let (mut first, mut half) = (None, None);
+        let mut largest_before_first = 0;
+        while saturated < count {
+            let mut key = [0; 32];
+            for byte in &mut key {
+                *byte = rng.next_u64() as u8;
+            }
+            keys += 1;
+            let at = usize::from(page_of(&key, pages));
+            if held[at].saturated {
+                continue;
+            }
+            held[at] = merged(&held[at], (key, interval(7, 7)), limits).expect("decodes");
+            if held[at].saturated {
+                saturated += 1;
+                first.get_or_insert(keys);
+                if saturated * 2 >= count {
+                    half.get_or_insert(keys);
+                }
+            } else if first.is_none() {
+                largest_before_first = largest_before_first.max(page_len(held[at].entries.len() / 48));
+            }
+        }
+        println!(
+            "SATURATE pages={count} page_bytes={page_bytes} first_page={:?} half={half:?} every_page={keys} largest_before_first={largest_before_first}",
+            first
+        );
+    }
+}
