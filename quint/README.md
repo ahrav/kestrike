@@ -3761,7 +3761,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
+| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer; the saturation tests check the refusals at the library seams. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. |
@@ -3790,10 +3790,10 @@ the store client. The successor of
 `control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail`
 opens its suffix through `checkpoint::open_suffix`, called from the test: a
 warm load requires the log, so the fill publishes only once it is open. These
-gaps wait on an owner turn that runs the capture, the checkpoint and the suffix
-writer: the suffix-writer change, which is on this base, gives `open_suffix` and
-`suffix_step` no production caller and adds no owner turn that starts a
-capture or stages a checkpoint.
+gaps wait on cases that drive the capture, the checkpoint and the suffix writer
+through the owner's duties: outside test code the functions `open_suffix` and
+`suffix_step`, and the owner turns that start a capture or stage a checkpoint,
+run only behind the host gate, which no production build constructs.
 
 ### Handoff
 
