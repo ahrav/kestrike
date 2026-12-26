@@ -605,8 +605,8 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 
 | Wire status | Examples of causes with that status |
 | --- | --- |
-| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, or a saturated coverage page that excludes every version of the key |
-| 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
+| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, a saturated coverage page that excludes every version of the key, or a suffix log that is required and not yet open, or whose reserved or certified end stands in the way |
+| 5 `ObjectPressure` | A suffix log at its bound or its capacity, or one that refuses publication, a full key chain, or a terminal shard |
 
 - These are examples and no diagnosis. Each number groups causes a fresh put can clear with causes it cannot, and the number does not tell the caller which it faces.
 - The service bounds fresh puts by count or time. On status 3 a retry sends the same bytes under the same version, with a pause between tries. A higher version goes only with bytes read from a newer snapshot of the source, never with the bytes of the refused put ([A service's own reads of the origin](#a-services-own-reads-of-the-origin)). If those tries reach the bound, it stops putting the key, serves from origin, and counts and reports the refusal.

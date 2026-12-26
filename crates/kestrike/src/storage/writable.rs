@@ -118,7 +118,7 @@ use super::row::FillFailure;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
-/// Refusals of a FILL's reservation. Every variant that [`FillAttempt::reserve_storage`], [`FillAttempt::promise_storage`] or a placement returns consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`] alone, which a PUT's reservation asks ahead of its claim and of its shard hold: that call holds no attempt and claims nothing, so its caller ends the attempt or the placement it holds, and no storage-level fill returns either.
+/// Refusals of a FILL's reservation. Every variant that [`FillAttempt::reserve_storage`], [`FillAttempt::promise_storage`] or [`PlacingFill::reserve_storage`] returns consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`] alone, which a PUT's reservation asks ahead of its claim and of its shard hold: that call holds no attempt and claims nothing, so its caller ends the attempt or the placement it holds, and no storage-level fill returns either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillReserveError {
     Withdrawn,
@@ -156,7 +156,7 @@ pub enum FillReserveError {
     IndexFull,
     /// Fewer than two lease credits are free, so the publisher's lease or the terminal read right has none; the attempt holds no place and no credit, and its extent was disposed of.
     LeaseLimit,
-    /// The tenure's suffix log is required and has not opened, or the fill's record would end at or past the log's reserved end or its certified end plus the uncertified allowance, where that end lies below the log's capacity. The tenure's open, or the end of the capture pass that holds the log, clears the first. A store step that raises the end clears the others, and the duties submit a step only while the tenure's open reads opened: behind an open that stopped, both ends stand for the rest of the tenure.
+    /// The tenure's suffix log is required and has not opened, or the fill's record would end at or past the log's reserved end or its certified end plus the uncertified allowance, where that end lies below the log's capacity. The tenure's open, or the end of the capture pass that holds the log, clears the first; behind an open that stopped ahead of the log's opening, nothing clears it for the rest of the tenure. A store step that raises the end clears the others, and the duties submit a step only while the tenure's open reads opened: behind an open that stopped, both ends stand for the rest of the tenure.
     HistoryUnready,
     /// The fill's record would end at or past the bound of the tenure's suffix log, which a new tenure clears, or the capacity the log holds, which a store step clears once a settled checkpoint publication raised the floor, while the tenure's open reads opened.
     HistoryFull,

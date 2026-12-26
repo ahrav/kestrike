@@ -796,10 +796,17 @@ impl<P: Platform> Storage<P> {
     ///
     /// A storage that is closed, or whose readiness refuses fills, reads no log and answers `Ok`: the claim or
     /// the hold behind this call refuses the FILL, ahead of any payload write, under the volume's own cause
-    /// (`Closed`, `Withdrawn` or `Bootstrapping`). A try that finds the mutex held or poisoned, and a storage in
-    /// finalization, read no log and answer `Ok` as well. A held mutex shows nothing of the log's ends, and a log
-    /// that a poisoned capture closed refuses at the publication alone, as does a record whose body the log
-    /// refuses.
+    /// (`Closed`, `Withdrawn` or `Bootstrapping`). Those three causes outrank the log's. A pressure cause does
+    /// not: the claim alone reads the pool's pressure, and the claim runs behind this call, so under a log that
+    /// refuses, a FILL the claim would refuse for pressure ends under the log's cause.
+    ///
+    /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log and answer `Ok`
+    /// as well. A held mutex shows nothing of the log's ends, and a log that a poisoned capture closed refuses at
+    /// the publication alone. The publication alone also refuses a record whose body the log refuses, a full
+    /// queue, a stalled block and a membership at the log's entry cap.
+    ///
+    /// The call debits no work budget: its one try of the mutex and the plan's comparisons are a fixed allowance
+    /// beside the work a caller's reservation is funded with.
     ///
     /// # Errors
     ///
