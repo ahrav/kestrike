@@ -57,6 +57,7 @@ fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
         let (status, shown) = child(ONCE, &place.0, &[]);
         assert!(status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");
+        eprint!("{shown}");
         return;
     }
     let label = "a restore after the seal";
@@ -310,6 +311,7 @@ fn the_review_form_of_a_sealed_abort_comes_from_the_one_open_of_its_load() {
         let (status, shown) = child(FORM, &place.0, &[]);
         assert!(status.success(), "{shown}");
         assert!(shown.contains("1 passed"), "{shown}");
+        eprint!("{shown}");
         return;
     }
     let (mut case, root) = sealed_abort("sealed-marks-form");
