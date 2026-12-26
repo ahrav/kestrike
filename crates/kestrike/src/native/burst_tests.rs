@@ -1562,7 +1562,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
     }
 }
 
-/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned.
+/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned. The receive hands over none, and the count of drawn frames holds the two heads the port returned.
 #[test]
 fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     let mut f = fixture();
@@ -1591,6 +1591,7 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
         f.burst.receive(f.receive, &mut leases, &mut meta_out),
         Ok(0)
     );
+    assert_eq!(f.burst.rx_drawn(), 2, "two heads drawn, none handed over");
     let dropped = f.burst.report().dropped;
     assert_eq!(
         (
