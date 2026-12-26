@@ -128,7 +128,7 @@ fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_h
 fn fence_alarms(ages: impl Fn(usize) -> Option<u64>) -> (Vec<usize>, bool) {
     let mut config = super::config::config_of(8);
     config.silent_periods = 40;
-    config.detach_settle_us = 121 * S;
+    config.detach_settle_us = 131 * S;
     let bounds = config.validate().unwrap();
     assert!(bounds.fence_us() < bounds.silent_us());
     let (mut cell, owner) = fenced_under(bounds);
@@ -151,7 +151,7 @@ fn a_nomination_that_ended_leaves_no_end_awaited_under_a_fence_bound_below_the_s
     assert_eq!((ended, live), (Vec::new(), true), "one attempt, then none");
     let (standing, live) = fence_alarms(|_| Some(WINDOW));
     assert!(live, "the withheld End");
-    assert_eq!(standing.first(), Some(&37), "a standing nomination");
+    assert_eq!(standing.first(), Some(&40), "a standing nomination");
 }
 
 #[test]
