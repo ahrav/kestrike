@@ -4436,7 +4436,9 @@ fn fetch_calls(case: &Case, build: &str) -> Vec<u64> {
 
 fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
     let case = Case::new("same-id-behind-confirm");
-    let (runner, build, binary) = named_again_beside_a_confirm(&case, 3000);
+    let held = case.dir.join("confirm.hold");
+    fs::write(&held, "").expect("a held confirm");
+    let (runner, build, binary) = named_again_beside_a_confirm(&case, 0);
     case.wait_for("the wait behind the confirm in the health record", |case| {
         case.health_now()["fetch_error"]
             .as_str()
@@ -4445,6 +4447,7 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
                     && error.contains("a confirm")
             })
     });
+    fs::remove_file(&held).expect("the confirm is released");
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)

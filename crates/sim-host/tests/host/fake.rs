@@ -475,6 +475,12 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     let window = complete_lines(&root.join("suspects.jsonl"));
     let pause = scripted(case, "confirm.ms", index, 0);
     wait(Instant::now() + Duration::from_millis(pause));
+    let hold = case.join("confirm.hold");
+    wait_until(
+        Instant::now() + Duration::from_secs(120),
+        Duration::from_millis(10),
+        || !hold.exists(),
+    );
     let backlog = code == 4 && scripted(case, "confirm.backlog", index, 0) == 1;
     if code == 0 || backlog {
         let dir = root.join("confirm");
