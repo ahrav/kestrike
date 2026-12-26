@@ -957,7 +957,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
         self.page_zero.clear();
-        self.settle_marks(gate, survey.observation().zone.as_ref().ok());
+        self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
@@ -1147,6 +1147,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // attachments.
         budget.kept = 0;
         self.leftovers(gate, &mut tick, &mut budget, effects);
+        let reads = tick.fresh.iter();
+        let rows = reads.flat_map(|(&volume, read)| read.iter().map(move |ids| (volume, &ids[..])));
+        self.forget_relisted(view, rows);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {

@@ -1524,7 +1524,7 @@ fn a_wave_that_waits_on_its_canary_holds_store_beside_a_delivery_a_standing_move
     for number in [1, 2] {
         world.hosts.get_mut(&host(number)).unwrap().placement = placed(number as u32, C);
     }
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     assert_eq!(gate.rebuild([canary], [], None, world.now_us), Ok(()));
     world.later(20);
     tick(&mut gate, &mut world, Vec::new());
