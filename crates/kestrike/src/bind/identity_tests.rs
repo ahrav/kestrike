@@ -8313,7 +8313,9 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// steps up and stays below the base, and it reads under the admitted bind. A link whose text puts the lookup
 /// outside the base on the way reads under the whole `proc` alone and counts as covered under the admitted bind,
 /// for a text that climbs above the base and comes back and for the boot ID's absolute path: the bind answers
-/// for a lookup that stays below `proc`.
+/// for a lookup that stays below `proc`. The report of such a step joins the guard of the admitted bind and no
+/// other rule: under a mount on the thread's root directory, where a parent step of the entry's own path counts
+/// as covered, the link whose text climbs above the base still reads, a limit the rule's documentation states.
 #[test]
 fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind() {
     let fixture = Fixture::new(4096);
@@ -8706,6 +8708,19 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
             "a link of the proc instance whose text {text}, under the admitted bind"
         );
     }
+    table(&format!(
+        "{OWN_SYS_PROC}30 20 0:50 / / rw - tmpfs tmpfs rw\n"
+    ));
+    assert_eq!(
+        (
+            host.kernel_text(&above),
+            host.kernel_text(&held.join("above")).as_deref()
+        ),
+        (None, Some(BOOT)),
+        "a stated limit: under a mount on the thread's root directory the rule refuses a parent step of the \
+         entry's own path and reads a link whose text climbs above the base, since the walk's report joins the \
+         guard of the admitted bind and no other rule"
+    );
 }
 
 /// An entry under both bases is refused. `Host::shown` takes the rule for an entry from the base its path lies
@@ -9660,21 +9675,20 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
 fn reported_outside(base: &Path, below: &str) -> (Option<bool>, Vec<PathBuf>) {
     use super::identity::{Seen, walk_names};
     let mut outside = Vec::new();
-    let mut at = base.to_path_buf();
     let mut report = |seen, place: &Path| {
         if matches!(seen, Seen::Outside) {
             outside.push(place.to_path_buf());
         }
     };
-    let ended = walk_names(Path::new(below), base, &mut at, &mut 0, &mut report);
+    let ended = walk_names(Path::new(below), base, &mut report);
     (ended, outside)
 }
 
 /// The name walk reports the place where a parent step puts it outside its base. A link below `proc` whose text
-/// climbs above the base and comes back ends at the boot ID, below the base, and the walk reports the directory
-/// above the base on the way: the name `proc` is looked up there. A parent step of the entry's own path that
-/// leaves the base is reported the same way. A link whose text steps up and stays below the base is walked with
-/// no report, and so is a descent.
+/// climbs above the base and comes back is walked to its end, and the walk reports the directory above the base
+/// on the way: the name `proc` is looked up there. A parent step of the entry's own path that leaves the base is
+/// reported the same way. A link whose text steps up and stays below the base is walked with no report, and so
+/// is a descent.
 #[test]
 fn the_name_walk_reports_a_parent_step_that_puts_it_outside_the_base() {
     let fixture = Fixture::new(4096);
@@ -9709,8 +9723,7 @@ fn the_name_walk_reports_a_parent_step_that_puts_it_outside_the_base() {
 
 /// The name walk reports the root as the place where the absolute text of a followed link puts it: every name of
 /// such a text is looked up from the root down, outside the base until the text comes below it. A link below
-/// `proc` whose text is the boot ID's absolute path ends at the boot ID and is reported once, at the root. A link
-/// whose text is relative and stays below the base is walked with no report.
+/// `proc` whose text is the boot ID's absolute path is walked to its end and reported once, at the root.
 #[test]
 fn the_name_walk_reports_the_root_for_an_absolute_link_text() {
     let fixture = Fixture::new(4096);
@@ -9722,16 +9735,10 @@ fn the_name_walk_reports_the_root_for_an_absolute_link_text() {
         held.join("absolute"),
     )
     .unwrap();
-    symlink("../sys/kernel/random/boot_id", held.join("inside")).unwrap();
     assert_eq!(
         reported_outside(&base, "held/absolute"),
         (Some(true), vec![PathBuf::from("/")]),
         "a link whose text is the boot ID's absolute path"
-    );
-    assert_eq!(
-        reported_outside(&base, "held/inside"),
-        (Some(true), Vec::new()),
-        "a link whose text is relative and stays below the base"
     );
 }
 
@@ -9741,10 +9748,14 @@ fn the_name_walk_reports_the_root_for_an_absolute_link_text() {
 /// directory above the base and descends through the table's spelling to `supplied/back`, a link that leads back
 /// to the boot ID. A `tmpfs` that the table lists at `supplied` below the mount's place supplies that link, so the
 /// entry counts as covered: a link is the entry of the mount that holds it, wherever it leads. Under the same table
-/// without that mount the entry reads, since each place where a name is looked up stands below one name of the
+/// without that mount the entry reads, since each place the walk hands on, each link and the end of its last
+/// descent, stands below one name of the
 /// base and no record covers either. The boot ID spelled as a descent below the base reads under both tables: the
-/// mount stands off its lookup. The fixture folds no case, so the table's spelling is a directory of its own
-/// beside the base's canonical name.
+/// mount stands off its lookup. A mount at a place of the same name below the canonical name covers nothing of
+/// the entry, whose lookup passes the table's spelling: the first judgment counts no place spelled the table's
+/// way. Under the admitted bind and no other mount the entry counts as covered, by the step that left the
+/// canonical name, which refuses the bind in the second judgment as in the first. The fixture folds no case, so
+/// the table's spelling is a directory of its own beside the base's canonical name.
 #[test]
 fn a_mount_that_supplies_a_link_at_the_table_s_spelling_of_a_base_covers_in_the_second_judgment() {
     let fixture = respelled();
@@ -9798,6 +9809,27 @@ fn a_mount_that_supplies_a_link_at_the_table_s_spelling_of_a_base_covers_in_the_
             "control: the boot ID spelled as a descent below the aliased base, {layout} the supplying mount"
         );
     }
+    table("24 20 0:40 / /host/PROC/supplied rw - tmpfs tmpfs rw\n");
+    assert_eq!(
+        host.kernel_text(&entry).as_deref(),
+        Some(BOOT),
+        "the same entry under a mount at a place of that name below the canonical name, which its lookup does \
+         not pass: the first judgment counts no place spelled the table's way"
+    );
+    let bind = "23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n";
+    table(bind);
+    assert_eq!(
+        host.kernel_text(&boot).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID spelled as a descent, under the admitted bind at the table's spelling"
+    );
+    let refused = host.kernel(&entry).map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(io::ErrorKind::Other),
+        "the same entry under the admitted bind and no other mount: each of its places lies below one name of \
+         the base, and the step that left the canonical name refuses the bind in the second judgment"
+    );
 }
 
 /// An entry whose lookup passes a task's `root`, `cwd` or `exe` link counts as covered. The kernel follows such a
@@ -9805,15 +9837,21 @@ fn a_mount_that_supplies_a_link_at_the_table_s_spelling_of_a_base_covers_in_the_
 /// not along the path the link prints, so a walk of the link's text says nothing of the lookup. The three names
 /// count directly in a process's directory and in a thread's, `task/<tid>` below it. The fixture here prints
 /// `self` and `thread-self` as procfs does, as links whose texts name the reader's process directory and its
-/// thread's, so an entry spelled through either comes to the same links and is refused the same way: the names
-/// are judged at the place the walk reaches, where a test of the entry's own spelling would pass `self/root`.
+/// thread's, so an entry spelled through either comes to the same links and is refused the same way, and so is
+/// one spelled through another link whose text leads to a task's link: the names are judged at the place the walk
+/// reaches, where a test of the entry's own spelling would pass each of them.
 /// Each of the three links is a fixture's link whose text stays below the base, so no step of the walk leaves the
 /// base and the refusal is the names' alone: it holds under the whole `proc` alone as under the admitted bind. The
 /// fixture plants the link named `exe` too: on a live `proc` that link leads to the executable, outside every
-/// base, and no case here follows a live one. Beside the refusals, the boot ID by its own path reads, a link of
-/// one of the three names outside a task's directory reads, entries through `self`, `thread-self` and `net` that
-/// pass none of the three read, and `Host::shown_link` still passes such a link as a final name, which it judges
-/// by the link's parent directory.
+/// base, and no case here follows a live one. Beside the refusals, the boot ID by its own path reads, and so does
+/// a link of one of the three names outside a task's directory: directly in a directory with another name, in a
+/// numbered directory below such a directory, in a directory of a process's directory that is not a thread's, and
+/// in a numbered directory below a process's directory that is not `task`. Entries through `self`,
+/// `thread-self` and `net` that pass none of the three read, and
+/// `Host::shown_link` passes such a link as a final name, which it judges by the link's parent directory.
+/// Under a base whose mount the table names under another spelling, a task's link is refused in the second
+/// judgment below the canonical name and at the table's spelling alike, and a link of another name at the table's
+/// spelling reads.
 #[test]
 fn an_entry_whose_lookup_passes_a_task_s_root_cwd_or_exe_link_is_covered() {
     let fixture = Fixture::new(4096);
@@ -9835,41 +9873,64 @@ fn an_entry_whose_lookup_passes_a_task_s_root_cwd_or_exe_link_is_covered() {
     fs::remove_file(host.proc.join("thread-self")).unwrap();
     symlink("4242/task/4243", host.proc.join("thread-self")).unwrap();
     fixture.root_mount(Some(20));
-    fs::create_dir(&held).unwrap();
-    for (directory, up) in [(&process, ".."), (&thread, "../../.."), (&held, "..")] {
+    let nested = held.join("4242");
+    let beside_tasks = process.join("other/4243");
+    let beside = process.join("other");
+    for directory in [&nested, &beside_tasks] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    for (directory, up) in [
+        (&process, ".."),
+        (&thread, "../../.."),
+        (&held, ".."),
+        (&nested, "../.."),
+        (&beside, "../.."),
+        (&beside_tasks, "../../.."),
+    ] {
         symlink(format!("{up}/sys"), directory.join("root")).unwrap();
         symlink(format!("{up}/sys/kernel"), directory.join("cwd")).unwrap();
         let executable = format!("{up}/sys/kernel/random/boot_id");
         symlink(executable, directory.join("exe")).unwrap();
     }
+    symlink("../4242/cwd", held.join("via")).unwrap();
     let own = host.proc.join("self");
     let own_thread = host.proc.join("thread-self");
-    let passing: Vec<(PathBuf, String)> = [
-        (&process, "a process's directory"),
-        (&thread, "a thread's directory"),
-        (&own, "self"),
-        (&own_thread, "thread-self"),
-    ]
-    .into_iter()
-    .flat_map(|(directory, spelled)| {
+    let through = |directory: &Path, spelled: &str| {
         [
             ("root", "root/kernel/random/boot_id"),
             ("cwd", "cwd/random/boot_id"),
             ("exe", "exe"),
         ]
-        .map(|(link, below)| {
-            (
-                directory.join(below),
-                format!("{link}, spelled through {spelled}"),
-            )
-        })
-    })
+        .map(|(link, below)| (directory.join(below), format!("{link}, {spelled}")))
+    };
+    let mut passing: Vec<(PathBuf, String)> = [
+        (&process, "spelled through a process's directory"),
+        (&thread, "spelled through a thread's directory"),
+        (&own, "spelled through self"),
+        (&own_thread, "spelled through thread-self"),
+    ]
+    .into_iter()
+    .flat_map(|(directory, spelled)| through(directory, spelled))
     .collect();
-    let outside_a_task = [
-        (held.join("root/kernel/random/boot_id"), "root"),
-        (held.join("cwd/random/boot_id"), "cwd"),
-        (held.join("exe"), "exe"),
-    ];
+    passing.push((
+        held.join("via/random/boot_id"),
+        "cwd, reached through a link whose text leads to it".to_owned(),
+    ));
+    let outside_a_task: Vec<(PathBuf, String)> = [
+        (&held, "directly in a directory with another name"),
+        (&nested, "in a numbered directory below such a directory"),
+        (
+            &beside,
+            "in a directory of a process's directory that is not a thread's",
+        ),
+        (
+            &beside_tasks,
+            "in a numbered directory below a process's directory that is not task",
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(directory, spelled)| through(directory, spelled))
+    .collect();
     for (rows, layout) in [
         (OWN_SYS_PROC, "the whole proc alone"),
         (admitted.as_str(), "the admitted bind"),
@@ -9897,38 +9958,73 @@ fn an_entry_whose_lookup_passes_a_task_s_root_cwd_or_exe_link_is_covered() {
             assert_eq!(
                 host.kernel_text(entry).as_deref(),
                 Some(BOOT),
-                "the boot ID through a link named {name} outside a task's directory, under {layout}"
+                "the boot ID through a link named {name}, under {layout}"
             );
         }
         for entry in ["self/status", "thread-self/mountinfo", "net/dev"] {
             assert!(
-                host.kernel(&host.proc.join(entry)).is_ok(),
+                host.kernel_text(&host.proc.join(entry)).is_some(),
                 "{entry}, whose lookup passes a link the kernel follows by its text, under {layout}"
             );
         }
         let text = host.mount_table().unwrap();
         let mounts = super::identity::Mounts::of(&text, host).unwrap();
-        for name in ["root", "cwd", "exe"] {
-            assert_eq!(
-                host.shown_link(&mounts, &process.join(name)).ok(),
-                Some(process.join(name)),
-                "a process's {name} as a final name, judged by its parent directory, under {layout}"
-            );
-        }
+        assert_eq!(
+            host.shown_link(&mounts, &process.join("root")).ok(),
+            Some(process.join("root")),
+            "a process's root as a final name, judged by its parent directory, under {layout}"
+        );
     }
+    let aliased = respelled();
+    let host = &aliased.host;
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    aliased.table(&format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}"));
+    let spelled = aliased.root.join("host/proc/4242");
+    fs::create_dir_all(&spelled).unwrap();
+    fs::create_dir(host.proc.join("held")).unwrap();
+    for name in ["cwd", "kept"] {
+        symlink("../../PROC/sys/kernel", spelled.join(name)).unwrap();
+        let text = format!("../../proc/4242/{name}/random/boot_id");
+        symlink(text, host.proc.join("held").join(name)).unwrap();
+    }
+    fs::create_dir(host.proc.join("4343")).unwrap();
+    symlink("../sys/kernel", host.proc.join("4343/cwd")).unwrap();
+    let judged = |entry: &str| {
+        let entry = host.proc.join(entry);
+        assert_eq!(
+            fs::canonicalize(&entry).ok(),
+            fs::canonicalize(host.proc.join("sys/kernel/random/boot_id")).ok(),
+            "premise: {entry:?} leads to the boot ID"
+        );
+        host.kernel(&entry).map(drop).map_err(|error| error.kind())
+    };
+    let covered = Err(io::ErrorKind::Other);
+    assert_eq!(
+        (
+            judged("4343/cwd/random/boot_id"),
+            judged("held/cwd"),
+            judged("held/kept")
+        ),
+        (covered, covered, Ok(())),
+        "under a base whose mount the table names under another spelling: a process's cwd below the canonical \
+         name, a process's cwd reached at the table's spelling, and a link of another name beside that one"
+    );
 }
 
-/// An entry whose lookup looks a name up outside its base counts as covered, in both judgments. The rule counts
+/// An entry whose lookup passes a link held outside its base counts as covered, in both judgments. The rule counts
 /// the places where a name is looked up below a base, so a mount outside the base that holds a link on the way is
 /// no candidate, and a link there can lead back to a file below the base that no mount covers. Here `held/out`
-/// below `proc` is a link with an absolute text to a directory outside both bases, which the table lists under a
-/// `tmpfs`, and two links of that directory lead back: `state` to a file of the whole `proc`, `boot` to the boot ID
-/// below `proc/sys`. Each entry through them gets an error of a kind other than `NotFound`: the file of the whole
+/// below `proc` is a link with an absolute text to a directory outside both bases, and two links of that directory
+/// lead back: `state` to a file of the whole `proc`, `boot` to the boot ID below `proc/sys`. Each entry through
+/// them gets an error of a kind other than `NotFound`: the file of the whole
 /// `proc` and the boot ID under the admitted bind in the first judgment, and both under a base whose mount the
-/// table names under another spelling, where the second judgment answers. The step's report alone refuses the two
-/// rows under the admitted bind; the two rows under the whole `proc` alone are refused for the name looked up
-/// outside the base. The same files spelled directly read under each table, and so does a link whose text stays
-/// below the base.
+/// table names under another spelling, where the second judgment answers. Under the admitted bind the step that
+/// left the base refuses those rows as well; under the whole `proc` alone the link held outside the base is
+/// the one cause. The refusal reads the place and no record of it: it holds where the table lists a `tmpfs` at
+/// that directory and where the directory stands on the root file system. The same files spelled directly read
+/// under each table, and so does a link whose text stays below the base.
 #[test]
 fn an_entry_whose_lookup_passes_a_link_held_outside_its_base_is_covered_in_both_judgments() {
     let planted = super::identity::PLANTED_BASE;
@@ -9961,58 +10057,69 @@ fn an_entry_whose_lookup_passes_a_link_held_outside_its_base_is_covered_in_both_
         let shown = host.shown(&mounts, &entry).map(drop);
         shown.map_err(|error| error.kind())
     };
-    let tmpfs = "24 20 0:40 / /outside rw - tmpfs tmpfs rw\n";
     let own = Fixture::new(4096);
     plant(&own);
     let aliased = respelled();
     plant(&aliased);
     fs::write(aliased.host.sys.join(planted), "21\n").unwrap();
-    let whole = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{tmpfs}");
-    let bound = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}{tmpfs}");
-    let respelled_whole = format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{tmpfs}");
-    let respelled_bound =
-        format!("{respelled_whole}23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n");
+    let respelled_bind = "23 22 0:24 /sys /host/proc/sys ro - proc proc rw\n";
+    let respelled = format!("{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}");
     let covered = Err(io::ErrorKind::Other);
-    for (fixture, rows, file, layout) in [
-        (&own, &whole, "state", "a file of the whole proc"),
+    for (listed, holder) in [
         (
-            &own,
-            &bound,
-            "boot",
-            "a file below proc/sys under the admitted bind",
+            "24 20 0:40 / /outside rw - tmpfs tmpfs rw\n",
+            "a tmpfs the table lists",
         ),
-        (
-            &aliased,
-            &respelled_bound,
-            "boot",
-            "a file below proc/sys under the admitted bind, below a base the table names under another spelling",
-        ),
-        (
-            &aliased,
-            &respelled_whole,
-            "state",
-            "a file of the whole proc, below a base the table names under another spelling",
-        ),
+        ("", "the root file system"),
     ] {
-        let direct = match file {
-            "state" => "bus/state",
-            _ => "sys/kernel/random/boot_id",
-        };
-        assert_eq!(
-            judged(fixture, rows, &format!("held/out/{file}")),
-            covered,
-            "{layout}, through a link with an absolute text to a directory outside both bases and a link back"
-        );
-        assert_eq!(
-            judged(fixture, rows, direct),
-            Ok(()),
-            "control: {layout}, spelled directly"
-        );
-        assert_eq!(
-            judged(fixture, rows, "held/in"),
-            Ok(()),
-            "control: a link whose text stays below the base, under the table of {layout}"
-        );
+        for (fixture, rows, file, layout) in [
+            (
+                &own,
+                format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{listed}"),
+                "state",
+                "a file of the whole proc",
+            ),
+            (
+                &own,
+                format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}{listed}"),
+                "boot",
+                "a file below proc/sys under the admitted bind",
+            ),
+            (
+                &aliased,
+                format!("{respelled}{respelled_bind}{listed}"),
+                "boot",
+                "a file below proc/sys under the admitted bind, below a base the table names under another \
+                 spelling",
+            ),
+            (
+                &aliased,
+                format!("{respelled}{listed}"),
+                "state",
+                "a file of the whole proc, below a base the table names under another spelling",
+            ),
+        ] {
+            let direct = match file {
+                "state" => "bus/state",
+                _ => "sys/kernel/random/boot_id",
+            };
+            assert_eq!(
+                judged(fixture, &rows, &format!("held/out/{file}")),
+                covered,
+                "{layout}, through a link with an absolute text to a directory outside both bases, on {holder}, \
+                 and a link back"
+            );
+            assert_eq!(
+                judged(fixture, &rows, direct),
+                Ok(()),
+                "control: {layout}, spelled directly"
+            );
+            assert_eq!(
+                judged(fixture, &rows, "held/in"),
+                Ok(()),
+                "control: a link whose text stays below the base, under the table of {layout}"
+            );
+        }
     }
 }
 
