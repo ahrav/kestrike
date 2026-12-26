@@ -455,7 +455,8 @@ second the name states: the lane's 360-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
-cache empty would both install into one staging directory.
+cache empty, or an entry that differs from its declaration, would both
+install into one staging directory.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its

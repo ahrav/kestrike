@@ -1759,7 +1759,13 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. `bash scripts/tool.sh quint-check` runs all families through the
+  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  trees with their digests there ahead of its first start of one of them,
+  installs the four anew where one differs, and compares them again behind
+  the install. The fetch takes no credential; where a step of that install
+  fails, the lane's failure names the tree that differed. A process that
+  rewrites the cache behind the comparison is outside it.
+  `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
   Rust case declarations. The workspace suite runs the listing and replay
