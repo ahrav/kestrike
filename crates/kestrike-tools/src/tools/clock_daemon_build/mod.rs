@@ -8,7 +8,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::environ::{self, Environ};
-use crate::process::{self, Interrupt};
+use crate::git::REPOSITORY_VARIABLES;
+use crate::process::{self, INTERRUPT};
 use crate::tools::json_field::document::{Stop, finish};
 
 pub const NAME: &str = "clock-daemon-build";
@@ -87,7 +88,7 @@ fn ran(
         Ok(())
     });
     let child = started.map_err(|error| failed(&[], format!("is not started: {error}")))?;
-    let output = match process::captured_within(child, limit, &Interrupt::new()) {
+    let output = match process::captured_within(child, limit, &INTERRUPT) {
         Ok(Ok(Some(output))) => output,
         Ok(Ok(None)) => {
             return Err(failed(&[], format!("ran past {} seconds", limit.as_secs())));
@@ -102,17 +103,19 @@ fn ran(
 }
 
 pub fn verdict(built: &str, executable: &Path) -> Result<String, Stop> {
-    let lines = format!(
-        "built {built} {}\ntable {AUDITED_SHA256}\n",
-        executable.display()
-    );
+    let built_line = format!("built {built} {}\n", executable.display());
+    let table = format!("table {AUDITED_SHA256}\n");
     if built == AUDITED_SHA256 {
-        return Ok(lines);
+        return Ok(built_line + &table);
     }
-    Err(
-        Stop::refused("the executable's SHA-256 is no entry of the table: do not install it")
-            .after(lines),
-    )
+    Err(Stop {
+        code: 1,
+        stdout: built_line,
+        stderr: format!(
+            "{table}{NAME}: the executable's SHA-256 is no entry of the table: do not install it\n"
+        ),
+        named: false,
+    })
 }
 
 pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String, Stop> {
@@ -153,7 +156,11 @@ pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String,
         .map_err(|error| unmade(&copy, error))?;
 
     let source = here.join("src");
-    let git = |args: &[&OsStr], dir: &Path| ran("git", args, dir, environ, GIT_LIMIT);
+    let mut unredirected = environ.clone();
+    for name in REPOSITORY_VARIABLES {
+        environ::remove(&mut unredirected, name);
+    }
+    let git = |args: &[&OsStr], dir: &Path| ran("git", args, dir, &unredirected, GIT_LIMIT);
     git(&words(&["init", "-q", "src"]), &here)?;
     git(
         &words(&["fetch", "-q", "--depth", "1", SOURCE, COMMIT]),
@@ -223,5 +230,9 @@ fn built_under(
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
-    finish(NAME, || build(top, args, &environ))
+    finish(NAME, || {
+        process::install_handlers()
+            .map_err(|error| Stop::exit(2, &format!("{NAME}: the signal handlers: {error}")))?;
+        build(top, args, &environ)
+    })
 }
