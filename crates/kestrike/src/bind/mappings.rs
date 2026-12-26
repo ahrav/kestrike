@@ -1350,14 +1350,11 @@ impl Mappings {
         read: Option<&File>,
     ) -> io::Result<File> {
         let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
-        let installed = directory.borrow().links(name, &file);
         // Behind the publication of a write with a file read, a record's name that links nothing is a lost
         // record, and the look's `NotFound` carries that cause.
-        let installed = match installed {
-            Err(absent) if read.is_some() && absent.kind() == io::ErrorKind::NotFound => {
-                Err(Unconfirmed::Absent.error())
-            }
-            installed => installed,
+        let installed = match read {
+            Some(_) => Self::installed(directory.borrow(), name, &file),
+            None => directory.borrow().links(name, &file),
         };
         Self::settled(directory, installed)?;
         Ok(file)
@@ -1497,8 +1494,17 @@ impl Mappings {
     ) -> io::Result<File> {
         let (staging, file) = Self::staged_in(directory, name, bytes, true)?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
-        Self::settled(directory, directory.links(name, &file))?;
+        Self::settled(directory, Self::installed(directory, name, &file))?;
         Ok(file)
+    }
+
+    fn installed(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<bool> {
+        match directory.links(name, file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                Err(Unconfirmed::Absent.error())
+            }
+            installed => installed,
+        }
     }
 
     fn staged_in(

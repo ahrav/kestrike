@@ -3545,3 +3545,32 @@ fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_an
         "(the reload looked at the length, the reload, the cut file's length)"
     );
 }
+
+#[test]
+fn a_format_2_log_removed_behind_a_reload_s_looks_is_told_as_a_lost_log() {
+    use crate::bind::Unconfirmed;
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-lost", 0o700);
+    let path = directory.join("mark");
+    put(&path, V2);
+    let lost = path.clone();
+    let remove = move |step| {
+        if step == RecordStep::Unlink {
+            std::fs::remove_file(&lost).unwrap();
+        }
+    };
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let (reloaded, _) = scripted_run(&[], remove, || log.reload());
+    let refused = reloaded
+        .map(drop)
+        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let left = std::fs::read_dir(&directory).unwrap().count();
+    std::fs::remove_dir_all(&directory).unwrap();
+    let absent = (std::io::ErrorKind::NotFound, Some(Unconfirmed::Absent));
+    assert_eq!(
+        (refused, left),
+        (Err(absent), 0),
+        "(the reload; the entries left)"
+    );
+}
