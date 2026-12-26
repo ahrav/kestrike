@@ -763,6 +763,10 @@ pub fn device_word(path: &str) -> Option<String> {
     Some(path.replace(':', "\\:")).filter(|word| one_device(word))
 }
 
+pub fn device_path(word: &str) -> String {
+    word.replace("\\:", ":")
+}
+
 /// `global_name` returns the output's global `filename` where it is a string. It returns `None`
 /// unless the output after its notice lines parses as a JSON object whose `global options` object
 /// holds a string `filename`.
@@ -963,10 +967,18 @@ pub fn shape_judge(
     workload: &Workload,
     shape: &Shape,
     devices: &Devices,
+    opened: Option<&Devices>,
     output: &[u8],
 ) -> Result<Verdict, Refusal> {
     shape_fit(workload, shape)?;
-    let expected = shape_jobs(workload, shape, devices);
+    let opened = opened.unwrap_or(devices);
+    let (names, words) = (devices.names.len(), opened.names.len());
+    if names != words {
+        return Err(Refusal::Listed(format!(
+            "holds {names} names where fio opened {words} devices"
+        )));
+    }
+    let expected = shape_jobs(workload, shape, opened);
     judged(workload, &expected, output, Mode::Shape(devices))
 }
 

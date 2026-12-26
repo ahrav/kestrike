@@ -4204,7 +4204,7 @@ fn devices() -> Devices {
 }
 
 fn shape_refused(output: &str) -> Refusal {
-    let judged = shape_judge(&made(), &shape(), &devices(), output.as_bytes());
+    let judged = shape_judge(&made(), &shape(), &devices(), None, output.as_bytes());
     judged.expect_err("the output is refused")
 }
 
@@ -4282,7 +4282,7 @@ fn a_devices_file_reads_its_names_in_order_and_refuses_every_other_form() {
 
 #[test]
 fn the_shape_judge_reads_past_no_unaligned_notice_ahead_of_the_json() {
-    let judged = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes());
+    let judged = shape_judge(&made(), &shape(), &devices(), None, SHAPED.as_bytes());
     assert!(judged.is_ok(), "{judged:?}");
     for count in 1..=6 {
         let noted = format!("{}{SHAPED}", NOTICE.repeat(count));
@@ -4362,7 +4362,7 @@ fn both_words_refuse_a_shape_or_workload_the_raw_mode_at_a_shape_cannot_run() {
         assert!(text.contains(reason), "{reason}: {text}");
         let printed = shape_job_file(&workload, &shape, &devices());
         assert_eq!(printed, Err(Refusal::Unfit(text.clone())), "{reason}");
-        let judged = shape_judge(&workload, &shape, &devices(), SHAPED.as_bytes());
+        let judged = shape_judge(&workload, &shape, &devices(), None, SHAPED.as_bytes());
         assert_eq!(judged, Err(Refusal::Unfit(text)), "{reason}");
     }
     let least = shape_of("\"read_commands\": 3", "\"read_commands\": 4");
@@ -4593,7 +4593,7 @@ fn field(root: &Value, job: &str, side: &str, key: &str) -> u128 {
 
 #[test]
 fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_device() {
-    let verdict = shape_judge(&made(), &shape(), &devices(), SHAPED.as_bytes())
+    let verdict = shape_judge(&made(), &shape(), &devices(), None, SHAPED.as_bytes())
         .expect("the recorded output is judged");
     let root = parse(SHAPED.as_bytes()).expect("the output parses");
     let lines = verdict.lines();
@@ -4625,7 +4625,8 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     assert_eq!(verdict.kind(), "made");
     let narrow = member(SHAPED, "read-rate-0", "read", "bw_min", 41000);
     let narrow = member(&narrow, "read-rate-0", "read", "bw_max", 41000);
-    let judged = shape_judge(&made(), &shape(), &devices(), narrow.as_bytes()).expect("judged");
+    let judged =
+        shape_judge(&made(), &shape(), &devices(), None, narrow.as_bytes()).expect("judged");
     let read = &judged.lines()[0];
     assert_eq!(
         (read.value(), read.low(), read.high()),
@@ -4636,7 +4637,7 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         wide = member(&wide, job, "read", "bw_min", 42000);
         wide = member(&wide, job, "read", "bw_max", 42000);
     }
-    let judged = shape_judge(&made(), &shape(), &devices(), wide.as_bytes()).expect("judged");
+    let judged = shape_judge(&made(), &shape(), &devices(), None, wide.as_bytes()).expect("judged");
     let read = &judged.lines()[0];
     assert_eq!(
         (read.value(), read.low(), read.high()),
@@ -4644,7 +4645,7 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     );
     let slow = member(SHAPED, "read-rate-1", "read", "runtime", 991);
     let slow = member(&slow, "write-rate-1", "write", "runtime", 991);
-    let judged = shape_judge(&made(), &shape(), &devices(), slow.as_bytes()).expect("judged");
+    let judged = shape_judge(&made(), &shape(), &devices(), None, slow.as_bytes()).expect("judged");
     let values: Vec<u128> = judged.lines().iter().map(|line| line.value()).collect();
     assert_eq!(values, [42408535 + 42869537, 18020763 + 18202607]);
     let note = "job read-rate-1 on \"stand-in\\\\:1\": 42869537 bytes a second";
@@ -4653,7 +4654,7 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
     assert_eq!(judged.notes()[3], note);
     let one = Devices::read(b"stand-in-0\n").expect("one name reads");
     let alone = picked(SHAPED, &[0, 2, 4]);
-    let judged = shape_judge(&made(), &shape(), &one, alone.as_bytes()).expect("judged");
+    let judged = shape_judge(&made(), &shape(), &one, None, alone.as_bytes()).expect("judged");
     let mut expected = Vec::new();
     for (section, side) in [("read-rate", "read"), ("write-rate", "write")] {
         let figure = |key| field(&root, &format!("{section}-0"), side, key);
@@ -4703,7 +4704,7 @@ fn each_summed_line_is_the_sum_of_its_devices_rates_and_each_note_names_its_devi
         tripled = member(&tripled, job, side, "bw_min", least);
         tripled = member(&tripled, job, side, "bw_max", greatest);
     }
-    let judged = shape_judge(&made(), &shape(), &three, tripled.as_bytes()).expect("judged");
+    let judged = shape_judge(&made(), &shape(), &three, None, tripled.as_bytes()).expect("judged");
     let reported = parse(tripled.as_bytes()).expect("the output of three devices parses");
     let mut notes = Vec::new();
     for (line, (section, side)) in judged
@@ -4924,7 +4925,7 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
 #[test]
 fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options() {
     let judged = |workload: &Workload, shape: &Shape, devices: &Devices| {
-        shape_judge(workload, shape, devices, SHAPED.as_bytes())
+        shape_judge(workload, shape, devices, None, SHAPED.as_bytes())
     };
     let options = |job: &str| Err(Refusal::Options(job.to_owned()));
     let other = workload_with(&[("\"kind\": \"made\"", "\"kind\": \"other\"")]);
@@ -4943,14 +4944,14 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
         .replace(made().sha256(), nine.sha256())
         .replace("\"runtime\" : \"1\"", "\"runtime\" : \"9\"")
         .replace("\"bwavgtime\" : \"100\"", "\"bwavgtime\" : \"900\"");
-    let refusal = shape_judge(&nine, &shape(), &devices(), longer.as_bytes());
+    let refusal = shape_judge(&nine, &shape(), &devices(), None, longer.as_bytes());
     assert_eq!(refusal, Err(Refusal::Short("read-rate-0".to_owned())));
-    let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
+    let refusal = shape_judge(&made(), &shape(), &devices(), None, longer.as_bytes());
     assert_eq!(refusal, options("prefill-0"));
     let desc = desc_at(SHAPED, "read-rate-1");
     let mut restamped = SHAPED.to_owned();
     restamped.replace_range(desc.start..desc.start, "0");
-    let refusal = shape_judge(&made(), &shape(), &devices(), restamped.as_bytes());
+    let refusal = shape_judge(&made(), &shape(), &devices(), None, restamped.as_bytes());
     assert_eq!(refusal, options("read-rate-1"), "a desc of another text");
 }
 
@@ -5159,7 +5160,7 @@ fn every_job_of_the_recorded_output_is_held_to_its_name_error_group_sides_and_by
         let other = group as u128 + 1;
         let regrouped = whole(&alone, job, "groupid", other);
         assert_eq!(
-            shape_judge(&made(), &shape(), &one, regrouped.as_bytes()),
+            shape_judge(&made(), &shape(), &one, None, regrouped.as_bytes()),
             Err(Refusal::Group(job.to_owned(), other, group))
         );
     }
@@ -5212,7 +5213,7 @@ fn a_missing_or_mistyped_member_that_the_shape_judge_reads_is_refused_with_its_p
     for (marked, path, key) in cases {
         for output in unshaped(&marked, key) {
             assert_eq!(
-                shape_judge(&made(), &shape(), &devices(), output.as_bytes()),
+                shape_judge(&made(), &shape(), &devices(), None, output.as_bytes()),
                 Err(Refusal::Shape(path.clone())),
                 "{path}"
             );
@@ -5224,7 +5225,7 @@ fn a_missing_or_mistyped_member_that_the_shape_judge_reads_is_refused_with_its_p
         for other in ["", "      \"jobname\" : 7,\n"] {
             let output = SHAPED.replacen(&named, other, 1);
             assert_eq!(
-                shape_judge(&made(), &shape(), &devices(), output.as_bytes()),
+                shape_judge(&made(), &shape(), &devices(), None, output.as_bytes()),
                 Err(Refusal::Shape(format!("output.jobs[{at}].jobname"))),
                 "{job}: {other:?}"
             );
@@ -5264,7 +5265,7 @@ fn every_timed_job_of_the_recorded_output_is_held_to_the_run_time_bounds_and_its
         let bound = (1_000_000_000 + 10_000_000 + longest) / 1_000_000;
         let last = whole(SHAPED, job, "job_runtime", bound);
         let last = member(&last, job, driven, "runtime", bound - 10);
-        let judged = shape_judge(&made(), &shape(), &devices(), last.as_bytes());
+        let judged = shape_judge(&made(), &shape(), &devices(), None, last.as_bytes());
         assert!(judged.is_ok(), "{job} at {bound} ms: {judged:?}");
         let past = whole(SHAPED, job, "job_runtime", bound + 1);
         let past = member(&past, job, driven, "runtime", bound - 9);

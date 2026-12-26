@@ -1491,7 +1491,8 @@ fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
     for sentence in [
         "measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE] \
          measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE \
-         --receipt FILE measure-judge fio-shape",
+         --receipt FILE measure-judge fio-run --workload FILE --shape FILE --devices FILE --fio \
+         PATH --job FILE --output FILE --receipt FILE measure-judge fio-shape",
         "In order, it reads and fits the workload file as measure-judge fio does; takes the \
          fio-job text and its SHA-256;",
         "opens --device once with no create,",
@@ -2183,6 +2184,8 @@ const TAPE_SHAPE: [&str; 2] = [
     "fio-shape-job prints the job file of the raw mode at a shape, and exits as fio-job does.",
     "These statuses hold for the faults the tool detects.",
 ];
+const SHAPE_ROAD: &str =
+    "measure-judge fio-run with --shape and --devices in the place of --device";
 const JUDGE_SHAPE: [&str; 2] = [
     "measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job",
     "A samples file is read up to 8 GiB,",
@@ -2340,35 +2343,35 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
             }
         };
         assert!(text.contains(usage), "{args:?}: {text}");
-        let (file, bounds) = if args[0] == "fio-shape-job" {
-            ("OUTPUT", TAPE_SHAPE)
-        } else {
-            ("FILE", JUDGE_SHAPE)
-        };
-        let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
-        let whole = |line: &str| line.strip_prefix("  ") == Some(command.as_str());
-        assert!(
-            text.split('\n').any(whole),
-            "{args:?}: one line holds {command}"
+        let judged = args[0] == "fio-shape";
+        let bounds = if judged { JUDGE_SHAPE } else { TAPE_SHAPE };
+        let command = "fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'";
+        let whole = |line: &str| line.strip_prefix("  ") == Some(command);
+        assert_eq!(
+            text.split('\n').filter(|line| whole(line)).count(),
+            usize::from(judged),
+            "{args:?}: the judge's text alone holds {command} as one line"
         );
         let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         let flat = shape_section(&flattened, bounds);
-        for sentence in [
-            command.as_str(),
-            "no --filename: each job names its own device",
-            "the first job of a section alone holds stonewall=1",
-            "verifies on its host each device's identity, that nothing else uses it and that no two share a block",
-            "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
+        for (sentence, both) in [
+            (command, false),
+            (SHAPE_ROAD, true),
+            ("the first job of a section alone holds stonewall=1", false),
+            (
+                "a table_depth - read_commands below 1, and a workload whose raw_flush is true",
+                true,
+            ),
         ] {
-            let held =
-                flat.contains(sentence) || sentence.contains("stonewall") && args[0] == "fio-shape";
-            assert!(held, "{sentence}: {text}");
+            let held = flat.contains(sentence);
+            let stated = both || judged != sentence.contains("stonewall");
+            assert_eq!(held, stated, "{sentence}: {text}");
         }
         if args[0] == "fio-shape" {
             for sentence in [
                 "no measured bound of the sum",
                 "It takes no --targets",
-                "exits. Of an output, fio-shape alone refuses a filename among the global options \
+                "device. Of an output, fio-shape alone refuses a filename among the global options \
                  and a job whose groupid is not its section's. It reads past no notice line ahead \
                  of the JSON, where measure-judge fio reads past those of an unaligned split, \
                  since no shape job holds bs_unaligned, and it shares its other refusals of an \
@@ -2389,8 +2392,7 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                  the largest size fio reads, a buffer_bytes that is 0, no multiple of 4,096, \
                  above 2,147,418,112 bytes or no divisor of the span, a read_commands of 0, a \
                  table_depth - read_commands below 1, and a workload whose raw_flush is true. \
-                 JOBFILE of the command below is the path of the file that holds the \
-                 fio-shape-job text",
+                 fio-shape-job prints that job file with each device's name as its filename",
                 "The devices file begins with no byte order mark and holds 1 to 64 names",
                 "of at most 4,095 bytes",
                 "admit with no '$' and no byte order mark: in an option's value of a job file \
@@ -2407,74 +2409,44 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
 }
 
 #[test]
-fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_named_device() {
+fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
     let overwrite = "run overwrites every device the devices file names: the prefill writes each \
         device's whole span and the write rate writes over it. Each name is a disposable device \
         with nothing else using it";
-    let verify = "fio opens a name that is no absolute path from the directory it starts in. \
-        Before fio runs, the operator verifies on its host each device's identity, that nothing \
-        else uses it and that no two share a block, and then runs fio --size=BYTES ";
-    let truncates = "fio truncates the file it is given under --output before it reads the job \
-        file, so the operator names a new regular file in a directory the operator controls, and \
-        no path that resolves to a device, to the workload, shape or devices file, or to a file \
-        to keep.";
-    let stays = "Each name stays bound to the same verified disposable device, with nothing else \
-        using it, until fio exits.";
+    let held = "reads each name's identity again directly ahead of fio's start and refuses the \
+        run there, ahead of any write and with both identities, where a name names another file \
+        than the one it holds; and starts fio --size=BYTES --output-format=json --output='FILE' \
+        'JOBFILE' with that directory as fio's standard input. /proc/self/fd/0/N then names, in \
+        fio and in each of its jobs, the file that fio-run's descriptor N holds: the kernel binds \
+        an open descriptor directory to its process and not to that process's number, so the \
+        name opens the held device while fio-run lives and opens no file once fio-run has \
+        exited. A name that is pointed at another file behind fio-run's open so leaves fio's \
+        writes on the device fio-run admitted.";
     let texts = [
-        (
-            tool(&["fio-shape-job"]),
-            TAPE_SHAPE,
-            "The ",
-            ". fio-shape-job and measure-judge fio-shape read the names alone, and fio opens",
-            "fio runs the job file with no --filename: ",
-            "OUTPUT",
-        ),
-        (
-            judge(&["fio-shape"]),
-            JUDGE_SHAPE,
-            "That ",
-            ", and a word whose device fio-shape leaves unchecked; fio opens",
-            "The output is the file fio writes under --output, with no --filename: ",
-            "FILE",
-        ),
+        (tool(&["fio-shape-job"]), TAPE_SHAPE, false),
+        (judge(&["fio-shape"]), JUDGE_SHAPE, true),
     ];
-    for (run, bounds, opening, next, runs, file) in texts {
+    for (run, bounds, judged) in texts {
         assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
         let text = stderr(&run);
         let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         let flat = shape_section(&flattened, bounds);
-        let sentence = format!("each job names its own device. {opening}{overwrite}{next}");
-        assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}: {text}");
-        let named = "JOBFILE of the command below is the path of the file that holds the \
-                     fio-shape-job text, with ./ ahead of it or as an absolute path, so that fio \
-                     reads no option and no standard input in it.";
-        let output = format!("{named} {truncates} {runs}{sentence}");
-        assert_eq!(flat.matches(&output).count(), 1, "{output}: {text}");
-        assert_eq!(flat.matches(verify).count(), 1, "{verify}: {text}");
-        let (warned, verified) = (flat.find(overwrite), flat.find(verify));
-        assert!(
-            warned < verified,
-            "the warning stands ahead of the check: {text}"
-        );
-        let command = format!("fio --size=BYTES --output-format=json --output='{file}' 'JOBFILE'");
-        let bound = format!("and then runs {command} {stays}");
-        assert_eq!(flat.matches(&bound).count(), 1, "{bound}: {text}");
-        // Counting in the whole usage keeps each sentence unique across sections.
-        for sentence in [named, truncates, overwrite, verify, stays, &command] {
+        for sentence in [overwrite, SHAPE_ROAD] {
+            assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
             assert_eq!(flattened.matches(sentence).count(), 1, "{sentence}: {text}");
         }
-        let ran = flat.find(&command);
         assert!(
-            warned < ran && verified < ran,
-            "the warning and the check stand ahead of the command: {text}"
+            flat.find(SHAPE_ROAD) < flat.find(overwrite),
+            "the run stands ahead of the warning: {text}"
         );
-        let whole = |line: &&str| line.strip_prefix("  ") == Some(command.as_str());
-        // Counting in the whole usage keeps the command's line unique across sections.
-        assert_eq!(
-            text.split('\n').filter(whole).count(),
-            1,
-            "{command}: {text}"
-        );
+        assert_eq!(flat.matches(held).count(), usize::from(judged), "{text}");
+        for by_hand in [
+            "the operator verifies on its host",
+            "and then runs",
+            "Each name stays bound to the same verified disposable device",
+        ] {
+            assert!(!flattened.contains(by_hand), "{by_hand}: {text}");
+        }
     }
 }
 
@@ -2557,6 +2529,12 @@ if [ -f "$dir/$name.hold" ]; then
   while [ ! -f "$dir/$name.go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 fi
 [ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
+if [ -f "$dir/$name.repoint" ]; then
+  while read -r link target; do ln -sfn "$target" "$link"; done < "$dir/$name.repoint"
+  for file in $(sed -n 's/^filename=//p' "$job" | sort -u); do
+    printf 'written by the stand-in\n' >> "$file" || exit 1
+  done
+fi
 [ -f "$dir/$name.gone" ] && rm "$device"
 [ -f "$dir/$name.foreign" ] && {
   mv "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt.aside" &&
@@ -2673,6 +2651,231 @@ fn collected(dir: &Path, fio: &str, device: &str, name: &str) -> Output {
         receipt: &receipt,
     };
     judge(&run.args())
+}
+
+fn shape_run(dir: &Path, fio: &str, devices: &str, name: &str) -> Output {
+    let at = |end: &str| scratch_path(dir, &format!("{name}.{end}"));
+    judge(&[
+        "fio-run",
+        "--workload",
+        &path("workload.json"),
+        "--shape",
+        &path("shape.json"),
+        "--devices",
+        devices,
+        "--fio",
+        fio,
+        "--job",
+        &at("fio"),
+        "--output",
+        &at("json"),
+        "--receipt",
+        &at("receipt"),
+    ])
+}
+
+fn regular_identity(file: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let stat = fs::metadata(file).expect("the file's metadata reads");
+    format!(
+        "DeviceIdentity {{ dev: {}, ino: {}, rdev: 0, kind: Regular }}",
+        stat.dev(),
+        stat.ino()
+    )
+}
+
+fn job_filenames(job: &str) -> Vec<String> {
+    let text = String::from_utf8(read(Path::new(job))).expect("UTF-8");
+    let names = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("filename="));
+    names.map(str::to_owned).collect()
+}
+
+const WRITTEN: &[u8] = b"written by the stand-in\n";
+const OTHER: &[u8] = b"the file that nobody admitted\n";
+
+#[test]
+fn a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_name_moves_to() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let fio = stand_in(&dir);
+    let (first, second) = (scratch.file("a.img", b""), scratch.file("b.img", b""));
+    let other = scratch.file("other.img", OTHER);
+    let link = scratch_path(&dir, "link");
+    std::os::unix::fs::symlink(&first, &link).expect("the link is made");
+    let devices = scratch.file("devices.txt", format!("{link}\n{second}\n").as_bytes());
+    let at = |name: &str, end: &str| scratch_path(&dir, &format!("{name}.{end}"));
+
+    scratch.file("moved.json.report", b"{}\n");
+    scratch.file("moved.json.repoint", format!("{link} {other}\n").as_bytes());
+    let admitted = regular_identity(&first);
+    let run = shape_run(&dir, &fio, &devices, "moved");
+    let refusal = format!(
+        "measure-judge: fio-run: {link:?} names another file behind fio's exit: {admitted} ahead \
+         of it, {} behind it\n",
+        regular_identity(&other)
+    );
+    assert_eq!(stderr(&run), refusal);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(read(Path::new(&at("moved", "json.starts"))), b"start\n");
+    assert_eq!(
+        read(Path::new(&first)),
+        WRITTEN,
+        "fio wrote the held device"
+    );
+    assert_eq!(
+        read(Path::new(&second)),
+        WRITTEN,
+        "fio wrote the held device"
+    );
+    assert_eq!(
+        read(Path::new(&other)),
+        OTHER,
+        "no byte reached the other file"
+    );
+    assert_eq!(
+        read(Path::new(&link)),
+        OTHER,
+        "the name names the other file"
+    );
+    for end in ["receipt", "receipt.part"] {
+        let gone = lookup_error(Path::new(&at("moved", end)));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "moved.{end}");
+    }
+
+    std::os::unix::fs::symlink(&first, at("held", "link")).expect("the link is made");
+    let named = at("held", "link");
+    let devices = scratch.file("held.txt", format!("{named}\n{second}\n").as_bytes());
+    scratch.file("held.json.report", b"{}\n");
+    scratch.file("held.json.repoint", b"");
+    let run = shape_run(&dir, &fio, &devices, "held");
+    assert_eq!(stderr(&run), "");
+    assert_eq!(run.status.code(), Some(0));
+    let words = job_filenames(&at("held", "fio"));
+    assert_eq!(words.len(), 6, "{words:?}");
+    let (one, two) = (&words[0], &words[1]);
+    assert_ne!(one, two);
+    for (at, word) in words.iter().enumerate() {
+        assert_eq!(
+            word,
+            &words[at % 2],
+            "each section names the two devices in order"
+        );
+        let number = word
+            .strip_prefix("/proc/self/fd/0/")
+            .expect("a descriptor's name");
+        assert!(number.parse::<u32>().is_ok_and(|fd| fd > 2), "{word}");
+    }
+    let doubled = [WRITTEN, WRITTEN].concat();
+    assert_eq!(read(Path::new(&first)), doubled);
+    assert_eq!(read(Path::new(&second)), doubled);
+    let device = |name: &str, word: &str, file: &str| {
+        let stat = fs::metadata(file).expect("the file's metadata reads");
+        format!(
+            "{{\"name\": {}, \"word\": {}, \"dev\": {}, \"ino\": {}, \"rdev\": 0, \"type\": \
+             \"regular\", \"length\": {}}}",
+            json_text(name),
+            json_text(word),
+            stat.dev(),
+            stat.ino(),
+            doubled.len()
+        )
+    };
+    let receipt = format!(
+        "{{\"form\": 2, \"job_sha256\": \"{}\", \"devices\": [{}, {}], \"output_sha256\": \
+         \"{}\"}}\n",
+        hexdigest(&read(Path::new(&at("held", "fio")))),
+        device(&named, one, &first),
+        device(&second, two, &second),
+        hexdigest(b"{}\n"),
+    );
+    assert_eq!(read(Path::new(&at("held", "receipt"))), receipt.as_bytes());
+    let args = read(Path::new(&at("held", "json.args")));
+    let vector: Vec<&[u8]> = args.split(|byte| *byte == 0).collect();
+    let span = format!("--size={SPAN}");
+    let output = format!("--output={}", at("held", "json"));
+    let job = at("held", "fio");
+    let expected: [&[u8]; 5] = [
+        span.as_bytes(),
+        b"--output-format=json",
+        output.as_bytes(),
+        job.as_bytes(),
+        b"",
+    ];
+    assert_eq!(vector, expected);
+
+    let twice = scratch.file("twice.txt", format!("{first}\n{named}\n").as_bytes());
+    let run = shape_run(&dir, &fio, &twice, "twice");
+    assert_eq!(run.status.code(), Some(1));
+    let one_device = format!("measure-judge: fio-run: {first:?} and {named:?} name one device\n");
+    assert_eq!(stderr(&run), one_device);
+    unmade(&dir, "twice");
+}
+
+#[test]
+fn a_held_device_whose_name_names_another_file_is_refused_with_both_identities() {
+    use kestrike_tools::tools::measure_judge::admitted;
+    let scratch = Bench::new();
+    let (first, other) = (
+        scratch.file("a.img", b"first"),
+        scratch.file("b.img", b"another"),
+    );
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&first, &link).expect("the link is made");
+    let (held, length) = admitted(&link).expect("the device is admitted");
+    assert_eq!(length, 5);
+    let words = ["at its first read", "at this one"];
+    assert_eq!(held.read_again("ahead of fio's start", words), Ok(5));
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink(&other, &link).expect("the link is made again");
+    let refusal = format!(
+        "{link:?} names another file ahead of fio's start: {} at its first read, {} at this one",
+        regular_identity(&first),
+        regular_identity(&other)
+    );
+    assert_eq!(held.read_again("ahead of fio's start", words), Err(refusal));
+}
+
+#[test]
+fn fio_run_takes_one_device_or_a_shape_with_its_devices() {
+    let (workload, file) = (path("workload.json"), path("shape.json"));
+    let rest = [
+        "--fio",
+        "/f",
+        "--job",
+        "./j",
+        "--output",
+        "./o",
+        "--receipt",
+        "r",
+    ];
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["--device", "d", "--shape", &file],
+            "--device stands with neither --shape nor --devices",
+        ),
+        (
+            &["--device", "d", "--devices", &file],
+            "--device stands with neither --shape nor --devices",
+        ),
+        (&["--shape", &file], "--devices is missing"),
+        (&["--devices", &file], "--shape is missing"),
+    ];
+    for (target, fault) in cases {
+        let args: Vec<&str> = ["fio-run", "--workload", &workload]
+            .into_iter()
+            .chain(target.iter().copied())
+            .chain(rest)
+            .collect();
+        let run = judge(&args);
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        assert!(run.stdout.is_empty(), "{args:?}");
+        let text = stderr(&run);
+        let first = text.lines().next().unwrap_or_default();
+        assert_eq!(first, format!("measure-judge: {fault}"), "{args:?}");
+    }
 }
 
 #[test]
@@ -4961,7 +5164,7 @@ fn fio_run(
     let at = |end: &str| dir.join(format!("{name}.{end}"));
     kestrike_tools::tools::measure_judge::FioRun {
         workload: path("workload.json").into(),
-        device: device.into(),
+        target: kestrike_tools::tools::measure_judge::Target::Device(device.into()),
         fio: fio.into(),
         job: at("fio"),
         output: at("json"),
