@@ -9,7 +9,7 @@
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
 | Entry conditions | A recovery alarm fired, or a host report read by hand shows an owner entry with `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch`, `slot-unreadable`, `other-device` or `blank-device`, or RB-blocker's step 3 sent an owner entry with `entries.metadata` `unloadable` to this guide's row for a refused load. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{evidence_store}`, with a search by key, whose answer and the answer of each read of a record give the record with its version as it stood at one moment between the request and the answer, with every write the store took ahead of that moment, answered or not, and the three writes step C1's records rest on: a write that creates a record only where none stands under its key, a write that adds an item to a record and changes no other item of it, and a write that changes a record only where the condition its writer states on the record holds, a condition on what the record holds at the write, on the record's version or on both. A record's version is a value that each read of the record returns and that each write to the record changes to a value the record has not held, so a write under the version of a read changes the record only where no write has reached it behind that read; a comparison of what the record holds with what that read held does not show that, since a write can return an item to what it was. Each write to a record that stands names the record's claim, its handler and its time, and the store refuses a write that names another claim than the record under the key holds, with a refusal apart from that of an unmet condition. Where the operator file does not state the search, each of the three writes, the version and that refusal as this row names them, a file that states the three writes and no version included, step C1 keeps no C1 record and each execution escalates on its own. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. The read of the held bring-up's line and of its join to the refusing owner's run, which [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) names: `TBD - BLOCKS EXECUTION`. The read of the retained report that the firing of a `load-refused` or `load-refused-clock` alarm names by writer host, writer boot and sequence, which step G1 takes, and its access: `TBD - BLOCKS EXECUTION`. The same read for the firing of a `capture-side-list` alarm, and the read of the capture policy that the firing owner's tenure served under (its side-list entries and extent words, `n_max`, `slot_bound`, and whether its storage carries a sequence arena), each with its access: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{evidence_store}`, with a search by key, whose answer and the answer of each read of a record give the record with its version as it stood at one moment between the request and the answer, with every write the store took ahead of that moment, answered or not, and the three writes step C1's records rest on: a write that creates a record only where none stands under its key, a write that adds an item to a record and changes no other item of it, and a write that changes a record only where the condition its writer states on the record holds, a condition on what the record holds at the write, on the record's version or on both. A record's version is a value that each read of the record returns and that each write to the record changes to a value the record has not held, so a write under the version of a read changes the record only where no write has reached it behind that read; a comparison of what the record holds with what that read held does not show that, since a write can return an item to what it was. Each write to a C1 record that stands, the record step C1 keeps under an entry's key, names the record's claim, its handler and its time. Under such a key the store refuses a write that names no claim as it refuses one that names another claim than the record under the key holds, and it refuses a write where no record stands under the key and the write is not the one that creates a record, each with a refusal apart from that of an unmet condition. Where the operator file does not state the search, each of the three writes, the version and those refusals as this row names them, a file that states the three writes and no version included, step C1 keeps no C1 record and each execution escalates on its own. The host reads of step C1 (the refusing host's architecture and the preflight's three reads) and their access: `TBD - BLOCKS EXECUTION`. The deployment's records of the retained state's writers, which step C1's escalation reads, and their access: `TBD - BLOCKS EXECUTION`. The read of the held bring-up's line and of its join to the refusing owner's run, which [the section on a warm load refused unrestorable](#a-warm-load-refused-unrestorable) names: `TBD - BLOCKS EXECUTION`. The read of the retained report that the firing of a `load-refused` or `load-refused-clock` alarm names by writer host, writer boot and sequence, which step G1 takes, and its access: `TBD - BLOCKS EXECUTION`. The same read for the firing of a `capture-side-list` alarm, and the read of the capture policy that the firing owner's tenure served under (its side-list entries and extent words, `n_max`, `slot_bound`, and whether its storage carries a sequence arena), each with its access: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -121,7 +121,8 @@ recorded as unread.
   alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its own through step
   C1, which says that the entry gives no key.
   The `load-refused` and `load-refused-clock` alarms
-  whose firing entries give one key are one execution of step C1, whose precondition joins them. An alarm whose
+  whose firing entries give one key are two arrivals of step C1, each an execution with a handler of its own, and
+  its precondition joins them in one C1 record. An alarm whose
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
   its firing entry, the one its firing names: the label routes a `load-refused` alarm as the row's Procedure cell
   states, `stale-write` to the row's observation and not to RB-blocker, and the cause `clock` routes a
@@ -367,7 +368,9 @@ ground for that section's remedy, the retirement of its step M3, whose own preco
 records what the host holds now and prescribes no act: this guide holds no mutating step.
 
 A C1 record is the record that step C1 keeps for an entry in `{evidence_store}`, under the entry's key (writer host,
-shard, volume, `entries.tenure`). It holds the claim that created it; each alarm record and handoff record attached to
+shard, volume, `entries.tenure`). A handler is one execution of step C1 for one arrival. Two arrivals that one person
+or one program takes at the same time are two handlers, and each names itself with its own time: a claim or a naming
+whose time this execution did not write is another handler's, whatever name it carries. The record holds the claim that created it; each alarm record and handoff record attached to
 it, with the fields read for the entry and their classification; each naming of a handler that completes it, with its
 time; one current reference at most; each other reference as evidence, with what it is: a follow-up's, a send's beside
 a current reference or beside the same reference marked unverified, a reference marked unverified, or the reference
@@ -396,7 +399,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   RB-blocker's step 3; or an alarm that step G1 recorded as uncorrelated, which runs this step's branch for it. Before
   the reads, take the acts below in order. An act that sends an escalation of its own ends the acts for its arrival,
   and so do the claim that act 4 writes and the attachment behind a verified reference. An act that names another act
-  goes to it, and act 8 takes an arrival that act 6 or act 7 sends to it and no other.
+  goes to it, and act 8 takes an arrival that act 6 or act 7 sends to it and no other. Each write that these acts
+  and the Deviation make to a C1 record that stands names the record's claim, its handler and its time, as the
+  Required access row states.
   1. An uncorrelated alarm gives no key: look for no C1 record for it and attach it to none. Run this step's branch
      for it and send an escalation of its own: the rule of one escalation for an entry applies to an alarm only once
      its alarm record carries a verifiable identity of its firing report.
@@ -422,7 +427,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      attach it to none, run this step for it and send an escalation of its own, which says that the entry gives no
      key.
   3. Where the operator file does not state that `{evidence_store}` gives the search, each of the three writes,
-     the record's version and the refusal of a write under another claim as the Required access row names them,
+     the record's version and the refusals of a write that names another claim, names none or finds no record as the
+     Required access row names them,
      make no search, since the claim of act 4 and each
      later read of and write to a C1 record rest on them: the lookup is unread. Otherwise look in `{evidence_store}`
      for a C1 record under the key.
@@ -489,7 +495,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      `{escalation_owner}` acknowledges the escalation it names as this step's escalation under the record's key.
      The reference put to `{escalation_owner}` is the one that the handler's latest read of the record gave, a read
      behind every write this execution has made to the record: where the execution has written behind its latest
-     read, it reads the record once more first.
+     read, it reads the record once more first. Where that read shows no current reference, the handler takes act 6
+     from that read as it takes it at the join, and that is no return to acts 6 to 8 as act 8 counts one.
      Behind a verified reference, attach the new record with its classification to that escalation and run the host
      reads no second time. The attachment goes to `{escalation_owner}` under the verified reference and the record's
      key. It is no send of the Deviation: it takes no read of the record ahead of it and writes no reference. An
@@ -508,7 +515,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      the handler goes to act 8.
   8. Read the record, and behind a read that returns a record that can be read ask `{escalation_owner}` for this
      step's escalation under the record's key. That read, the read at the question, ends ahead of the question, and
-     the handler notes what the record holds and the record's version from it. The
+     the handler notes what the record holds and the record's version from it. Where that read comes at or behind
+     the Timeout's bound for a joining handler's wait and shows no current reference and a naming of another handler
+     standing, act 6's rule for a read at that bound holds and no question is asked: the handler writes no more to
+     the C1 record and sends an escalation of its own as act 6 states. The
      question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
      escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. This act makes one
@@ -524,8 +534,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      acknowledges one, write its reference into the record as the current reference, removing in the same write the
      unverified mark where that reference carries one, and go on as behind a verified reference. Behind every other answer, and behind no
      answer, the handler sends for the record only once the record names it: ahead of the reads it writes into the
-     record that this handler completes it, with the time. That write names this handler only where, beside this act's
-     condition, no naming of another handler stands. Where the answer is that none stands, the handler so named
+     record that this handler completes it, with the time. The condition of a write that names this handler is
+     both: the record's version is the one noted at the question, and no naming of another handler stands. Where
+     either is unmet, `{evidence_store}` refuses the whole write, the mark on a denied reference included, and the
+     handler returns to acts 6 to 8 as this act states below. Where the answer is that none stands, the handler so named
      completes that record's reads and sends its escalation with each alarm record and handoff record the record holds
      attached; the escalation names each reference the record marks unverified. Where no answer comes, or the answer
      leaves open which escalation under the key is this record's, an answer that names an escalation outside the
@@ -707,17 +719,28 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
   construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so
-  read 3 is recorded as failed at that reading. Each of the Precondition's two questions to `{escalation_owner}`, act
+  read 3 is recorded as failed at that reading. Each host read of this step, the read of the host's architecture
+  and reads 1 and 2 beside read 3, has read 3's bound, counted from the read's start, and `{answer_wait}` in its
+  place where the change named no bound, or a bound of zero: a host read that has given no answer once its bound
+  has passed counts as unanswered, is recorded as unanswered with the bound and holds up no escalation, and read
+  3's own line at the end of a wait that reached the bound is its answer, recorded as failed as stated above.
+  Where the host reads run side by side, one bound covers them all, counted from the start of the first. The read
+  of the deployment's records takes the same bound: where it has given no answer once its bound has passed, the
+  records count as records that cannot be read, the escalation carries those words and the read holds up no
+  escalation. Where it runs beside the host reads, the one bound covers it with them. Each of the Precondition's two questions to `{escalation_owner}`, act
   7's for the acknowledgment of the current reference and act 8's for this step's escalation under the record's key,
   waits for its answer up to one bound, `{answer_wait}`, and a question unanswered at that bound reads as no answer
   and as no denial: act 7 sets no mark behind it, and act 8 leaves unknown whether an earlier escalation went out. An
   answer to act 7's question inside the bound that neither verifies the reference nor denies it ends the wait and sets
   no mark either. A naming stands for one bound from its recorded time, `{completion_wait}`, which is set at or above
-  read 3's bound and five times `{answer_wait}` together, so that it covers the bounded waits on the named handler's
+  the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together,
+  with one such bound where those reads run side by side and one for each of them where each runs behind another,
+  so that it covers the bounded waits on the named handler's
   path to the write that ends its naming: the answer to the write that names it, the one search that act 4 states
-  behind a claim, read 3, its read ahead of the send, the send, and the write of the send's reference
-  or of its unknown outcome. That sum leaves out the host reads other than read 3 and the read of the deployment's
-  records, the write of a send's reference as evidence where the conditional write of it as the current reference
+  behind a claim, the host reads and the read of the deployment's records, its read ahead of the send, the send,
+  and the write of the send's reference
+  or of its unknown outcome. That sum leaves out the
+  write of a send's reference as evidence where the conditional write of it as the current reference
   changed nothing, the handler's own time between those waits and any difference between two handlers' clocks, so a
   naming can
   end at its bound while its handler still works: the read ahead of a send then holds back a send as the Deviation
@@ -748,12 +771,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   arrival's own alarm record or handoff record in place of the records the C1 record holds. Where the record is read
   and holds a standing naming of another handler, a current reference that this execution has not put to
   `{escalation_owner}`, or a note that the outcome of a send is unknown that another handler wrote behind this
-  execution's claim or act 8's question, send nothing and take the Precondition's acts 6 to 8 as a joining handler
+  execution's latest question of act 8, or behind its claim where it has asked none, send nothing and take the Precondition's acts 6 to 8 as a joining handler
   does, one time as act 8 states. A naming that stands no longer holds back no send. A follow-up of act 7, or of a send that returns no
   reference, takes no such read. A write to a C1 record that `{evidence_store}` refuses for another cause than the
   write's own condition, or that has no answer at the Timeout's bound for it, is sent no second time and leaves the
-  record unread for this execution from then on. A write that `{evidence_store}` refuses because the record under the
-  key holds another claim than the write names is refused for such a cause. The execution writes no more to the C1 record and keeps what the
+  record unread for this execution from then on. A write that `{evidence_store}` refuses because it names another
+  claim than the record under the key holds, names no claim or finds no record under the key is refused for such a cause. The execution writes no more to the C1 record and keeps what the
   write held in this step's own record, with the words that the write was refused or had no answer. Each send it makes
   from then on is a send behind an unread record and carries what the write held with those words: where it has sent
   nothing yet, it takes no further act of the Precondition, completes this step's reads for the entry and sends an
@@ -820,7 +843,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
   settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
-  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read included, the candidate
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the
@@ -858,7 +881,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   lineage recorded as unread; for an entry that gives no key, the words that the entry gives no key; where the
   Precondition's act 3 or act 4 left the lookup unread, the words that the lookup is unread and what left it unread,
   with the entry's key and, where act 3 made no search, each of the search, the three writes, the record's
-  version and the refusal of a write under another claim that the
+  version and the refusals of a write that names another claim, names none or finds no record that the
   operator file does not state
   for `{evidence_store}`; a claim of act 4 that found a record, that `{evidence_store}` refused for another cause or
   left with no answer,
