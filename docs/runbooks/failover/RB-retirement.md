@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -142,7 +142,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   in hand shows that it names the shard of its key and the store's namespace and that the loop's store client admitted
   it on this read. Do the same for a record below the request's `(g, E)`. Neither park supplies an owner entry for the
   active volume; without such an entry in the report, neither `retirement-requested` nor `retirement-parked-fresh`
-  reads this request. The command to decode the shard record reads `TBD - BLOCKS EXECUTION`. If its fields are unread,
+  reads this request. `kestrike-record 'shard#<shard>'`, the decoder of that read, prints the record's shard,
+  namespace, generation, active volume, owner and attempt in its `shard:`, `namespace:`, `generation:`, `active:`,
+  `owner:` and `attempts:` lines. If its fields are unread,
   take neither exit, retain the volume and escalate to `{escalation_owner}` with the evidence in hand. If neither an
   entry nor the incarnation's exit text gives the request's target, take the unconfirmed-request Deviation without
   waiting for the parked status. No host report carries that status. Include the shard record if read, any entry for
