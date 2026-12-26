@@ -492,6 +492,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
     "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
     "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
+    "hardware_run::run_files::a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit",
+    "hardware_run::run_files::a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_the_log",
     "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
     "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
     "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
