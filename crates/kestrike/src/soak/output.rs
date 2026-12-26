@@ -73,6 +73,18 @@ enum Kind {
     Polled,
 }
 
+pub(super) fn writes(flags: libc::c_int) -> bool {
+    matches!(flags & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)
+}
+
+pub(super) fn unix_stream(domain: libc::c_int, socket: libc::c_int) -> bool {
+    domain == libc::AF_UNIX && socket == libc::SOCK_STREAM
+}
+
+pub(super) fn poll_wait(left: Duration) -> libc::c_int {
+    libc::c_int::try_from(left.as_micros().div_ceil(1000)).unwrap_or(libc::c_int::MAX)
+}
+
 pub(super) struct Descriptor {
     file: std::fs::File,
     kind: Option<Kind>,
@@ -135,7 +147,35 @@ impl Descriptor {
         if flags == -1 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(flags & libc::O_ACCMODE != libc::O_RDONLY)
+        Ok(writes(flags))
+    }
+
+    fn option(&self, name: libc::c_int) -> std::io::Result<libc::c_int> {
+        let mut value: libc::c_int = 0;
+        let mut length = libc::socklen_t::try_from(size_of::<libc::c_int>())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: `self.file` supplies a live descriptor, and `value` and `length` remain valid for the call, which
+        // writes at most `length` bytes to `value`.
+        let read = unsafe {
+            libc::getsockopt(
+                self.file.as_raw_fd(),
+                libc::SOL_SOCKET,
+                name,
+                (&raw mut value).cast(),
+                &raw mut length,
+            )
+        };
+        match read {
+            0 => Ok(value),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
+    pub(super) fn unix_stream(&self) -> std::io::Result<bool> {
+        Ok(unix_stream(
+            self.option(libc::SO_DOMAIN)?,
+            self.option(libc::SO_TYPE)?,
+        ))
     }
 
     fn sent(&self, part: &[u8]) -> std::io::Result<usize> {
@@ -182,15 +222,15 @@ impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         use std::os::unix::fs::FileTypeExt;
         let Some(kind) = self.kind else {
-            #[cfg(test)]
-            self.reached(Attempt::Kind)?;
-            let file = self.file.metadata()?.file_type();
             if !self.writable()? {
                 return Err(std::io::Error::from_raw_os_error(libc::EBADF));
             }
+            #[cfg(test)]
+            self.reached(Attempt::Kind)?;
+            let file = self.file.metadata()?.file_type();
             self.kind = Some(if file.is_fifo() {
                 Kind::Pipe
-            } else if file.is_socket() {
+            } else if file.is_socket() && self.unix_stream()? {
                 Kind::Socket
             } else {
                 Kind::Polled
@@ -245,7 +285,8 @@ impl Output for Descriptor {
 
     fn ready(&self, until: Instant) -> std::io::Result<bool> {
         // A pipe write with `RWF_NOWAIT` can append to a mergeable last page even when every slot is occupied;
-        // `poll` reports `POLLOUT` only when a slot is free.
+        // `poll` reports `POLLOUT` for a pipe only when a slot is free. A Unix stream socket can accept a send
+        // with `POLLOUT` clear.
         let unwaited = matches!(self.kind, Some(Kind::Pipe | Kind::Socket));
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -253,14 +294,20 @@ impl Output for Descriptor {
                 return Ok(false);
             }
             let left = if unwaited { left.min(STEP) } else { left };
-            let wait = i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+            let wait = poll_wait(left);
             #[cfg(test)]
-            self.reached(Attempt::Wait)?;
-            match self.polled(wait) {
+            let reported = self.reached(Attempt::Wait).and_then(|()| self.polled(wait));
+            #[cfg(not(test))]
+            let reported = self.polled(wait);
+            match reported {
                 Ok(true) => return Ok(true),
                 Ok(false) if unwaited => return Ok(true),
                 Ok(false) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    if unwaited {
+                        return Ok(true);
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -319,6 +366,8 @@ impl Threaded {
         self.patience
     }
 
+    /// `begin` queues `record` behind every record already begun. The output thread sends one verdict per record
+    /// in that order. When `heard` or `ended` receives a verdict, it consumes the next one in `begin` order.
     pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
         let records = (self.records.as_ref()).map_err(|ended| std::io::Error::other(*ended))?;
         let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
@@ -346,6 +395,12 @@ impl Threaded {
         self.judged(heard)
     }
 
+    fn closed(&mut self, reason: &'static str) {
+        if self.records.is_ok() {
+            self.records = Err(reason);
+        }
+    }
+
     fn judged(
         &mut self,
         heard: Result<std::io::Result<bool>, RecvTimeoutError>,
@@ -354,14 +409,14 @@ impl Threaded {
             Ok(Ok(true)) => Ok(()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
-                self.records = Err(OUTLASTED);
+                self.closed(OUTLASTED);
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("the write did not end within {:?}", self.patience),
                 ))
             }
             Err(RecvTimeoutError::Disconnected) => {
-                self.records = Err(UNHEARD);
+                self.closed(UNHEARD);
                 Err(std::io::Error::other(UNHEARD))
             }
         }

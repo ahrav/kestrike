@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 use super::acceptance_tests::{lingering, until};
 use super::complain_within;
-use super::output::{AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
+use super::output::{
+    AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, poll_wait, said,
+    unix_stream, writes,
+};
+use crate::bind::fixture::not_run;
 use crate::storage::device::isolated;
 
 const BOUND: Duration = Duration::from_millis(100);
@@ -110,8 +114,8 @@ fn timed_out(printed: std::io::Result<()>) {
 #[test]
 fn a_line_that_fits_the_last_page_of_a_pipe_lands_while_the_pipe_reports_no_room() {
     if !unwaited() {
-        return eprintln!(
-            "not run: a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4"
+        return not_run(
+            "a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4",
         );
     }
     let line = "kestrike-soak: line";
@@ -218,43 +222,42 @@ fn a_line_for_a_pipe_at_its_capacity_lands_once_a_reader_frees_room_inside_the_b
         waits_for_room(&reached),
         "the premise: the pipe refused the first attempt and the thread waits for room"
     );
-    let mut freed = vec![0; fill / 2];
-    reader.read_exact(&mut freed).unwrap();
+    reader.read_exact(&mut vec![0; fill]).unwrap();
     assert_eq!(
         out.heard(until).map_err(|error| error.to_string()),
         Ok(()),
         "the line behind the room a reader freed"
     );
     drop(out);
-    let left = drained(reader);
-    let kept = fill - freed.len();
-    assert_eq!(left.len(), kept + line.len());
-    assert!(left[..kept].iter().all(|byte| *byte == FILL));
-    assert_eq!(left[kept..], *line.as_bytes());
+    assert_eq!(drained(reader), line.as_bytes());
 }
 
 const OTHER: u8 = b'o';
 
-#[test]
-fn a_line_lands_in_the_last_page_another_writer_left_while_the_pipe_reports_no_room_behind_a_refusal()
- {
+fn a_line_in_the_last_page_another_writer_left(interrupted: bool) {
     if !unwaited() {
-        return eprintln!(
-            "not run: a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4"
+        return not_run(
+            "a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4",
         );
     }
     let line = "kestrike-soak: line\n";
     let (reader, writer, fill) = filled(0);
     let (mut freeing, mut other) = (reader.try_clone().unwrap(), writer.try_clone().unwrap());
-    let others = fill / 2 - 2 * line.len();
+    let others = fill - 2 * line.len();
     let (rooms, room) = std::sync::mpsc::channel();
     let mut interleaved = false;
     AHEAD.set(Some(Box::new(move |attempt| {
-        if attempt == Attempt::Wait && !interleaved {
+        if attempt != Attempt::Wait {
+            return Ok(());
+        }
+        if !interleaved {
             interleaved = true;
-            freeing.read_exact(&mut vec![0; fill / 2])?;
+            freeing.read_exact(&mut vec![0; fill])?;
             other.write_all(&vec![OTHER; others])?;
             let _ = rooms.send(polled(&other, libc::POLLOUT, Duration::ZERO));
+        }
+        if interrupted {
+            return Err(std::io::ErrorKind::Interrupted.into());
         }
         Ok(())
     })));
@@ -272,11 +275,20 @@ fn a_line_lands_in_the_last_page_another_writer_left_while_the_pipe_reports_no_r
         "a line that fits the last page, behind a refusal and a change of the pipe's room that sets no `POLLOUT`"
     );
     let left = drained(reader);
-    let kept = fill - fill / 2;
-    assert_eq!(left.len(), kept + others + line.len());
-    assert!(left[..kept].iter().all(|byte| *byte == FILL));
-    assert!(left[kept..kept + others].iter().all(|byte| *byte == OTHER));
-    assert_eq!(left[kept + others..], *line.as_bytes());
+    assert_eq!(left.len(), others + line.len());
+    assert!(left[..others].iter().all(|byte| *byte == OTHER));
+    assert_eq!(left[others..], *line.as_bytes());
+}
+
+#[test]
+fn a_line_lands_in_the_last_page_another_writer_left_while_the_pipe_reports_no_room_behind_a_refusal()
+ {
+    a_line_in_the_last_page_another_writer_left(false);
+}
+
+#[test]
+fn a_line_lands_in_the_last_page_while_each_poll_for_room_is_interrupted() {
+    a_line_in_the_last_page_another_writer_left(true);
 }
 
 #[test]
@@ -284,13 +296,11 @@ fn a_line_for_a_stream_socket_lands_while_the_socket_reports_no_room() {
     let line = "kestrike-soak: line\n";
     let (mut peer, socket) = std::os::unix::net::UnixStream::pair().unwrap();
     let socket = std::fs::File::from(OwnedFd::from(socket));
-    let mut filler = socket.try_clone().unwrap();
     let mut fill = 0;
     while polled(&socket, libc::POLLOUT, Duration::ZERO) != 0 {
-        filler.write_all(&[FILL; 1024]).unwrap();
+        (&socket).write_all(&[FILL; 1024]).unwrap();
         fill += 1024;
     }
-    drop(filler);
     let mut out = Threaded::new(Descriptor::new(socket), SLACK).unwrap();
     assert_eq!(
         out.print(line.to_owned())
@@ -307,13 +317,165 @@ fn a_line_for_a_stream_socket_lands_while_the_socket_reports_no_room() {
     assert_eq!(left[fill..], *line.as_bytes());
 }
 
+fn full_socket() -> (std::os::unix::net::UnixStream, std::fs::File, usize) {
+    let (peer, socket) = std::os::unix::net::UnixStream::pair().unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let mut fill = 0;
+    loop {
+        match (&socket).write(&[FILL; 1024]) {
+            Ok(taken) => fill += taken,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the fill of the socket: {error}"),
+        }
+    }
+    socket.set_nonblocking(false).unwrap();
+    peer.set_read_timeout(Some(SETTLED)).unwrap();
+    (peer, std::fs::File::from(OwnedFd::from(socket)), fill)
+}
+
+#[test]
+fn a_line_for_a_full_socket_ends_the_thread_at_the_bound_with_its_peer_unread() {
+    let (mut peer, socket, fill) = full_socket();
+    let reached = reported();
+    let mut out = Threaded::new(Descriptor::new(socket), BOUND).unwrap();
+    let printing = Instant::now();
+    timed_out(out.print("kestrike-soak: line\n".to_owned()));
+    assert!(printing.elapsed() >= BOUND, "{:?}", printing.elapsed());
+    assert!(
+        waits_for_room(&reached),
+        "the full socket refused the send, and the thread waited for room"
+    );
+    let mut left = Vec::new();
+    peer.read_to_end(&mut left).unwrap();
+    assert_eq!(
+        left,
+        vec![FILL; fill],
+        "the thread closed its socket behind the bound, and the peer reads the fill alone"
+    );
+    drop(out);
+}
+
+#[test]
+fn a_line_for_a_full_socket_lands_once_its_peer_reads_while_the_socket_reports_no_room() {
+    let line = "kestrike-soak: line\n";
+    let (mut peer, socket, fill) = full_socket();
+    let (mut reading, watched) = (peer.try_clone().unwrap(), socket.try_clone().unwrap());
+    let (rooms, room) = std::sync::mpsc::channel();
+    let mut read = false;
+    AHEAD.set(Some(Box::new(move |attempt| {
+        if attempt == Attempt::Wait && !read {
+            read = true;
+            reading.read_exact(&mut [0; 4096])?;
+            let _ = rooms.send(polled(&watched, libc::POLLOUT, Duration::ZERO));
+        }
+        Ok(())
+    })));
+    let mut out = Threaded::new(Descriptor::new(socket), SLACK).unwrap();
+    let printed = out.print(line.to_owned());
+    drop(out);
+    assert_eq!(
+        room.try_recv(),
+        Ok(0),
+        "the premise: behind the peer's read the socket still reports no room for a write"
+    );
+    assert_eq!(
+        printed.map_err(|error| error.to_string()),
+        Ok(()),
+        "a line behind a refused send and a read of the peer that sets no `POLLOUT`"
+    );
+    let mut left = Vec::new();
+    peer.read_to_end(&mut left).unwrap();
+    let kept = fill - 4096;
+    assert_eq!(left.len(), kept + line.len());
+    assert!(left[..kept].iter().all(|byte| *byte == FILL));
+    assert_eq!(left[kept..], *line.as_bytes());
+}
+
+#[test]
+fn a_unix_stream_socket_alone_takes_the_send_that_does_not_wait() {
+    let rows = [
+        (libc::AF_UNIX, libc::SOCK_STREAM, true),
+        (libc::AF_UNIX, libc::SOCK_SEQPACKET, false),
+        (libc::AF_UNIX, libc::SOCK_DGRAM, false),
+        (libc::AF_VSOCK, libc::SOCK_STREAM, false),
+        (libc::AF_INET, libc::SOCK_STREAM, false),
+        (libc::AF_INET6, libc::SOCK_STREAM, false),
+    ];
+    for (domain, socket, taken) in rows {
+        assert_eq!(
+            unix_stream(domain, socket),
+            taken,
+            "domain {domain}, type {socket}"
+        );
+    }
+    let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (datagram, _other) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let read = |socket: OwnedFd| {
+        Descriptor::new(std::fs::File::from(socket))
+            .unix_stream()
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        read(OwnedFd::from(stream)),
+        Ok(true),
+        "a Unix stream socket"
+    );
+    assert_eq!(
+        read(OwnedFd::from(datagram)),
+        Ok(false),
+        "a Unix datagram socket"
+    );
+    assert_eq!(read(OwnedFd::from(listener)), Ok(false), "a TCP socket");
+    let (_reader, writer) = pipe();
+    assert_eq!(
+        Descriptor::new(writer)
+            .unix_stream()
+            .map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTSOCK)),
+        "a failed read of a descriptor's socket options is that error"
+    );
+}
+
+#[test]
+fn the_two_access_modes_that_permit_a_write_pass_and_the_poll_s_wait_rounds_a_part_of_a_millisecond_up()
+ {
+    for (mode, permits) in [
+        (libc::O_RDONLY, false),
+        (libc::O_WRONLY, true),
+        (libc::O_RDWR, true),
+        (libc::O_ACCMODE, false),
+    ] {
+        for flags in [0, libc::O_NONBLOCK, libc::O_APPEND | libc::O_CLOEXEC] {
+            assert_eq!(writes(mode | flags), permits, "{:#o}", mode | flags);
+        }
+    }
+    for (micros, wait) in [
+        (0, 0),
+        (1, 1),
+        (999, 1),
+        (1_000, 1),
+        (1_001, 2),
+        (10_000, 10),
+        (10_001, 11),
+    ] {
+        assert_eq!(
+            poll_wait(Duration::from_micros(micros)),
+            wait,
+            "{micros} us"
+        );
+    }
+    assert_eq!(poll_wait(Duration::MAX), libc::c_int::MAX);
+}
+
 #[test]
 fn a_descriptor_open_for_reading_alone_returns_the_write_s_refusal_where_its_poll_reports_no_room()
 {
     let mounts = std::fs::File::open("/proc/self/mounts").unwrap();
     if polled(&mounts, libc::POLLOUT, Duration::ZERO) & libc::POLLOUT != 0 {
-        return eprintln!("not run: the mount table of this kernel reports room for a write");
+        return not_run("the mount table of this kernel reports room for a write");
     }
+    let reached = reported();
     let mut out = Threaded::new(Descriptor::new(mounts), SLACK).unwrap();
     let printing = Instant::now();
     let printed = out.print("record\n".to_owned());
@@ -323,6 +485,11 @@ fn a_descriptor_open_for_reading_alone_returns_the_write_s_refusal_where_its_pol
         "a line for a descriptor that is open for reading alone"
     );
     assert!(printing.elapsed() < SLACK, "{:?}", printing.elapsed());
+    assert_eq!(
+        reached.try_iter().collect::<Vec<_>>(),
+        [],
+        "the refusal stands ahead of the read of the file type and of every write"
+    );
 }
 
 enum Step {
@@ -556,6 +723,20 @@ fn a_record_the_thread_judges_undelivered_ends_the_print_as_timed_out_and_closes
         Err("an earlier write outlasted its bound".to_owned())
     );
     assert_eq!(writer.0.lock().unwrap().parts, [7]);
+    let ending = Instant::now();
+    while out
+        .heard(Instant::now())
+        .is_err_and(|error| error.to_string() != "the writer ended with no result")
+    {
+        assert!(ending.elapsed() < SLACK, "the thread never ended");
+        std::thread::yield_now();
+    }
+    let later = out.print("third\n".to_owned());
+    assert_eq!(
+        later.map_err(|error| error.to_string()),
+        Err("an earlier write outlasted its bound".to_owned()),
+        "the sink keeps the reason it first closed for"
+    );
 }
 
 #[test]
