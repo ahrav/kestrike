@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
-use super::connect::{ConnectError, Unready, connect_fresh, connect_restart, stop, stop_table};
+use super::connect::{
+    ConnectError, Unready, connect_fresh, connect_restart, hold, scripted_park, stop, stop_table,
+};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
@@ -930,6 +932,19 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
             }
         },
     );
+}
+
+/// A park of the storage side whose first write of its notice is refused writes the notice again behind each
+/// period, in the same words. The park runs over a stream that refuses its first write and a wait that ends the
+/// case at its third call: the stream then holds the notice twice, written behind the first and the second period,
+/// and each wait was one period of 60 seconds. A park that makes one attempt leaves the stream empty, and a park
+/// that a refused write ends reaches no third wait.
+#[test]
+fn a_custody_notice_whose_first_write_is_refused_is_written_again_at_the_next_period() {
+    const NOTICE: &str = "kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\n";
+    let (kept, waits) = scripted_park(true, || hold("the controller's stop stayed unproven"));
+    assert_eq!(kept, NOTICE.repeat(2));
+    assert_eq!(waits, [Some(Duration::from_secs(60)); 3]);
 }
 
 /// Instance metadata that rewrites the mappings file to `other` when asked for the availability zone, which the

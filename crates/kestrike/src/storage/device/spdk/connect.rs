@@ -597,6 +597,68 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+/// A case's stand-ins for a park of its own thread: the stream that each attempt at the notice is given, in the
+/// place of standard error, and the wait of the park's loop, in the place of the thread's own.
+#[cfg(test)]
+type ScriptedPark = (
+    Box<dyn FnMut() -> Option<Box<dyn Write>>>,
+    Box<dyn FnMut(Option<Duration>)>,
+);
+
+#[cfg(test)]
+thread_local! {
+    static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `park`, a call that parks the calling thread, over a scripted stream and wait, and returns the text the
+/// stream kept and what each wait was given. The stream refuses its first write where `refusing` is set and keeps
+/// the bytes of every other write. The third wait ends the park by an unwind, which stops here.
+#[cfg(test)]
+pub(crate) fn scripted_park(
+    refusing: bool,
+    park: impl FnOnce() + std::panic::UnwindSafe,
+) -> (String, Vec<Option<Duration>>) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Stream(Rc<RefCell<(bool, Vec<u8>)>>);
+
+    impl Write for Stream {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (refusing, kept) = &mut *self.0.borrow_mut();
+            if std::mem::take(refusing) {
+                return Err(std::io::Error::other("refused"));
+            }
+            kept.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Rc::new(RefCell::new((refusing, Vec::new())));
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let (given, waited) = (Rc::clone(&stream), Rc::clone(&waits));
+    SCRIPTED_PARK.set(Some((
+        Box::new(move || Some(Box::new(Stream(Rc::clone(&given))) as Box<dyn Write>)),
+        Box::new(move |period| {
+            waited.borrow_mut().push(period);
+            if waited.borrow().len() == 3 {
+                std::panic::resume_unwind(Box::new(()));
+            }
+        }),
+    )));
+    let ended = std::panic::catch_unwind(park);
+    assert!(
+        ended.is_err_and(|end| end.is::<()>()),
+        "the park ended otherwise than at its third wait"
+    );
+    let kept = std::mem::take(&mut stream.borrow_mut().1);
+    (String::from_utf8(kept).unwrap(), waits.take())
+}
+
 /// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
 /// attempts to write them before the notice.
 ///
@@ -608,6 +670,10 @@ thread_local! {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
+    #[cfg(test)]
+    if let Some((open, wait)) = SCRIPTED_PARK.take() {
+        noticed(why, open, wait)
+    }
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
     // `pthread_sigmask` changes the mask of the calling thread alone.
@@ -615,22 +681,48 @@ pub(crate) fn hold(why: &str) -> ! {
         libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
             && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
     };
-    if blocked {
-        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
-        let mut error = std::io::stderr().lock();
-        if let Some(lines) = ahead {
-            let _ = writeln!(error, "{lines}");
-        }
+    let mut ahead = if blocked {
+        (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
+    } else {
+        None
+    };
+    noticed(
+        why,
+        || {
+            if !blocked {
+                return None;
+            }
+            let mut error = std::io::stderr().lock();
+            if let Some(lines) = ahead.take() {
+                let _ = writeln!(error, "{lines}");
+            }
+            Some(error)
+        },
+        |_| {
+            #[cfg(test)]
+            if let Some(held) = HELD.take() {
+                held(why);
+            }
+            std::thread::park();
+        },
+    )
+}
+
+/// The park's loop over its stream and its wait: one attempt at the notice of `why` on the stream `open` gives,
+/// then `wait` for good, each call with no period. `open` gives no stream where the thread must not write. A
+/// write the stream refuses is dropped, and the loop itself neither returns nor unwinds.
+fn noticed<W: Write>(
+    why: &str,
+    mut open: impl FnMut() -> Option<W>,
+    mut wait: impl FnMut(Option<Duration>),
+) -> ! {
+    if let Some(mut stream) = open() {
         let _ = writeln!(
-            error,
+            stream,
             "kestrike: {why}; custody stays held until the host is contained"
         );
     }
-    #[cfg(test)]
-    if let Some(held) = HELD.take() {
-        held(why);
-    }
     loop {
-        std::thread::park();
+        wait(None);
     }
 }
