@@ -6350,7 +6350,9 @@ impl Uncalled {
     fn unparked(self) -> &'static [&'static str] {
         match self {
             Self::Waits => &["park", "park", "told"],
-            Self::Retired | Self::Reach | Self::Periods => &["told"],
+            Self::Retired | Self::Reach | Self::Periods | Self::NamedRestart | Self::NamedFresh => {
+                &["told"]
+            }
         }
     }
 }
@@ -6494,7 +6496,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = matches!(path, Uncalled::Retired | Uncalled::Reach);
+        let parks = !matches!(path, Uncalled::Waits | Uncalled::Periods);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(
@@ -8855,7 +8857,9 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
 /// unpublished and no device command issued.
 fn ended_unwound(ran: &Ran, commands: usize) -> Result<(), &'static str> {
     let unwound = Exit::Rerun(Rerun::Unwound);
-    let ending = &ran.ending;
+    let Some(ending) = &ran.ending else {
+        return Err("the incarnation left no ending");
+    };
     if ending.exit != unwound || ending.open != Opening::Refused(Cause::Exit(unwound)) {
         return Err("the end is another than a refused open of the unwind's exit");
     }
