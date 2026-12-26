@@ -9,7 +9,7 @@
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the unit's `MainPID` and the executable of its running process, run with `--version` as root or as `{reconciler_user}`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` reply and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -222,14 +222,19 @@ printed: its `ver:` line and the decode, or the `ver:` and `val:` lines with the
 where the decoder refuses the value. When the shard record itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
 it is, and the record's repair command is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}`.
 
-Where the decoder built from `main`'s head decodes every record of the list above and the shard's row still
-reads `Codec(Length)` or `Codec(Version)`, the row can stand for a record of a later format than the running
-reconciler reads: the row gives such a record the word of a cut one. Run the executable of the unit's running
-process, `/proc/PID/exe` with the unit's `MainPID` for `PID`, with `--version`
-([the reconciler guide](../../agents/reconciler.md#commands)), and compare the `reads=` range of its
-`family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with the record's
-`format:` line. A format above that range shows a whole record that takes no repair: the shard stays unread
-until a reconciler executable whose range holds the format runs in the zone, and its install enters by the
-status reader entry of
-[RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares).
-Record the `format:` line, the `--version` line and the executable's SHA-256 with the escalation.
+Where the decoder built from `main`'s head decodes every record of the list above that the store holds, a
+`no item` reply for `replacement#<shard>` being a shard with no receipt, and the shard's row still reads
+`Codec(Length)` or `Codec(Version)`, the row can stand for a record of a later format than the running
+reconciler reads: the row gives such a record the word of a cut one. The comparison runs no file of the unit.
+Take a running-file record of the unit as
+[RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+defines it, the SHA-256 of `/proc/PID/exe` read as `{reconciler_user}` between two equal replies of
+`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, and read the `--version` answer
+in the record of that step's status reader entry that names the same SHA-256. Compare the `reads=` range of its
+`family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with each record's
+`format:` line. A format above that range fits a whole record that takes no repair: the shard stays unread
+until a reconciler executable whose range holds the format runs in the zone, and its install enters by that
+step's status reader entry. Where the unit is not active, its `MainPID` reads 0, the two replies differ, or no
+record names the digest or holds the family's line, the range is unread; where every format lies inside its
+range, the cause is not shown, and the row is read again. Escalate each case to `{escalation_store}` with the
+`format:` lines, the digest and the `InvocationID`, and the `--version` lines read or the words that none was.
