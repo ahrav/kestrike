@@ -12,8 +12,8 @@
 //! - OPENS: the restart reaches `Live`.
 //! - FELL: the fallback that runs on a restart short of `Live` drops the checkpoint.
 //! - HELD: behind that drop the next restart reaches `Live`.
-//! - PATH: a restart that reaches `Live` opens warm where the store record it reads names a checkpoint, and cold
-//!   otherwise.
+//! - PATH: a restart that reaches `Live` reads the store's shard record, and opens warm where that record names a
+//!   checkpoint and cold where its `checkpoint` is `None`.
 //! - PANIC: each restart runs to its return.
 //! - SERVED: behind a cut inside a warm restart the next restart serves the volume's objects with their bytes, and
 //!   behind a cut inside a cold open it answers every GET missing.
@@ -99,7 +99,9 @@ enum Planted {
     Table,
     Capture,
     Delayed,
+    Prompt,
     Kept,
+    Unreadable,
     Overflow,
     Ends(u64),
     DurableBlock,
@@ -156,7 +158,7 @@ fn damage(left: &Left) {
                 }
             }
         }
-        Some(Planted::Delayed) => {
+        Some(plant @ (Planted::Delayed | Planted::Prompt)) => {
             use crate::failover::records::Record;
             use crate::storage::store::{Store, Write};
             let key = Key::Shard(shard());
@@ -169,7 +171,9 @@ fn damage(left: &Left) {
                 ancestry: Default::default(),
                 ..record
             };
-            left.store.schedule(Arm::Delay);
+            if plant == Planted::Delayed {
+                left.store.schedule(Arm::Delay);
+            }
             let write = Write::Exact {
                 expect: item.version,
                 value: dropped.encode(),
@@ -189,6 +193,7 @@ fn damage(left: &Left) {
             | Planted::Table
             | Planted::Capture
             | Planted::Kept
+            | Planted::Unreadable
             | Planted::Overflow
             | Planted::Ends(_)
             | Planted::Unenrolled
@@ -502,6 +507,19 @@ fn tenure(
     acquire: &Start,
     cut: Option<(u64, u64)>,
 ) -> Result<Left, String> {
+    tenure_or_cut(volume, start, choices, fills, shape, acquire, cut)
+        .map_err(|(failure, _)| failure)
+}
+
+fn tenure_or_cut(
+    volume: (Shared, Media),
+    start: &Held,
+    choices: &mut Choices,
+    fills: &mut u64,
+    shape: Shape,
+    acquire: &Start,
+    cut: Option<(u64, u64)>,
+) -> Result<Left, (String, bool)> {
     let identity = crate::host::recover_tests::Identity::owner();
     let registry = registry_of(acquire);
     let left = Rc::new(RefCell::new(None::<Left>));
@@ -890,12 +908,12 @@ fn tenure(
     });
     let cut_left = left.borrow_mut().take();
     match (ran, cut_left) {
-        (Err(panic), Some(_)) => Err(format!("panicked at {panic} behind its cut")),
+        (Err(panic), Some(left)) => Err((format!("panicked at {panic} behind its cut"), left.cut)),
         (_, Some(left)) => Ok(left),
         (Ok(Ok(Some(left))), None) => Ok(left),
-        (Ok(Ok(None)), None) => Err("the tenure ended before the cut's round".to_owned()),
-        (Ok(Err(failure)), None) => Err(failure),
-        (Err(panic), None) => Err(format!("panicked at {panic}")),
+        (Ok(Ok(None)), None) => Err(("the tenure ended before the cut's round".to_owned(), false)),
+        (Ok(Err(failure)), None) => Err((failure, false)),
+        (Err(panic), None) => Err((format!("panicked at {panic}"), false)),
     }
 }
 
@@ -1343,11 +1361,16 @@ fn restart_falling(
     let fell = Rc::new(RefCell::new(None::<Fell>));
     let (slot, falling) = (Rc::clone(&fell), store.clone());
     let keeps = attempt == 1 && PLANTED.get() == Some(Planted::Kept);
+    let unreadable = PLANTED.get() == Some(Planted::Unreadable);
     REFUSED.with(|observer| {
         observer.replace(Some(Box::new(move |unbrought, given| {
             let refusal = match &unbrought.custody {
                 Custody::Owner(owner) => Some(owner.open_reason()),
                 Custody::Driver { .. } | Custody::Volume { .. } => None,
+            };
+            let refusal = match unreadable {
+                true => refusal.map(|_| UNREADABLE),
+                false => refusal,
             };
             let mut client = crate::storage::store_tests::client(&falling);
             let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
@@ -1438,6 +1461,25 @@ fn behind_drop(next: &Opened) -> Vec<String> {
         }
         Opened::Panicked(_) => Vec::new(),
     }
+}
+
+const UNREADABLE: OpenReason =
+    OpenReason::Caused(LoadRefusal::Unreadable, crate::storage::LoadCause::Saved);
+
+fn refusal_mark(refusal: Option<&OpenReason>) -> Option<String> {
+    let stale = matches!(
+        refusal,
+        Some(
+            OpenReason::Load(LoadRefusal::StaleWrite)
+                | OpenReason::Caused(LoadRefusal::StaleWrite, _)
+                | OpenReason::Clocked(LoadRefusal::StaleWrite, _)
+        )
+    );
+    (!stale).then(|| {
+        format!(
+            "REFUSED: the fallback dropped behind {refusal:?}, which is no load refused as StaleWrite"
+        )
+    })
 }
 
 fn dropped_volume() -> Result<(Shared, Media), String> {
@@ -2269,7 +2311,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             faults: shape.faults.map(|_| seed * 1000 + step as u64),
             ..shape
         };
-        let ran = tenure(
+        let ran = tenure_or_cut(
             base,
             &held,
             &mut choices,
@@ -2278,7 +2320,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             &acquire,
             Some((round, cut_seed)),
         );
-        let ran = ran.map_err(|failure| (failure, false, None));
+        let ran = ran.map_err(|(failure, cut)| (failure, cut, None));
         let ran = ran.and_then(|left| match &left.ended {
             Some(exit) if *exit != Exit::Stopped => Err((
                 format!("the tenure ended {exit:?} ahead of its drawn round"),
@@ -2461,6 +2503,9 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
             line.push_str(&again.text);
             let dropped = again.dropped;
             let (mut marks, mut served_prefix) = (again.marks, None);
+            if dropped {
+                marks.extend(refusal_mark(again.refusal.as_ref()));
+            }
             match again.opened {
                 Opened::Live {
                     reason,
@@ -2588,6 +2633,9 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
             line.push_str(&again.text);
             let dropped = again.dropped;
             let (mut marks, mut served_prefix) = (again.marks, None);
+            if dropped {
+                marks.extend(refusal_mark(again.refusal.as_ref()));
+            }
             match again.opened {
                 Opened::Live {
                     reason,
@@ -2916,7 +2964,7 @@ fn control_a_tenure_that_unwinds_behind_its_cut_fails_its_sweep_and_its_chain() 
         panic!("the row holds another count of marks than one: {row:?}");
     };
     assert!(unwound(mark, "ENDED: panicked at "), "{mark}");
-    assert_eq!((row.cut, row.ended.clone()), (false, None), "{row:?}");
+    assert_eq!((row.cut, row.ended.clone()), (true, None), "{row:?}");
 }
 
 #[test]
@@ -3090,6 +3138,12 @@ fn a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record
         swept.lines
     );
     assert_eq!(swept.marked("PATH"), 0, "{:#?}", swept.lines);
+    let prompt = crate::sim::unwind::caught(|| under(Planted::Prompt, PLAIN));
+    let panic = prompt.expect_err("the drop commits in the store ahead of the first restart");
+    assert!(
+        panic.ends_with(": the delayed drop committed ahead of the restart"),
+        "{panic}"
+    );
 }
 
 #[test]
@@ -3322,18 +3376,36 @@ fn control_a_probe_whose_last_serving_turn_unwinds_fails_the_warm_sweep_at_every
 
 #[test]
 fn control_a_capture_that_overflowed_fails_the_sweep_at_the_first_cut_that_finds_a_write_waiting() {
-    let unplanted = swept(1, 0, 1, PLAIN, Base::Warm);
-    let waiting = (unplanted.rows.iter()).find(|row| !row.waits.is_empty());
-    let first = waiting.expect("a cut that finds a write waiting").round;
+    use crate::host::serve::tests::inline;
+    let base = warm_volume_certified(0);
+    let cut_at = |offset| {
+        let volume = (copied_store(&base.0), copied_media(&base.1));
+        let (mut choices, mut fills) = (Choices::of(1), 0);
+        let (held, cut) = (warm_objects(), Some((offset, 0)));
+        inline(|| {
+            tenure(
+                volume,
+                &held,
+                &mut choices,
+                &mut fills,
+                PLAIN,
+                &Start::Owner,
+                cut,
+            )
+        })
+        .unwrap_or_else(|failure| panic!("a cut {offset} rounds in: {failure}"))
+    };
+    let waiting = (0..).map(cut_at).find(|left| !left.waiting.is_empty());
+    let first = waiting.expect("a cut that finds a write waiting");
     assert!(
-        first > unplanted.rows[0].round,
+        first.cut && first.rounds > first.first,
         "cuts ahead of the first write"
     );
     let warm = planted(Planted::Overflow, || {
-        crate::host::serve::tests::inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
+        inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
     });
     let failure = warm.expect_err("the capture of the planted tenure overflows");
-    let opening = format!("round {first} cut seed 0: the capture overflowed");
+    let opening = format!("round {} cut seed 0: the capture overflowed", first.rounds);
     assert!(failure.starts_with(&opening), "{failure}");
 }
 
@@ -3360,28 +3432,6 @@ fn older_image(seed: u64, prior: usize) -> Swept {
         .unwrap_or_else(|failure| panic!("seed {seed} prior {prior}: {failure}"))
 }
 
-/// `stale_drops` returns the drop count when every dropped row records `LoadRefusal::StaleWrite`.
-fn stale_drops(rows: &[Row]) -> Result<usize, String> {
-    let dropped: Vec<&Row> = rows.iter().filter(|row| row.dropped).collect();
-    for row in &dropped {
-        let stale = matches!(
-            row.refusal,
-            Some(
-                OpenReason::Load(LoadRefusal::StaleWrite)
-                    | OpenReason::Caused(LoadRefusal::StaleWrite, _)
-                    | OpenReason::Clocked(LoadRefusal::StaleWrite, _)
-            )
-        );
-        if !stale {
-            return Err(format!(
-                "round {} draw {}: the fallback dropped behind {:?}, which is no load refused as StaleWrite",
-                row.round, row.draw, row.refusal
-            ));
-        }
-    }
-    Ok(dropped.len())
-}
-
 #[test]
 fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
  {
@@ -3393,11 +3443,6 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
             swept.rows.iter().partition(|row| row.dropped);
         assert!(!opened.is_empty(), "seed {seed}: no warm open");
         assert!(!dropped.is_empty(), "seed {seed}: no refused restart");
-        assert_eq!(
-            stale_drops(&swept.rows),
-            Ok(dropped.len()),
-            "seed {seed}: a drop behind another refusal than StaleWrite"
-        );
         let cold = |line: &&String| line.contains("-> Short") && line.contains("installed 0");
         assert_eq!(
             swept.lines.iter().filter(cold).count(),
@@ -3416,41 +3461,42 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
 #[test]
 fn control_a_drop_behind_another_refusal_than_a_stale_write_fails_the_judgment_of_the_stale_sweeps()
 {
-    use crate::storage::LoadCause;
-    let row = |draw, refusal: Option<OpenReason>| Row {
-        round: 7,
-        draw,
-        dropped: true,
-        refusal,
-        ..Row::default()
+    use crate::host::serve::tests::inline;
+    let refused = |refusal: Option<&OpenReason>| {
+        format!(
+            "REFUSED: the fallback dropped behind {refusal:?}, which is no load refused as StaleWrite"
+        )
     };
-    let stale = || {
-        Some(OpenReason::Caused(
-            LoadRefusal::StaleWrite,
-            LoadCause::Saved,
-        ))
-    };
-    let opened = Row {
-        round: 7,
-        ..Row::default()
-    };
-    assert_eq!(stale_drops(&[opened, row(1, stale())]), Ok(1));
-    for other in [
-        Some(OpenReason::Caused(
-            LoadRefusal::Unreadable,
-            LoadCause::Saved,
-        )),
-        Some(OpenReason::OpenedCold),
-        None,
+    for stale in [
+        OpenReason::Load(LoadRefusal::StaleWrite),
+        OpenReason::Caused(LoadRefusal::StaleWrite, crate::storage::LoadCause::Saved),
     ] {
-        let failure = stale_drops(&[row(1, stale()), row(2, other.clone())])
-            .expect_err("the second row dropped behind another refusal");
-        assert_eq!(
-            failure,
-            format!(
-                "round 7 draw 2: the fallback dropped behind {other:?}, which is no load refused as StaleWrite"
-            )
-        );
+        assert_eq!(refusal_mark(Some(&stale)), None, "{stale:?}");
+    }
+    for other in [Some(UNREADABLE), Some(OpenReason::OpenedCold), None] {
+        let mark = refusal_mark(other.as_ref());
+        assert_eq!(mark, Some(refused(other.as_ref())), "{other:?}");
+    }
+    let older = planted(Planted::Unreadable, || older_image(1, 0));
+    let earlier = planted(Planted::Unreadable, || {
+        inline(|| sweep_stale_tenures(1, 2)).unwrap_or_else(|failure| panic!("{failure}"))
+    });
+    let mark = refused(Some(&UNREADABLE));
+    for (name, swept) in [
+        ("older image", &older),
+        ("earlier tenure's image", &earlier),
+    ] {
+        let failure = failure_of(name, swept);
+        assert!(failure.contains(&mark), "{failure}");
+        let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
+            swept.rows.iter().partition(|row| row.dropped);
+        assert!(!dropped.is_empty(), "{name}: no refused restart");
+        for row in dropped {
+            assert_eq!(row.marks, [mark.as_str()], "{name}: {row:?}");
+        }
+        for row in opened {
+            assert!(row.marks.is_empty(), "{name}: {row:?}");
+        }
     }
 }
 
@@ -3534,16 +3580,16 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         "a restart over an earlier tenure's image without a drop: {kept:#?}"
     );
     let own = swept.rows.len() - earlier.len();
-    let drops = stale_drops(&swept.rows);
+    let drops = swept.rows.iter().filter(|row| row.dropped).count();
     assert!(
-        matches!(drops, Ok(dropped) if dropped > earlier.len() && dropped < earlier.len() + own),
-        "{drops:?} of {} pairs over an earlier tenure's image and {own} over the cut tenure's",
+        drops > earlier.len() && drops < earlier.len() + own,
+        "{drops} drops of {} pairs over an earlier tenure's image and {own} over the cut tenure's",
         earlier.len()
     );
     let cold = |line: &&String| line.contains("-> Short") && line.contains("installed 0");
     assert_eq!(
         swept.lines.iter().filter(cold).count(),
-        drops.unwrap_or(0),
+        drops,
         "{:#?}",
         swept.lines
     );
