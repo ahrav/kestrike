@@ -77,7 +77,7 @@ fn each_refusal_of_step_1_sends_no_call_and_writes_nothing() {
         from_inside(&place);
         return;
     }
-    assert_eq!(ROWS.len(), 48, "the self-test's rows");
+    assert_eq!(ROWS.len(), 49, "the self-test's rows");
     let mut ran = 0;
     for row in ROWS {
         let mut case = Case::new("step-one");
