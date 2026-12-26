@@ -257,6 +257,16 @@ impl StatisticsHandle {
         receipt
     }
 
+    /// The first hold of [`request`](Self::request) alone: counts a request and sets its flag, and makes no stop check.
+    /// A case reaches with it, on one thread, the state in which another thread's request stands between its two holds.
+    #[cfg(test)]
+    pub(super) fn flag_request(&self) -> StatisticsReceipt {
+        let mut latest = self.0.latest();
+        latest.asked += 1;
+        self.0.requested.store(true, Ordering::Relaxed);
+        StatisticsReceipt(latest.asked)
+    }
+
     pub fn latest(&self) -> Option<Reading> {
         self.0.latest().reading
     }

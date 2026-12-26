@@ -337,7 +337,8 @@ pub(crate) struct DriverWitness {
 enum LogPage {
     None,
     /// SPDK accepted the command and its callback has not been observed. Its outcome is published with the
-    /// receipt, which the consumption ahead of its submit returned.
+    /// receipt, which the consumption ahead of its submit returned; an abandonment that finds a request
+    /// coalesced behind the command publishes the later consumption's receipt in its place.
     Outstanding(NonNull<AdminRequest<PAGE_LEN>>, StatisticsReceipt),
     /// The statistics page was published, and the driver's own read of the Changed Namespace List behind it is
     /// outstanding.
@@ -2082,10 +2083,16 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
+    /// A driver that left `State::Running` and has not proven its stop answers `DeviceGone` ([`abandon_statistics`](Self::abandon_statistics)).
+    /// A stopped driver consumes no request and publishes nothing: behind `Shared::stop` each request consumes its own flag and publishes in one hold of the `latest` mutex, and a consumption here would publish in a later hold, where a request with a later receipt can have published first.
     fn serve_statistics(&mut self) {
-        if self.state != State::Running {
-            self.abandon_statistics();
-            return;
+        match self.state {
+            State::Running => {}
+            State::Gone(_) | State::Stopping => {
+                self.abandon_statistics();
+                return;
+            }
+            State::Stopped | State::Detached => return,
         }
         if let LogPage::Outstanding(request, _) | LogPage::Listing(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
