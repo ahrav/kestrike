@@ -1,14 +1,22 @@
 //! Tests observe syscall order through LinuxPlatform and its node-list reader.
 //! Finite scripts bound calls; each case declares a ten-second deadline.
+//!
+//! The case of a refused dump advice reads the kernel's listing of the process's areas behind the mapping
+//! function's release, so it runs in a fresh process, where no other case's thread can map the released range
+//! ahead of the read.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
+use super::super::area_listing::areas_over;
 use super::*;
+use crate::exact_child;
 
 const DEADLINE: Duration = Duration::from_secs(10);
+/// Bounds the fresh process of the refused dump advice's case from its spawn.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const FD: i32 = 43;
 const REQUIRED: [&str; 21] = [
     "open-denied",
@@ -40,6 +48,9 @@ enum Call {
     Read(i32, usize),
     Close(i32),
     Advice(usize, usize, i32),
+    /// An advice over a mapping that the scripted call makes itself, whose base no script knows ahead of the
+    /// call: its length and its advice, expected of an [`Call::Advice`] at any base.
+    AdviceOfAFreshMapping(usize, i32),
     Access(Vec<u8>, i32),
 }
 #[derive(Clone)]
@@ -88,7 +99,19 @@ fn next(call: impl FnOnce() -> Call, buffer: Option<&mut [u8]>) -> Option<isize>
             .pending
             .pop_front()
             .expect("syscall script exhausted");
-        assert_eq!(call, expected, "ordered syscall/argument oracle");
+        match (&expected, &call) {
+            (
+                Call::AdviceOfAFreshMapping(len, advice),
+                Call::Advice(_, len_given, advice_given),
+            ) => {
+                assert_eq!(
+                    (len_given, advice_given),
+                    (len, advice),
+                    "ordered syscall/argument oracle"
+                );
+            }
+            _ => assert_eq!(call, expected, "ordered syscall/argument oracle"),
+        }
         if let Some(buffer) = buffer {
             let address = buffer.as_ptr() as usize;
             if script.first == 0 {
@@ -512,6 +535,48 @@ fn thp_normal_denied_has_ordered_advice() {
 #[test]
 fn thp_normal_other_missing_has_ordered_advice() {
     thp("thp-normal-other-missing");
+}
+
+/// A dump advice that the kernel refuses ends the mapping call with the advice's code, and the call releases the
+/// mapping it made: the kernel's listing holds no area that overlaps the range the script saw advised. The
+/// script answers the one advice of a mapping call with `EAGAIN`, the code `madvise` returns where the kernel
+/// cannot change an area's flags, and that of a second call with `EINVAL`, which the page-size advices forgive
+/// on a kernel without transparent huge pages and the dump advice does not: the script's answer to the
+/// question those advices ask of the control path stays unconsumed.
+#[test]
+fn a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area() {
+    exact_child::run(
+        "storage::os::fault_tests::a_refused_dump_advice_ends_the_mapping_call_with_its_code_and_leaves_no_area",
+        CHILD_DEADLINE,
+        || {
+            let begun = Instant::now();
+            let len = 2 * LinuxPlatform.page_size().unwrap();
+            for refusal in [libc::EAGAIN, libc::EINVAL] {
+                let _installed = install(vec![
+                    (
+                        Call::AdviceOfAFreshMapping(len, libc::MADV_DONTDUMP),
+                        Answer::Value(-1, refusal),
+                    ),
+                    (
+                        Call::Access(THP_CONTROL_PATH.to_bytes_with_nul().to_vec(), libc::F_OK),
+                        Answer::Value(-1, libc::ENOENT),
+                    ),
+                ]);
+                let mapped = LinuxPlatform.map_inaccessible(len);
+                let reached = SCRIPT.with(|slot| slot.borrow().as_ref().unwrap().reached.clone());
+                let [Call::Advice(base, ..)] = reached.as_slice() else {
+                    panic!("the dump advice alone reaches the script: {reached:?}");
+                };
+                assert_eq!(mapped, Err(OsCode(refusal)), "the advice's code");
+                let left = areas_over(*base, len);
+                assert!(
+                    left.is_empty(),
+                    "the refused mapping stays mapped: {left:?}"
+                );
+            }
+            assert!(begun.elapsed() < DEADLINE);
+        },
+    );
 }
 
 #[test]
