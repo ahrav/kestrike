@@ -304,8 +304,8 @@
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
-//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at a
-//!   known age no older than the zone's silent window. A takeover attempt nominates the record's
+//!   `Standby`, `named` true, the shard and its active volume, whose last recovery attempt is a takeover refused
+//!   `Unfenced`, at a known age no older than the zone's silent window. A takeover attempt nominates the record's
 //!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
 //!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
@@ -725,7 +725,10 @@ thread_local! {
 }
 
 /// A held entry with a device in it. A held restart's diagnostic entry ([`VolumeEntry::held_restart`]) is none: its
-/// bump is a store write after Report #1 completed, so its fencer holds no device command.
+/// bump is a store write after Report #1 completed, so its fencer holds no device command. The final entry of a
+/// bring-up held on a load that ended `collided` or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]) is none
+/// either: the device hold reads it as it reads no entry of the held process, where an unloadable hold's final
+/// entry is a device hold.
 pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
     let unheld = withdrawn(entry.withdrawal) == Withdrawn::Records
         || entry.recovery.check == Some(RecoveryCheck::Unheld);
@@ -734,6 +737,7 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !unheld
         && !entry.held_restart()
         && !entry.held_unsent()
+        && !entry.held_unrefused_load()
 }
 
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
@@ -1561,7 +1565,8 @@ impl<'a> Zone<'a> {
     }
 
     /// DEVICE-HOLD-GUARD: true while another attached host reports the device-failure hold for the shard's active
-    /// volume and the owner's entry is absent, has a device hold, or is non-serving with phase `None`, `Starting`,
+    /// volume and the owner's entry is absent, has a device hold, is the final entry of a hold on a `collided` or
+    /// `metadata-failed` load, which serves nothing, or is non-serving with phase `None`, `Starting`,
     /// or `Recovering`. A lost predecessor's device hold blocks standby reservation when the owner also has a device
     /// hold. The guard still checks a deposed host for a device hold after the takeover fence ends its entry and
     /// records the mark's `Detach`.
@@ -1572,7 +1577,7 @@ impl<'a> Zone<'a> {
                 entry.phase,
                 None | Some(OwnerPhase::Starting | OwnerPhase::Recovering)
             );
-            device_hold(entry) || (early && !serving(entry))
+            device_hold(entry) || entry.held_unrefused_load() || (early && !serving(entry))
         });
         let active = &records.active;
         let attached = (active.hosts_with_attach_event())

@@ -143,7 +143,7 @@ pub enum DriverError {
     Boxes,
     /// The shard route table holds fewer routes than [`routes_needed`] asks, or has no place left to hold for a slot's declared shard.
     Routes,
-    /// The boot-nonce fill handed two clients one nonce. The driver's premise on the engine's CONFIRM asks of each client a boot nonce that no earlier client bore, and the client built before is one.
+    /// The boot-nonce fill handed two clients one nonce. The fill must hand each client a boot nonce that no earlier client bore, and the build refuses a repeat among its own clients.
     Nonce,
     /// The budget does not hold the driver's table, its hub, what the driver holds of each endpoint, or a client's request table.
     Budget(EngineBudgetExceeded),

@@ -302,7 +302,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::HostIdMismatch", "host_id_confirmed_before_reservation_command"),
     ("SpdkAttachError::HostIdUnconfirmed", "host_id_confirmed_before_reservation_command"),
     ("SpdkAttachError::KernelBinding", "attach_refuses_a_kernel_bound_controller_before_locking_or_connecting"),
-    ("SpdkAttachError::Unsupplied", "unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair"),
+    ("SpdkAttachError::Unsupplied", "an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_accepts_and_the_hdd_record_ends_unsupplied"),
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
     ("AttachError::AuthoritySession", "a_machine_from_another_session_refuses_attach"),
     ("AttachError::TornDown", "attach_error_torn_down"),
@@ -346,7 +346,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
-    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies"),
+    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies"),
     ("SupplyRefusal::SharedNamespace", "a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied"),
     ("GateRefusal::Unsupported", "a_driver_without_reservations_refuses_unsupported"),
     ("GateRefusal::CommandFailed", "gate_refusal_command_failed"),
@@ -456,14 +456,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
-        OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
+        OpenReason::Caused(..) | OpenReason::Clocked(..) | OpenReason::Unread(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 19] {
+fn samples() -> [OpenReason; 20] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -484,6 +484,7 @@ fn samples() -> [OpenReason; 19] {
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
         ),
+        OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -820,6 +821,44 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     assert_eq!(
         sampled, carrying,
         "one sample for each code that carries a value, in the order of the coded lists"
+    );
+}
+
+fn unread() -> super::Unread {
+    super::Unread {
+        units: 2,
+        first_unit: Some(5),
+        blocks: 3,
+        first_lsn: None,
+        disputed_units: 1,
+        disputed_blocks: 0,
+        second_reads: 4,
+    }
+}
+
+#[test]
+fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
+    let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
+                   disputed_blocks=0 second_reads=4";
+    for (cause, code) in [
+        (None, "LoadRefusal::Unreadable"),
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unreadable cause=Saved",
+        ),
+    ] {
+        let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, unread());
+        assert_eq!(reason.to_string(), format!("{code} {account}"));
+    }
+    let located = super::Unread {
+        first_lsn: Some(7),
+        ..unread()
+    };
+    let printed = OpenReason::Unread(LoadRefusal::Units, Some(LoadCause::Limit), located);
+    assert!(
+        (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
+            && printed.to_string().contains(" first_unread_lsn=7 "),
+        "{printed}"
     );
 }
 

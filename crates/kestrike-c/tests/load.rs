@@ -47,6 +47,12 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
+const CPU_ENTRY: &[&str] = if cfg!(target_arch = "aarch64") {
+    &["spdk_sys_cpu_entry"]
+} else {
+    &[]
+};
+
 /// What `tool` prints for `library` under `flags`, in the C locale, whose
 /// words the checks of a listing read.
 fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
@@ -65,6 +71,39 @@ fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
     compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
     compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
     shipped::program(library, "load", name, &mut compile, mode)
+}
+
+/// The preloaded `getauxval` clears `HWCAP_ATOMICS` from `AT_HWCAP`, so the probe's process reads
+/// a capability mask that reports FEAT_LSE as absent.
+#[cfg(target_arch = "aarch64")]
+fn probe_without_atomics(
+    library: &Path,
+    name: &str,
+    mode: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+    compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
+    let (own, binary) = shipped::compiled(library, "load", name, &mut compile, mode);
+    let preload = own.join("hwcap.so");
+    let hwcap = shipped::crate_dir().join("../spdk-sys/src/cpu_tests/hwcap.c");
+    output(
+        Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-shared"])
+            .args(["-fPIC", "-DHIDDEN=HWCAP_ATOMICS"])
+            .arg(hwcap)
+            .arg("-o")
+            .args([preload.as_os_str(), "-ldl".as_ref()]),
+    );
+    let run = Command::new(&binary)
+        .env_clear()
+        .env("LD_PRELOAD", &preload)
+        .output()
+        .expect("the probe starts");
+    std::fs::remove_dir_all(&own).expect("the program's directory is removed");
+    let [stdout, stderr] =
+        [run.stdout, run.stderr].map(|stream| String::from_utf8_lossy(&stream).into_owned());
+    (run.status.code(), stdout, stderr)
 }
 
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
@@ -89,9 +128,10 @@ fn soname(dynamic: &str) -> Option<&str> {
     line.split_once('[')?.1.trim_end().strip_suffix(']')
 }
 
-/// Checks that `symbols`, `nm`'s listing of an object, defines each of
-/// [`CONSTRUCTORS`] in its text, as a line of an address, a type and that
-/// name alone, and names the first it lacks otherwise.
+/// `constructors` skips the first field of each `nm` line and requires exactly
+/// two remaining fields: `t` or `T`, followed by the exact symbol name. It
+/// returns `Ok` when `symbols` defines each of [`CONSTRUCTORS`] and
+/// [`CPU_ENTRY`] that way, and names the first missing one otherwise.
 fn constructors(symbols: &str) -> Result<(), String> {
     let defined = |name: &str| {
         symbols.lines().any(|line| {
@@ -101,7 +141,11 @@ fn constructors(symbols: &str) -> Result<(), String> {
                 && fields.next().is_none()
         })
     };
-    match CONSTRUCTORS.iter().find(|name| !defined(name)) {
+    match CONSTRUCTORS
+        .iter()
+        .chain(CPU_ENTRY)
+        .find(|name| !defined(name))
+    {
         None => Ok(()),
         Some(name) => Err(format!("the listing holds no constructor {name}")),
     }
@@ -208,5 +252,34 @@ mod library {
             "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
             library
         ));
+    }
+
+    /// The loader runs the library's CPU check when it maps the library, at program start for
+    /// the linked probe and inside `dlopen` for the other.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_load_on_a_cpu_without_atomics_ends_the_probe_at_126_with_the_cpu_check_s_line() {
+        let library = shipped::library();
+        for (name, mode) in [
+            ("probe-linked", &["-lkestrike_c"][..]),
+            ("probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]),
+        ] {
+            let (code, stdout, stderr) = super::probe_without_atomics(library, name, mode);
+            let opening = format!(
+                "{name}: refused: this host's CPU lacks atomics, which the native install in \
+                 this process is compiled for ("
+            );
+            let core = stderr.strip_prefix(&opening).and_then(|rest| {
+                rest.strip_suffix(
+                    "); start it on a host whose CPU has them, or start a build made for this \
+                     host's CPU\n",
+                )
+            });
+            assert!(
+                core.is_some_and(|core| !core.is_empty() && !core.contains([')', '\n'])),
+                "{name} printed {stderr:?}"
+            );
+            assert_eq!((code, stdout.as_str()), (Some(126), ""), "{name}");
+        }
     }
 }

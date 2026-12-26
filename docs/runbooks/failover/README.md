@@ -496,7 +496,7 @@ names a value in the form of the field it reads.
 
 Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2 or 4 and no status line of a later
+does. Where the unit's last run exited 2, 4 or 126 and no status line of a later
 run stands behind that exit, make no read of `status.json` or of any other
 name in `{state_dir}`, whatever the program's line ahead of that exit reads,
 and go by
@@ -506,8 +506,8 @@ The reads below follow a symbolic link, and a directory file that stands at
 the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
-opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, finished no comparison and prints no line on it. The comparison
+opened: a start that exits 2 on an earlier check, 4 on the state
+directory, or 126 on the CPU check, finished no comparison and prints no line on it. The comparison
 resolves a link at each name the service writes, so a start that made it
 refuses a link at `status.json` that leads to an input. A link placed
 while the unit stands stopped is compared by no start until the next one.
@@ -950,19 +950,22 @@ sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . els
   stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file}
 systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
-# 3. The candidate, a new name of mode 0600. Go on only where this prints "prepared".
-new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
+# 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
+/usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
+  new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
 # 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line of this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
 # 5. The install and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints an "installed" line, exit 0, a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, run the lines ahead of the last command alone, which read no status.json, and go on where they print the "installed" line, exit 0 and a count of seconds.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick'
@@ -1063,7 +1066,13 @@ The rules below state what each part shows and where the edit stops:
 - Write the new file with mode 0600, owned by `{reconciler_user}`, and let
   `install` put it in place
   ([the reconciler guide](../../agents/reconciler.md#commands)). Parts 3
-  to 5 do so. `mktemp` makes the name new and at mode 0600 before a byte is
+  to 5 do so. Part 3's first line counts the lines that name `install` in
+  the usage that the executable's `--help` prints on standard output, and
+  the part makes its candidate only behind a count of 1. An executable
+  built before `install` prints no such line there, so the count reads 0 and
+  the part makes no candidate: stop, and escalate to the contact that the
+  runbook's Escalation row names, since the edit by this section takes an
+  executable that holds `install`. `mktemp` makes the name new and at mode 0600 before a byte is
   written, and
   `jq`'s own messages, which can quote a key, go nowhere: where
   part 3 prints no `prepared`, remove the name that `echo "$new"`
@@ -1078,7 +1087,10 @@ The rules below state what each part shows and where the edit stops:
   approved one: a layout by its values, and a key by the SHA-256 of its 32
   bytes, which the holder of the approved key reads with
   `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands
-  over alone, so the key stands in no command. The loop admits more than this
+  over alone, so the key stands in no command. The count of listed hosts
+  ends every such line, as `131 of at most 4096 hosts listed`: the hosts
+  that `$new` lists, retired hosts and hosts of other zones among them,
+  beside the most that a directory lists. The loop admits more than this
   rule allows, a removed shard or a host set from `draining` back to `active`
   among it, so the phrases, and no exit status, show what the edit changed.
   A step that retires a host gives parts 4 and 5 `--retire <host>`. With no
@@ -1089,7 +1101,10 @@ The rules below state what each part shows and where the edit stops:
   stands, to `$refusal`, a new file of the operator's own, and prints the exit
   status and the count of that file's lines that open with
   `kestrike-reconciler: candidate`; part 5 does the same for `install`, in
-  a `$refusal` of its own. Part 5's line `installed` names the copy
+  a `$refusal` of its own. Each part's second line counts that file's
+  lines that open with `kestrike-reconciler: unknown command` and with
+  `kestrike-reconciler: expected`, the two fixed openings of a command
+  line that the executable refused. Part 5's line `installed` names the copy
   `install` kept of the former file and its SHA-256: record that path as
   `$kept` with the digest, keep the copy until part 5 has printed its count
   and a status document reads the new `directory_version`, and remove it
@@ -1099,9 +1114,7 @@ The rules below state what each part shows and where the edit stops:
   3's `prepared` line printed and stop: the line names the failed check or
   the refusal, and the rule for refusal lines below says where it is read.
   Such a line says that `{directory_file}` holds what it held, behind exit
-  9 with the copy of it that the line names, which goes with `$new`, and
-  `unknown command` is the answer of an executable built before that
-  command, which judged and placed nothing. On exit 10 the new file stands
+  9 with the copy of it that the line names, which goes with `$new`. On exit 10 the new file stands
   and its rename is not shown durable: record the line's kept path and
   digest, keep both files, read the expected result, and escalate the open
   durability to the contact that the runbook's Escalation row names. Where
@@ -1187,7 +1200,8 @@ The rules below state what each part shows and where the edit stops:
   with the refused file. Go on to part 5 only behind exit 0 and a line whose
   first phrase reads from the kept version to the new one, as
   `version 4 -> 6`, with no other phrase than the calling step's restore
-  names. This holds while the unit reads active under the `InvocationID` read
+  names and the count of listed hosts that ends the line. This holds while
+  the unit reads active under the `InvocationID` read
   in part 2. Under another value the loop has started again: `$kept` is then
   no content it holds. A run that holds the file on disk prints
   `admitted version N as this run's first directory, compared with no earlier directory`
@@ -1201,7 +1215,8 @@ The rules below state what each part shows and where the edit stops:
   With no kept copy, with a refused version that cannot be read,
   or where the journal names a failed read, stop and escalate to the contact
   that the runbook's Escalation row names. A repair has its own stop, in place
-  of the stops of every rule of this section, the stop behind a count of 0
+  of the stops of every rule of this section, the stop behind
+  `exit 2 candidate lines 0`
   and the stop where `mktemp` gives no `$refusal` file among them: at every
   stop of a repair remove the
   candidate that the repair's own run of part 3 made, and no other file, and
@@ -1240,10 +1255,33 @@ The rules below state what each part shows and where the edit stops:
   the word written for `{config}` names another file, one that holds a key,
   a quoted value or a field's name can be key material. So where part 4 or
   part 5
-  prints exit 2 and a count of 0, leave `$refusal` unread and stop. At such a
+  prints `exit 2 candidate lines 0`, leave `$refusal` unread and stop. At such a
   stop of an edit, remove the name that its part 3 made, as on every exit
   2; at such a stop of a repair keep `$kept`, the only copy of the content
-  the loop last admitted, and remove the repair's own candidate alone. Record
+  the loop last admitted, and remove the repair's own candidate alone. The
+  part's second line then says what the unread file holds. A count of 1
+  for `unknown command`: the
+  executable holds no command of that name, so it read no file, judged
+  nothing and put nothing in place. An executable built before `install`
+  answers part 5 so, and part 3's first line shows it ahead of the
+  candidate. A count of 1 for `expected`: the executable refused the words
+  of the command line ahead of every read of a file, as it does for a word
+  that is missing, misspelled or out of its order and for a digest that is
+  not 64 lowercase hexadecimal digits. An executable built before a word that
+  the part gives, as one whose `check` takes no `--retire`, counts one
+  such line as a slip of the words does: the usage that a run of
+  `/usr/local/bin/kestrike-reconciler --help` prints names each word that
+  executable takes, and so tells the two apart. Behind
+  either count the line quotes the command word or nothing, and no text of
+  a file: record the exit status and both counts, and remove `$refusal`
+  unread. A slip of the words is corrected in a new run of the parts, and
+  an executable that lacks a word goes to the contact that the runbook's
+  Escalation row names. Both counts read so only where the word written
+  for `{config}` opens with `/`: the executable prints a refused
+  configuration behind that word, and a line behind such a word opens
+  with neither counted opening. With both counts at 0, or under another
+  word for `{config}`, the line is of another kind, a refused `{config}`
+  among them: record
   the exit status and the fixed label
   `diagnostic withheld`, and send the file whole to `{escalation_security}`
   alone, by a protected channel, or withhold it where none is at hand, as
