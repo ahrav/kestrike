@@ -212,6 +212,9 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
                 let Some((name, _)) = destination.filter(|(name, _)| named(name)) else {
                     return Err(BRACKET.to_owned());
                 };
+                if name.contains("www.") {
+                    return Err("`www.` outside a code span".to_owned());
+                }
                 (at, *link) = (at + name.len() + 3, false);
                 continue;
             }
