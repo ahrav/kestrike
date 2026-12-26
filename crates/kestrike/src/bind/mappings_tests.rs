@@ -1933,7 +1933,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
     let forms: [(&str, Write, Write); 2] = [
         (
             "by its path",
-            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN),
+            |dir| Mappings::create_bytes(&dir.join("record"), WRITTEN).map(drop),
             |dir| Mappings::write_bytes(&dir.join("record"), WRITTEN),
         ),
         (
@@ -2099,7 +2099,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                 // the changed mask.
                 let earlier = unsafe { libc::umask(mask) };
                 let created = [
-                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
+                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN).map(drop),
                     Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
                 ];
                 let replaced = Mappings::write_bytes(&dir.join("replaced"), WRITTEN);
@@ -2350,7 +2350,7 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
     fs::remove_file(&staging).unwrap();
 
     set(Seam::Unlink(libc::EROFS));
-    let created = Mappings::create_bytes(&path, WRITTEN);
+    let created = Mappings::create_bytes(&path, WRITTEN).map(drop);
     assert_eq!(taken(), (None, None), "a taken name: the unlink");
     let created = created.map_err(|error| cause(&error));
     assert_eq!(created, Err((None, None, true)));

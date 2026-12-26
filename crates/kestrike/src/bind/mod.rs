@@ -376,8 +376,6 @@ mod other_format_tests;
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
-// The record writer's create-only form has its callers in tests and in the lab build's provision.
-#[cfg(any(test, kestrike_lab))]
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
@@ -471,6 +469,8 @@ pub(crate) use authority::{
     state_file_cause,
 };
 #[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
@@ -516,7 +516,6 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Undecoded, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-#[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

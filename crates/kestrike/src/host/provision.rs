@@ -1091,7 +1091,7 @@ impl Provision {
             settled(
                 File::Keys,
                 keys_absent,
-                || Mappings::create_bytes(&self.keys, &self.text),
+                || Mappings::create_bytes(&self.keys, &self.text).map(drop),
                 || Mappings::sync_directory_of(&self.keys),
                 look(File::Keys),
             )?,

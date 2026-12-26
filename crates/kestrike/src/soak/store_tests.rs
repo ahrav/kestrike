@@ -581,7 +581,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
     error
 }
 
-fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
+pub(in crate::soak) fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
     let (dir, owner) = store_dir(lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
@@ -2104,29 +2104,35 @@ fn a_failed_directory_sync_refuses_every_key_whose_create_ended_ahead_of_its_syn
 
 #[test]
 fn a_create_whose_look_at_its_name_and_directory_sync_both_fail_is_refused_as_unsynced() {
+    use crate::bind::STAND_IN_READ;
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
-    use crate::bind::{INTERRUPTED, OPEN_RETRIES};
 
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let mut seen = Vec::new();
     for (case, faulted) in [("look and sync", true), ("look", false)] {
         let state = state(&format!("unlooked-{}", case.replace(' ', "-")));
         let fault = sync_fault(&state);
+        let looked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let failed = std::rc::Rc::clone(&looked);
         SCRIPT.set(Some(Script {
             outcomes: Vec::from_iter(faulted.then_some((RecordStep::DirectorySync, fault))),
             reached: Vec::new(),
-            observe: Box::new(|step| {
+            observe: Box::new(move |step| {
                 if step == RecordStep::Rename {
-                    INTERRUPTED.set(OPEN_RETRIES + 1);
+                    let failed = std::rc::Rc::clone(&failed);
+                    STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
+                        let look = operation == "fstat" && opened.to_string() == "shard-1";
+                        (look && !failed.replace(true)).then_some(libc::EINTR)
+                    })));
                 }
             }),
         }));
         let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
         let created = store.write(&key, &Write::Create(b"one".to_vec()));
-        assert_eq!(
-            INTERRUPTED.replace(0),
-            0,
-            "premise, {case}: the look at the record's name took every interrupted open"
+        drop(STAND_IN_READ.take());
+        assert!(
+            looked.get(),
+            "premise, {case}: the look at the record's name took the scripted failure"
         );
         let text = |item: Item| String::from_utf8(item.value).unwrap();
         let read = store.read(&key).map(|item| item.map(text));

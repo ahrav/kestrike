@@ -1188,6 +1188,7 @@ impl Mappings {
     /// Beside the errors of [`write_kept`](Self::write_kept), the error of the change of mode or of the read
     /// behind it, and `PermissionDenied` where the mode does not read back as 0600, as on a file system that
     /// takes no mode. Each leaves the record's name as it stood, with nothing staged.
+    #[cfg(test)]
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         Self::kept(path, bytes, true, None)
     }
