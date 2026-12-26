@@ -2128,7 +2128,8 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// the detach and then drops it. A teardown that outlived that deadline, with its detach accepted or with a
 /// step refused, therefore parks the calling thread as well: the checkpoint decides the expiry where the
 /// watchdog's worker has not, the worker parks behind its own notice, `kestrike: the teardown
-/// watchdog expired; custody stays held until the host is contained`, which it writes again each minute, and
+/// watchdog expired; custody stays held until the host is contained`, which it attempts again one minute
+/// behind the return of each attempt, and
 /// the drop waits on that worker for
 /// good. The disable is proven at that park, and what the teardown undid ahead of it stays undone. The
 /// deadline covers the work up to the detach and nothing behind it.
