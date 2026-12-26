@@ -21,7 +21,7 @@ const GIB: u64 = 1 << 30;
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 
 fn planned(config: &Config) -> Plan {
-    Plan::of(config, CpuSet::empty()).expect("the configuration plans")
+    Plan::of(config, CpuSet::empty(), None).expect("the configuration plans")
 }
 
 fn sized(volume: u64, keys: u64, object: u64) -> Sizing {
@@ -84,7 +84,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
         ..configured(4 * GIB, 100_000, 20_000).unwrap()
     };
     let recovery = CpuSet::from_cpus(&[1, 2]).unwrap();
-    let plan = Plan::of(&other, recovery).expect("the configuration plans");
+    let plan = Plan::of(&other, recovery, None).expect("the configuration plans");
     let charge = StorageCharges::of(&plan.storage, Some(&plan.index)).unwrap();
     let sizing = sized(4 * GIB, 100_000, 20_000);
     assert_eq!(plan.layout(), sizing.layout);
@@ -125,7 +125,7 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
         let refused = Sizing::of(volume, keys, object).unwrap_err();
         assert_eq!((refused.keys, refused.refusal.as_str()), (named, words));
         let config = configured(volume, keys, object).unwrap();
-        assert_eq!(Plan::of(&config, CpuSet::empty()).unwrap_err(), refused);
+        assert_eq!(Plan::of(&config, CpuSet::empty(), None).unwrap_err(), refused);
     }
 }
 
@@ -380,9 +380,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ..configured(GIB, 1024, 253_888).unwrap()
     };
     let admitted =
-        (1..=8).take_while(|clients| Plan::of(&crowd(*clients), CpuSet::empty()).is_ok());
+        (1..=8).take_while(|clients| Plan::of(&crowd(*clients), CpuSet::empty(), None).is_ok());
     let admitted = admitted.count();
-    let third = Plan::of(&crowd(3), CpuSet::empty()).unwrap_err();
+    let third = Plan::of(&crowd(3), CpuSet::empty(), None).unwrap_err();
     assert_eq!(third.keys, ["client"]);
     assert!(
         Sizing::of(GIB, 1024, 253_888).is_ok(),

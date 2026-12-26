@@ -1285,6 +1285,11 @@ impl Watch {
         }
     }
 
+    /// A `true` result means a nomination at `now` accepts `clock`.
+    pub fn trusts(&self, now: u64, clock: Clock) -> bool {
+        clock.trusted(&self.bounds.arbiter, now)
+    }
+
     /// The detector's census through a shared borrow; reading it changes no nomination.
     pub fn census(&self) -> WatchCensus {
         WatchCensus {

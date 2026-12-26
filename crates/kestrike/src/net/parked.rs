@@ -1013,6 +1013,7 @@ pub(super) enum Plant {
     StartedUncounted,
     AnswerUnspaced,
     RingUnchecked,
+    MaintenanceUnchecked,
 }
 
 #[cfg(test)]

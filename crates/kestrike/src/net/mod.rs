@@ -257,6 +257,8 @@ mod orphan_lease_tests;
 #[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 #[cfg(test)]
+mod owner_repeat_tests;
+#[cfg(test)]
 mod owner_turn_write_commands_tests;
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -275,6 +277,8 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod overload_allowance_tests;
+#[cfg(test)]
 mod owner_deep_read_tests;
 #[cfg(test)]
 mod owner_device_return_tests;
@@ -288,6 +292,8 @@ mod owner_grant_bound_tests;
 mod owner_maintain_rest_tests;
 #[cfg(test)]
 mod owner_peer_queue_pressure_tests;
+#[cfg(test)]
+mod owner_start_maintenance_tests;
 #[cfg(test)]
 mod owner_start_refusal_budget_tests;
 #[cfg(test)]
