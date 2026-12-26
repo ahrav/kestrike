@@ -7220,12 +7220,14 @@ fn a_replayed_sample_of_a_kept_exit_s_own_operation_leaves_the_exit_as_the_agent
 /// owner process at its end. The next two hold the entry of the process that follows it on the volume, which
 /// serves one attempt on and carries no exit request of its own.
 pub(crate) fn sealed_behind(last: VolumeEntry) -> Vec<VolumeEntry> {
+    let (generation, epoch) = last.tenure.expect("the ended process names its tenure");
     let records = [ShardRecord {
         shard: last.shard,
         active: last.volume,
+        generation,
+        attempts: epoch.get() / 2,
         ..record(1, OWN, Some(11))
     }];
-    let (generation, epoch) = last.tenure.expect("the ended process names its tenure");
     let ended = Status {
         tenure: last.tenure,
         entry: Some(last),
