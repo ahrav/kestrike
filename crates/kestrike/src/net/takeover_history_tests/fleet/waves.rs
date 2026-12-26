@@ -274,6 +274,8 @@ pub(crate) struct WaveLog {
     pub(crate) owners: Vec<(u64, u32, u64, u32)>,
     /// Each transfer a deploy phase released, in the order its gate released them.
     pub(crate) released: Vec<Released>,
+    pub(crate) admissions: Vec<crate::failover::rollout::Action>,
+    pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -1233,6 +1235,7 @@ impl<'c> Fleet<'c> {
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
+                log.admissions.push(*action);
                 let target_state = (survey.observation().zone.as_ref().ok())
                     .and_then(|view| view.hosts.iter().find(|seen| seen.entry.host == target))
                     .map(|seen| seen.entry.state);
@@ -1290,6 +1293,11 @@ impl<'c> Fleet<'c> {
         // The transfers the zone's gate lists unreleased after this tick, each with its target and the round of the
         // tick that first listed it. A transfer the tick before listed and this one does not left flight.
         let gate = (self.reconcilers[r].zone_loop.as_ref()).and_then(|zone_loop| zone_loop.gate());
+        let transfers = (gate.into_iter().flat_map(|gate| gate.unreleased()))
+            .filter(|action| crate::failover::rollout::grade::target(action).is_some());
+        log.unreleased.retain(|(of, _)| *of != zone.0);
+        log.unreleased
+            .extend(transfers.map(|action| (zone.0, *action)));
         let before = self.waves.flying.remove(&zone.0).unwrap_or_default();
         let flying: BTreeMap<u32, (u64, u64)> = (gate.into_iter())
             .flat_map(|gate| gate.unreleased())
