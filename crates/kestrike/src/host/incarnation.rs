@@ -169,7 +169,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, Volume, WarmSource, contain,
+    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -240,15 +240,18 @@ fn unsequenced<'a, D: Disk, C>(
     exit: Exit,
     cause: Option<Cause>,
 ) -> Box<Ended<'a, D>> {
-    let unsequenced = Ended {
+    let unclocked = discarded(clock, unconnected(exit, cause));
+    discarded(admit, discarded(connect, unclocked))
+}
+
+fn unconnected<'a, D: Disk>(exit: Exit, cause: Option<Cause>) -> Box<Ended<'a, D>> {
+    Box::new(Ended {
         exit,
         device: Release::Unconnected,
         refusal: None,
         cause,
         bumped: false,
-    };
-    let unclocked = discarded(clock, Box::new(unsequenced));
-    discarded(admit, discarded(connect, unclocked))
+    })
 }
 
 /// What a standby's wait is told beside the incarnation's link, its run and the volume's recovery status: the
@@ -397,6 +400,10 @@ pub struct Unbegun<'a, D: Disk> {
 /// `C::TAKES_ADMITTED` to be `true`. A shared record requires `single == None` and `C::TAKES_ADMITTED == false`.
 /// If `single` or `C::TAKES_ADMITTED` fails the record's requirements, `begin` returns
 /// `Exit::Refused(Refusal::SingleReach(SingleReachCheck::Reach(record.reach)))` for `Role::Restart` and `Role::Fresh`.
+///
+/// If the mapped entry names a volume other than the holder's, `begin` refuses `Role::Restart` and `Role::Fresh`
+/// with `SpdkAttachError::Authority(AdmissionError::Binding)`.
+/// Both refusals precede the peers' lookup, `vet`, the sequence's writes and the connect.
 ///
 /// A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
 /// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
@@ -575,6 +582,13 @@ where
         }
         return refused(lent, check, recovery);
     }
+    // A mapped volume mismatch refuses `Role::Restart` and `Role::Fresh` before the sequence's first write.
+    let held = |single: &Single<'_>| single.mapped.volume == holder.volume.as_str();
+    if matches!(role, Role::Restart | Role::Fresh) && !single.as_ref().is_none_or(held) {
+        let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+        let lent = unused(clock, connect, single);
+        return refused(lent, SingleReachCheck::Attach(binding), recovery);
+    }
     // A standby role runs no sequence of its own: it waits, and a nomination it accepts starts its takeover.
     if let Role::Standby { .. } = role {
         let device = Device {
@@ -624,17 +638,19 @@ where
             Err(_) => return unwound(unused(clock, connect, single)),
         }
     }
-    let fencer = match single {
+    let (fencer, spare) = match single {
         Some(Single { mapped, admit }) if matches!(role, Role::Restart | Role::Fresh) => {
             match Fencer::single_reach(gate, &mapped, (connect, admit), arena) {
-                Ok(fencer) => fencer,
+                Ok(fencer) => (fencer, None),
                 Err(check) => return refused((clock, None, None), check, recovery),
             }
         }
-        // Retired and unnamed roles bypass the `served` check, so their fencer can receive an admission even on
-        // the `Fencer::new` path.
-        unused => Fencer::new(gate, connect, inputs.limits(), arena, steps)
-            .keeping(unused.map(|single| single.admit)),
+        // For a retired or an unnamed role, `begin` drops the spare admission inside an unwind boundary after
+        // `recover` returns.
+        spare => (
+            Fencer::new(gate, connect, inputs.limits(), arena, steps),
+            spare.map(|single| single.admit),
+        ),
     };
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
@@ -656,7 +672,7 @@ where
                 refusal,
                 cause,
                 bumped,
-            } = *ended;
+            } = *discarded(spare, ended);
             // The reading that dates a final status is taken for an end that hands one over alone, inside an
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
             // Whether an end hands a status over does not turn on the reading, which dates the recovery part
@@ -687,7 +703,13 @@ where
                 unheld,
             }))
         }
-        Recovery::Waits => Begun::Waits(role),
+        Recovery::Waits => match contain(move || drop(spare)) {
+            Ok(()) => Begun::Waits(role),
+            Err(_) => {
+                let end = unconnected(Exit::Rerun(Rerun::Unwound), None);
+                Begun::Ended(unbegun(end, Some(role)))
+            }
+        },
     }
 }
 

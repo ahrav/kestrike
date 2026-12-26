@@ -59,7 +59,7 @@ fn spdk_config() -> crate::storage::SpdkConfig {
     }
 }
 
-fn admission_of(
+pub(super) fn admission_of(
     entry: crate::bind::NvmeBinding,
 ) -> crate::storage::device::connect::FreshAdmission {
     let authority = crate::bind::AttachAuthority::of(fresh_tests::local_record(), entry);
@@ -2732,6 +2732,52 @@ fn refused_construction(entry: &crate::bind::NvmeBinding) -> SingleReachCheck {
         "each closure dropped once, outside the other's unwind"
     );
     refused.expect("the constructor built a fencer")
+}
+
+#[test]
+fn a_fresh_start_of_a_single_reach_fencer_with_no_admission_is_refused_ahead_of_its_bump() {
+    let record = single(fresh_tests::shard_record(0), instance());
+    let store = fresh_store(record);
+    let (device, arena) = (media(MEDIA), arena_with(16, 9));
+    let own = role_pair(Role::Fresh, &store);
+    let (disk, _control) = disk_over(&device, Some(instance()), own);
+    let connects = std::cell::Cell::new(0);
+    let connect = super::fencer::Admitted(|_| {
+        connects.set(connects.get() + 1);
+        Ok((disk, own, compared()))
+    });
+    let gate = HostGate::qualified();
+    let parts = (connect, admitted());
+    let mut fencer = single_fencer(&gate, &mapped_at(instance()), parts, &arena)
+        .expect("nvme is recorded as single-reach");
+    drop(fencer.admission());
+    let log = fresh_tests::Log::default();
+    let recovery = recover(
+        &gate,
+        (Role::Fresh, Reached::of(&record, execution_bytes())),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client(&store),
+            local: &mut local_for(Role::Fresh, &store, &log),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
+    );
+    assert_eq!(shard_now(&store), record, "no bump without an admission");
+    assert_eq!(connects.get(), 0, "no connect without an admission");
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the fresh acquisition acquired a tenure or waits");
+    };
+    let binding = crate::failover::admission::AdmissionError::Binding;
+    let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Authority(binding));
+    let open = crate::storage::OpenReason::SingleReach(check);
+    assert_eq!(ended.cause, Some(super::cause::Cause::Open(open)));
 }
 
 /// A release of a single-reach fencer by `recover`.
