@@ -809,9 +809,7 @@ fn late_closed_commits_a_fresh_even_and_terminal_shards_keep_their_argument() {
 /// `size_of`. The descriptor's alignment comes from `align_of`; every other
 /// control's alignment is its `repr(align)` value, 128 bytes for the lease
 /// controls, parked words and gate and 64 for the other control lines. Each
-/// flag is one byte, and each fill-table record holds an 8-byte state, a
-/// 32-byte key at alignment 1, an 8-byte fingerprint, an 8-byte place word
-/// and a 32-byte row at alignment 8. One parked word
+/// flag is one byte. One parked word
 /// covers 64 readers. `omit` drops the named field to model a layout that
 /// lacks it. Returns each field's name, offset and count, and the unrounded
 /// end.
