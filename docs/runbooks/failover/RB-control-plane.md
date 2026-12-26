@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1307,7 +1307,9 @@
   repeats its token on the restarted loop's first actuation, and attach and detach steps read the volume's
   attachment listing before they ask again (`crates/kestrike-aws/src/ec2/actions.rs`,
   `failover/zone_loop/actuate.rs`, RECORD-SETTLED). On this tree the service sends no mutating call, so nothing is
-  left unknown; the step applies once the production gate opens.
+  left unknown; the step applies once the production gate opens. Where the service reads host reports, this start
+  is one that the item on each shard's unserved count under [What the code does](#what-the-code-does) names: read
+  the shard rows of the first document whose `holds.warm_up` reads false as that item states.
 Read the document's `owed` beside the rows: the number of abandons the loop owes when the tick's survey runs
   ([the reconciler guide](../../agents/reconciler.md#status-output)). An abandon retires a created replacement
   volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in

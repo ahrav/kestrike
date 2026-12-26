@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -67,7 +67,9 @@
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
   added host number, and escalate to `{escalation_owner}` as that precondition states.
 - **Target proof:** the host's number and instance in `{directory_file}`.
-- **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`.
+- **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`. In a replacement, read the count
+  that ends the first `check` line of this edit ahead of its rename: at 4,096 step 3 can add no host, so stop here
+  and escalate to `{escalation_owner}` with the line.
 - **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
   can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
   drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
@@ -146,14 +148,16 @@
   and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
   rename, read the last phrase of the first line that part 4's `check` prints, the count of the hosts that the
   candidate lists, as `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the
-  edit and open an escalation to `{escalation_owner}` with the line: the directory's host numbers run out, and
-  this runbook holds no step that frees one. The count 2,560 is assumed. It is the bound less the host numbers
-  that a fleet adds in 90 days where it lists 512 hosts and replaces each once in 30 days: 4,096 less three
-  times 512. A fleet that adds more host numbers in 30 days opens the escalation from the bound less three times
-  that number.
+  edit and open an escalation to `{escalation_owner}` with the line, or add the line to the one that stands for
+  this directory: the directory's host numbers run out, and this runbook holds no step that frees one. The count
+  2,560 is assumed. It is the bound less the host numbers that a fleet adds in 90 days where it lists 512 hosts
+  and replaces each once in 30 days: 4,096 less three times 512. A fleet that adds more host numbers in 30 days
+  opens the escalation from the bound less three times that number.
 - **Expected invariant:** the next document's `directory_version` reads the new version.
 - **Timeout:** one tick.
-- **Deviation:** a refusal: follow the README's rule.
+- **Deviation:** a refusal: follow the README's rule. `refused: TooMany` where the directory lists 4,096 hosts: no
+  edit adds a host. Stop, take no step 4, leave the old host `draining`, and escalate to `{escalation_owner}` with
+  the line: that escalation decides whether step 1's rollback sets the host `active` again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the number: it stays used, and retirement does not restore the earlier
   directory. To take the new host out, treat it as the host this procedure retires: set it `draining` (step 1),
