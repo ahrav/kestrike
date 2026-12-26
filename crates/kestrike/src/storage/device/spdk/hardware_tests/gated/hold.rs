@@ -1597,7 +1597,7 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     (stated.len() == members).then_some(facts)
 }
 
-/// The line a wrapper states behind its driver's attach,the attach numbered `number` of the record: the
+/// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
 /// facts the driver stated at the attach, whole ([`evidence`]), or null where the driver states none, and the
 /// [`summary`] of the persistence profile the cache derives from them, null where the driver states no facts
 /// or its facts support no profile.
