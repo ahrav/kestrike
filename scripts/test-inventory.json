@@ -3412,6 +3412,7 @@
             "host::first_end_tests::a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_exited",
             "host::first_end_tests::a_restart_s_first_write_meets_a_fault_of_every_write",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
+            "host::gate::tests::the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_attach",
             "host::incarnation::tests::a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record",
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
             "host::incarnation::tests::a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry",
