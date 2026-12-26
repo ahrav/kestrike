@@ -303,9 +303,10 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
 }
 
 #[test]
-fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup()
+fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_before_the_device_lock_and_the_connect()
  {
     use super::checks::IdentityPart;
+    use super::connect_tests::lock_entry_stands;
     let rows = [(u32::MAX, true), (u32::MAX - 1, false), (0, true)];
     for (at, entry) in ["restart", "fresh", "inspection"].into_iter().enumerate() {
         for (index, (nsid, refused)) in rows.into_iter().enumerate() {
@@ -350,34 +351,21 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
             };
             let log = calls()[before..].to_vec();
             let looked_up = log.contains(&Call::Namespace);
-            let connected = log.iter().position(|call| *call == Call::Connect);
-            let connected = connected.unwrap_or_else(|| {
-                panic!("{entry} {nsid:#x}: the shared attach connects first: {log:?}")
-            });
+            let connected = log.contains(&Call::Connect);
             let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
             let error = result.as_ref().err().cloned();
             if let Ok(disk) = result {
                 finish(disk, registration);
             }
             if refused {
+                assert!(
+                    !connected && !looked_up && !log.contains(&Call::Detach),
+                    "{entry} {nsid:#x}: no connect, no namespace lookup and no detach: {log:?}"
+                );
                 assert_eq!(error, Some(unnamed), "{entry} {nsid:#x}");
                 assert!(
-                    !looked_up,
-                    "{entry} {nsid:#x}: no namespace lookup: {log:?}"
-                );
-                let early = [Call::GetFeature, Call::AllocQpair];
-                assert!(
-                    !log.iter().any(|call| early.contains(call)),
-                    "{entry} {nsid:#x}: no host-identifier command and no queue pair: {log:?}"
-                );
-                let detaches = log
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, call)| **call == Call::Detach);
-                let detaches: Vec<usize> = detaches.map(|(at, _)| at).collect();
-                assert!(
-                    matches!(detaches[..], [detach] if connected < detach),
-                    "{entry} {nsid:#x}: the rollback detaches once behind the connect: {log:?}"
+                    !lock_entry_stands(&setup, &bdf),
+                    "{entry} {nsid:#x}: no device lock was taken"
                 );
                 assert!(
                     !attached().contains(&bdf),
@@ -385,8 +373,12 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
                 );
             } else {
                 assert!(
-                    looked_up && error != Some(unnamed),
-                    "{entry} {nsid:#x}: control: the listed individual ID is looked up: {error:?} {log:?}"
+                    connected && looked_up && error != Some(unnamed),
+                    "{entry} {nsid:#x}: control: the listed individual ID connects and is looked up: {error:?} {log:?}"
+                );
+                assert!(
+                    lock_entry_stands(&setup, &bdf),
+                    "{entry} {nsid:#x}: control: a connect makes the lock entry the case looks for"
                 );
             }
         }
