@@ -4091,7 +4091,7 @@ fn marked(path: &Path) -> Result<bool, Error> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path);
-    let mut file = match opened {
+    let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(unread(error.to_string())),
@@ -4103,8 +4103,13 @@ fn marked(path: &Path) -> Result<bool, Error> {
     if status.len() > READ_BYTES {
         return Err(unread(format!("over {READ_BYTES} bytes")));
     }
+    marked_in(file, path)
+}
+
+fn marked_in(source: impl Read, path: &Path) -> Result<bool, Error> {
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut bytes = Vec::new();
-    (&mut file)
+    source
         .take(READ_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| unread(error.to_string()))?;
