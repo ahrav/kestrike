@@ -15511,9 +15511,12 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let third = host(SPARE);
-    let clean = owner_listing();
-    // The last listing a gone mark asks for where the owner holds no live attach: none is read here.
-    let unlisted = || Err(crate::failover::attachments::Unlisted);
+    let clean = vec![
+        crate::failover::sim::instance_of_host(host(OWNER))
+            .as_str()
+            .to_owned(),
+    ];
+    let last = || Ok(clean.clone());
     let settled = [400, 700].map(|at| Listing {
         at,
         instances: &clean,
@@ -15680,8 +15683,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let release = |store: &Shared| {
             let (mut step, sent) = recorded(store, row);
             let held = shard_held(store);
-            let released =
-                step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
+            let released = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], last);
             (released, writes(&sent))
         };
         let released = release(&ended);
@@ -15719,7 +15721,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let (mut step, sent) = recorded(&gone, row);
         let held = shard_held(&gone);
-        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
+        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], last);
         let retried = (retried, writes(&sent));
         let expected = match exits {
             true => (Ok(()), vec![]),
@@ -15788,7 +15790,11 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
     (reconciler(&ended).end_attach(gate, sid(), active, third, seq)).unwrap();
     stand_beside(&ended, Beside::Exit);
     name_the_active_volume(&ended, another_shard());
-    let clean = owner_listing();
+    let clean = vec![
+        crate::failover::sim::instance_of_host(host(OWNER))
+            .as_str()
+            .to_owned(),
+    ];
     let settled = [400, 700].map(|at| Listing {
         at,
         instances: &clean,
@@ -15804,11 +15810,94 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
         &settled,
         SETTLE,
         &[],
-        || Err(crate::failover::attachments::Unlisted),
+        || Ok(clean.clone()),
     );
     assert_eq!(released, moved);
     assert_eq!(commits(&ended, Key::Volume(active)), before + 1);
     assert_eq!(kind(&ended), Some(EventKind::Ended));
+}
+
+#[test]
+fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard() {
+    use crate::failover::attachments::Unlisted;
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let (third, marked) = (host(SPARE), host(SPARE + 1));
+    let world = |named: Option<Shard>| {
+        let store = standby_world(&[SPARE, SPARE + 1], &[SPARE + 1]);
+        let seq = latest_seq(&store, SPARE);
+        (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        edit_volume(&store, active, |held| ended(held, SPARE + 1));
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Detach, marked, ERA).unwrap();
+            next
+        });
+        let own = entry_of(&store, SPARE).unwrap();
+        let census = crate::failover::standbys::tests::listing(ZONE, sid(), own);
+        client(&store).create(Key::Standbys(ZONE), census).unwrap();
+        let other = ShardRecord {
+            shard: another_shard().unwrap(),
+            owner: marked,
+            standby: Some(host(OWNER)),
+            spare: None,
+            ..shard_held(&store)
+        };
+        crate::storage::store_tests::seed_shard(&store, other);
+        name_the_active_volume(&store, named);
+        let held = stored_volume(&store, active);
+        assert!(held.live(host(OWNER)).is_some() && held.marked(marked).is_some());
+        store
+    };
+    let clean = vec![instance_of_host(host(OWNER)).as_str().to_owned()];
+    let beside = |instance: &str| [clean.clone(), vec![instance.to_owned()]].concat();
+    let shows = beside(instance_of_host(marked).as_str());
+    let stray = beside(instance_of_host(host(SPARE + 9)).as_str());
+    let release = |store: &Shared, later: &[String], last: Result<Vec<String>, Unlisted>| {
+        let (seq, instance) = (latest_seq(store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let timed = [(400, &clean[..]), (700, later)];
+        let timed = timed.map(|(at, instances)| Listing { at, instances });
+        let before = commits(store, Key::Volume(active));
+        let mut listed = 0;
+        let newest = || {
+            listed += 1;
+            last
+        };
+        let held = shard_held(store);
+        let released =
+            reconciler(store).release_attach(gate, &held, &witness, &timed, SETTLE, &[], newest);
+        let wrote = commits(store, Key::Volume(active)) - before;
+        let complete = stored_volume(store, active).fenced_beside(host(OWNER));
+        (released, listed, wrote, complete.is_ok())
+    };
+    let conflict = || Err(ReconcileError::Conflict);
+    for (row, later, last, expected) in [
+        ("marked, later", &shows, Ok(clean.clone()), (conflict(), 0)),
+        ("stray, later", &stray, Ok(clean.clone()), (conflict(), 0)),
+        ("marked, last", &clean, Ok(shows.clone()), (conflict(), 1)),
+        ("stray, last", &clean, Ok(stray.clone()), (conflict(), 1)),
+        (
+            "unlisted",
+            &clean,
+            Err(Unlisted),
+            (Err(ReconcileError::Unlisted), 1),
+        ),
+    ] {
+        let store = world(another_shard());
+        let (refused, listed) = expected;
+        let released = release(&store, later, last);
+        assert_eq!(released, (refused, listed, 0, false), "{row}");
+    }
+    let store = world(another_shard());
+    let released = release(&store, &clean, Ok(clean.clone()));
+    assert_eq!(released, (Ok(()), 1, 1, true), "a clean last listing");
+    for named in [None, Some(sid())] {
+        let store = world(named);
+        let released = release(&store, &shows, Err(Unlisted));
+        assert_eq!(released, (Ok(()), 0, 1, true), "the record names {named:?}");
+    }
 }
 
 /// The stated limit of the exit's reads: its census read and its read of the named shard's record stand on no

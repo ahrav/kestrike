@@ -2533,7 +2533,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         } else {
             record.owner
         };
-        if fence_waits(held, owner, witness.host) {
+        if foreign(held, record.shard) || fence_waits(held, owner, witness.host) {
             let later = if first.at > second.at { first } else { second };
             if !clear(held, peers, later.instances, instance) {
                 return Err(ReconcileError::Conflict);

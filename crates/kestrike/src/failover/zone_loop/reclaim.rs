@@ -307,7 +307,10 @@ pub(super) enum Fenced {
 pub(crate) type Fresh = BTreeMap<VolumeId, Vec<Vec<String>>>;
 
 fn waited(records: &ShardRecords, host: Host) -> bool {
-    takes_mark(records, host) || fence_waits(&records.active, records.record.owner, host)
+    let (record, volume) = (&records.record, &records.active);
+    takes_mark(records, host)
+        || other_shard(volume, record.shard)
+        || fence_waits(volume, record.owner, host)
 }
 
 /// `volumes` tracks volumes whose records an in-flight write can still replace.
