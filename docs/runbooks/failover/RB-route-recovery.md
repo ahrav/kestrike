@@ -495,8 +495,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      bound, in place of the words
      that the record was unread and what left it unread. The last read of a wait starts no later than the bound and
      waits for its answer as each read does, and what it shows decides the branch; where the bound passes between two
-     reads, no further read starts, and the last completed read decides as a read at the bound does, with its own
-     time. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
+     reads of that wait, no further read of the wait starts, and the last completed read decides as a read at the
+     bound does, with its own time. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
      question and the read of a return to acts 6 to 8 included, takes the Deviation's rule for a read of the record: a
      read that leaves the record unread ends the acts, and the execution sends as behind an unread record.
   7. Where the C1 record holds a current reference, verify it before it holds back an escalation: it is verified where
@@ -867,8 +867,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   record keeps no such report, or that the report it keeps could not be read, names in its header another writer host,
   writer boot or sequence than the record, or holds no entry that agrees with the record's fields, and, where act 2
   read the cause as `saved` or `limit`, that cause with the words that this step ran no further for the entry; where
-  this execution sent for a C1 record, each alarm record and handoff record that the record held attached at that
-  send; each
+  this execution sent for a C1 record, each alarm record and handoff record that the send carried; each
   naming of a handler that completes the C1 record, with its handler, its time and,
   where it stands no longer, the reference, the unknown outcome or the bound that ended it, where this execution
   claimed or joined one; the cause as read (`clock`) or as unread; the class as read, one of `missing-input`,
