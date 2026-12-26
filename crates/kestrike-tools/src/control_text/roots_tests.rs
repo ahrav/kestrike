@@ -1063,9 +1063,10 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
 /// refused with the sibling's path, the root that includes it and the kind's reason: a
 /// file that is absent, an entry that is no regular file, a link that resolves outside the
 /// package, a file this process may not open, one above the limit and one outside UTF-8.
-/// The readable sibling beside it is spliced as before, and the walk over a package's roots
+/// The readable sibling beside it is spliced, and the walk over a package's roots
 /// leaves the unreadable include as written. A process that passes permission checks reads
-/// a file of mode 0, so that kind is asked only where the open is refused.
+/// a file of mode 0, so that kind is asked only where the open is refused. The splice of
+/// an inline module's scope refuses as the splice of the root's own does.
 #[test]
 fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
     use std::ffi::OsStr;
@@ -1147,6 +1148,18 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
         let (_, reason) = kinds.iter().find(|(name, _)| name == kind).unwrap();
         assert!(told.contains(reason), "{kind}: {told}");
     }
+    let scratch = Scratch::new("sibling-unread-module");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let within = "mod m {\n    include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
+    fs::write(source.join("lib.rs"), within).unwrap();
+    let mut reader = Reader::new(&scratch.0);
+    let refused = reader
+        .declares_test_from("m::t", k, Start::Library)
+        .unwrap_err();
+    assert_eq!(refused.path(), source.join("gone.rs"));
+    let words = refused.error().to_string();
+    assert!(words.contains("No such file or directory"), "{words}");
 }
 
 /// Every byte a splice reads from a sibling file is charged to its root, ahead of the
@@ -1184,7 +1197,7 @@ fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding
 /// next line in the build, is a comment's text to the reader. A strict splice refuses such
 /// a sibling with its path, so the module below is credited in no build that leaves it out;
 /// the same sibling with its line feed, or with a block comment at its end, is spliced, and
-/// the gate is weighed.
+/// the gate is weighed. The walk over a package's roots splices the sibling as it stands.
 #[test]
 fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_feed() {
     use std::ffi::OsStr;
@@ -1208,6 +1221,10 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
     let words = refused.error().to_string();
     assert!(words.contains(&lib.display().to_string()), "{words}");
     assert!(words.contains("ends in a line comment"), "{words}");
+    let lenient = crate_roots(&scratch.0.join("crates/k")).unwrap();
+    let run_on =
+        "fn helper() {}\n// end #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    assert_eq!(lenient, [("lib.rs", run_on.to_owned())]);
     for closed in ["fn helper() {}\n// end\n", "fn helper() {}\n/* end */"] {
         fs::write(&part, closed).unwrap();
         let mut reader = Reader::new(&scratch.0);

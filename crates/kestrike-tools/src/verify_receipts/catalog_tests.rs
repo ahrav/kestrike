@@ -3797,6 +3797,14 @@ fn a_lane_s_record_is_read_for_the_one_build_its_command_compiles() {
         mode: Mode::Kani,
     };
     assert_eq!(builds, Builds::One(x86_64));
+    // The `qemu` lane's one build is the plain test build of its runner's architecture.
+    let runner = lane_jobs().into_iter().find(|(job, _)| *job == "qemu");
+    let arch = runner.and_then(|(_, job)| job.arch).expect("a runner");
+    let plain = Build {
+        arch,
+        mode: Mode::Plain,
+    };
+    assert_eq!(judge.builds_of("qemu", Some(arch)), Builds::One(plain));
     let mut text = |harness: &str| {
         let harness = Text::from(harness);
         let text = judge.resolved_text(&harness, "kani", Resolved::Case, builds);

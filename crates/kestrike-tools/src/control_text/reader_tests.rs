@@ -897,7 +897,7 @@ const QUALIFIED_HEADERS: &str = concat!(
 /// start behind the text ahead of the header, and refuses the module and the function where
 /// it may not: a test below such a module is no test and has no text, and the function has
 /// none. A gate directly above a header, and a qualifier on the header's own line, are
-/// refused as before, and a module and a function behind the end of an item are read.
+/// refused too, and a module and a function behind the end of an item are read.
 #[test]
 fn a_read_from_one_root_takes_no_header_behind_a_qualifier_that_ends_the_line_above_it() {
     let top = placed_sources("reader-qualified-headers", QUALIFIED_HEADERS);
