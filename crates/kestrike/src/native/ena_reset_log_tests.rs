@@ -166,13 +166,31 @@ fn a_recovery_s_reclaim_returns_while_standard_error_takes_no_byte() {
 const ARRIVES: &str = "native::ena_reset_log_tests::\
      a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it";
 
+/// A stream that takes a write whole where the write is one line, its one line feed at its end, and refuses
+/// every other write. Behind a handoff, whose drain thread gives its stream each taken line in one write, a
+/// refused write is a line the hand-over did not offer as one.
+struct OneLineAWrite(Kept);
+
+impl Write for OneLineAWrite {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match bytes.iter().position(|&byte| byte == b'\n') {
+            Some(feed) if feed + 1 == bytes.len() => self.0.write(bytes),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// The log a recovery's re-initialization wrote reaches the stream of the writer its start gave the port:
 /// every line whole and in the log's order, each offered as one line, and descriptor 2 takes no byte of it.
-/// The stream takes each write at once, as a reader that keeps up does. The first log holds a line of 1,500
-/// bytes, an empty line and two lines that differ in their last byte alone, so a hand-over in parts of a
-/// fixed size and one that drops, joins or reorders lines each fail; its expected bytes are the log's own.
-/// The second log ends without a line feed, and its last line arrives with one, as the writer's every line
-/// does.
+/// The stream takes each write at once, as a reader that keeps up does, and takes it only where it is one
+/// line ([`OneLineAWrite`]), so a hand-over whose writes end anywhere but behind a line's feed fails. The
+/// first log holds a line of 1,500 bytes, an empty line and two lines that differ in their last byte alone;
+/// its expected bytes are the log's own. The second log ends without a line feed, and its last line arrives
+/// with one, as the writer's every line does.
 #[test]
 fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it() {
     exact_child::run(ARRIVES, 2 * DEADLINE, || {
@@ -183,7 +201,8 @@ fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes
             ("one\ntwo", "one\ntwo\n", 2),
         ] {
             let kept = Kept::default();
-            let lines = Handoff::over(kept.clone(), "reset-log-arrives", 16, 4096).unwrap();
+            let stream = OneLineAWrite(kept.clone());
+            let lines = Handoff::over(stream, "reset-log-arrives", 16, 4096).unwrap();
             let (mut error, writes) = pipe();
             let recovery =
                 exact_child::on_standard_error(writes.as_fd(), || recovered(&lines, log, |_| ()));
