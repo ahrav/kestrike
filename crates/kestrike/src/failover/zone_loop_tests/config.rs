@@ -119,6 +119,7 @@ fn the_default_configuration_validates() {
     assert_eq!(c.controller, Controller::Absent);
     assert_eq!(bounds.fresh_us(), 30_000_000);
     assert_eq!(bounds.silent_us(), 60_000_000);
+    assert_eq!(bounds.unserved_us(), 1_083_000_000);
     assert_eq!(bounds.cap_below_shards(&directory(4, 8)), None);
     assert_eq!(*bounds.bounds(), Bounds::new(8, 2, 36, 10, 20, 5).unwrap());
     assert_eq!(bounds.bounds().pair_cap(), 8);
@@ -919,4 +920,16 @@ fn a_tick_under_one_millisecond_is_refused_and_the_test_seam_admits_it() {
     }
     assert_eq!(judged(1_000, false), Ok(1_000));
     assert_eq!(judged(0, true), Err(ConfigRefusal::Zero(Field::TickUs)));
+}
+
+#[test]
+fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturates() {
+    let of = |report_period_us, detach_settle_us: u64| {
+        let mut config = config_with(8, report_period_us);
+        (config.detach_settle_us, config.debt_max_us) = (detach_settle_us, u64::MAX);
+        config.validate().unwrap().unserved_us()
+    };
+    let s = 1_000_000;
+    assert_eq!(of(20 * s, 150 * s), (120 + 63 + 450 + 120) * s);
+    assert_eq!(of(10 * s, u64::MAX / 3), u64::MAX);
 }

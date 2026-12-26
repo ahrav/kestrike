@@ -175,6 +175,8 @@ where
     fallen
 }
 
+/// `verdict` returns `Some(Decided)` exactly when custody holds an owner, the exit is [`Exit::Held`] with `recovery`
+/// equal to `owner.tenure().target()`, and the owner's stored read names that tenure and contains a checkpoint.
 pub(crate) fn verdict<'a, P, D, T>(
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
 ) -> Option<Decided>

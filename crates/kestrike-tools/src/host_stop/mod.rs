@@ -63,6 +63,9 @@ pub use replies::{
     Alarm, FailedCall, InstanceRecord, Status, caller_arn, launch_time, read_alarms, read_record,
     read_statuses,
 };
-pub use review::{Request, check_reviewed, check_stopped, kept_outside, package_placed};
+pub use review::{
+    Request, check_reviewed, check_reviewed_loaded, check_stopped, check_stopped_loaded,
+    kept_outside, package_placed,
+};
 pub use seam::{Seam, System, sleep};
 pub use snapshot::{HostLine, Report, Snapshot, build_roles, read_snapshot};
