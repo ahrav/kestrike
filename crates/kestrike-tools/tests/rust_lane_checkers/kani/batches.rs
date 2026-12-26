@@ -2,7 +2,9 @@
 
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -142,6 +144,251 @@ fn a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listi
         !exists(&fixture.evidence.join("kani-list.json")),
         "the lane took an earlier run's listing"
     );
+}
+
+#[test]
+fn the_kani_lane_keeps_each_build_s_dependency_record_and_the_receipt_binds_what_it_names() {
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(0), &count(0)),
+        "{step:?} {report:?}"
+    );
+    let total = fixture.pr.len();
+    assert!(
+        total > 1,
+        "the premise: the pr profile runs several batches"
+    );
+    let top = fixture.top.display().to_string();
+    let built = fixture.lane.path("kani-target/kani/stub/debug");
+    let record = format!(
+        "{}/libkestrike.rlib: {top}/crates/kestrike/src/lib.rs \
+         {top}/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs /usr/lib/outside.a\n",
+        built.display()
+    );
+    let receipt = fixture.record("receipt.json");
+    let inputs = member(&receipt, "inputs");
+    let records: Vec<String> = std::iter::once("kani-list.d".to_owned())
+        .chain((1..=total).map(|index| format!("kani-{index}.d")))
+        .collect();
+    for name in &records {
+        assert_eq!(read_file(&fixture.evidence.join(name)), record, "{name}");
+        assert_eq!(
+            string(member(inputs, name)),
+            hexdigest(record.as_bytes()),
+            "{name}"
+        );
+    }
+    let taken = "crates/kestrike-tools/src/measure/sha256.rs";
+    let bytes = fs::read(fixture.top.join(taken)).expect("the top holds the file the build took");
+    assert_eq!(string(member(inputs, taken)), hexdigest(&bytes));
+
+    let step = fixture.run("pr", &[("STUB_REBUILT", &fixture.pr[1][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(1), &count(2)),
+        "{step:?}"
+    );
+    assert_eq!(
+        string(member(&report, "reason")),
+        format!(
+            "kani-2.d and kani-list.d name different inputs: \
+             '{top}/crates/kestrike/src/lib.rs.orig' stands in one of them alone, so the batch's \
+             build read other files than the listing's build (batch 2 of {total})"
+        )
+    );
+
+    let step = fixture.run("pr", &[("STUB_UNBUILT", &fixture.pr[1][0])]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(1), &count(2)),
+        "{step:?}"
+    );
+    assert_eq!(
+        string(member(&report, "reason")),
+        format!(
+            "the evidence holds no kani-2.d, Cargo's record of the inputs to the batch's build \
+             (batch 2 of {total})"
+        ),
+        "the target directory still held the record of the batch before"
+    );
+}
+
+#[test]
+fn a_kani_listing_that_leaves_no_dependency_record_fails_the_lane_ahead_of_its_first_batch() {
+    let fixture = BatchLane::new();
+    for warm in [false, true] {
+        let step = fixture.run("pr", &[("STUB_NO_RECORD", "1")]);
+        assert_eq!(step.code, Some(1), "{warm} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            "cargo kani --lib list left no one dependency record of the library in its target \
+             directory\n",
+            "{warm}"
+        );
+        assert!(
+            names(&fixture.evidence, "kani", ".argv").is_empty(),
+            "the lane ran a batch with no record of the listing's build: {warm}"
+        );
+        assert!(!exists(&fixture.evidence.join("kani-list.d")), "{warm}");
+        if !warm {
+            let step = fixture.run("pr", &[]);
+            assert_eq!(step.code, Some(0), "{step:?}");
+            let record = "kani-target/kani/stub/debug/libkestrike.d";
+            assert!(
+                exists(&fixture.lane.path(record)),
+                "the premise: a run leaves its last build's record in the target directory"
+            );
+        }
+    }
+}
+
+fn earlier(fixture: &BatchLane) -> [PathBuf; 2] {
+    let deps = fixture.lane.path("kani-target/kani/stub/debug/deps");
+    made(&deps);
+    ["libkestrike-earlier.rlib", "libkept_threads-earlier.rlib"].map(|name| {
+        let library = deps.join(name);
+        written(&library, "the library of another source\n");
+        library
+    })
+}
+
+#[test]
+fn a_kani_run_removes_an_earlier_build_from_its_target_directory_ahead_of_the_listing() {
+    let fixture = BatchLane::new();
+    let libraries = earlier(&fixture);
+    let step = fixture.run("pr", &[]);
+    assert_eq!(
+        step.code,
+        Some(0),
+        "the stand-in's listing exits 101 beside a library of an earlier build: {step:?}"
+    );
+    for library in &libraries {
+        assert!(
+            !exists(library),
+            "the run left {library:?} of an earlier run, which Cargo takes as fresh by the times \
+             of the checkout's files"
+        );
+    }
+}
+
+#[test]
+fn a_comparison_removes_an_earlier_build_from_its_target_directory_ahead_of_its_first_arm() {
+    let fixture = BatchLane::new();
+    let libraries = earlier(&fixture);
+    let step = fixture.compared(&fixture.pr[0][0], &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    for arm in ["without", "with"] {
+        assert_eq!(
+            read_file(&fixture.evidence.join(format!("compare-{arm}.exit"))),
+            "0\n",
+            "the stand-in's {arm} arm exits 101 beside a library of an earlier build"
+        );
+    }
+    for library in &libraries {
+        assert!(!exists(library), "{library:?}");
+    }
+}
+
+#[test]
+fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another_holds() {
+    let fixture = BatchLane::new();
+    let harness = fixture.pr[0][0].clone();
+    let target = fs::canonicalize(fixture.lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target");
+    let held = fs::File::create(fixture.lane.path("kani-target.lock")).expect("the lock opens");
+    // SAFETY: `flock` takes the descriptor of `held`, which stays open until the drop below.
+    let taken = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(taken, 0, "the premise: the case holds the lock");
+    let libraries = earlier(&fixture);
+    for compare in [false, true] {
+        let step = if compare {
+            fixture.compared(&harness, &[])
+        } else {
+            fixture.run("pr", &[])
+        };
+        assert_eq!(step.code, Some(1), "{compare} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            format!(
+                "the lock {0}.lock of the Kani target directory {0} is held: another Kani lane, \
+                 or a process that one left, builds there; wait for it to end, or set \
+                 RUNNER_TEMP or TMPDIR to another directory\n",
+                target.display()
+            ),
+            "{compare}"
+        );
+        assert!(
+            libraries.iter().all(|library| exists(library)),
+            "the lane removed a build from a directory whose lock it does not hold: {compare}"
+        );
+        assert!(
+            !exists(&fixture.evidence.join("provision.txt")) && fixture.ran().is_empty(),
+            "the lane went on without the lock: {compare}"
+        );
+    }
+    drop(held);
+    let locks = fixture.lane.path("locks.txt");
+    let logged = [("STUB_LOCKS", locks.to_str().expect("the path is UTF-8"))];
+    let step = fixture.run("pr", &logged);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let step = fixture.compared(&harness, &logged);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let states = read_file(&locks);
+    let states: Vec<&str> = states.lines().collect();
+    assert_eq!(
+        states,
+        vec!["held"; 1 + fixture.pr.len() + 2],
+        "the listing, each batch and each arm of a comparison start under the lane's lock"
+    );
+}
+
+#[test]
+fn a_relative_kani_target_directory_holds_the_build_where_it_resolves_from_the_top() {
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[("RUNNER_TEMP", "../beside")]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let record = "beside/kani-target/kani/stub/debug/libkestrike.d";
+    assert!(
+        exists(&fixture.lane.path(record)),
+        "the last batch left no record where the name resolves from the top"
+    );
+    assert!(
+        !exists(&fixture.top.join("crates/beside")),
+        "the listing built where the name resolves from the package's directory"
+    );
+}
+
+#[test]
+fn a_kani_target_directory_in_the_checkout_fails_the_lane_ahead_of_provisioning() {
+    let fixture = BatchLane::new();
+    let top = fs::canonicalize(&fixture.top).expect("the top resolves");
+    let inside = top.join("target/tmp");
+    let linked = fixture.lane.path("linked");
+    symlink(&inside, &linked).expect("the link beside the top is made");
+    for named in [&inside, &linked] {
+        let step = fixture.run("pr", &[("RUNNER_TEMP", &named.display().to_string())]);
+        assert_eq!(step.code, Some(1), "{named:?} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            format!(
+                "the Kani target directory {}/kani-target stands in the checkout {}; set \
+                 RUNNER_TEMP or TMPDIR to a directory outside it\n",
+                inside.display(),
+                top.display()
+            ),
+            "{named:?}"
+        );
+        assert!(
+            !exists(&fixture.evidence.join("provision.txt")) && !exists(&inside),
+            "the lane provisioned or built with its target directory in the checkout: {named:?}"
+        );
+    }
 }
 
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {

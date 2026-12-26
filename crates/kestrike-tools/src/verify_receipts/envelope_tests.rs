@@ -376,6 +376,90 @@ fn a_qemu_envelope_s_archives_sha256_is_held_to_the_lane_s_line_in_the_provenanc
     assert_eq!(refusals(Domain::Asan, &asan, &top.0), []);
 }
 
+/// An ASan receipt's `tool.provenance` can hold one `- measured archives_sha256` line. The
+/// verifier requires the envelope's `native.archives_sha256` to match the archive-rows digest
+/// recorded in that line.
+#[test]
+fn an_asan_envelope_s_archives_sha256_is_held_to_the_lane_s_measured_line_where_one_stands() {
+    let top = top("envelope-measured");
+    let rows = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+    let rebuilt = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+    let line = |digest: &str| {
+        format!("- measured archives_sha256 {digest}: the SHA-256 of the install's archive rows")
+    };
+    let provenance = |lines: &[String]| {
+        let quoted: Vec<String> = lines.iter().map(|line| format!("\"{line}\"")).collect();
+        format!(r#"{{"provenance": ["- rustc", {}]}}"#, quoted.join(", "))
+    };
+    let asan = |digest: Option<&str>, bound: Option<&str>, tool: &str| {
+        let named = digest.map(|digest| format!("\"{digest}\""));
+        let inputs = bound.map(|bound| format!(r#"{{"native-archive-rows.txt": "{bound}"}}"#));
+        let mut edits = vec![("tool", tool)];
+        if let Some(named) = &named {
+            edits.push(("qualified.native.archives_sha256", named.as_str()));
+        }
+        if let Some(inputs) = &inputs {
+            edits.push(("inputs", inputs.as_str()));
+        }
+        refusals(Domain::Asan, &planted(ASAN, &edits), &top.0)
+    };
+    let stated = provenance(&[line(rows)]);
+    assert_eq!(asan(Some(rows), Some(rows), &stated), []);
+    assert_eq!(
+        asan(Some(rows), Some(rows), r#"{"provenance": ["- rustc"]}"#),
+        []
+    );
+    let other = unqualified(&format!(
+        "the envelope names archives_sha256 {rebuilt}, and the receipt's tool.provenance states \
+         another line for the lane's measured archives_sha256"
+    ));
+    assert_eq!(asan(Some(rebuilt), Some(rebuilt), &stated), other);
+    let spaced = provenance(&[format!("{} ", line(rebuilt))]);
+    assert_eq!(asan(Some(rebuilt), Some(rebuilt), &spaced), other);
+    for second in [rows, rebuilt] {
+        let twice = provenance(&[line(rows), line(second)]);
+        assert_eq!(
+            asan(Some(rows), Some(rows), &twice),
+            unqualified(
+                "the receipt's tool.provenance holds 2 lines for the lane's measured \
+                 archives_sha256"
+            ),
+            "{second}"
+        );
+    }
+    assert_eq!(
+        asan(None, None, &stated),
+        unqualified(
+            "the receipt's tool.provenance holds a line for the lane's measured \
+             archives_sha256, and the receipt binds no digest of native-archive-rows.txt"
+        )
+    );
+    assert_eq!(
+        asan(None, Some(rows), &stated),
+        unqualified(
+            "the receipt binds native-archive-rows.txt and the envelope holds no \
+             native.archives_sha256"
+        )
+    );
+    let named = format!("\"{rows}\"");
+    let inputs = format!(r#"{{"native-archive-rows.txt": {named}}}"#);
+    let both = provenance(&[
+        line(rebuilt),
+        format!(
+            "- artifact reference archives_sha256 {rows}: the SHA-256 of its install's archive rows"
+        ),
+    ]);
+    let qemu = planted(
+        QEMU,
+        &[
+            ("qualified.native.archives_sha256", named.as_str()),
+            ("inputs", inputs.as_str()),
+            ("tool", both.as_str()),
+        ],
+    );
+    assert_eq!(refusals(Domain::Qemu, &qemu, &top.0), []);
+}
+
 /// The verifier accepts an envelope whose `native` record omits `archives_sha256` and marks the
 /// envelope unprotected.
 #[test]
