@@ -12,12 +12,7 @@
 //!   witness from [`Watch::revalidate`] that expires one window after its mint.
 //! - SELF-SUSPICION: [`Watch::revalidate`] refuses while the observer suspects itself, so the agent sends a
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
-//! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
-//!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
-//!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
-//!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
-//!   silence rules judge it by its phase and its receipt time.
+//! - HOST-HEALTH:
 //!   The bit is host-wide.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
@@ -1260,6 +1255,7 @@ impl Agent {
         let fresh =
             || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
         let grace = self.grace();
+        let healthy = healthy && self.synced.is_some();
         let entries: Vec<_> = (fresh().filter(listed))
             .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))

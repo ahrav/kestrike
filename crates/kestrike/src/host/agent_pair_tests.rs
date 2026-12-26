@@ -113,7 +113,7 @@ fn two_held_owners_that_stand_by_for_each_other_are_each_nominated() {
     );
 }
 
-fn restarted(syncs_again: bool) -> (usize, usize) {
+fn restarted(syncs_again: bool, after: Option<Phase>) -> (usize, usize) {
     let records = [record(1, PEER, Some(OWN))];
     let placement = placement();
     let synced = Synced {
@@ -146,10 +146,16 @@ fn restarted(syncs_again: bool) -> (usize, usize) {
         let to_owner = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(PEER));
         inbound[1].extend(to_owner.map(|(_, bytes)| bytes));
         let beats = std::mem::take(&mut inbound[1]);
+        let published = if now < 300 {
+            Some(Phase::Serving)
+        } else {
+            after
+        };
+        let statuses: Vec<_> = (published.iter()).map(|phase| status(1, *phase)).collect();
         let out = owner.turn(
             now,
             Inputs {
-                statuses: &[status(1, Phase::Serving)],
+                statuses: &statuses,
                 heartbeats: &slices(&beats),
                 sync: (now == 0 || (restarts && syncs_again)).then_some(synced),
                 clock: clock(now),
@@ -165,12 +171,23 @@ fn restarted(syncs_again: bool) -> (usize, usize) {
 
 #[test]
 fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
-    let (sent, beats) = restarted(true);
+    let serving = Some(Phase::Serving);
+    let (sent, beats) = restarted(true, serving);
     assert!(sent == 0 && beats > 0, "a start that syncs: {sent} {beats}");
-    let (sent, beats) = restarted(false);
+    let (sent, beats) = restarted(false, serving);
     assert!(
         sent == 0 && beats > 0,
         "a start with no sync: {sent} {beats}"
+    );
+    let (sent, beats) = restarted(false, Some(Phase::Held));
+    assert!(
+        sent > 0 && beats > 0,
+        "a start with no sync whose process holds: {sent} {beats}"
+    );
+    let (sent, beats) = restarted(false, None);
+    assert!(
+        sent > 0 && beats > 0,
+        "a start with no sync and no status: {sent} {beats}"
     );
 }
 
