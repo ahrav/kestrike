@@ -1214,3 +1214,47 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
         }
     }
 }
+
+/// A judged document whose parse finds no room is a crash of the read, which names the
+/// reservation, and no judge that wrote another document. `written` is the one reader of what
+/// the selection judge wrote. The document holds a summary whose `ok` names are 16,384 texts.
+/// Under the thread's limit the reader is refused the one reservation that takes the array
+/// past 4,096 values, room for one more value, and with the limit lifted the same document is
+/// the judgment. The control is a document that is no JSON ahead of its wide array, which is
+/// the fault of a judge that wrote no judged document under the limit, on no refused request,
+/// and without it. A reader on the parser that takes no refusal ends the test executable at
+/// the refused reservation, through the allocation error handler.
+#[test]
+fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let document = |first: &str| {
+        format!(
+            r#"{{"report": {{"credited": true}}, "summaries": {{"lib": {{"ok": {}}}}}}}"#,
+            wide(first, r#""a""#)
+        )
+    };
+    let read = |written: &str| {
+        let judged = super::written(written.as_bytes());
+        let counted = |judged: super::Judged| {
+            let summaries = judged.summaries.expect("the document holds summaries");
+            names(&Value::Object(summaries), &["lib", "ok"]).len()
+        };
+        judged.map(counted).map_err(|fault| fault.to_string())
+    };
+
+    let valid = document(r#""a""#);
+    let fault = format!(
+        "Crash: the selection judge wrote a document whose read found no room: {}",
+        no_room(&valid)
+    );
+    assert_eq!(refusals(|| limited(ROOM, || read(&valid))), (Err(fault), 1));
+    assert_eq!(read(&valid), Ok(WIDE));
+
+    let no_json = document("nope");
+    let blamed = Err("ValueError: the selection judge wrote no judged document".to_owned());
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+}

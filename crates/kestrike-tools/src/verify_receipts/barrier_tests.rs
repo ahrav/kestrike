@@ -580,3 +580,45 @@ fn a_report_that_is_no_object_and_a_failed_callers_start_are_faults() {
         "{fault}"
     );
 }
+
+/// A valid list of gaps whose parse finds no room is a crash of the read, which names the
+/// start and the reservation, and no run that printed another document. The stand-in prints
+/// one array of 16,384 texts. Under the thread's limit the reader is refused the one
+/// reservation that takes the array past 4,096 values, room for one more value, and with the
+/// limit lifted the same output is the list. The control is an output that is no JSON ahead
+/// of its wide array, which is the crash of a run that printed no list under the limit, on no
+/// refused request, and without it. A reader on the parser that takes no refusal ends the
+/// test executable at the refused reservation, through the allocation error handler.
+#[test]
+fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::starts_tests::stand_in;
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let scratch = Scratch::new("barrier-gaps-no-room");
+    let starts = stand_in(&scratch, "cat \"$0.printed\"\n");
+    let printed = scratch.0.join("supervisor.printed");
+    let evidence = scratch.0.join("evidence");
+    let names = [Text::from("a::caller")];
+    let gaps = |first: &str| wide(first, r#""a""#);
+    let read = || {
+        let gaps = super::callers_gaps(&starts, &evidence, &names);
+        gaps.map(|gaps| gaps.len())
+            .map_err(|crash| crash.to_string())
+    };
+
+    fs::write(&printed, gaps(r#""a""#)).unwrap();
+    let fault = format!(
+        "scan-tag-compare callers-gaps --evidence={} -- a::caller printed an output whose read \
+         found no room: {}",
+        evidence.display(),
+        no_room(&gaps(r#""a""#))
+    );
+    assert_eq!(refusals(|| limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(read(), Ok(WIDE));
+
+    fs::write(&printed, gaps("NaN")).unwrap();
+    let blamed = Err("scan-tag-compare callers-gaps printed no list of gaps".to_owned());
+    assert_eq!(refusals(|| limited(ROOM, read)), (blamed.clone(), 0));
+    assert_eq!(read(), blamed);
+}

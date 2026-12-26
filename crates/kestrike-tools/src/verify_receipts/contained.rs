@@ -2,7 +2,8 @@
 //! `{"value": <result>}` for a result, or `{"fault": "<class>: <reason>"}` for a judgment that
 //! ended in a fault. The parent accepts an object that holds `value` and no `fault`, whatever
 //! the exit code. A `fault` decides ahead of a `value`, and any other output is a crash that
-//! names the child's wait status.
+//! names the child's wait status. An output whose read finds no room is a crash that names the
+//! reservation and tells nothing of the output.
 
 use super::fault::Fault;
 use super::shared::Crash;
@@ -35,11 +36,18 @@ pub fn child_document(result: Result<Value, Fault>) -> Value {
 ///
 /// `child_value` returns the crash `<what> ended with wait status <status> and no result` for
 /// an output that is no JSON object with a `value` or a `fault`, where the status is the exit
-/// code multiplied by 256, and `<what> failed: <fault>` for a document with a `fault`.
+/// code multiplied by 256, and `<what> failed: <fault>` for a document with a `fault`. A parse
+/// of the output that finds no room is the crash `<what> printed an output whose read found no
+/// room: <n> more bytes do not fit in memory`: such a read says nothing of what the child
+/// printed, so it is no output without a result.
 pub fn child_value(what: &Text, code: u8, printed: &[u8]) -> Result<Value, Crash> {
-    let document = str::from_utf8(printed)
-        .ok()
-        .and_then(|text| json::parse(text.trim_end_matches('\n')).ok());
+    let document = match str::from_utf8(printed) {
+        Ok(text) => {
+            let read = json::try_parse(text.trim_end_matches('\n'));
+            read.map_err(|unfit| no_room(what, unfit))?.ok()
+        }
+        Err(_) => None,
+    };
     let Some(Value::Object(mut document)) = document else {
         return Err(no_result(what, code));
     };
@@ -63,6 +71,13 @@ fn no_result(what: &Text, code: u8) -> Crash {
         status,
         " and no result"
     ))
+}
+
+/// `no_room` is the crash of a parse of a child's output that the allocator refused a
+/// reservation.
+fn no_room(what: &Text, unfit: json::Unfit) -> Crash {
+    let room = " printed an output whose read found no room: ";
+    Crash::new(text!(what, room, unfit.to_string()))
 }
 
 /// `ran_past` is the crash of a child that the start stopped at `limit`'s seconds.

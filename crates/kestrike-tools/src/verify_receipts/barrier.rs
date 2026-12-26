@@ -39,8 +39,10 @@ pub type Callers<'a> = dyn Fn(&[Text]) -> Result<Vec<Text>, Crash> + 'a;
 ///
 /// # Errors
 ///
-/// `callers_gaps` returns the crashes of [`Starts::output`], and a crash where the tool prints
-/// anything other than one JSON array of texts.
+/// `callers_gaps` returns the crashes of [`Starts::json`], and a crash where the tool prints
+/// anything other than one JSON array of texts. A parse of the tool's output that finds no
+/// room is the crash of [`Starts::json`] that names the reservation: such a read says nothing
+/// of the gaps, so it is no list of another form.
 pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<Vec<Text>, Crash> {
     let mut option = OsString::from("--evidence=");
     option.push(evidence);
@@ -51,14 +53,12 @@ pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<
                 .ok_or_else(|| Crash::new(text!("the caller ", name.repr(), " is no argument")))?,
         );
     }
-    let printed = starts.output("scan-tag-compare", &words, CALLERS, &[])?;
     let unread = || {
         Crash::new(Text::from(
             "scan-tag-compare callers-gaps printed no list of gaps",
         ))
     };
-    let text = str::from_utf8(&printed).map_err(|_| unread())?;
-    let Ok(Value::Array(gaps)) = json::parse(text.trim_end_matches('\n')) else {
+    let Ok(Value::Array(gaps)) = starts.json("scan-tag-compare", &words, CALLERS, &[])? else {
         return Err(unread());
     };
     gaps.into_iter()

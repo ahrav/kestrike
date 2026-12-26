@@ -61,3 +61,40 @@ fn a_stopped_child_is_named_with_the_bound_it_passed() {
         "judging evidence-x returned more than 67108864 bytes"
     );
 }
+
+/// A child's document whose parse finds no room is a crash of the read, which names the
+/// child's work and the reservation, and no output without a result. The document holds a
+/// `value` of 16,384 numbers. Under the thread's limit the reader is refused the one
+/// reservation that takes the array past 4,096 values, room for one more value, and with the
+/// limit lifted the same output is the child's result. The control is an output that is no
+/// JSON ahead of its wide array, which is the crash of an output with no result under the
+/// limit, on no refused request, and without it. A reader on the parser that takes no refusal
+/// ends the test executable at the refused reservation, through the allocation error handler.
+#[test]
+fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_missing_result() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    let what = Text::from("judging evidence-x");
+    let document = |first: &str| format!(r#"{{"value": {}}}"#, wide(first, "0"));
+    let read = |printed: &str| {
+        let value = child_value(&what, 0, printed.as_bytes());
+        value
+            .map(|value| matches!(value, Value::Array(_)))
+            .map_err(|crash| crash.to_string())
+    };
+
+    let valid = document("0");
+    let fault = format!(
+        "judging evidence-x printed an output whose read found no room: {}",
+        no_room(&valid)
+    );
+    assert_eq!(refusals(|| limited(ROOM, || read(&valid))), (Err(fault), 1));
+    assert_eq!(read(&valid), Ok(true));
+
+    let no_json = document("nope");
+    let blamed = Err("judging evidence-x ended with wait status 0 and no result".to_owned());
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+}
