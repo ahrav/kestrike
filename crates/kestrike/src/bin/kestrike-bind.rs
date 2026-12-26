@@ -1809,7 +1809,7 @@ mod tests {
         };
         let release_one = Given {
             release: true,
-            volume: true,
+            kind: true,
             ..Given::default()
         };
         let no_action = Given {
@@ -1830,7 +1830,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release [--volume <id>]; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -1839,8 +1839,8 @@ mod tests {
             ),
             (
                 &release_one,
-                &["--release came with --volume, an option of a bind"],
-                &["drop --volume from the release"],
+                &["--release came with --kind, an option of a bind"],
+                &["drop --kind from the release"],
             ),
             (
                 &no_action,
@@ -1888,13 +1888,16 @@ mod tests {
                 kind: on(6),
                 serial: on(7),
             };
-            let binding = given.volume || given.eni;
-            let bind_option = given.allow_no_iommu || given.manifest || given.peers;
-            let stated = given.kind || given.serial;
-            let peers_fit = given.eni != !given.peers;
-            let refused = given.release == binding
-                || (given.release && (bind_option || stated))
-                || (binding && !peers_fit);
+            let bind_only = given.eni
+                || given.peers
+                || given.manifest
+                || given.allow_no_iommu
+                || given.kind
+                || given.serial;
+            let refused = match given.release {
+                true => bind_only,
+                false => !(given.volume || given.eni) || given.eni != given.peers,
+            };
             let slip = choose_one(&given);
             assert_eq!(slip.is_some(), refused, "{bits:08b}");
             if let Some(slip) = slip {
@@ -1903,6 +1906,33 @@ mod tests {
                     "{bits:08b}"
                 );
             }
+        }
+    }
+
+    /// A release reads `--volume` as the volume it expects its record to name, in either form of the
+    /// ID, and takes no other option of a bind beside it. Each refusal is the reader's: a value that
+    /// is missing, outside the grammar or given twice, and each option that only a bind takes.
+    #[test]
+    fn a_release_reads_an_expected_volume_and_refuses_each_other_option_of_a_bind_beside_it() {
+        for volume in [VOLUME, "vol0123456789abcdef0"] {
+            let parsed = release_request(&["--volume", volume]);
+            assert!(matches!(parsed.action, Action::Release), "{volume}");
+            assert_eq!(parsed.volume.as_deref(), Some(volume));
+        }
+        assert_eq!(release_request(&[]).volume, None);
+        let refused: [&[&str]; 7] = [
+            &["--volume"],
+            &["--volume", "volume-1"],
+            &["--volume", VOLUME, "--volume", VOLUME],
+            &["--volume", VOLUME, "--kind", "ebs"],
+            &["--volume", VOLUME, "--serial", "AWS1"],
+            &["--volume", VOLUME, "--allow-no-iommu"],
+            &["--volume", VOLUME, "--wc-manifest", MANIFEST],
+        ];
+        for extra in refused {
+            let words = [&["--release", "--state-dir", STATE][..], extra].concat();
+            let read = arguments(words.iter().map(OsString::from));
+            assert!(read.is_err(), "{extra:?}");
         }
     }
 
@@ -3188,6 +3218,44 @@ mod tests {
         }
     }
 
+    /// A release that named a volume and read a record of another volume, or of none, prints both
+    /// volumes in its first line and its cause, and its remedy leaves the record in place: it names
+    /// another `--state-dir` or the escalation, and no volume to name in its place.
+    #[test]
+    fn a_release_whose_record_names_another_volume_or_none_names_both_and_leaves_the_record_in_place()
+     {
+        let release = release_request(&["--volume", VOLUME]);
+        let remedy = [
+            "where the binding meant belongs to another directory, give that one as --state-dir",
+            "otherwise escalate with this output to the owner of the host's bindings, and leave the \
+             record /run/kb/mappings in place",
+        ];
+        let rows = [
+            (
+                Some("vol-0fedcba9876543210"),
+                "kestrike-bind: OtherVolume { expected: \"vol-0123456789abcdef0\", recorded: \
+                 Some(\"vol-0fedcba9876543210\") }",
+                "the record /run/kb/mappings names the volume vol-0fedcba9876543210, and --volume \
+                 gave vol-0123456789abcdef0",
+            ),
+            (
+                None,
+                "kestrike-bind: OtherVolume { expected: \"vol-0123456789abcdef0\", recorded: None }",
+                "the record /run/kb/mappings names no volume, as the record of an ENI alone does, \
+                 and --volume gave vol-0123456789abcdef0",
+            ),
+        ];
+        for (recorded, first, cause) in rows {
+            let refused = BindError::OtherVolume {
+                expected: VOLUME.into(),
+                recorded: recorded.map(str::to_owned),
+            };
+            let lines = bind_lines(&refused, &release, None);
+            assert_slip(&lines, first, &[cause], &remedy);
+            assert!(!lines[2].contains("--volume"), "{lines:#?}");
+        }
+    }
+
     #[test]
     fn an_identity_refusal_names_the_volume_kind_or_serial_to_correct() {
         let bind = bind_request(&[]);
@@ -3755,7 +3823,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 47] = [
+    const NAMED: [(&str, &str); 48] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -3818,6 +3886,7 @@ mod tests {
             "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
             "; device now DeviceState { bdf: ",
         ),
+        ("`OtherVolume {", "OtherVolume { expected: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -3882,6 +3951,7 @@ mod tests {
             BindError::VfioInUse => Ok(44),
             BindError::VfioGroup(_) => Ok(45),
             BindError::Step { .. } => Ok(46),
+            BindError::OtherVolume { .. } => Ok(47),
         }
     }
 
@@ -4004,7 +4074,13 @@ mod tests {
         .chain(eni.map(BindError::Eni))
         .chain(wc.map(BindError::Wc))
         .chain(mappings.map(BindError::Mappings))
-        .chain([BindError::EarlierBoot(EarlierBoot::BootId)]);
+        .chain([
+            BindError::EarlierBoot(EarlierBoot::BootId),
+            BindError::OtherVolume {
+                expected: VOLUME.into(),
+                recorded: None,
+            },
+        ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
         for sample in samples {

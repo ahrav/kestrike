@@ -400,6 +400,8 @@ mod release_same_key_tests;
 #[cfg(test)]
 mod release_two_owners_tests;
 #[cfg(test)]
+mod release_volume_tests;
+#[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
 mod rename_tests;

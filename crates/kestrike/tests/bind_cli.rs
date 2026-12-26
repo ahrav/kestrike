@@ -72,7 +72,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     ];
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
-        "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]",
         "kestrike-bind --help\n",
         "kestrike-bind --version\n",
         "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
@@ -126,6 +126,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
         "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
         "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
+        "Behind its checks of the record's instance and boot and ahead of every device lock, the release compares that ID, in its `vol-` form, with the volume the record names.",
+        "Where the record names another volume, or none, as the record of an ENI alone does, the release refuses with `OtherVolume { expected: .., recorded: .. }`, which prints both in the `vol-` form, keeps the record byte for byte, takes no device lock, reads no record of an `--other-state-dir`, writes no driver file and runs no command.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -437,7 +439,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release [--volume <id>]; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 4] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -869,7 +871,8 @@ fn release_accepts_other_owners_state_directories() {
 /// Every invalid request exits 2 with the usage line before the privilege
 /// check, so the isolated state directory it names stays absent and the
 /// process exits ahead of every kernel and metadata step: a bind with a
-/// volume or an ENI but no manifest, a release with a volume, an ENI, a
+/// volume or an ENI but no manifest, a release with a volume outside its
+/// grammar, an ENI, a
 /// manifest, `--allow-no-iommu` or a peer, a missing
 /// action, an ENI without peers or peers without an ENI, a missing value
 /// for a path or textual option, an unknown option, a non-UTF-8 option name,
@@ -894,7 +897,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
         vec![
             "--release".as_ref(),
             "--volume".as_ref(),
-            "vol-0123456789abcdef0".as_ref(),
+            "volume-0123456789abcdef0".as_ref(),
         ],
         vec![
             "--release".as_ref(),
@@ -1184,7 +1187,8 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
 }
 
 /// A non-UTF-8 path value passes argument validation as a path: a release
-/// whose state directory names bytes that are not UTF-8, and a bind whose
+/// whose state directory names bytes that are not UTF-8, with the volume
+/// it expects named in either form of the ID or with none, and a bind whose
 /// manifest and state directory do, each stop at a later check with status
 /// 1, with the privilege check's message when the test runs unprivileged.
 #[test]
@@ -1197,6 +1201,20 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
             "--release".as_ref(),
             "--state-dir".as_ref(),
             state.as_os_str(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--state-dir".as_ref(),
+            state.as_os_str(),
+            "--volume".as_ref(),
+            "vol0123456789abcdef0".as_ref(),
         ],
         vec![
             "--wc-manifest".as_ref(),

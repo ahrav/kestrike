@@ -1,0 +1,282 @@
+//! A release that names the volume it expects.
+//!
+//! [`Binder::release_expecting`] is a release whose caller names a volume.
+//! It reads its record under the owner lock and checks the record's instance
+//! and boot as every release does, then compares the named volume, in its
+//! `vol-` form, with the volume the record names. Where the two are one, it
+//! ends as a release that names no volume: it restores a record of the
+//! running boot and clears a record of an earlier boot. Where the record
+//! names another volume, or none, as the record of an ENI alone does, it
+//! refuses with `OtherVolume` ahead of every device lock, driver write and
+//! command, and leaves the record's entry, time and bytes as they stood.
+//!
+//! No case binds a volume, so no process walk runs: a controller's record is
+//! written through the record's own writer (`recorded_on_vfio`), and an ENI's
+//! by a bind of the ENI alone.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::binder::{BindError, Binder, Released, mappings_path};
+use super::binder_tests::{aged, bind_eni, kernel_logs, new_binder, observed, rewritten, standing};
+use super::expected_identity_tests::recorded_on_vfio;
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::identity::ControllerIdentity;
+
+/// A volume ID of the tool's grammar that no record of these cases names.
+const OTHER: &str = "vol-0fedcba9876543210";
+
+const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+
+/// The boot a case's record names, as the host reads its own at the release.
+#[derive(Debug, Clone, Copy)]
+enum Boot {
+    Running,
+    Earlier,
+}
+
+/// Leaves a record of the fixture's controller that names [`VOLUME`] and
+/// returns its path: a record of the running boot with the controller on
+/// `vfio-pci`, or one of an earlier boot with the controller back on `nvme`
+/// and the host on [`LATER_BOOT`].
+fn recorded(fixture: &Fixture, boot: Boot) -> PathBuf {
+    let record = recorded_on_vfio(fixture, ControllerIdentity::EBS)
+        .expect("premise: the controller's record, with the controller on vfio-pci");
+    let path = mappings_path(&fixture.state_dir());
+    if let Boot::Earlier = boot {
+        let restored = new_binder(fixture).release(&[]);
+        restored.expect("premise: the controller back on nvme");
+        fs::write(&path, record).expect("premise: the record of the earlier boot");
+        fixture.file("proc/sys/kernel/random/boot_id", &format!("{LATER_BOOT}\n"));
+    }
+    path
+}
+
+/// How a release ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Released(Released),
+    OtherVolume {
+        expected: String,
+        recorded: Option<String>,
+    },
+    /// A held owner lock or device lock.
+    Locked,
+    /// Any other refusal, by its first line.
+    Refused(String),
+}
+
+fn ended(result: Result<Released, BindError>) -> Ended {
+    match result {
+        Ok(released) => Ended::Released(released),
+        Err(BindError::OtherVolume { expected, recorded }) => {
+            Ended::OtherVolume { expected, recorded }
+        }
+        Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
+        Err(other) => Ended::Refused(other.to_string()),
+    }
+}
+
+/// What a refusal ahead of the device locks leaves as it stood: the
+/// record's entry, time and bytes, the counts of the fake kernel's writes,
+/// commands, solicitations and group opens, and the driver and override of
+/// a device.
+type Left = (
+    (u64, u32, std::time::SystemTime, Option<Vec<u8>>),
+    [usize; 4],
+    (Option<String>, Option<String>),
+);
+
+/// [`Left`] as it stands for the record at `record` and the device at `bdf`.
+fn left(fixture: &Fixture, binder: &Binder<FakeKernel>, record: &Path, bdf: &str) -> Left {
+    (
+        standing(record),
+        kernel_logs(binder),
+        observed(fixture, bdf),
+    )
+}
+
+/// The recorded volume, in either form of its ID, passes the comparison,
+/// and the release then ends as one that names no volume: it restores a
+/// record of the running boot and clears a record of an earlier boot,
+/// which writes no driver file and runs no command. An implementation that
+/// compares the named text as given refuses the `vol` form, and one that
+/// refuses every record of an earlier boot fails the third row.
+#[test]
+fn a_release_that_names_the_recorded_volume_ends_as_a_release_that_names_none() {
+    let cleared = Released::Cleared {
+        boot: BOOT.to_owned(),
+    };
+    let rows = [
+        (Boot::Running, VOLUME, Released::Restored),
+        (Boot::Running, "vol0123456789abcdef0", Released::Restored),
+        (Boot::Earlier, VOLUME, cleared),
+    ];
+    for (boot, named, expected) in rows {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, boot);
+        let binder = new_binder(&fixture);
+        assert_eq!(
+            ended(binder.release_expecting(&[], named).0),
+            Ended::Released(expected),
+            "{boot:?}, {named}"
+        );
+        assert!(!record.exists(), "{boot:?}, {named}: the record is gone");
+        assert_eq!(
+            observed(&fixture, BDF),
+            (Some("nvme".to_owned()), None),
+            "{boot:?}, {named}: the controller is on nvme with no override"
+        );
+        if let Boot::Earlier = boot {
+            assert_eq!(kernel_logs(&binder), [0; 4], "the clear's kernel logs");
+        }
+    }
+}
+
+/// The case of another volume, over `release`, the release under test. The
+/// record names [`VOLUME`], the call names [`OTHER`], and another holder has
+/// the controller's device lock: the refusal is `OtherVolume` and not the
+/// lock's, so the comparison stands ahead of the device locks, and it leaves
+/// the record, the kernel's logs and the controller as they stood. The same
+/// call with the recorded volume reaches the held lock.
+fn another_volume_refuses_ahead_of_the_device_locks(
+    release: impl Fn(&Binder<FakeKernel>, &str) -> Result<Released, BindError>,
+) {
+    for boot in [Boot::Running, Boot::Earlier] {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, boot);
+        aged(&record);
+        let binder = new_binder(&fixture);
+        let held = fixture.lock_device(BDF);
+        let before = left(&fixture, &binder, &record, BDF);
+        assert_eq!(
+            ended(release(&binder, OTHER)),
+            Ended::OtherVolume {
+                expected: OTHER.to_owned(),
+                recorded: Some(VOLUME.to_owned()),
+            },
+            "{boot:?}: a release that names another volume than its record's, under a held device lock"
+        );
+        assert_eq!(
+            left(&fixture, &binder, &record, BDF),
+            before,
+            "{boot:?}: the record's entry, time and bytes, the kernel's logs and the controller"
+        );
+        assert_eq!(
+            ended(release(&binder, VOLUME)),
+            Ended::Locked,
+            "{boot:?}, control: the recorded volume passes the comparison and meets the held lock"
+        );
+        drop(held);
+    }
+}
+
+#[test]
+fn a_release_that_names_another_volume_refuses_ahead_of_every_device_lock_write_and_command() {
+    another_volume_refuses_ahead_of_the_device_locks(|binder, named| {
+        binder.release_expecting(&[], named).0
+    });
+}
+
+/// The planted release names a volume and compares none, as a caller that
+/// drops the name does: under the held device lock it answers for the lock,
+/// and the case's first assertion fails.
+#[test]
+#[should_panic(expected = "a release that names another volume than its record's")]
+fn negative_control_a_release_that_compares_no_volume_meets_the_held_device_lock() {
+    another_volume_refuses_ahead_of_the_device_locks(|binder, _| binder.release_kept(&[]).0);
+}
+
+/// A record of an ENI alone names no volume, so a release that names one
+/// refuses it and leaves the ENI on `vfio-pci`, also where the name is no
+/// volume ID, which an implementation that compares two absent IDs as equal
+/// would pass; the same record is one that a release with no volume named
+/// restores.
+#[test]
+fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind of the ENI alone");
+    let record = mappings_path(&fixture.state_dir());
+    aged(&record);
+    let before = left(&fixture, &binder, &record, ENI_BDF);
+    for named in [VOLUME, "volume-1"] {
+        assert_eq!(
+            ended(binder.release_expecting(&[], named).0),
+            Ended::OtherVolume {
+                expected: named.to_owned(),
+                recorded: None,
+            },
+            "{named}: a release that names a volume, over a record of an ENI alone"
+        );
+    }
+    assert_eq!(
+        left(&fixture, &binder, &record, ENI_BDF),
+        before,
+        "the record's entry, time and bytes, the kernel's logs and the ENI"
+    );
+    assert_eq!(
+        ended(binder.release_kept(&[]).0),
+        Ended::Released(Released::Restored),
+        "control: a release that names no volume restores the same record"
+    );
+}
+
+/// Each row's record fails a check that every release makes ahead of the
+/// comparison, and its call names [`OTHER`]: the refusal is that check's and
+/// not `OtherVolume`, with the record, the kernel's logs and the controller
+/// as they stood. An implementation that compares the volume first answers
+/// `OtherVolume` for a record of another host.
+#[test]
+fn the_named_volume_is_compared_behind_the_checks_of_the_record_s_instance_and_boot() {
+    type Fault = fn(&Fixture, &Binder<FakeKernel>);
+    let rows: [(&str, Boot, Fault, &str); 3] = [
+        (
+            "a record of another instance",
+            Boot::Running,
+            |_, binder| {
+                rewritten(binder, |record| {
+                    record.instance = "i-0fffffffffffffff0".into()
+                })
+            },
+            "Mappings(Instance)",
+        ),
+        (
+            "a record of an earlier boot whose boot ID is in capitals",
+            Boot::Earlier,
+            |_, binder| rewritten(binder, |record| record.boot = BOOT.to_uppercase()),
+            "Mappings(Boot)",
+        ),
+        (
+            "the host's boot ID under a mount",
+            Boot::Running,
+            |fixture, _| {
+                fixture.mounts(
+                    "/dev/nvme0n1p1 / xfs rw 0 0\n\
+                     sysfs /sys sysfs rw 0 0\n\
+                     tmpfs /proc/sys/kernel/random/boot_id tmpfs rw 0 0\n",
+                )
+            },
+            "Host",
+        ),
+    ];
+    for (name, boot, fault, refusal) in rows {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, boot);
+        let binder = new_binder(&fixture);
+        fault(&fixture, &binder);
+        aged(&record);
+        let before = left(&fixture, &binder, &record, BDF);
+        assert_eq!(
+            ended(binder.release_expecting(&[], OTHER).0),
+            Ended::Refused(refusal.to_owned()),
+            "{name}"
+        );
+        assert_eq!(
+            left(&fixture, &binder, &record, BDF),
+            before,
+            "{name}: the record's entry, time and bytes, the kernel's logs and the controller"
+        );
+    }
+}

@@ -1,16 +1,19 @@
-//! Release refuses a recorded address whose PCI identity changed.
+//! Release refuses a recorded address whose PCI identity changed, or that
+//! holds no device.
 //!
 //! A recorded address holds its recorded device only while its PCI vendor
 //! and device IDs are the ones the host expects there: the binder's
 //! controller identity for the NVMe controller, an ENA identity for the
 //! ENI. When they are not, `release` returns `NotRecorded`, its kernel sees
 //! no write and no command, the mappings file remains and the device stays
-//! on `vfio-pci`.
+//! on `vfio-pci`. An address with no device reads no IDs and refuses the
+//! same way.
 //!
 //! For the controller the tests write the record themselves and move the
 //! controller to `vfio-pci` with the three driver writes a bind makes, so
 //! no process walk runs. For the ENI an ENI-only bind writes the record.
-//! Then one fault: the device's PCI device ID changes. The tests without
+//! Then one fault: the device's PCI device ID changes, or the controller
+//! leaves its address. The tests without
 //! the fault run the same steps: release restores the device to its
 //! original driver and removes the file.
 //!
@@ -164,6 +167,36 @@ fn release_refuses_a_recorded_controller_whose_pci_device_id_changed() {
         seen,
         refused_and_kept(),
         "release refuses NotRecorded, writes nothing and keeps the record when a recorded address no longer holds the PCI identity the host expects"
+    );
+}
+
+/// The controller leaves its recorded address after the record of the running boot is written: the
+/// address holds no device and reads no PCI identity, so release refuses `NotRecorded`, writes and runs
+/// nothing, and keeps the record. An implementation that clears or restores on an empty address fails
+/// the verdict.
+#[test]
+fn release_refuses_a_recorded_controller_whose_address_holds_no_device() {
+    let (premises, seen) = controller_release(|fixture| {
+        let (at, away) = (fixture.host.pci(BDF), fixture.host.pci("0000:00:1e.0"));
+        std::fs::rename(at, away).expect("premise: the controller leaves its address");
+    });
+
+    assert_eq!(
+        premises,
+        Premises {
+            recorded: Ok(()),
+            driver: Some("vfio-pci".to_owned()),
+            pci: None,
+        },
+        "premise: the controller is recorded on vfio-pci, and its address now reads no PCI identity"
+    );
+    assert_eq!(
+        seen,
+        Seen {
+            driver: None,
+            ..refused_and_kept()
+        },
+        "release refuses NotRecorded, writes nothing and keeps the record when a recorded address holds no device"
     );
 }
 
