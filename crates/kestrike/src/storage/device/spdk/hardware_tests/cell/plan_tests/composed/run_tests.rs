@@ -615,7 +615,10 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
     let phased = Phased {
         phase: "load",
         open: 0,
-        tally: Tally::default(),
+        tally: Tally {
+            writes_failed: 3,
+            ..Tally::default()
+        },
         evicted: 0,
         elapsed_us: Some(1),
     };
@@ -626,7 +629,7 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
     let whole = whole.into_text();
     assert!(
         whole.starts_with(&format!("{head}{row}"))
-            && whole.ends_with("\"rows\":1,\"writes_failed\":0}\n")
+            && whole.ends_with("\"rows\":1,\"writes_failed\":3}\n")
     );
 
     let mut exact = begun(head.len() + row.len());
