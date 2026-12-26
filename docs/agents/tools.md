@@ -2474,7 +2474,11 @@ verdict, so a commit's tree that holds a file and a directory of one name has no
 such a pair where one of the two paths is unmerged, and that pair passes. A record of a commit
 whose name, relative to the deepest directory listed above it or to the tree's top, holds a `/`
 gives no verdict either: Git lists a record for each directory ahead of that directory's entries,
-so such a record stands for a tree entry whose own name holds a `/`. A path
+so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
+that prefix such an entry lists as a path below it, so `record-places pinned` and
+`workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
+commit's listing, and give no verdict where it fails or names another object. A listing of more
+than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -4059,6 +4063,32 @@ and read no item around a line, so a quoted line that now stands under an item o
 two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
 step is their check.
 
+## The tool workload-inputs
+
+```sh
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-KIND.json
+bash scripts/tool.sh workload-inputs --commit COMMIT verification/measurement/targets/workload-KIND.json
+```
+
+The tool checks each row of a workload file's `inputs`: the SHA-256 of the file at the row's `path`
+against the row's `sha256`. The first form reads the working tree of the checkout it is started
+for. The second reads the workload file and each row's file from the tree of the commit `COMMIT`,
+a full object id, through one listing of that tree and one read of each blob, and reads no file
+of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
+row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
+standard error for a top that is no directory, a workload file or a row it refuses and a file
+whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
+for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
+exits 2 with the whole usage text on standard error, which states
+the form of a row, the two lines and the bounds.
+
+A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
+commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
+two seals a change to a file that a row names leaves that row off its file until the rows are
+stated again, and no lane and no hook row starts the tool. The cases
+of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
+trees and repositories they make, and none runs it over the checkout's own workload files.
+
 ## The tool cargo-config
 
 ```sh
@@ -4682,6 +4712,7 @@ The refusals read
 `native-install: DIRECTORY lists no install record RECORD, so every output stays`,
 `native-install: DIRECTORY is no directory, so every output stays`,
 `native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the file system of DIRECTORY, named by 16 lowercase hexadecimal digits`,
+`native-install: reading the output ENTRY failed, so every output stays: <error>`,
 `native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
@@ -4916,7 +4947,9 @@ it starts the word `unnamed-outputs` once, with the lock's descriptor closed for
 holds the answer to lines of 16 lowercase hexadecimal digits and removes the directories of
 `outputs` the answer names, and no other. Where the word refuses, the script stops with
 `regenerate.sh: reading the install records failed, so every output stays` behind the word's
-own line, and every output is in place. The header
+own line, and where the answer has another form, with
+``regenerate.sh: native-install unnamed-outputs answered `<answer>`, which is no list of output names, so every output stays``;
+in both cases every output is in place. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
@@ -4958,7 +4991,8 @@ each read with `EIO`, at the start of the text and behind a whole register text.
 `prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
 the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
 the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
-`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`, and returns
+ahead of those lookups, with no line, under a scratch root whose path holds a byte outside the list; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
 and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in

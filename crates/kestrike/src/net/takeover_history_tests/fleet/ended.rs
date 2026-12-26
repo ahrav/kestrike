@@ -54,6 +54,7 @@ pub(crate) struct Case {
     pub(crate) drops: Option<(usize, u64)>,
     pub(crate) unlisted: Option<(usize, usize, u64)>,
     pub(crate) unlanded: bool,
+    pub(crate) owner_gone: bool,
     pub(crate) sync: Option<u64>,
     pub(crate) gone: bool,
     pub(crate) refused: u32,
@@ -366,6 +367,7 @@ impl Fleet<'_> {
         let round = self.round;
         let volume = self.cells[at].placement.volume;
         let of = self.topology.members[member];
+        let owner = self.topology.members[self.cells[at].placement.owner].instance;
         let zone = self.zone_of(at);
         let double = self.double(zone).expect("the case's zone double");
         let listed = |double: &ZoneDouble| {
@@ -386,6 +388,9 @@ impl Fleet<'_> {
                 let unlanded = [AttachFault::Unlanded; 1024];
                 double.faults.attach.extend(unlanded);
             }
+        }
+        if with(|case| case.owner_gone && case.event.is_some()) == Some(true) {
+            double.detach(volume, owner);
         }
         let shown = listed(double);
         let sent = Event::Attach(volume, of.instance);

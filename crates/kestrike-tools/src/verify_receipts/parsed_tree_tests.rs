@@ -247,7 +247,7 @@ impl<'t> Walker<'t> {
         let mut held = held.clone();
         for predicate in cfgs {
             let truth = self.truths.entry(predicate.clone()).or_insert_with(|| {
-                let weighed = |arch| cfg_holds(predicate, arch);
+                let weighed = |arch| cfg_holds("kestrike", predicate, arch);
                 Arch::LANE.map(|arch| weighed(arch).map_err(|fault| fault.reason().to_string()))
             });
             held = [0, 1].map(|arch| held[arch].under(&truth[arch]));
@@ -602,18 +602,26 @@ const ADVICE: &str = "write each attribute on a line of its own above a header t
 
 const NO_VALUE: &str = ", which the workspace lane's build declares no value for";
 
-fn fails_without(why: &str, words: &str, option: &str, arch: Arch) -> bool {
+fn fails_without(krate: &str, why: &str, words: &str, option: &str, arch: Arch) -> bool {
     let predicate = why.strip_prefix("cfg(");
     let predicate = predicate.and_then(|rest| rest.strip_suffix(words)?.strip_suffix(')'));
     let Some(formula) = predicate.and_then(|predicate| cfg_formula(predicate).ok()) else {
         return false;
     };
+    let mut keyed = false;
     let held = |name: &str, value: Option<&str>| match value {
         None if name == option => Some(false),
-        None => cfg_holds(name, arch).ok(),
-        Some(value) => cfg_holds(&format!("{name} = {value:?}"), arch).ok(),
+        None => cfg_holds(krate, name, arch).ok(),
+        Some(_) if name == option => {
+            keyed = true;
+            None
+        }
+        Some(value) => cfg_holds(krate, &format!("{name} = {value:?}"), arch).ok(),
     };
-    cfg_weigh(&formula, held) == Some(false)
+    match cfg_weigh(&formula, held) {
+        Some(holds) => !holds,
+        None => keyed,
+    }
 }
 
 struct Job<'a> {
@@ -677,8 +685,8 @@ fn lane_differences(
                     let reason = fault.reason().to_string();
                     let row = accepted.iter().position(|(option, _)| {
                         let words = format!(" names {option}{NO_VALUE}");
-                        let left_out = matches!(held, Held::Undecided(why)
-                            if why.ends_with(&words) && fails_without(why, &words, option, arch));
+                        let left_out = matches!(held, Held::Undecided(why) if why.ends_with(&words)
+                            && fails_without(job.krate, why, &words, option, arch));
                         left_out && reason.ends_with(&words)
                     });
                     used.extend(row.filter(|_| mine));
@@ -995,6 +1003,10 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "kestrike_tsan",
         "the build script of kestrike sets it for a build under thread sanitizer",
+    ),
+    (
+        "target_feature",
+        "the compiler sets it from the target and its flags, which the lane's build leaves unread",
     ),
 ];
 
