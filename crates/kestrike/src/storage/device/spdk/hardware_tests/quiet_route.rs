@@ -11,11 +11,11 @@
 //!
 //! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops behind the first two lines, ahead of the first open, where the function's shape reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
 
-use super::super::quiet::{Controller, OnHost, Registers};
+use super::super::quiet::{Controller, OnHost, QUEUE_ENTRIES, Registers};
 use crate::bind::{Host, SysfsKernel};
 use crate::native::{BUS_MASTER, MEMORY};
 
-/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
+/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid, with a queue size in the capabilities' low word, as the proof's step 5 asks. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
 #[test]
 #[ignore = "needs a cell: root and a spare controller of the kind on vfio-pci with no IOMMU behind it and no holder, named by KESTRIKE_QUIET_FUNCTION of the module documentation"]
 fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close() {
@@ -52,10 +52,16 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
             MEMORY,
             "memory decoding set and bus mastering clear behind {open}"
         );
+        let capabilities = capabilities.unwrap();
         assert_ne!(
-            capabilities.unwrap(),
+            capabilities,
             u32::MAX,
             "the capabilities' low word behind {open}"
+        );
+        assert_ne!(
+            capabilities & QUEUE_ENTRIES,
+            0,
+            "the queue size of the capabilities' low word behind {open}"
         );
         assert_ne!(
             configuration.unwrap(),

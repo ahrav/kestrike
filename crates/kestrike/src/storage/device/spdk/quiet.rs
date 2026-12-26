@@ -46,7 +46,7 @@ use crate::native::{BUS_MASTER, Command, DeviceFile, MEMORY, Unopened};
 const CAPABILITIES: u64 = 0x00;
 const TIMEOUT_SHIFT: u32 = 24;
 /// The maximum queue entries field of the capabilities' low word: the entries of the controller's largest queue less one, which no controller reports as zero. A low word that reads zero there is no read of a controller's capabilities.
-const QUEUE_ENTRIES: u32 = 0xffff;
+pub(super) const QUEUE_ENTRIES: u32 = 0xffff;
 /// The unit of the timeout field.
 const TIMEOUT_UNIT: Duration = Duration::from_millis(500);
 /// Controller Configuration.
