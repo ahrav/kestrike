@@ -553,7 +553,8 @@ impl DeviceAcceptance {
         Self::judged(kind, mechanisms(kind, pci), identity, facts, share_fits)
     }
 
-    /// `form_over` replaces `facts.block_write` with the returned record's [`block_write`](Self::block_write) value.
+    /// `facts.kind` matches `acceptance.kind()` so `AttachShape::granted` prefers the accepted kind's shape when
+    /// `max_transfer >= shape.buffer_bytes`.
     pub(crate) fn form_over(
         kind: DeviceKind,
         address: String,
@@ -565,6 +566,7 @@ impl DeviceAcceptance {
         let acceptance = Self::form(kind, address, model, pci, &facts, share_fits);
         facts.block_write = acceptance.block_write();
         facts.read_share = acceptance.read_share();
+        facts.kind = acceptance.kind();
         (facts, acceptance)
     }
 

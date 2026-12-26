@@ -14,6 +14,8 @@ use std::mem::{offset_of, size_of};
 
 use spdk_sys as sys;
 
+use crate::bind::DeviceKind;
+
 /// Bytes in one Identify data structure.
 pub const IDENTIFY_LEN: usize = 4096;
 
@@ -452,6 +454,7 @@ pub struct AttachFacts {
     pub block_write: BlockWrite,
     /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
     pub read_share: ReadShare,
+    pub kind: DeviceKind,
 }
 
 /// `ReadShare` determines whether fill writes may borrow idle read slots.

@@ -116,7 +116,7 @@ use super::super::cell::units::digest_formed;
 use super::instant::Instant;
 use super::owner::{Gated, Inside, Tenured};
 use super::reading::{Attached, Owed};
-use crate::bind::FreshRecords;
+use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
@@ -1542,6 +1542,7 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "command": transfer.command,
         "block_write": rule,
         "read_share": share,
+        "kind": facts.kind.name(),
     })
 }
 
@@ -1579,6 +1580,11 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
     let share = stated.get("read_share")?.as_str()?;
     let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
+    let (kind, members) = match stated.get("kind") {
+        Some(kind) => (DeviceKind::parse(kind.as_str()?)?, 13),
+        // The 12-member record format implicitly specifies `DeviceKind::Ebs`.
+        None => (DeviceKind::Ebs, 12),
+    };
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -1589,8 +1595,9 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
         block_write: *block_write,
         read_share: *read_share,
+        kind,
     };
-    (stated.len() == 12).then_some(facts)
+    (stated.len() == members).then_some(facts)
 }
 
 /// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the

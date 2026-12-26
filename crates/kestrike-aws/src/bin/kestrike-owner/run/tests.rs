@@ -1152,7 +1152,7 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     assert_eq!((loaded.keys_max, loaded.object_bytes), (1_024, 253_888));
     let recovery = CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width");
     let entries = |config: &Config| {
-        let plan = Plan::of(config, recovery).map_err(|refused| refused.to_string());
+        let plan = Plan::of(config, recovery, None).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
     assert_eq!(entries(&loaded), Ok(2_048));

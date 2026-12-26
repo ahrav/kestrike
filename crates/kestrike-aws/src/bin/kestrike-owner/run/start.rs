@@ -352,7 +352,7 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0) {
+        let plan = match Plan::of(&config, cpus.0, None) {
             Ok(plan) => plan,
             Err(refused) => {
                 let line = format!("the configuration is refused: {refused}");
@@ -504,7 +504,7 @@ impl Start<'_> {
                 binding,
                 key: Key::attachment(assignment.fields().incarnation),
             };
-            let mut stage = Stage::new(host, lock, &mappings, limits);
+            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan::BUDGET);
             let custody = left(|| {
                 keys.with_view(|keys| {

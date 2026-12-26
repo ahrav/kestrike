@@ -90,10 +90,10 @@ mode took, marked given or default. The same inputs open the soak run's
 receipt.
 
 Before the volume attach, `kestrike-soak` checks the attach with
-`AttachShape::admit_granted`, under the shape that the driver's largest
-usable transfer selects. The check returns its refusals in this order:
-`Table(Geometry(..))`, `HeaderFit { .. }` for a largest transfer whose
-buffer is below the record chunk, `Departs { .. }`, then
+`AttachShape::admit_granted`, under the shape that the device's kind and the
+driver's largest usable transfer select. The check returns its refusals in
+this order: `Table(Geometry(..))`, `HeaderFit { .. }` for a largest transfer
+whose buffer is below the record chunk, `Departs { .. }`, then
 `Table(DepthExceedsDevice { .. })` for an effective queue depth below the
 selected shape's table. After a proven controller stop, `kestrike-soak`
 reports the refusal on a line that starts `kestrike-soak: attach shape: `

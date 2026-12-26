@@ -3793,6 +3793,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
 /// Each build records its shape and keeps its storage's log.
 struct Steps {
     address: &'static str,
+    kind: DeviceKind,
     grants: Vec<(u32, u32)>,
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
@@ -3827,6 +3828,7 @@ impl Steps {
     fn new(address: &'static str, grants: &[(u32, u32)], first: &Log) -> Self {
         Self {
             address,
+            kind: DeviceKind::Ebs,
             grants: grants.to_vec(),
             renamed: None,
             renumbered: None,
@@ -3880,7 +3882,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
                 facts.identity.nsid = nsid;
             }
         }
-        disk.set_facts(facts);
+        disk.set_facts_as(self.kind, facts);
         self.requests.push(config.queue_depth);
         Ok(disk)
     }
@@ -4010,6 +4012,65 @@ fn a_run_over_a_262_144_grant_attaches_once_at_16() {
         || {
             const ADDRESS: &str = "scripted:soak-one-attach";
             let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+            let outcome = attached_over(&mut steps, storage)
+                .expect("the controller stopped, so the run hands its outcome back");
+            assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
+            assert_eq!(steps.requests, [16]);
+            assert!(steps.builds.is_empty(), "no rebuild");
+            assert_unmapped_in_reverse(&steps.first);
+            assert!(!scripted_attached(ADDRESS));
+        },
+    );
+}
+
+#[test]
+fn a_run_over_nvme_facts_attaches_twice_the_second_at_24_and_drains() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_over_nvme_facts_attaches_twice_the_second_at_24_and_drains",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-nvme-two-attaches";
+            for granted in [131_072, 262_144] {
+                let grant = (QUEUE_ENTRIES, granted);
+                let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+                steps.kind = DeviceKind::Nvme;
+                let outcome = attached_over(&mut steps, storage)
+                    .expect("the controller stopped, so the run hands its outcome back");
+                assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)), "{granted}");
+                assert_eq!(steps.requests, [16, 24], "{granted}");
+                assert_first_drained_before_the_second_attach(&steps);
+                let [(shape, log)] = &steps.builds[..] else {
+                    panic!("one rebuild: {:?}", steps.builds.len());
+                };
+                assert_eq!(
+                    *shape,
+                    AttachShape {
+                        read_ops: 8,
+                        read_commands: 16,
+                        read_ahead: 1,
+                        buffer_bytes: 131_072,
+                        table_depth: 24,
+                        metadata_commands: 1,
+                        write_join: 0,
+                    },
+                    "{granted}"
+                );
+                assert_unmapped_in_reverse(log);
+                assert!(!scripted_attached(ADDRESS));
+            }
+        },
+    );
+}
+
+#[test]
+fn a_run_over_hdd_facts_at_262_144_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_over_hdd_facts_at_262_144_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-hdd-one-attach";
+            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+            steps.kind = DeviceKind::Hdd;
             let outcome = attached_over(&mut steps, storage)
                 .expect("the controller stopped, so the run hands its outcome back");
             assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));

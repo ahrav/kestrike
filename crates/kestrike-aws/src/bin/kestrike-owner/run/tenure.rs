@@ -8,10 +8,8 @@
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
 //!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
-//! - VET-COMPARES-LAYOUT: the vetting step hands `Plan::vet` the volume record alone, ahead of every write
-//!   of the sequence. It compares the record's layout with the plan's, reads no coverage page and writes
-//!   nothing. A shard's pages are judged once, at the fence, so no page is read at the vetting step that
-//!   could change behind it.
+//! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
+//!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
 //! - STANDBY-ENDS: this build runs no standby's wait. The incarnation function calls `park` for two
 //!   callers: a standby's wait, whose first view period it is, ahead of every stop; and the park behind an
 //!   exit, behind the composition's stop. One cell tells them apart. A park that no stop preceded sets the
@@ -370,9 +368,9 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, _: &ShardRecord| {
+    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
         role.set(Some(named));
-        plan.vet(volume)
+        plan.vet(volume, shard)
     };
     let install = Cell::new(None::<String>);
     let connect = || {
@@ -432,7 +430,7 @@ where
         attachment: Attachment {
             storage,
             clock: lab_clock(),
-            depth: plan::DEPTH,
+            depth: plan.depth(),
             tick: plan::TICK,
         },
         endpoint: Endpoint {

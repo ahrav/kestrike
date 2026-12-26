@@ -46,6 +46,8 @@
 //!   shares. What has no body ahead of the attach stays where it is judged: the endpoint's start judges its
 //!   other PUT shares against the attached volume, and the attach refuses an empty recovery CPU set, which
 //!   [`recovery_cpus`] never returns.
+//! - VET-COMPARES-REACH: [`Plan::vet`] returns `Err` when `shard.reach` differs from `self.reach`. For `Role::Restart`
+//!   and `Role::Fresh`, `begin` runs the caller's `vet` callback before any sequence write or connect.
 //! - VET-COMPARES-LAYOUT: [`Plan::vet`] compares the volume record's layout with the plan's, reads no page and
 //!   writes nothing. A shard's coverage pages are the fence's to judge, with the recovery sequences' own ends
 //!   behind it. The storage's object slots and the index's limit of visible entries are both the layout's entry
@@ -54,7 +56,7 @@
 //!
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
-//! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
+//! shape's own ([`AttachShape::of`]). This module's cases exercise attachment on the simulated device. The storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
 //! recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
@@ -214,8 +216,11 @@ use super::config::Config;
 use super::duties::Periods;
 use super::incarnation::Serving;
 use super::lane::Plane;
+use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
-use crate::failover::records::{Layout, MAX_ROOT_UNIT, VolumeRecord, prefix_floor, slot_units};
+use crate::failover::records::{
+    Layout, MAX_ROOT_UNIT, Reach, ShardRecord, VolumeRecord, prefix_floor, slot_units,
+};
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
@@ -280,10 +285,6 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
     cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
     `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
     a workload that needs all three as they are needs more than one owner";
-/// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
-/// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
-/// comparison of them passes for every plan.
-const SHAPE: AttachShape = AttachShape::EBS;
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
 /// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
@@ -313,20 +314,11 @@ const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
 
-/// The command table's depth at each attach.
-pub const DEPTH: u16 = SHAPE.table_depth;
 /// The work of one storage poll.
 pub const TICK: TickConfig = TickConfig {
     submit_burst: 8,
     terminal_burst: 8,
     validate_bytes: 1 << 20,
-};
-/// The storage driver's queue depth, a queued command for each slot of the command table, and its two report
-/// thresholds.
-pub const SPDK: SpdkConfig = SpdkConfig {
-    queue_depth: DEPTH as u32,
-    timeout_io_us: 30_000_000,
-    timeout_admin_us: 30_000_000,
 };
 /// The bytes a start's stages, its volume's attach and its endpoint may charge.
 pub const BUDGET: usize = 1 << 30;
@@ -628,6 +620,8 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
 /// The values one start is built from (BUILT-BEFORE-ACCESS).
 #[derive(Debug, Clone)]
 pub struct Plan {
+    shape: AttachShape,
+    reach: Reach,
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -677,7 +671,13 @@ impl Plan {
     ///   that passes the write share the command table leaves beside its read, metadata and reservation
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
-    pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
+    pub fn of(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
+        let shape = mapped.map_or(AttachShape::EBS, |entry| AttachShape::of(entry.kind));
+        let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = usize::try_from(config.object_bytes);
@@ -709,11 +709,11 @@ impl Plan {
                 slots,
                 record_units.min(64),
             ),
-            read_ops: SHAPE.read_ops,
-            read_commands: SHAPE.read_commands,
-            read_ahead: SHAPE.read_ahead,
-            metadata_commands: SHAPE.metadata_commands,
-            write_join: SHAPE.write_join,
+            read_ops: shape.read_ops,
+            read_commands: shape.read_commands,
+            read_ahead: shape.read_ahead,
+            metadata_commands: shape.metadata_commands,
+            write_join: shape.write_join,
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,
@@ -753,13 +753,16 @@ impl Plan {
         judged.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
         let reservations = refused(&RESERVATIONS);
         let (commands, report) = (config.limits.commands(), config.limits.report_bytes());
-        // The attach refuses a table whose read, metadata and reservation shares leave a write no slot. The
-        // shape's shares and the depth are constants here, so the plan holds the count to the attach's own rule
-        // ahead of the arena.
-        let (reads, metadata) = (SHAPE.read_commands, SHAPE.metadata_commands);
-        if !VolumeConfig::leaves_writes_a_slot(reads, metadata, commands, DEPTH) {
+        let (reads, metadata) = (shape.read_commands, shape.metadata_commands);
+        let depth = shape.table_depth;
+        // For `Reach::Shared`, attach charges the command count from the driver's reservation limits.
+        let charged = match reach {
+            Reach::Shared => commands,
+            Reach::Instance | Reach::Attached => 0,
+        };
+        if !VolumeConfig::leaves_writes_a_slot(reads, metadata, charged, depth) {
             return Err(refused(&[])(format!(
-                "{commands} reservation commands leave a write no slot of the command table of {DEPTH} slots \
+                "{charged} reservation commands leave a write no slot of the command table of {depth} slots \
                  beside its {reads} read and {metadata} metadata commands; the count is the command reserve, \
                  which no key of the configuration sets"
             )));
@@ -773,10 +776,12 @@ impl Plan {
             )));
         }
         let planned = Self {
+            shape,
+            reach,
             layout,
             storage,
             index,
-            pools: pools(commands, report),
+            pools: pools(commands, report, shape.buffer_bytes),
             port: config.port,
             peers: (config.clients.iter())
                 .map(|client| (*client.address.ip(), client.address.port()))
@@ -792,13 +797,12 @@ impl Plan {
         // The owner's start refuses PUT slots over a write share that does not cover its peers, a write command
         // for each client. The share is what the depth leaves beside the three shares, which the attach's
         // comparison above holds under the depth, so the plan asks the owner's own comparison here.
-        let writes =
-            u64::from(DEPTH) - u64::from(reads) - u64::from(metadata) - u64::from(commands);
+        let writes = u64::from(depth) - u64::from(reads) - u64::from(metadata) - u64::from(charged);
         let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);
         if !planned.owner.put.write_share_covers(writes, clients) {
             return Err(refused(&CLIENTS)(format!(
-                "{clients} clients pass the write share of {writes} that the command table of {DEPTH} slots \
-                 leaves beside its {reads} read, {metadata} metadata and {commands} reservation commands: each \
+                "{clients} clients pass the write share of {writes} that the command table of {depth} slots \
+                 leaves beside its {reads} read, {metadata} metadata and {charged} reservation commands: each \
                  client's PUT needs a write command; the reservation commands' count is the command reserve, \
                  which no key of the configuration sets"
             )));
@@ -852,6 +856,18 @@ impl Plan {
     /// The volume record's layout this plan's storage is sized for.
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+
+    pub fn depth(&self) -> u16 {
+        self.shape.table_depth
+    }
+
+    pub fn spdk(&self) -> SpdkConfig {
+        SpdkConfig {
+            queue_depth: u32::from(self.depth()),
+            timeout_io_us: 30_000_000,
+            timeout_admin_us: 30_000_000,
+        }
     }
 
     /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
@@ -967,7 +983,13 @@ impl Plan {
     /// A volume record of another layout is refused with both layouts, the recorded one first, so the words
     /// show what each side holds. A changed sizing key or a changed constant of this module is refused where it
     /// moves the plan's layout away from a seeded volume's, and passes where the layout stays equal.
-    pub fn vet(&self, volume: &VolumeRecord) -> Result<(), String> {
+    pub fn vet(&self, volume: &VolumeRecord, shard: &ShardRecord) -> Result<(), String> {
+        if shard.reach != self.reach {
+            let (recorded, planned) = (shard.reach, self.reach);
+            return Err(format!(
+                "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
+            ));
+        }
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
             return Err(format!(
@@ -989,7 +1011,7 @@ fn node_zero() -> NodeMask {
 /// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
 /// maintenance buffer, `commands` buffers for the reservation commands, each long enough for a report of
 /// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32) -> Vec<PoolSpec> {
+fn pools(commands: u32, report: u32, payload: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -997,8 +1019,8 @@ fn pools(commands: u32, report: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, SHAPE.buffer_bytes),
-        pool(PoolKind::ReceiveWrite, 8, SHAPE.buffer_bytes),
+        pool(PoolKind::ReadResponse, 64, payload),
+        pool(PoolKind::ReceiveWrite, 8, payload),
         pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),

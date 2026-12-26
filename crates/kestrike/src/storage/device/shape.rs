@@ -3,8 +3,9 @@
 //!
 //! DEVICE-GRANTS-SHAPE: [`AttachShape::admit_granted`] requires [`CommandTable::check_driver`] to accept a table
 //! of `table_depth` slots over the device. [`AttachShape::select`] returns a `buffer_bytes` at or below its
-//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] selects from the
-//! device's validated `max_transfer`.
+//! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] returns.
+//! `AttachShape::granted` uses the shape for `facts.kind` when `attach_facts()` returns `Some(facts)` and
+//! `max_transfer >= shape.buffer_bytes`; otherwise it calls `select(max_transfer, chunk)`.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
@@ -13,6 +14,7 @@ use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
 use super::table::{CommandTable, TableError};
+use crate::bind::DeviceKind;
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -83,6 +85,25 @@ impl AttachShape {
         metadata_commands: 1,
         write_join: 0,
     };
+
+    /// - `read_commands`, 16: two for each of the eight live reads.
+    /// - `table_depth`, 24: sixteen read slots, one metadata slot and seven write slots under 0 reservation commands.
+    pub const NVME: Self = Self {
+        read_ops: 8,
+        read_commands: 16,
+        read_ahead: 1,
+        buffer_bytes: 131_072,
+        table_depth: 24,
+        metadata_commands: 1,
+        write_join: 0,
+    };
+
+    pub const fn of(kind: DeviceKind) -> Self {
+        match kind {
+            DeviceKind::Nvme => Self::NVME,
+            DeviceKind::Ebs | DeviceKind::Hdd => Self::EBS,
+        }
+    }
 
     /// # Errors
     ///
@@ -173,6 +194,9 @@ impl AttachShape {
         })
     }
 
+    /// When `attach_facts()` returns `None`, `granted` uses `select` after geometry validation. Volume attach returns
+    /// `AttachError::NoAttachFacts` if all earlier attach checks pass.
+    ///
     /// # Errors
     ///
     /// Invalid geometry yields `Table(Geometry(..))`. With valid geometry, [`select`](Self::select) can return
@@ -180,7 +204,12 @@ impl AttachShape {
     pub fn granted<D: Disk>(disk: &D, chunk: u32) -> Result<Self, ShapeRefusal> {
         let geometry = (disk.geometry().validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
-        Self::select(geometry.max_transfer(), chunk)
+        let granted = geometry.max_transfer();
+        let of_kind = disk.attach_facts().map(|facts| Self::of(facts.kind));
+        match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
+            Some(shape) => Ok(shape),
+            None => Self::select(granted, chunk),
+        }
     }
 
     /// # Errors
