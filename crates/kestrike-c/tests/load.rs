@@ -13,6 +13,15 @@
 //! the probe's count of its map and for the helper's reading of Cargo's
 //! artifact messages, and shows that each then fails.
 //!
+//! Three cases hold what a load does to the signals of its process, which
+//! is nothing: the native layer sets its SIGBUS action when a controller
+//! registers its first error handler, and no program here constructs one.
+//! The probe of either kind lists no signal with a handler behind the
+//! load, ends by SIGBUS on a bus fault of its own, as it would without the
+//! library, and runs the SIGBUS handler it set ahead of a `dlopen`. That
+//! last probe also lists SIGBUS as handled, so the listing reads a handler
+//! where one stands.
+//!
 //! The cases run where the cache crate links the native layer, on 64-bit
 //! Linux, and need the native install, `cc`, `readelf` and `nm`. They have no
 //! skip: a host without one of these fails them.
@@ -20,6 +29,7 @@
 
 mod shipped;
 
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -58,13 +68,46 @@ fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
     )
 }
 
-/// Compiles the probe as `name` with `mode`'s words behind the common ones
-/// and returns what its run prints, as [`shipped::program`] runs it.
-fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
+/// The name and the words of a probe linked against the library, which the
+/// loader then maps at program start.
+const LINKED: (&str, &[&str]) = ("probe-linked", &["-lkestrike_c"]);
+
+/// The name and the words of a probe that names no library at its link and
+/// loads it through `dlopen`.
+const OPENED: (&str, &[&str]) = ("probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]);
+
+/// The number of SIGBUS on Linux for AArch64 and x86-64.
+const SIGBUS: i32 = 7;
+
+/// How a probe's run ended: its exit code, or the number of the signal that
+/// ended it, and what it printed.
+type Ended = (Option<i32>, Option<i32>, String);
+
+/// The compiler with the probe's common words and its source.
+fn compiler() -> Command {
     let mut compile = Command::new("cc");
     compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
     compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
-    shipped::program(library, "load", name, &mut compile, mode)
+    compile
+}
+
+/// Compiles the probe as `name` with `mode`'s words behind the common ones
+/// and returns what its run prints, as [`shipped::program`] runs it.
+fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
+    shipped::program(library, "load", name, &mut compiler(), mode)
+}
+
+/// Compiles the probe of `kind` and runs it with `act` as its one argument,
+/// in an empty environment as [`shipped::program`] runs a program, and
+/// returns how the run ended, whatever its end.
+fn ended(library: &Path, kind: (&str, &[&str]), act: &str) -> Ended {
+    let (name, words) = kind;
+    shipped::built(library, "load", name, &mut compiler(), words, |binary| {
+        let run = Command::new(binary).arg(act).env_clear().output();
+        let run = run.expect("the probe starts");
+        let printed = String::from_utf8_lossy(&run.stdout).into_owned();
+        (run.status.code(), run.status.signal(), printed)
+    })
 }
 
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
@@ -111,8 +154,8 @@ fn constructors(symbols: &str) -> Result<(), String> {
 /// them as cases the target must hold.
 mod library {
     use super::{
-        ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped, soname,
+        ENA_CONSTRUCTOR, LINKED, LOADED, OPENED, SHARED_NATIVE, SIGBUS, constructors, ended,
+        foreign_entries, listing, probe, shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
@@ -125,9 +168,9 @@ mod library {
     #[test]
     fn the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor() {
         let library = shipped::library();
-        let linked = probe(library, "probe-linked", &["-lkestrike_c"]);
+        let linked = probe(library, LINKED.0, LINKED.1);
         assert_eq!(linked, LOADED, "the probe linked against the library");
-        let opened = probe(library, "probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]);
+        let opened = probe(library, OPENED.0, OPENED.1);
         assert_eq!(opened, LOADED, "the probe that loads through dlopen");
         let dynamic = listing("readelf", &["-d"], library);
         assert!(
@@ -138,6 +181,44 @@ mod library {
         let file = library.file_name().and_then(|name| name.to_str());
         assert_eq!(soname(&dynamic), file, "the soname in: {dynamic}");
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
+    }
+
+    /// Behind a load of either kind no signal's action is a handler. A
+    /// library whose load sets the native layer's SIGBUS handler lists that
+    /// signal's number here.
+    #[test]
+    fn a_load_of_either_kind_gives_no_signal_a_handler() {
+        let library = shipped::library();
+        for kind in [LINKED, OPENED] {
+            let listed = ended(library, kind, "signals");
+            assert_eq!(listed, (Some(0), None, "caught -\n".to_owned()), "{kind:?}");
+        }
+    }
+
+    /// A program that holds the library, loaded either way, ends by SIGBUS
+    /// on a bus fault of its own and prints nothing, as the same program
+    /// does without the library. Under a handler that the load set and that
+    /// returns from the fault, the read is tried again without end and the
+    /// probe ends by its alarm.
+    #[test]
+    fn a_bus_fault_of_the_program_s_own_ends_it_by_sigbus_behind_a_load_of_either_kind() {
+        let library = shipped::library();
+        for kind in [LINKED, OPENED] {
+            let faulted = ended(library, kind, "fault");
+            assert_eq!(faulted, (None, Some(SIGBUS), String::new()), "{kind:?}");
+        }
+    }
+
+    /// The SIGBUS handler that a program set ahead of its `dlopen` of the
+    /// library still stands behind the load, where the probe lists the
+    /// signal's number as handled, and runs on the program's bus fault. A
+    /// load that set the native layer's handler in its place would list the
+    /// same number and never run the program's.
+    #[test]
+    fn a_sigbus_handler_set_ahead_of_the_load_runs_on_the_program_s_fault() {
+        let handled = ended(shipped::library(), OPENED, "handled");
+        let printed = format!("caught {SIGBUS}\nown\n");
+        assert_eq!(handled, (Some(0), None, printed));
     }
 
     /// Five checks fail on their planted defects. The symbol listing of the

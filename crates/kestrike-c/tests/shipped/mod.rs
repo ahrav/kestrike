@@ -7,10 +7,11 @@
 //! defines `pthread_create` and `pthread_detach` among them, and so gives
 //! another artifact: no test reads that one. Every test target of the crate
 //! takes the library from [`library`], and so reads one file of one build.
-//! The targets share three more steps here: [`output`], which runs a child
+//! The targets share four more steps here: [`output`], which runs a child
 //! process to its end, [`own_dir`], which claims a directory for the
-//! program a case compiles, and [`program`], which compiles a program
-//! against the shipped library, runs it and gives what it printed.
+//! program a case compiles, [`built`], which compiles a program against the
+//! shipped library and hands its binary to the case, and [`program`], which
+//! runs that binary to a clean end and gives what it printed.
 
 use std::env;
 use std::fs;
@@ -63,14 +64,10 @@ pub fn own_dir(target: &str) -> PathBuf {
 /// and its source, and `link`'s words behind them, and returns what the
 /// program's run prints.
 ///
-/// The run path names the library's directory, so the loader finds the
-/// library there for a needed entry and for a `dlopen` by file name alike.
-/// The loader reads `:` and `$` in a run path as its own syntax, so a
-/// directory whose path holds either is refused. The program runs with an
-/// empty environment: Cargo gives a test process a library search path that
-/// holds the workspace's own builds, which the loader would search ahead of
-/// a run path. The binary stands in a directory of this call's own
-/// ([`own_dir`] under `target`), which a run that passes removes.
+/// The program is built and its directory removed as [`built`] states, and
+/// it runs with an empty environment: Cargo gives a test process a library
+/// search path that holds the workspace's own builds, which the loader
+/// would search ahead of a run path.
 pub fn program(
     library: &Path,
     target: &str,
@@ -78,6 +75,29 @@ pub fn program(
     compile: &mut Command,
     link: &[&str],
 ) -> String {
+    built(library, target, name, compile, link, |binary| {
+        output(Command::new(binary).env_clear())
+    })
+}
+
+/// Compiles a program as `name` with `compile`, a compiler with its words
+/// and its source, and `link`'s words behind them, and returns what `run`
+/// makes of the binary.
+///
+/// The run path names the library's directory, so the loader finds the
+/// library there for a needed entry and for a `dlopen` by file name alike.
+/// The loader reads `:` and `$` in a run path as its own syntax, so a
+/// directory whose path holds either is refused. The binary stands in a
+/// directory of this call's own ([`own_dir`] under `target`), which is
+/// removed once `run` has returned.
+pub fn built<T>(
+    library: &Path,
+    target: &str,
+    name: &str,
+    compile: &mut Command,
+    link: &[&str],
+    run: impl FnOnce(&Path) -> T,
+) -> T {
     let directory = library.parent().expect("the library has a directory");
     assert!(
         directory
@@ -98,9 +118,9 @@ pub fn program(
             .arg(directory)
             .args(link),
     );
-    let printed = output(Command::new(&binary).env_clear());
+    let ran = run(&binary);
     fs::remove_dir_all(&own).expect("the program's directory is removed");
-    printed
+    ran
 }
 
 /// Builds the shipped library on the first call of the process and returns

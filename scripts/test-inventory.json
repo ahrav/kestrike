@@ -7819,6 +7819,9 @@
           ],
           "tests": [
             "library::the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor",
+            "library::a_load_of_either_kind_gives_no_signal_a_handler",
+            "library::a_bus_fault_of_the_program_s_own_ends_it_by_sigbus_behind_a_load_of_either_kind",
+            "library::a_sigbus_handler_set_ahead_of_the_load_runs_on_the_program_s_fault",
             "library::control_each_check_fails_on_its_planted_defect"
           ]
         }
