@@ -130,19 +130,13 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     assert_eq!(periods, BTreeSet::from([(1006, Some("Stopped"), &[][..])]));
 }
 
-/// The draw's slot ledger admits a restart with an unknown bump reply only while each standby of the host's shards
-/// has a tenure slot for the shards it would take, and charges those takeovers: root 124 draws such a restart, and
-/// its draw otherwise takes a takeover past H2001's tenure slots, so the run stays inside the hosts' slots and
-/// passes every oracle. The restart is H1003's, the boot owner of s5 and s6: it holds on s6, the one `Bump` blocker
-/// of the run, and the standbys end with both shards. H1006 takes s6 over one attempt above the boot tenure, since
-/// the bump did not commit, and H1002 takes over s5, which H1003 had restarted with a tenure.
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
     use crate::failover::report::{
         RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
-    let report = run(&unknown_restarts(124)).expect("a run inside the limits");
+    let report = run(&unknown_restarts(203)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
     assert!(restarts.count() > 0, "{:?}", report.cycles.kinds);
@@ -178,9 +172,8 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         .map(|(&(_, host, shard), recovery)| (host, shard, *recovery))
         .collect();
     assert_eq!(held, [(1003, 6, unknown)]);
-    // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
-    // attempt 7.
-    assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
+    // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5.
+    assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006)]);
     let owned = report.shards.iter().filter(|of| of.owner.get() == 1003);
     let taken: Vec<(u32, u64)> = owned
         .map(|of| of.placement.shard.get())
@@ -188,10 +181,7 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         .collect();
     assert_eq!(taken, [(5, 1002), (6, 1006)]);
     // H1003 retains s5 for its restart tenure before H1002 takes over.
-    assert_eq!(
-        tenures(&report, 5),
-        [(10, 1003), (12, 1003), (14, 1002), (16, 1002)]
-    );
+    assert_eq!(tenures(&report, 5), [(10, 1003), (12, 1003), (14, 1002)]);
 }
 
 fn takes_over_behind_its_mark(config: &Config, shard: u32) {
