@@ -190,7 +190,12 @@ pub(super) fn cases(
 }
 
 pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
-    cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)
+    let mut cases = cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)?;
+    let last = "tenure-reach-witnessEndedPreemptMovesHolder";
+    let at = cases.iter().position(|case| case.fields().name == last);
+    let at = at.ok_or_else(|| Refusal(format!("tenure: the reclaim cases hold no case {last}")))?;
+    cases.splice(at + 1..at + 1, ready_cases()?);
+    Ok(cases)
 }
 
 #[rustfmt::skip]
