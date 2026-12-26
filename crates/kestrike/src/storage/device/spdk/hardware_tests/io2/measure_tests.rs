@@ -1578,7 +1578,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let added_staging = added.map(|name| format!("{name}.tmp"));
     let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
     let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
@@ -1598,7 +1598,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 12, "each name and its staging name");
+    assert_eq!(refusals, 14, "each name and its staging name");
 
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
@@ -2083,9 +2083,8 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2120,7 +2119,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }

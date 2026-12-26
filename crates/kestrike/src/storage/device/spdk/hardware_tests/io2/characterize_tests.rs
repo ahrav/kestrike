@@ -2226,7 +2226,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
     };
     assert_eq!(aliased(&unset, &given, held, &fio), Ok(()), "no entry");
     let mappings = crate::bind::MAPPINGS_NAME;
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
     let first = [CAPTURE_SAMPLES, mappings];
     let names: Vec<String> = (first.into_iter().chain(added))
         .flat_map(|name| [name.to_owned(), format!("{name}.tmp")])
@@ -2266,7 +2266,7 @@ fn an_input_or_fio_that_is_a_capture_samples_entry_by_device_and_inode_is_refuse
         std::fs::remove_file(&entry).unwrap();
         std::fs::write(&entry, "an earlier run's\n").unwrap();
     }
-    assert_eq!(refusals, 36, "each name, and each variable by its own");
+    assert_eq!(refusals, 42, "each name, and each variable by its own");
 
     let missing = Inputs {
         workload: outside.path().join("no-file"),

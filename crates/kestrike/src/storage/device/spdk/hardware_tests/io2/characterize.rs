@@ -172,9 +172,9 @@ in the directory the lock holds, the run is refused by KESTRIKE_CELL_STATE, so a
 that reaches one of the two under another spelling than the state path's is refused by that variable and
 not by its own.
 The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
-cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, soak-store,
-soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with .tmp behind
-its name; mappings, mappings.tmp and
+cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, cell-discard,
+soak-store, soak-store.kept, soak-store.removed, soak-store.retiring and soak-store.keeping, each also with
+.tmp behind its name; mappings, mappings.tmp and
 bind.lock inside cell-release; every entry inside soak-store, soak-store.kept and soak-store.removed, the
 store's records; and every entry whose name ahead of its first dot is soak-store. An input with
 a level that cannot be read, otherwise than as a missing entry, or whose path leads through more than forty
