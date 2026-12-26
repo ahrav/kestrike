@@ -71,6 +71,8 @@ const DISCARD: &str = "cell-discard";
 
 const HEAD_BYTES: u64 = 4096;
 
+const RECORD_BYTES: u64 = 65_535 * 34 + (1 << 20);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) bytes: u64,
@@ -553,6 +555,15 @@ pub(crate) fn pinned(sys: &Path, device: &str, volume: &str) -> Result<(), Strin
 
 /// `quarantined` permits an optional regular file named [`GATE`] alongside run directories.
 pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), String> {
+    quarantined_by(root, boot, user, &mut |_| {})
+}
+
+pub(crate) fn quarantined_by(
+    root: &Path,
+    boot: &str,
+    user: u32,
+    ahead: &mut dyn FnMut(&Path),
+) -> Result<(), String> {
     let failed =
         |path: &Path, error: std::io::Error| format!("{} cannot be read: {error}", path.display());
     for entry in fs::read_dir(root).map_err(|error| failed(root, error))? {
@@ -575,7 +586,7 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
             ));
         }
         let mark = path.join(UNSTOPPED);
-        if let Some(held) = held(&mark)?
+        if let Some(held) = held(&mark, HEAD_BYTES)?
             && !stale(&held, boot)
         {
             return Err(format!(
@@ -584,7 +595,8 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
             ));
         }
         for record in bound(&path)? {
-            if let Some(held) = held(&record)?
+            ahead(&record);
+            if let Some(held) = held(&record, RECORD_BYTES + 1)?
                 && !stale(&boot_line(&held), boot)
             {
                 return Err(format!(
@@ -598,9 +610,10 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
     Ok(())
 }
 
+/// Reading `mappings` again ensures the scan sees a record even if one rename moves it between `mappings` and `cell-discard` during the scan.
 fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
     let handoff = run.join(HANDOFF);
-    let mut records = vec![run.join(MAPPINGS), run.join(DISCARD)];
+    let mut records = vec![run.join(MAPPINGS), run.join(DISCARD), run.join(MAPPINGS)];
     match fs::symlink_metadata(&handoff) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(records),
         Err(error) => Err(format!("{} cannot be read: {error}", handoff.display())),
@@ -616,21 +629,23 @@ fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// `held` returns `Ok(None)` for a missing entry and `Ok(Some(Vec::new()))` for a non-regular entry.
-fn held(path: &Path) -> Result<Option<Vec<u8>>, String> {
+fn held(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
-        Ok(found) if found.is_file() => custody::read_held(path, &found, HEAD_BYTES).map(Some),
+        Ok(found) if found.is_file() => custody::read_held(path, &found, limit).map(Some),
         Ok(_) => Ok(Some(Vec::new())),
     }
 }
 
 fn boot_line(record: &[u8]) -> Vec<u8> {
-    record
+    let mut boots = record
         .split(|byte| *byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"boot="))
-        .map(<[u8]>::to_vec)
-        .unwrap_or_default()
+        .filter_map(|line| line.strip_prefix(b"boot="));
+    match (boots.next(), boots.next()) {
+        (Some(only), None) if record.len() as u64 <= RECORD_BYTES => only.to_vec(),
+        _ => Vec::new(),
+    }
 }
 
 fn stale(held: &[u8], boot: &str) -> bool {
