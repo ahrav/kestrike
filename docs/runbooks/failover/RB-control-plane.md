@@ -205,8 +205,11 @@
     prints behind its first tick's publish where its state directory gave it no seal stamp to stand above. Behind
     that line a clock that stepped back across the restart, or that ran ahead through the last four runs and was
     set right, makes a verifier refuse the run's statuses; a run that read the stamp seals above it, and a
-    verifier that kept the directory's earlier runs accepts it
-    ([the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line, read the
+    verifier that kept the directory's earlier runs accepts it where each of those runs sealed above the stamp
+    of the run before it ([the reconciler guide](../../agents/reconciler.md#status-output)). Read the journal
+    back to the time the clock was set right. The line of any run since then counts for each later run: a later
+    run reads the low stamp that the refused run wrote and prints no line. A run of an earlier build prints
+    none. Where the journal holds no such line, read the
     schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
     invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
     and the start that `--timestamp=unix` prints as `ExecMainStartTimestamp=@<seconds>`, a count of seconds since the Unix
@@ -1234,17 +1237,21 @@
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
     which ends with the operating system's words where a system call failed.
     `No space left on device (os error 28)`: the file system under `{state_dir}` is full; read
-    `df -h {state_dir}`, and the disk needs no repair. `Read-only file system (os error 30)`: the kernel made
+    `df -h {state_dir}` and `df -i {state_dir}`, since a file system out of inodes gives the same error, and
+    the disk needs no repair. Free space outside `{state_dir}`, and move or remove no entry of it.
+    `Read-only file system (os error 30)`: the kernel made
     that file system read-only; read `findmnt -n -o OPTIONS -T {state_dir}` for `ro` and
     `journalctl -k -n 100` for the errors of its device. `Input/output error (os error 5)`: the disk failed a
     write or a sync; read the same lines of the kernel. `Too many open files (os error 24)`: a raise that
     writes the watermark whole met the unit's descriptor limit
     ([the reconciler guide](../../agents/reconciler.md#deployment)); read
-    `systemctl show -p LimitNOFILE kestrike-reconciler`, repair no disk, and escalate to `{escalation_owner}`
-    with the line and the limit. `the watermark file has more than one hard link` and
+    `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, of which `LimitNOFILESoft` is the
+    limit that an open of the service meets, repair no disk, and escalate to `{escalation_owner}`
+    with the line and the reply. `the watermark file has more than one hard link` and
     `the file watermark stands on another mount than its directory`: the branch below for exit 4 with the same
     text applies. `entity not found`: the name `watermark` holds another file than the one the service wrote,
-    or none, which is a lost or replaced file. Record the line whole with what each read printed. Another
+    which is a replaced file. `No such file or directory (os error 2)`: the name `watermark` is gone, which is
+    a lost file. Record the line whole with what each read printed. Another
     error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under
     `{state_dir}` is one cause among those above. The line names the first failed step of one write and rules
     out no second cause, so the reads that follow stand in every case. Read whether a mount covers the entry
@@ -1599,10 +1606,13 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   whose row reads `Initial` and three for each other shard, so 3,001 for 1,000 shards with records, and the
   added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top.
   Where `<w>` is the greatest, the watermark's writes took the time, and the store's table answered in
-  `<s>`: the disk under `{state_dir}` answers late. Read `df -h {state_dir}` and `journalctl -k -n 100` for
-  that disk, and escalate to `{escalation_owner}` with the lines and both reads. A tick raises a mark for
+  `<s>`. Divide `<w>` by `<n>` first: the quotient is the mean time of one watermark write of that tick with
+  its sync. A tick raises a mark for
   each shard record that changed, and the first tick behind `init` one for each shard record, so `<n>`
-  reads 0 on most ticks. A line that ends at `<k> reads` is an earlier build's and counts the watermark's
+  reads 0 on most ticks, and on that first tick `<w>` can be the greatest over a disk that answers in time.
+  Where the mean is long, the disk under `{state_dir}` answers late: read `df -h {state_dir}` and
+  `journalctl -k -n 100` for that disk. Escalate to `{escalation_owner}` with the lines, that mean and both
+  reads. A line that ends at `<k> reads` is an earlier build's and counts the watermark's
   writes in `<s>`.
   A line that names no source, an earlier build's: escalate the measured overrun to `{escalation_owner}`
   with the readings. The row
@@ -1659,11 +1669,14 @@ the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, 
 host is suspended, and the window on the evaluator's receive clock. A run seals no lower than one microsecond
 above the stamp of the `status.sealed` it read in `{state_dir}` at its start, so a wall-clock step back across a
 restart, or a clock set right behind runs under a clock that ran ahead, leaves its statuses accepted by a
-verifier that kept the earlier runs. Where the run read no stamp, which its line
+verifier that kept the earlier runs, where each of those runs sealed above the stamp of the run before it.
+Where the run read no stamp, which its line
 `..., so this run's seals carry the wall clock's reading` says behind its first tick's publish, a verifier can
 refuse the new run's statuses as `Duplicate` until a new seal carries a
-stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state
-([the reconciler guide](../../agents/reconciler.md#status-output)).
+stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state.
+Read the journal back to the time the clock was set right. The line of any run since then counts for each later
+run: a later run reads the low stamp that the refused run wrote and prints no line. A run of an earlier build
+prints none ([the reconciler guide](../../agents/reconciler.md#status-output)).
 
 ## A report the reconciler refused
 
