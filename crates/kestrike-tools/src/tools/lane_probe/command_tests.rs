@@ -42,7 +42,8 @@ impl Read for Pieces {
     }
 }
 
-/// A copy that keeps what it is given until `left` writes have passed and then fails each write.
+/// A copy that keeps what it is given but for one write, the one that `left` writes stand ahead of, which
+/// fails.
 struct Copy {
     kept: Vec<u8>,
     left: usize,
@@ -50,10 +51,11 @@ struct Copy {
 
 impl Write for Copy {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.left == 0 {
+        let fails = self.left == 0;
+        self.left = self.left.wrapping_sub(1);
+        if fails {
             return Err(io::Error::from_raw_os_error(libc::EFBIG));
         }
-        self.left -= 1;
         self.kept.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -99,7 +101,10 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
     assert!(unread.is_none());
     let unwritten = unwritten.expect("the second write failed");
     assert_eq!(unwritten.raw_os_error(), Some(libc::EFBIG));
-    assert_eq!(copy.kept, b"Compiling\n");
+    assert_eq!(
+        copy.kept, b"Compiling\n",
+        "no piece is written behind the failed write"
+    );
     assert!(
         stream.0.is_empty(),
         "the stream is read to its end behind the failed write"
