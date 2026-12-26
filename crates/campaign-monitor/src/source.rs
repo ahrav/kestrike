@@ -865,7 +865,10 @@ mod tests {
         let error = Source::local("no-such\u{1b}]0;x", "/s")
             .fetch(Limits::default())
             .unwrap_err();
-        assert!(error.starts_with("no-such?]0;x: "), "{error}");
+        assert!(
+            error.starts_with("cannot start `no-such?]0;x`, a name looked up on PATH: "),
+            "{error}"
+        );
     }
 
     #[test]
