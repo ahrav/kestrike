@@ -124,6 +124,7 @@ fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
     for name in ["sudo", "apt-get", "opam"] {
         executable(&stub.join(name), INSTALLER);
     }
+    launcher_programs(&stub);
     let herd = stub.join("herd7");
     match fs::remove_file(&herd) {
         Ok(()) => {}
@@ -137,6 +138,16 @@ fn checker_bin(lane: &Lane, version: Option<&str>, code: i32) -> PathBuf {
         executable(&herd, &text);
     }
     stub
+}
+
+fn launcher_programs(stub: &Path) {
+    for name in ["git", "rustup"] {
+        let link = stub.join(name);
+        if absent(&link) {
+            symlink(which(name), &link)
+                .unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+        }
+    }
 }
 
 /// `stale` replaces an existing `failure.txt` with the sentinel `stale`, distinct from every

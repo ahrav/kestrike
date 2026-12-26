@@ -747,6 +747,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
         ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "true"),
         ("CARGO_BUILD_BUILD_DIR", "/elsewhere/build"),
+        ("CARGO_BUILD_TARGET_DIR", "/elsewhere/target"),
     ];
     let run = run_file(&lane, "listed\n");
     let dump = lane.path("cargo-env-dump.txt");

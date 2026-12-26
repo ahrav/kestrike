@@ -12,6 +12,7 @@ use crate::rust_lane_deadline::{cut, lane_script};
 use super::Lane;
 use super::commit::{SCRIPT, checkout, moving, record, tooled};
 use super::fixture::git;
+use super::tool::evidenced;
 
 const KEPT: &str = "toolchains.txt";
 
@@ -107,10 +108,11 @@ fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_reco
         for (tracked, state) in records
             .iter()
             .map(|name| (name, "read"))
-            .chain([(&"receipt.json", "torn"), (&"receipt.json", "owned")])
+            .chain(["torn", "headless", "owned"].map(|state| (&"receipt.json", state)))
         {
             cases += 1;
             let root = checkout(&lane, &format!("case-{cases}"));
+            evidenced(&root);
             let evidence = root.join("evidence");
             seeded(&root, records);
             let named = format!("evidence/{tracked}");
@@ -119,17 +121,27 @@ fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_reco
             fs::write(evidence.join(tracked), "an edit of the user\n").expect("an edit");
             let before = listed(&evidence);
             let mut command = script(&lane, &root, words);
-            let mut reason = "Git cannot say whether a repository tracks a record".to_owned();
+            let (at, held) = (root.display(), evidence.display());
+            let unnamed = format!("git rev-parse --git-dir could not name a directory at {at} for");
+            let mut reason = format!("{unnamed} {held}, whose records a lane writes and removes");
             match state {
-                "torn" => fs::write(root.join(".git/index"), "torn\n").expect("a torn index"),
+                "torn" => {
+                    fs::write(root.join(".git/index"), "torn\n").expect("a torn index");
+                    reason = reason.replace(&unnamed, "git ls-files could not list");
+                }
+                "headless" => fs::write(root.join(".git/HEAD"), "torn\n").expect("a torn HEAD"),
                 "owned" => drop(command.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")),
-                _ => reason = format!("a repository tracks {tracked}"),
+                _ => {
+                    reason = format!(
+                        "a lane writes and removes its records under EVIDENCE, and Git tracks {named} under {held}"
+                    );
+                }
             }
             let step = lane.run(command);
             let shows = format!("{words:?} {tracked} {state}: {step:?}");
             assert_eq!(step.code, Some(2), "{shows}");
-            let said = format!("{}: {reason} of the evidence directory ", words[0]);
-            assert!(step.stderr.starts_with(&said), "{shows}");
+            let said = format!("{}: {reason}\n", words[0]);
+            assert!(step.stderr.ends_with(&said), "{shows}");
             assert_eq!(listed(&evidence), before, "{shows}");
             for name in records {
                 let kept = match name == tracked {
@@ -157,6 +169,7 @@ fn a_start_removes_every_untracked_record_ahead_of_its_lock_digest() {
     for (at, (words, records)) in lanes().into_iter().enumerate() {
         for repository in [true, false] {
             let root = checkout(&lane, &format!("start-{at}-{repository}"));
+            evidenced(&root);
             if !repository {
                 fs::remove_dir_all(root.join(".git")).expect("the repository leaves");
             }

@@ -4,9 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::pre_push_checks::push::Run;
+use crate::restart::executable;
 use crate::rust_lane_deadline::{cut as functions_of, lane_script};
 
 use super::fixture::git;
+use super::tool::supervising;
 use super::{Lane, made};
 
 pub(super) const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -270,7 +272,7 @@ const TOOL: &str = "#!/bin/bash\ncase \"$1 ${2-}\" in\n  \"lane-read tlc-prefix\
 pub(super) fn tooled(lane: &Lane, name: &str) -> PathBuf {
     let root = checkout(lane, name);
     made(&root.join("scripts"));
-    fs::write(root.join("scripts/tool.sh"), TOOL).expect("the stand-in launcher");
+    executable(&root.join("scripts/tool.sh"), &supervising(TOOL));
     let entry = root.join("home/.cache/kestrike-tlc/0123456789abcdef-0123456789abcdef");
     fs::create_dir_all(entry.join("jdk/bin")).expect("the cache entry");
     fs::write(entry.join("tla2tools.jar"), "a jar\n").expect("the jar");

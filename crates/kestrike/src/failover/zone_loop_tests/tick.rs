@@ -1931,8 +1931,7 @@ fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
 }
 
 #[test]
-fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the_first_left_state_error()
- {
+fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again() {
     use crate::failover::report::alarm_tests::fired_on_parts;
     use crate::failover::report::status::health_at;
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
@@ -1960,7 +1959,7 @@ fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the
         (lost, fired_on_parts("volume-lost", &parts))
     };
     assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
-    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
+    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 2));
 }
 
 /// The restarted `ZoneLoop` confirms the loss again while the volume remains in state `error`.

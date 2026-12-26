@@ -36,7 +36,7 @@ fn tool() -> &'static str {
 
 fn forwarded() -> String {
     format!(
-        "[ \"$1\" = plants-due ] && exec '{}' \"$(dirname \"$0\")/..\" \"$@\"\n",
+        "case \"$1\" in plants-due | lane-read | lane-supervise) exec '{}' \"$(dirname \"$0\")/..\" \"$@\" ;; esac\n",
         tool()
     )
 }

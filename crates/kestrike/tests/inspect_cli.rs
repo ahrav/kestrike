@@ -582,6 +582,94 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `closed_pipe` returns the write end of a pipe whose read end is closed, after a probe write fails with
+/// `EPIPE`. A child that another case forks while both ends are open holds a copy of the read end until its
+/// `execve`.
+fn closed_pipe() -> fs::File {
+    use std::io::Write;
+    let (reader, writer) = std::io::pipe().expect("premise: a pipe");
+    drop(reader);
+    let mut writer = fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        match writer.write(b"x") {
+            Err(refusal) => break refusal,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "premise: the pipe's read end stayed open for ten seconds"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        refusal.raw_os_error(),
+        Some(libc::EPIPE),
+        "premise: a pipe whose reader has gone"
+    );
+    writer
+}
+
+#[test]
+fn a_closed_pipe_exits_2_and_a_stream_closed_at_the_start_leaves_each_status() {
+    use std::os::unix::process::CommandExt;
+    let dir = scratch("closed-streams");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let scan: [&OsStr; 2] = ["--image".as_ref(), image.as_os_str()];
+    let bogus: [&OsStr; 1] = ["--bogus".as_ref()];
+    let command = |args: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command.env_clear().args(args);
+        command
+    };
+    let report = command(&scan).stdout(closed_pipe()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&report.stderr);
+    assert_eq!(
+        status(&report),
+        Some(2),
+        "a report on a closed pipe: {stderr}"
+    );
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    let usage = command(&bogus).stderr(closed_pipe()).output().unwrap();
+    assert_eq!(
+        (status(&usage), usage.stdout.as_slice()),
+        (Some(2), &[][..]),
+        "a usage error whose diagnostic a closed pipe refuses"
+    );
+    let whole = scan_stdout(&image);
+    for (args, descriptor, expected) in [(&scan[..], 1, 0), (&scan[..], 2, 0), (&bogus[..], 2, 2)] {
+        let mut command = command(args);
+        // SAFETY: The hook calls the async-signal-safe `close` between fork and exec.
+        unsafe {
+            command.pre_exec(move || match libc::close(descriptor) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let run = command.output().unwrap();
+        assert_eq!(
+            status(&run),
+            Some(expected),
+            "{args:?} with descriptor {descriptor} closed at the start: {run:?}"
+        );
+        if descriptor == 2 && expected == 0 {
+            assert_eq!(run.stdout, whole, "the report with standard error closed");
+        }
+    }
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn scan_stdout(image: &Path) -> Vec<u8> {
+    let whole = scan(image);
+    assert_eq!(
+        status(&whole),
+        Some(0),
+        "premise: the image scans to exit 0"
+    );
+    whole.stdout
+}
+
 #[test]
 fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     use std::os::unix::process::ExitStatusExt;
@@ -3678,4 +3766,95 @@ mod clock_probe {
         );
         assert_eq!(status(&probe(&fixture, &settings())), Some(1));
     }
+}
+
+#[test]
+fn bind_record_and_bind_starts_exit_2_where_standard_output_takes_no_report() {
+    use std::os::unix::process::CommandExt;
+    const LIMIT: u64 = 1 << 20;
+    let dir = scratch("refused-reports");
+    let rows: [&[&str]; 2] = [
+        &[
+            "bind-record",
+            "--state-dir",
+            "relative",
+            "--volume",
+            "vol-0123456789abcdef0",
+            "--address",
+            "0000:00:1f.0",
+        ],
+        &["bind-starts", "--ran", "30", "--span", "1"],
+    ];
+    for words in rows {
+        let command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command.env_clear().args(words);
+            command
+        };
+        let open = command().output().unwrap();
+        assert_eq!(
+            (status(&open), open.stdout.is_empty()),
+            (Some(0), false),
+            "premise: {words:?} prints a report over open streams: {open:?}"
+        );
+        let reader = fs::File::open("/dev/null").unwrap();
+        let at_limit = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(words[0]))
+            .unwrap();
+        at_limit.set_len(LIMIT).unwrap();
+        let mut capped = command();
+        // SAFETY: Between fork and exec, the hook uses stack storage, async-signal-safe signal calls, and
+        // `getrlimit` and `setrlimit`, which glibc documents as AS-Safe. `SIG_DFL` selects the default signal
+        // action. `signal` is a zeroed set that `sigemptyset` and `sigaddset` fill before `sigprocmask` reads
+        // it, and a null old mask is valid. `held` is writable storage for one `rlimit`, which each
+        // `getrlimit` fills before `setrlimit` reads the changed copy.
+        unsafe {
+            capped.pre_exec(|| {
+                let done = |done: bool| match done {
+                    true => Ok(()),
+                    false => Err(std::io::Error::last_os_error()),
+                };
+                let mut signal: libc::sigset_t = std::mem::zeroed();
+                done(libc::sigemptyset(&mut signal) == 0)?;
+                done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+                done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+                done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+                let mut held: libc::rlimit = std::mem::zeroed();
+                done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut held) == 0)?;
+                held.rlim_cur = LIMIT;
+                done(libc::setrlimit(libc::RLIMIT_FSIZE, &held) == 0)?;
+                done(libc::getrlimit(libc::RLIMIT_CORE, &mut held) == 0)?;
+                held.rlim_cur = 0;
+                done(libc::setrlimit(libc::RLIMIT_CORE, &held) == 0)
+            });
+        }
+        let runs = [
+            (
+                "a descriptor opened for reading alone",
+                command().stdout(reader).output().unwrap(),
+            ),
+            (
+                "a regular file at the file size limit",
+                capped.stdout(at_limit).output().unwrap(),
+            ),
+        ];
+        for (what, run) in runs {
+            let printed = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                status(&run),
+                Some(2),
+                "{words:?} with standard output on {what}: {run:?}"
+            );
+            assert!(
+                printed.starts_with(&format!(
+                    "kestrike-inspect: {}: writing the report: ",
+                    words[0]
+                )) && printed.lines().count() == 1,
+                "{words:?} with standard output on {what}: one line that names the report: {printed}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
