@@ -34,7 +34,8 @@
 //!   [`Burst`] only when its port's device lease and every pool's device
 //!   name one device that the registration leased. [`EnaPort`] runs the ENA port
 //!   only as qualified, starts it only over a verified registration, proves
-//!   its DMA stop by clearing bus mastering before the driver frees anything,
+//!   its DMA stop by clearing bus mastering and reading the function with no
+//!   request pending before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest

@@ -5,8 +5,8 @@
 //! the supervisor to contain the host and keeps the device lease, so the arena stays registered and held.
 //!
 //! The tests run over a leased detached `EnaPort` whose scripted driver stop would return 0. One fault:
-//! the PCI function refuses the bus-master clear, in each of the four ways `Function::set_bus_master`
-//! can refuse it. The command register reads all zeroes before the write; the clear writes all zeroes, so
+//! the PCI function refuses the bus-master clear, in four ways. The command register reads all zeroes
+//! before the write; the clear writes all zeroes, so
 //! its read-back proves nothing; the device sets the bit again between the write and the read-back; or
 //! the clear reads back and the function's Transactions Pending stays set through the clear's wait.
 //! The stop must return `Err(Unproven)` without calling the driver stop, ask for containment once, grant

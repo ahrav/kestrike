@@ -214,9 +214,10 @@
 //!   a contained start writes none of that log. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
-//!   its function's bus mastering shown off on its polling thread:
+//!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
-//!   function, and read, with nothing written, where it is not. Where
+//!   function, and read, with nothing written, where it is not, and
+//!   behind either no request of the function's own pending. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -256,7 +257,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
-//! function's bus mastering was not shown off parks its starter
+//! function was not shown stopped, its bus mastering off and no request
+//! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling

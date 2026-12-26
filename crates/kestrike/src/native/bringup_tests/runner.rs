@@ -1,4 +1,4 @@
-//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function's bus mastering shown off: cleared and read back, or read off with nothing written where no port shows its start to control the function.
+//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function shown stopped: its bus mastering cleared and read back, or read off with nothing written where no port shows its start to control the function, and, read behind either, no request of the function's own pending.
 
 use std::sync::mpsc;
 
@@ -7,7 +7,7 @@ use super::*;
 use crate::net::ena_hardware_tests::{Unexpected, stopped_or_held};
 
 /// The notice a parked thread of the runner attempts, as the hold is given it.
-const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
+const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
 /// The scripted function's command register as the fixture makes it, live with bus mastering on.
 const LIVE: u16 = 0x0406;

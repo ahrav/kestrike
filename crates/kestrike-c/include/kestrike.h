@@ -118,11 +118,13 @@ extern "C" {
  * not enter the environment's native initialization, whose probe maps,
  * enables and resets the function, and touched no function.
  * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
- * initialization, or the function's bus mastering read off, by a read where
- * the library made no write. KESTRIKE_START_STAGE_REGISTRATION through
+ * initialization, or the function's bus mastering read off with no
+ * request of its own pending, by reads where the library made no write.
+ * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
- * mastering read off, by a proven stop of the port, by the library's own
- * clear read back, or by a read where the library made no write. The
+ * mastering read off with no request of its own pending, by a proven stop
+ * of the port, by the library's own clear read back, or by a read where
+ * the library made no write. The
  * library clears a function's bus mastering only where a port of this
  * start's environment holds the function; where none does, it writes
  * nothing and reads the function's command register once. So behind each
@@ -653,14 +655,16 @@ uint32_t kestrike_version(void);
  *     KESTRIKE_START_STAGE_ENVIRONMENT
  *                               may end: this call did not enter that
  *                               initialization, or the network function's
- *                               bus mastering read off, by a read where
- *                               the library made no write. Where neither
+ *                               bus mastering read off with no request of
+ *                               its own pending, by reads where the
+ *                               library made no write. Where neither
  *                               holds, the call does not return
  *     KESTRIKE_START_STAGE_REGISTRATION through
  *     KESTRIKE_START_STAGE_DRIVER, by their numbers
  *                               may end: the network function's bus
- *                               mastering read off, by a proven stop of
- *                               the port, by the library's own clear read
+ *                               mastering read off with no request of its
+ *                               own pending, by a proven stop of the
+ *                               port, by the library's own clear read
  *                               back, or by a read where the library made
  *                               no write. Where none shows it, the call
  *                               does not return
@@ -671,8 +675,9 @@ uint32_t kestrike_version(void);
  *   kestrike_stop returns
  *     KESTRIKE_OK               may end, whatever the report reads: the
  *                               network function's bus mastering read
- *                               off, by a proven stop of the port or by
- *                               the library's own clear read back. Where
+ *                               off with no request of its own pending,
+ *                               by a proven stop of the port or by the
+ *                               library's own clear read back. Where
  *                               neither shows it, the call does not
  *                               return. `held` names what the process
  *                               keeps until it ends

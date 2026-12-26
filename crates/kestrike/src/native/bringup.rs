@@ -1174,12 +1174,14 @@ impl<P: Platform> Stages<P> for Native {
 /// life of the process, as behind a held release.
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
-/// end only with the network function's bus mastering shown off, or on a
-/// host whose IOMMU contains the function. Shown off is one of two
-/// readings: a clear with its read-back, where a port of the start's own
+/// end only with the network function shown stopped, or on a
+/// host whose IOMMU contains the function. Shown stopped is bus mastering
+/// shown off by one of two
+/// readings, a clear with its read-back, where a port of the start's own
 /// environment shows the start to control the function, and one read of
 /// the command register that finds bus mastering off, with nothing
-/// written, where none does. The rule binds a
+/// written, where none does, and, read behind either, the function
+/// showing no request of its own pending. The rule binds a
 /// start that entered its environment's native initialization: the probe
 /// there turns the function's bus mastering on, and the release clears it
 /// through an attached port's stop, or, for a start whose caller claimed
@@ -1191,7 +1193,7 @@ impl<P: Platform> Stages<P> for Native {
 /// that holds ahead of that proof, and an unwind out of this call can each
 /// leave the function's bus mastering on, and neither the call's return
 /// nor the process's exit shows the device's writes stopped. The caller
-/// then shows the function's bus mastering off itself, and where it
+/// then shows the function stopped itself, and where it
 /// cannot, it keeps its process until the device is contained from
 /// outside. A hosted start ([`hosted`](super::hosted)) is the example for
 /// a call that returns: it reads the function's stop behind the return,
