@@ -1620,6 +1620,7 @@ fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it
     let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
     let kept = cleared(path, &name);
     let lines = kept.join("\n");
+    let converted = kept.join("\r\n");
     let rows = [
         (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
         (format!("{}\n", kept[0]), false),
@@ -1632,6 +1633,18 @@ fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it
             true,
         ),
         (format!("{lines}\nunset {name}\n"), true),
+        // A checkout that converts line endings writes each line's end as CR LF. One carriage return
+        // directly ahead of a line feed belongs to the line's end; any other is a byte of its line.
+        (
+            format!("#!/bin/bash\r\n{converted}\r\n  exit 2\r\n}}\r\n"),
+            false,
+        ),
+        (
+            format!("{}\r\n", converted.replacen(" && ", " \r&& ", 1)),
+            true,
+        ),
+        (format!("{converted}\r\nexport {name}=shipped\r\n"), true),
+        (format!("export \\\r\n{converted}\r\n"), true),
     ];
     let mut read = Vec::new();
     for (text, _) in &rows {
