@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "apply", "cleared", "command", "digest", "outputs", "prefix", "register", "scratch",
-            "sums"
+            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "register",
+            "scratch", "sums"
         ])
     );
     for module in declared {
@@ -132,6 +132,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     for words in [
         &[][..],
+        &["answer"],
+        &["answer", "/a"],
         &["arm-part"],
         &["prefix"],
         &["arm-part", "/a", "/b"],
@@ -238,6 +240,102 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
     assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
     let words = ["digest-prefixes", install, "/opt", &line].map(OsStr::new);
     assert_eq!(ran(&words), (Some(0), "raw\n".to_owned(), String::new()));
+}
+
+/// What the word `answer` gives for the query `query` over the metadata path `/metadata`, where
+/// `bin`, a directory that holds a stand-in `pkg-config`, leads the tool's `PATH`.
+fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let led = std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap_or_else(|error| panic!("{} cannot stand in PATH: {error}", bin.display()));
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .args(["native-install", "answer", "/metadata"]);
+    command.args(query).env("PATH", led);
+    let output = bounded(command, LIMIT);
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// `answer METADATA ARGUMENT...` starts `pkg-config` with the ARGUMENTs and with both of its
+/// search path variables set to METADATA, and prints the words of the answer one a line: the
+/// flags' four, parted in the answer by one space and by two, and the one word of a value. The
+/// `--exists` query answers by its exit status, so the word prints nothing at exit 0 whatever the
+/// stand-in printed. Every other outcome is one line on standard error at exit 1, with nothing on
+/// standard output: a query that printed its line and exited 3, by the query, the status and
+/// what the stand-in wrote to standard error; an answer that holds a tab, by the query, the byte
+/// and its offset; a stand-in that writes without end, by the bound, inside the case's limit;
+/// and a query outside the reader's lists, for which the word starts no `pkg-config`.
+#[test]
+fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
+    const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "printf '%s %s\\n' \"$PKG_CONFIG_PATH\" \"$PKG_CONFIG_LIBDIR\" >> {}\n",
+            "case \"$*\" in\n",
+            "  '--cflags libdpdk spdk_nvme spdk_env_dpdk')",
+            " echo '-I/x/include  -include rte_config.h -mcpu=stub ' ;;\n",
+            "  '--variable=prefix libdpdk') echo /x ;;\n",
+            "  '--print-errors --exists libdpdk') echo 25.03.0 ;;\n",
+            "  '--static --libs libdpdk') echo '-L/x/lib -lm'; echo gone >&2; exit 3 ;;\n",
+            "  '--variable=libdir libdpdk') printf '/x\\tlib\\n' ;;\n",
+            "  '--libs-only-L spdk_nvme') exec yes -- -L/x/lib ;;\n",
+            "esac\n",
+        ),
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let printed = |lines: &str| (Some(0), lines.to_owned(), String::new());
+    let flags = ["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"];
+    let four = "-I/x/include\n-include\nrte_config.h\n-mcpu=stub\n";
+    assert_eq!(answered(&case.0, &flags), printed(four));
+    let prefix = ["--variable=prefix", "libdpdk"];
+    assert_eq!(answered(&case.0, &prefix), printed("/x\n"));
+    let exists = ["--print-errors", "--exists", "libdpdk"];
+    assert_eq!(answered(&case.0, &exists), printed(""));
+    let starts = fs::read_to_string(&started).unwrap();
+    assert_eq!(starts, "/metadata /metadata\n".repeat(3));
+    let refused = |what: &str| (Some(1), String::new(), format!("native-install: {what}\n"));
+    assert_eq!(
+        answered(&case.0, &["--static", "--libs", "libdpdk"]),
+        refused(&format!(
+            "pkg-config --static --libs libdpdk ended with status 3 (row A1 {TABLE}: gone"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--variable=libdir", "libdpdk"]),
+        refused(&format!(
+            "pkg-config --variable=libdir libdpdk answered the byte 0x09 at offset 2, which is \
+             neither a space nor a byte of a word, 0x21 to 0x7e without the backslash (row A4 \
+             {TABLE}"
+        ))
+    );
+    assert_eq!(
+        answered(&case.0, &["--libs-only-L", "spdk_nvme"]),
+        refused(&format!(
+            "pkg-config --libs-only-L spdk_nvme answered more than 65536 bytes (row A2 {TABLE}"
+        ))
+    );
+    fs::remove_file(&started).unwrap();
+    assert_eq!(
+        answered(&case.0, &["--variable=prefix", "spdk_nvme"]),
+        refused(&format!(
+            "pkg-config --variable=prefix spdk_nvme is no query of the reader (row A1 {TABLE}"
+        ))
+    );
+    assert!(
+        !started.exists(),
+        "the word started pkg-config for a query outside the reader's lists"
+    );
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside

@@ -20,19 +20,6 @@ const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
 
-/// Texts that join `-lasan` to another word, or to an end of the text, by a white space other
-/// than a space. [`sanitizer`] finds no such word in them, and the link plan, which splits
-/// libdpdk's libraries at every white space, finds it: a case of `metadata_tests` gives the same
-/// texts to both.
-pub(crate) const JOINED: [&str; 6] = [
-    "-lm\t-lasan",
-    "-lasan\t-lm",
-    "-lm\n-lasan",
-    "-lm\u{a0}-lasan -lc",
-    "-lasan\r",
-    "\t-lasan",
-];
-
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
         .iter()
@@ -375,18 +362,14 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// prefix is digested with two equal prefixes. The words the build script hands the digest script
 /// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
 /// that order, ahead of the include root, and are the include root alone where the rule gives no
-/// prefixes. They are formed from the text `pkg-config` printed for the prefix: its final line
-/// feeds are no part of the prefix and every other byte is, so a prefix with a space, a tab or a
-/// carriage return at either end, or with a line feed ahead of it, is another path than the
-/// include root's parent, and text that
-/// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
-/// parent. The word `digest-prefixes` of the tool `native-install` holds the same rule for
+/// prefixes. They are formed from the prefix's one word as the reader of `pkg-config`'s answers
+/// gives it; the cases of `answer_tests` hold which answers give a word. The word
+/// `digest-prefixes` of the tool `native-install` holds the same rule for
 /// `native/install.sh record`, on the bytes `record` hands it; the case below gives one table of
 /// rows to both holders, and cases of the tools crate hold `record` itself over stand-in
 /// installs: `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`,
 /// a record's root and an install's prefix that give none, and
-/// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`. Text
-/// that is no UTF-8 is held by this case alone.
+/// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`.
 #[test]
 fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
@@ -396,31 +379,11 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
         prefixes("/opt/spdk", install, &local),
         Some(["/opt/spdk", "/usr/local"])
     );
-    for printed in [&b"/opt/spdk"[..], b"/opt/spdk\n", b"/opt/spdk\n\n"] {
-        assert_eq!(
-            digest_words(printed, install, &local),
-            ["--prefixes", "/opt/spdk", "/usr/local", install],
-            "{printed:?}"
-        );
-    }
-    for printed in [
-        &b"/opt\n"[..],
-        b"/opt/spdk \n",
-        b" /opt/spdk\n",
-        b"/opt/spdk\t\n",
-        b"/opt/spdk\r\n",
-        b"/opt/spdk\n ",
-        b"\n/opt/spdk\n",
-        b"/opt/sp\xffdk\n",
-    ] {
-        assert_eq!(
-            digest_words(printed, install, &local),
-            [install],
-            "{printed:?}"
-        );
-    }
-    let lossy = "/opt/sp\u{fffd}dk/include";
-    assert_eq!(digest_words(b"/opt/sp\xffdk\n", lossy, &local), [lossy]);
+    assert_eq!(
+        digest_words("/opt/spdk", install, &local),
+        ["--prefixes", "/opt/spdk", "/usr/local", install]
+    );
+    assert_eq!(digest_words("/opt", install, &local), [install]);
     assert_eq!(
         prefixes("/usr/local", "/usr/local/include", &local),
         Some(["/usr/local", "/usr/local"])
@@ -446,7 +409,7 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     );
     assert_eq!(prefixes("", "/include", &local), Some(["", "/usr/local"]));
     assert_eq!(
-        digest_words(b"\n", "/include", &local),
+        digest_words("", "/include", &local),
         ["--prefixes", "", "/usr/local", "/include"]
     );
     for prefix in ["/opt", "/opt/spdk/", "/opt/spdk/include", ""] {
@@ -645,7 +608,7 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// `build.txt` in `share/spdk-sys` under the prefix its metadata prints, and the build reads no
 /// other place: a record as the controlled build writes it gives the line's digest and none of
 /// the digests of its other lines, with its lines ended by line feeds or by carriage returns and
-/// line feeds, and under a prefix printed with its line feed, with two or with none. An install
+/// line feeds. An install
 /// gives no digest where it holds no record; where the record holds no such line, the line
 /// twice, a line of another value beside the one of a digest, or the words behind other text of
 /// a line or behind a carriage return inside one; where the line's value is no 64 lowercase
@@ -655,8 +618,8 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// one, which a record of exactly that many bytes shows read; where the record is a FIFO, which
 /// is read by no byte: a writer waits
 /// there to hand a reader the record's text, which a reader that read the FIFO would give as the
-/// digest; where the printed prefix is no UTF-8, names
-/// another directory, is a relative path to the install or is empty, which would name the root;
+/// digest; where the prefix names
+/// another directory, is a relative path to the install or is empty;
 /// and where the library directory the archives link from is another than the prefix and `/lib`.
 /// A record gives its `Archive: ` lines in its order, each ended by one line feed, and none where
 /// it holds none. Its digest is handed on where the lane's measure of the linked archives is the
@@ -675,16 +638,16 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     const INPUTS: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let tree = Tree::new("install-patches");
     let prefix = tree.0.to_str().unwrap();
-    let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
-    let read = |printed: &[u8], libdir: &str| {
+    let (printed, libdir) = (prefix.to_string(), std::format!("{prefix}/lib"));
+    let read = |printed: &str, libdir: &str| {
         let file = record_directory(printed, libdir).map(|directory| record_file(&directory));
         let opened = file.and_then(|file| crate::select::regular(Path::new(&file)).ok()?);
         opened.and_then(install_patches)
     };
     let given =
-        move |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
+        move |printed: &str, libdir: &str| read(printed, libdir).map(|record| record.patches);
     assert_eq!(
-        given(printed.as_bytes(), &libdir),
+        given(&printed, &libdir),
         None,
         "an install with no build record"
     );
@@ -697,7 +660,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         )
     };
     let line = std::format!("Patches: {APPLIED}\n");
-    let stated = |text: &str, printed: &[u8], libdir: &str| {
+    let stated = |text: &str, printed: &str, libdir: &str| {
         std::fs::write(&record, text).unwrap();
         given(printed, libdir)
     };
@@ -707,7 +670,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let archive = std::format!("Archive: {INPUTS}  libspdk_nvme.a\n");
     for text in &texts {
         std::fs::write(&record, text).unwrap();
-        let archives = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        let archives = read(&printed, &libdir).map(|record| record.archives);
         assert_eq!(archives.as_deref(), Some(archive.as_str()), "{text:?}");
     }
     let second = std::format!("Archive: {APPLIED}  librte_eal.a\n");
@@ -719,7 +682,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         (std::format!("{line} Archive: x\n"), String::new()),
     ] {
         std::fs::write(&record, &text).unwrap();
-        let lines = read(printed.as_bytes(), &libdir).map(|record| record.archives);
+        let lines = read(&printed, &libdir).map(|record| record.archives);
         assert_eq!(lines, Some(archives), "{text:?}");
     }
     // The lines state an archive's row by its whole name and its whole digest, on a line of its own.
@@ -796,14 +759,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         );
     }
     for text in &texts {
-        for printed in [
-            printed.clone(),
-            std::format!("{prefix}\n\n"),
-            prefix.to_string(),
-        ] {
-            let row = std::format!("{text:?} under {printed:?}");
-            assert_eq!(stated(text, printed.as_bytes(), &libdir), applied, "{row}");
-        }
+        assert_eq!(stated(text, &printed, &libdir), applied, "{text:?}");
     }
     let short = std::format!("Patches: {}\n", &APPLIED[1..]);
     let none = [
@@ -825,7 +781,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         String::new(),
     ];
     for text in &none {
-        assert_eq!(stated(text, printed.as_bytes(), &libdir), None, "{text:?}");
+        assert_eq!(stated(text, &printed, &libdir), None, "{text:?}");
     }
     let held = written(&line);
     // The prefix as a path from the working directory, which names the install's own record.
@@ -837,25 +793,17 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
             .is_file()
     );
     for (printed, libdir) in [
-        (
-            std::format!("{prefix}/share\n").into_bytes(),
-            libdir.clone(),
-        ),
-        (std::format!("{prefix} \n").into_bytes(), libdir.clone()),
-        ([prefix.as_bytes(), b"\xff\n"].concat(), libdir.clone()),
-        (
-            std::format!("{relative}\n").into_bytes(),
-            std::format!("{relative}/lib"),
-        ),
-        (printed.clone().into_bytes(), std::format!("{prefix}/lib64")),
-        (printed.clone().into_bytes(), std::format!("{prefix}/lib/")),
-        (printed.clone().into_bytes(), "/elsewhere/lib".to_string()),
-        (printed.clone().into_bytes(), prefix.to_string()),
+        (std::format!("{prefix}/share"), libdir.clone()),
+        (relative.clone(), std::format!("{relative}/lib")),
+        (printed.clone(), std::format!("{prefix}/lib64")),
+        (printed.clone(), std::format!("{prefix}/lib/")),
+        (printed.clone(), "/elsewhere/lib".to_string()),
+        (printed.clone(), prefix.to_string()),
     ] {
-        let row = std::format!("{} with {libdir}", printed.escape_ascii());
+        let row = std::format!("{printed} with {libdir}");
         assert_eq!(stated(&held, &printed, &libdir), None, "{row}");
     }
-    assert_eq!(record_directory(b"\n", "/lib"), None, "no prefix");
+    assert_eq!(record_directory("", "/lib"), None, "no prefix");
     // A record of the bound's bytes, 1 MiB, is read, and one of a byte more gives no digest: the line
     // stands at the record's head, and a last line of other text fills it to its length.
     const BOUND: usize = 1 << 20;
@@ -863,14 +811,14 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         let rest = "#".repeat(bytes - held.len() - 1);
         std::format!("{held}{rest}\n")
     };
-    let whole = stated(&filled(BOUND), printed.as_bytes(), &libdir);
+    let whole = stated(&filled(BOUND), &printed, &libdir);
     assert_eq!(whole, applied, "a record of the bound's bytes");
-    let longer = stated(&filled(BOUND + 1), printed.as_bytes(), &libdir);
+    let longer = stated(&filled(BOUND + 1), &printed, &libdir);
     assert_eq!(longer, None, "a record of a byte above the bound");
     // A byte that is no UTF-8 behind the record's lines: the record is not read as text.
     let bytes = [held.as_bytes(), b"\xff\n"].concat();
     std::fs::write(&record, bytes).unwrap();
-    assert_eq!(given(printed.as_bytes(), &libdir), None, "no UTF-8");
+    assert_eq!(given(&printed, &libdir), None, "no UTF-8");
     // A FIFO in the record's place with no writer: an open of it that waits would not return, so
     // each call here runs on a thread of its own under a limit. The type is read again of the file
     // the open gives: a FIFO, which the open does not wait on, and a directory, which opens for
@@ -891,7 +839,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let mut keeper = keeper.open(&record).unwrap();
     keeper.write_all(held.as_bytes()).unwrap();
     let (stated, at) = (printed.clone(), libdir.clone());
-    let taken = within(move || given(stated.as_bytes(), &at));
+    let taken = within(move || given(&stated, &at));
     assert_eq!(taken, None, "a FIFO that holds the record's text");
     assert_eq!(kept(&record), Some(false), "an opened FIFO");
     let mut unread = std::vec![0; held.len() + 1];
@@ -1454,18 +1402,19 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     refused(Path::new("native/patches/held.patch"), irregular);
 }
 
-/// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
-/// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
-/// the same text between two spaces: alone, at either end and behind two spaces it is read, and
-/// behind or ahead of a tab, a line feed, a no-break space or a carriage return it is part of
-/// another word, so the selection reads an ordinary install, as `record` does. The link plan
-/// then refuses the install, which a case of `metadata_tests` holds over the same texts.
+/// An install's libdpdk links `-lasan` where that word is one of the words of its static
+/// libraries, which the reader of `pkg-config`'s answers gives the build and
+/// `native/install.sh record` alike: alone and at either end it is read, and a word that holds
+/// those letters beside others, or in capitals, is another library.
 #[test]
 fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sanitizers() {
-    let asan_libs =
-        "-L/opt/asan/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive -lasan -lm";
+    let words = |text: &str| -> Vec<String> { text.split(' ').map(String::from).collect() };
+    let asan_libs = words(
+        "-L/opt/asan/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive -lasan -lm",
+    );
     let plain_libs =
-        "-L/usr/local/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive -lm";
+        words("-L/usr/local/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive -lm");
+    let (asan_libs, plain_libs) = (asan_libs.as_slice(), plain_libs.as_slice());
     let asan_rust = ["-Zsanitizer=address", "-Cforce-frame-pointers=yes"]
         .map(String::from)
         .to_vec();
@@ -1493,15 +1442,15 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
     )
     .unwrap_err();
     assert!(twice.contains("[\"address\", \"address\"]"), "{twice}");
-    for alone in ["-lasan", "-lasan -lm", "-lm -lasan", "-lm  -lasan "] {
+    for alone in ["-lasan", "-lasan -lm", "-lm -lasan"] {
         assert_eq!(
-            sanitizer(alone, &asan_rust),
+            sanitizer(&words(alone), &asan_rust),
             Ok(Some("address")),
             "{alone:?}"
         );
     }
-    for joined in JOINED {
-        assert_eq!(sanitizer(joined, &plain_rust), Ok(None), "{joined:?}");
+    for other in ["-lasan2", "-lm x-lasan", "-lASAN", "-l asan"] {
+        assert_eq!(sanitizer(&words(other), &plain_rust), Ok(None), "{other:?}");
     }
 }
 
@@ -4128,16 +4077,16 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
 /// the crate's build reads. Over a prefix and a foreign tree beside it whose name opens with the
 /// prefix's, which each hold a record with the
 /// pinned `Source` line and no metadata, so that a record that passes these checks reaches the
-/// refusal of an install whose flags name no core: the prefix's own record passes, and so does one
+/// refusal of the flags query, which finds no package: the prefix's own record passes, and so does one
 /// behind a `share` that is a link to a directory of the prefix; behind a `share` that is a link
 /// to the foreign tree's, `record` refuses the record as one outside the resolved prefix. A
 /// record of 1 MiB, the bound of the build's read, passes, and one of a byte more is refused by
 /// its size, ahead of either search for its `Source` line. A `record` that read the record its
-/// name leads to, or read it whole, reaches the refusal of the flags in all five states.
+/// name leads to, or read it whole, reaches the refusal of the flags query in all five states.
 #[test]
 fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s_bound() {
     const BOUND: usize = 1 << 20;
-    const NEXT: &str = "the install's flags name no -mcpu or -march core";
+    const NEXT: &str = "pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk ended with status 1 ";
     let tree = Tree::new("install-record-own");
     let (root, foreign) = (tree.0.join("prefix"), tree.0.join("prefix-foreign"));
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
@@ -4580,20 +4529,13 @@ impl Warm {
                 );
             }
         }
-        let pc = std::env::var("SPDK_PKG_CONFIG_PATH")
-            .unwrap_or_else(|_| "/usr/local/lib/pkgconfig".to_string());
-        let variable = |name: &str| {
-            let output = Command::new("pkg-config")
-                .arg(std::format!("--variable={name}"))
-                .arg("libdpdk")
-                .env("PKG_CONFIG_PATH", &pc)
-                .env("PKG_CONFIG_LIBDIR", &pc)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "pkg-config --variable={name}");
-            PathBuf::from(String::from_utf8(output.stdout).unwrap().trim_end())
-        };
-        let (libdir, includedir) = (variable("libdir"), variable("includedir"));
+        let pc = install_metadata();
+        let install = crate::metadata::answers(crate::answer::asked(&pc, &crate::answer::BUILD));
+        let install = install.unwrap_or_else(|refusal| std::panic!("{refusal}"));
+        let (libdir, includedir) = (
+            PathBuf::from(&install.libdir),
+            PathBuf::from(&install.includedir),
+        );
         let prefix = libdir.parent().unwrap();
         assert_eq!(
             includedir.parent(),
@@ -4614,13 +4556,11 @@ impl Warm {
         }
         let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
         let headers = copy.join(includedir.file_name().unwrap());
-        let configured = variable("prefix");
-        copied_headers(&includedir, configured.to_str().unwrap(), &headers, to)
+        copied_headers(&includedir, &install.prefix, &headers, to)
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
         let modules = root.join("pkgconfig");
         private(&modules);
-        copied_metadata(OsStr::new(&pc), &modules, from, to)
-            .unwrap_or_else(|reason| std::panic!("{reason}"));
+        copied_metadata(&pc, &modules, from, to).unwrap_or_else(|reason| std::panic!("{reason}"));
         Self {
             target: root.join("target"),
             tree,
@@ -7418,10 +7358,12 @@ fn the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_a
             std::format!("Target: r. {head}Output: ABCDEFABCDEFABCD\n"),
             None,
         ),
+        // The build script's parse refuses this record by its target line, which holds the
+        // carriage return.
         (
             "inside",
             std::format!("Target: r.\rOutput: {kept}\n{head}Output: {other}\n"),
-            Some(other),
+            None,
         ),
         (
             "unended",
@@ -7741,7 +7683,7 @@ esac
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let answers = std::format!(
         "case \"$1\" in\n  digest-prefixes) [[ -z ${{EARLY-}} ]] || cp -- \"$EARLY\" \"$LIVE\"; \
-         echo raw ;;\n  cleared) echo {digest} ;;\n  named-output) exec bash {launcher:?} \
+         echo raw ;;\n  cleared) echo {digest} ;;\n  answer | named-output) exec bash {launcher:?} \
          native-install \"$@\" ;;\nesac\n"
     );
     executable(&stub, "tool", &answers);

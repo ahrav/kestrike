@@ -584,9 +584,13 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
-# pkg-config over the selected install's metadata alone.
+# The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
+# `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
+# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
+# outside the table.
 native_pc() {
-  PKG_CONFIG_PATH="$SPDK_PKG_CONFIG_PATH" PKG_CONFIG_LIBDIR="$SPDK_PKG_CONFIG_PATH" pkg-config "$@"
+  bash scripts/tool.sh native-install answer "$SPDK_PKG_CONFIG_PATH" "$@"
 }
 
 pins() {
@@ -600,7 +604,6 @@ pins() {
     || fail "DPDK metadata unavailable in $SPDK_PKG_CONFIG_PATH: $(cat "$EVIDENCE/pkg-config.txt")"
   INCLUDEDIR=$(native_pc --variable=includedir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  [ -n "$INCLUDEDIR" ] || fail "DPDK pkg-config names no includedir"
   header=$INCLUDEDIR/spdk/version.h
   spdk=$(awk '$1 == "#define" && $2 ~ /^SPDK_VERSION_(MAJOR|MINOR|PATCH)$/ {print $3}' "$header" 2>&1 \
     | paste -sd.) || fail "SPDK header: $spdk"
@@ -688,23 +691,25 @@ step() {
 # NATIVE_LINEAGE: the record's sha256 when it carries the controlled build's
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
-  local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
+  local includedir=$INCLUDEDIR libdir flags cflags libs word roots line normalized sanitizer record records=() output compilers archives
   local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "native pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
-  read -r -a cflags <<<"$flags"
+  mapfile -t cflags <<<"$flags"
   [ "${cflags[0]}" = "-I$includedir" ] \
     || fail "the install's flags open with ${cflags[0]}, not its include root -I$includedir"
   roots=$(printf '%s\n' "${cflags[@]}" | grep -cxF -- "-I$includedir")
   [ "$roots" -eq 1 ] || fail "the install's flags name its include root -I$includedir $roots times"
   # The -lasan rule crates/spdk-sys/native/select.rs (sanitizer) reads an
-  # ASan install by.
+  # ASan install by: the word is one of libdpdk's static libraries.
   libs=$(native_pc --static --libs libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK link metadata: $(cat "$EVIDENCE/pkg-config.txt")"
   sanitizer=
-  [[ " $libs " != *" -lasan "* ]] || sanitizer=address
+  while IFS= read -r word; do
+    [ "$word" != -lasan ] || sanitizer=address
+  done <<<"$libs"
   # The line crates/spdk-sys/native/select.rs (flags_line) selects by, with
   # the install's include root normalized as that module normalizes it.
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"

@@ -131,26 +131,18 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\n', '\r'])
 }
 
-/// The prefix that `pkg-config` printed for the `prefix` variable of an
-/// install's libdpdk metadata: `printed` without its final line feeds and
-/// otherwise byte for byte. Text that is no UTF-8 names no prefix.
-fn prefix_text(printed: &[u8]) -> Option<&str> {
-    let text = std::str::from_utf8(printed).ok()?;
-    Some(text.trim_end_matches('\n'))
-}
-
 /// The directory that holds the build record of the install whose archives
-/// the build links, or `None` for an install that has none: `printed` is
-/// what `pkg-config` printed for the `prefix` variable of the install's
-/// libdpdk metadata, read as [`prefix_text`] reads it, and `libdir` its
-/// library directory as printed. The directory is [`RECORD_DIRECTORY`] under
+/// the build links, or `None` for an install that has none: `prefix` is
+/// the `prefix` variable of the install's libdpdk metadata and `libdir` its
+/// library directory, each the one word of its answer. The directory is
+/// [`RECORD_DIRECTORY`] under
 /// a prefix that opens with a slash and whose [`LIB`] is `libdir` byte for
 /// byte, the layout of a controlled build: a record under a prefix whose
-/// archives stand elsewhere is no record of the linked archives, and an
-/// empty or a relative prefix names a place outside any install.
-pub fn record_directory(printed: &[u8], libdir: &str) -> Option<String> {
-    let prefix = prefix_text(printed).filter(|prefix| prefix.starts_with('/'))?;
-    (libdir.strip_suffix(LIB) == Some(prefix)).then(|| std::format!("{prefix}{RECORD_DIRECTORY}"))
+/// archives stand elsewhere is no record of the linked archives, and a
+/// relative prefix names a place outside any install.
+pub fn record_directory(prefix: &str, libdir: &str) -> Option<String> {
+    let layout = prefix.starts_with('/') && libdir.strip_suffix(LIB) == Some(prefix);
+    layout.then(|| std::format!("{prefix}{RECORD_DIRECTORY}"))
 }
 
 /// The file of an install's build record in `directory`, the install's
@@ -605,17 +597,14 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// The words `native/header-digest.sh` takes ahead of the install's flags
 /// for the digest the build compares with the record of the target line
 /// `recorded`: the option `--prefixes` with the install's prefix and the
-/// record's where [`prefixes`] gives them, then the include root. `printed`
-/// is what `pkg-config` printed for the `prefix` variable of the install's
-/// libdpdk metadata. The install's prefix is that text without its final
-/// line feeds and otherwise byte for byte, as the command substitution of
-/// `native/install.sh record` reads it for the word `digest-prefixes` of the
-/// tool `native-install`, so both callers compare one value
-/// with the include root: a prefix that a space ends is another path than
-/// the parent of an include root without that space, and both then take the
-/// digest of the raw bytes. Text that is no UTF-8 names no prefix.
-pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
-    match prefix_text(printed).and_then(|prefix| prefixes(prefix, includedir, recorded)) {
+/// record's where [`prefixes`] gives them, then the include root. `prefix`
+/// is the `prefix` variable of the install's libdpdk metadata and
+/// `includedir` its include root, each the one word of its answer, as the
+/// word `answer` of the tool `native-install` prints it for
+/// `native/install.sh record`, which hands both to the word
+/// `digest-prefixes`: both callers compare one value with the include root.
+pub fn digest_words<'a>(prefix: &'a str, includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
+    match prefixes(prefix, includedir, recorded) {
         Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
         None => std::vec![includedir],
     }
@@ -623,16 +612,11 @@ pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a st
 
 /// A libdpdk install that links `-lasan` requires exactly one Rust sanitizer
 /// selection: `address`, joined or as the two tokens `-Z sanitizer=address`.
-/// `native` is what `pkg-config` printed for libdpdk's static libraries,
-/// without its final line feeds. It links `-lasan` where that word stands
-/// between two spaces or at an end of the text, as the pattern of
-/// `native/install.sh record`, `regenerate.sh` and the lane reads it: behind
-/// a tab, a line feed or a no-break space it is part of another word for
-/// each of them. The link plan of `native/metadata.rs` splits the same text
-/// at every white space and refuses such a word where this selection is
-/// `None`.
-pub fn sanitizer(native: &str, rust: &[String]) -> Result<Option<&'static str>, String> {
-    if !native.split(' ').any(|token| token == "-lasan") {
+/// `native` holds the words of libdpdk's static libraries, the ones the link
+/// plan of `native/metadata.rs` reads: the install links `-lasan` where that
+/// word is one of them.
+pub fn sanitizer(native: &[String], rust: &[String]) -> Result<Option<&'static str>, String> {
+    if !native.iter().any(|word| word == "-lasan") {
         return Ok(None);
     }
     let mut sanitizers: Vec<&str> = Vec::new();
@@ -662,6 +646,24 @@ pub fn sanitizer(native: &str, rust: &[String]) -> Result<Option<&'static str>, 
     }
 }
 
+/// Whether `line`, a record's target line, is words of the word bytes of `pkg-config`'s answers,
+/// 0x21 to 0x7E without the backslash, parted by single spaces. [`normalized`] and [`prefixes`] part a
+/// target line at single spaces and `native/install.sh normalize` at every blank; on a line of this
+/// form the two give the same words.
+fn spaced(line: &str) -> bool {
+    let word = |word: &str| !word.is_empty() && word.bytes().all(crate::answer::word_byte);
+    line.split(' ').all(word)
+}
+
+/// The install records under `root`, sorted. A record is read only where its target line stands
+/// in the form [`spaced`] holds.
+///
+/// # Errors
+///
+/// The system's error for a directory or a record that is not read, and invalid data for a record
+/// that is no regular file, that lacks a line, whose lineage [`lineage`] refuses, whose output's
+/// name is no 16 lowercase hexadecimal digits, or whose target line holds a byte outside a word
+/// other than a single space between two words.
 pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
     let mut recorded = Vec::new();
     for entry in fs::read_dir(root.join(INSTALLS))? {
@@ -699,8 +701,18 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
+        let target = line(TARGET)?;
+        if !spaced(target) {
+            let reason = std::format!(
+                "{} holds the target line `{}`, which is other than words of the bytes 0x21 to \
+                 0x7e without the backslash, parted by single spaces",
+                record.display(),
+                target.escape_default()
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
         recorded.push(Install {
-            target: line(TARGET)?.to_string(),
+            target: target.to_string(),
             header_digest: value(HEADER_DIGEST)?,
             output,
             record,

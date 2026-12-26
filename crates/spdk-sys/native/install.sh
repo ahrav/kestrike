@@ -68,7 +68,12 @@
 # must equal the install's headers' (native/header-digest.sh), taken with the
 # install's prefix replaced by the record's: build.txt's
 # `Source` line and the install's measurement, which must equal the
-# measurement build.txt holds. The install's prefix is the `prefix` variable
+# measurement build.txt holds. `record` asks `pkg-config` nothing itself: the
+# word `answer` of the tool `native-install` starts each query over the
+# install's metadata and prints the words of its answer one a line, as the
+# crate's build takes them (native/answer.rs), and `record` stops with the
+# word's exit code at a query that failed and at an answer outside that
+# file's table. The install's prefix is the `prefix` variable
 # of its libdpdk metadata, and the record's is its include root without the
 # final `/include`; where the install's include root is another path than its
 # prefix and `/include`, or the record's does not end in `/include`, the
@@ -226,7 +231,7 @@ normalize_include_root() {
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured word
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -260,10 +265,12 @@ record() (
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
-  read -r -a cflags <<<"$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
+  # Each line of the word's answer is one word of `pkg-config`'s: a word holds no white space.
+  answer=$("${TOOL[@]}" answer "$pc" --cflags libdpdk spdk_nvme spdk_env_dpdk) || exit
+  mapfile -t cflags <<<"$answer"
   core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
   [ -n "$core" ] || die "the install's flags name no -mcpu or -march core"
-  includedir=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=includedir libdpdk)
+  includedir=$("${TOOL[@]}" answer "$pc" --variable=includedir libdpdk) || exit
   # The include-root rule the readers apply: select.rs (include_root) and scripts/rust-lane.sh (native_identity).
   [ "${cflags[0]:-}" = "-I$includedir" ] \
     || die "the install's flags open with ${cflags[0]:-}, not its include root -I$includedir"
@@ -273,9 +280,14 @@ record() (
   # install whose archives `measure` hashes under PREFIX/lib.
   [ "$includedir" -ef "$prefix/include" ] \
     || die "the install's pkg-config names the include root $includedir, which is another directory than $prefix/include"
-  libs=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --static --libs libdpdk)
+  # The install links `-lasan` where that word is one of libdpdk's static libraries, as select.rs (sanitizer)
+  # reads the same words.
+  answer=$("${TOOL[@]}" answer "$pc" --static --libs libdpdk) || exit
+  mapfile -t libs <<<"$answer"
   sanitizer=
-  [[ " $libs " != *" -lasan "* ]] || sanitizer=address
+  for word in "${libs[@]}"; do
+    [ "$word" != -lasan ] || sanitizer=address
+  done
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
@@ -292,7 +304,7 @@ record() (
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
   # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
   # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
-  configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
+  configured=$("${TOOL[@]}" answer "$pc" --variable=prefix libdpdk) || exit
   answer=$("${TOOL[@]}" digest-prefixes "$includedir" "$configured" "$recorded") || exit
   [ "$answer" = raw ] || digest+=(--prefixes "$configured" "${answer#record }")
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record

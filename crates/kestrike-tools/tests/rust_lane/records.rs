@@ -34,8 +34,9 @@ fn unguarded_command_failure_writes_evidence() {
 }
 
 /// `preflight` under a `bin/pkg-config` that prints a diagnostic, or an empty line, and exits 1:
-/// each row checks for exit 1, `DPDK metadata unavailable in <pkgconfig path>` and the diagnostic
-/// in `evidence/failure.txt`, and a `- red: ` entry in `summary.md`.
+/// each row checks for exit 1, `DPDK metadata unavailable in <pkgconfig path>` and the line of
+/// the tool's word `answer` in `evidence/failure.txt`, which names the lane's first query and its
+/// exit status and holds the diagnostic behind them, and a `- red: ` entry in `summary.md`.
 #[test]
 fn pin_discovery_failure_writes_evidence() {
     let lane = Lane::new();
@@ -58,10 +59,19 @@ fn pin_discovery_failure_writes_evidence() {
         assert!(failure.contains(diagnostic), "{diagnostic:?}: {failure}");
         // Both rows write to the same `failure.txt` and `summary.md`, and the empty diagnostic is
         // contained in any text, so the exact comparisons tie each row to its own records.
-        assert_eq!(failure, format!("{reason}: {diagnostic}\n"));
+        let said = if diagnostic.is_empty() {
+            String::new()
+        } else {
+            format!(": {diagnostic}")
+        };
+        let reason = format!(
+            "{reason}: native-install: pkg-config --print-errors --exists libdpdk ended with \
+             status 1 (row A1 of the table of an answer in crates/spdk-sys/native/answer.rs){said}"
+        );
+        assert_eq!(failure, format!("{reason}\n"));
         let summary = lane.read("summary.md");
         assert!(summary.contains("- red: "), "{diagnostic:?}: {summary}");
-        let red = format!("- red: {reason}: {diagnostic}\n");
+        let red = format!("- red: {reason}\n");
         let last = summary == red || summary.ends_with(&format!("\n{red}"));
         assert!(last, "{diagnostic:?}: {summary}");
     }

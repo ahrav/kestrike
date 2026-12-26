@@ -2261,7 +2261,12 @@ Prepare the host once, as root unless a step says otherwise:
    prefix, and the build takes the digest with the install's prefix
    replaced by the record's. An install of the same headers under
    another prefix therefore has the record's digest and passes that
-   check. An
+   check. An install stands under a path of plain ASCII that holds no
+   space: the build reads each answer of `pkg-config` in the one closed
+   form that `crates/spdk-sys/native/answer.rs` states as a table, words
+   of the bytes `0x21` to `0x7E` without the backslash, and refuses an
+   install whose metadata prints another byte by a line that names the
+   query and the row. An
    install whose headers differ in a byte outside the quoted lead of a
    path at its prefix has another digest, and
    step 3's archive build then fails and names that digest and the

@@ -3821,9 +3821,11 @@ fn a_fixed_path_that_moved_with_an_install_s_prefix_digests_as_the_record_and_is
 /// it would become the paths of the lane it matches. The rows that give none: a
 /// record's root whose last name only ends in `include` or that ends in a slash, and an install
 /// whose metadata names a directory beside its include root, its own with a slash behind it, the
-/// directory above it, that directory and `/*`, which matches the install's path as a pattern
-/// and is another path by its bytes, its own with a space behind it, which `record` reads as
-/// `pkg-config` prints it, or none.
+/// directory above it, or that directory and `/*`, which matches the install's path as a pattern
+/// and is another path by its bytes. A prefix printed with a space behind it is the install's
+/// own: a space parts an answer's words and is no byte of one, so the row gives the prefixes of
+/// the first row. A prefix printed as an empty line holds no word, and `record` stops at the
+/// line of the tool's word `answer`, which names the query.
 #[test]
 fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     let lane = Lane::new();
@@ -3841,7 +3843,7 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     );
     let (dashed, starred) = (format!("{first}-Inc"), format!("{above}/*"));
     let roots = [&within, &dashed, &starred].map(|prefix| format!("{prefix}/include"));
-    let rows: [(&str, Option<&str>, Option<&str>); 12] = [
+    let rows: [(&str, Option<&str>, Option<&str>); 11] = [
         (&root, None, Some(&first)),
         (&roots[0], None, Some(&within)),
         (&roots[1], None, Some(&dashed)),
@@ -3852,8 +3854,7 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
         (&root, Some(&slashed), None),
         (&root, Some(&above), None),
         (&root, Some(&starred), None),
-        (&root, Some(&padded), None),
-        (&root, Some(""), None),
+        (&root, Some(&padded), Some(&first)),
     ];
     let config = pair.second.join("include/rte_build_config.h");
     for (root, prefix, gives) in rows {
@@ -3890,6 +3891,11 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
         assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
         assert!(step.stderr.contains(&reason), "{row}: {}", step.stderr);
     }
+    let step = recorded(&lane, &pair.krate, &pair.second, Some(""));
+    let reason =
+        "pkg-config --variable=prefix libdpdk answered 0 words where the query has one value";
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert!(step.stderr.contains(reason), "{}", step.stderr);
 }
 
 /// `install.sh` reads a target line by its bytes under a shell option it inherits. `BASHOPTS` in
@@ -3945,45 +3951,30 @@ fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_noca
     assert_eq!(step.stdout, format!("{}\n", ahead("-I<includedir>")));
 }
 
-/// `install.sh record` reads the install's flags as the words of the first line `pkg-config`
-/// prints, split at spaces and tabs, so a flag that holds another white space character stays
-/// one word and a word on a second line is no flag, as for the build's `metadata::answers`. The
-/// stand-in `pkg-config` prints a define whose value holds a no-break space behind the pair's
-/// flags, and a further define on a second line. `record` accepts the second install against a
-/// record whose line holds the first define as one word and nothing of the second. It refuses a
-/// record whose line holds a space in the no-break space's place, two words, and one whose line
-/// holds the second define as well, each by the line it read: the install's flags with the
-/// first define whole and without the second.
+/// `install.sh record` takes the install's flags as the words the tool's word `answer` prints,
+/// and the word holds an answer to the table of `crates/spdk-sys/native/answer.rs`, as the
+/// build does. The stand-in `pkg-config` prints, behind the pair's flags, a define whose value
+/// holds a no-break space, or a further define on a second line. `record` stops at the word's
+/// line for each: it names the flags query and the byte outside a word, the first of the
+/// no-break space's two or the line feed ahead of the second line, and the record stays as it
+/// stood.
 #[test]
-fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
+fn record_refuses_flags_that_hold_a_no_break_space_or_a_second_line_by_their_query() {
     let lane = Lane::new();
     let pair = relocated(&lane, digest_crate(&lane));
-    let machine = machine();
-    let (first, second) = (shown(&pair.first), shown(&pair.second));
-    let whole = "-DNOTE=a\u{a0}b";
-    let later = "-DLATER=1";
-    let with = |root: &str, flag: &str| {
-        format!(
-            "Target: {machine}-unknown-linux-gnu. Flags: -I{root}/include {RELOCATABLE_FLAGS} {flag} -Inative"
-        )
-    };
-    let against = |flag: &str| {
-        let head = format!(
-            "{}\nHeader digest: {}\nOutput: 0123456789abcdef\n",
-            with(&first, flag),
-            pair.digest
-        );
-        written(&pair.record, head);
+    written(&pair.record, &pair.head);
+    for (flag, byte) in [("-DNOTE=a\u{a0}b", "0xc2"), ("-DNOTE=1\n-DLATER=1", "0x0a")] {
         let mut command = record_command(&lane, &pair.krate, &pair.second);
-        command.env("STUB_DPDK_FLAG", format!("{whole}\n{later}"));
-        lane.run(command)
-    };
-    let step = against(whole);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    let reason = format!("not this install's `{}`", with(&second, whole));
-    for flags in ["-DNOTE=a b".to_owned(), format!("{whole} {later}")] {
-        let step = against(&flags);
-        refused(&step, &reason);
+        command.env("STUB_DPDK_FLAG", flag);
+        let reason = format!(
+            "pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk answered the byte {byte} at offset "
+        );
+        refused(&lane.run(command), &reason);
+        assert_eq!(
+            read(&pair.record),
+            pair.head,
+            "{flag:?}: the refusal changed the record"
+        );
     }
 }
 

@@ -3,7 +3,14 @@
 //! and flags.
 //!
 //! Discovery reads only the install's static pkg-config metadata, from
-//! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`). Every SPDK and
+//! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`), through the
+//! reader of `native/answer.rs`: it starts each query, holds the answer to
+//! the closed form that file states as a table, and fails the build by the
+//! query's name for every other answer, so each step below takes an answer's
+//! words and splits none. The variable is unset only where it is absent: a
+//! value that is no UTF-8 fails the build by the variable's name, where the
+//! script runs; Cargo keys such a value as unset, so a change between it and
+//! no value reruns no script. Every SPDK and
 //! DPDK archive links with a scoped `+whole-archive` modifier, in the order the
 //! metadata reports, because the NVMe PCIe transport, the PCI bus, the ENA PMD
 //! and the ring mempool handlers register from constructors that a plain
@@ -125,6 +132,7 @@
 //! does not exist.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _, Seek as _};
@@ -132,6 +140,12 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+// `asked` starts the build's queries and `word_byte` holds a record's target line to the answers'
+// bytes. `LANE` and `listed` are dead code here: they serve the word `answer` of the tool
+// `native-install`, which looks up the query a script asks.
+#[expect(dead_code)]
+#[path = "native/answer.rs"]
+mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
 #[path = "native/select.rs"]
@@ -184,8 +198,17 @@ fn main() {
     if let Ok(name) = env::var("SPDK_SYS_BINDINGS_ONLY") {
         return bindings_only(&name, &target);
     }
-    let pc_path =
-        env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
+    // The variable is unset only where it is absent. A value that is no UTF-8 names no path this
+    // script can print to Cargo, and read as unset it would turn the queries to the default
+    // directory, so it is refused by the variable's name.
+    let pc_path = match env::var("SPDK_PKG_CONFIG_PATH") {
+        Ok(path) => path,
+        Err(env::VarError::NotPresent) => DEFAULT_PKG_CONFIG_PATH.into(),
+        Err(env::VarError::NotUnicode(_)) => fail(
+            "SPDK_PKG_CONFIG_PATH holds a value that is no UTF-8; name each metadata directory \
+             by an absolute path of plain ASCII, or unset the variable",
+        ),
+    };
     for directory in env::split_paths(&pc_path) {
         if !directory.is_absolute() {
             fail(&format!(
@@ -196,10 +219,10 @@ fn main() {
         }
         println!("cargo::rerun-if-changed={}", directory.display());
     }
-    let pc = PkgConfig { path: pc_path };
 
-    // `metadata::answers` holds which bytes of each answer the build keeps
-    // and which failure it reports; this function starts the processes.
+    // `native/answer.rs` starts the queries and holds each answer to its closed form, and
+    // `metadata::answers` names the words the build keeps of each.
+    let asked = answer::asked(OsStr::new(&pc_path), &answer::BUILD);
     let metadata::Answers {
         libdir,
         includedir,
@@ -208,7 +231,8 @@ fn main() {
         spdk_libs,
         dpdk_libs,
         module_dirs,
-    } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
+    } = metadata::answers(asked)
+        .unwrap_or_else(|reason| fail(&format!("{reason}; the metadata path is `{pc_path}`")));
     let record = select::record_directory(&prefix, &libdir);
     let libdir = PathBuf::from(libdir);
     metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
@@ -1134,46 +1158,6 @@ fn bfd_target() -> &'static str {
         Some("aarch64") => "--target=elf64-littleaarch64",
         Some("x86_64") => "--target=elf64-x86-64",
         _ => fail(&format!("no binutils object format for {target}")),
-    }
-}
-
-/// pkg-config restricted to the install's metadata directory.
-struct PkgConfig {
-    path: String,
-}
-
-impl PkgConfig {
-    /// Starts the queries side by side and returns what each gave, in query
-    /// order: the bytes it printed, or its failure.
-    fn answers<const N: usize>(&self, queries: [&[&str]; N]) -> [Result<Vec<u8>, String>; N] {
-        queries
-            .map(|args| (args, self.spawn(args)))
-            .map(|(args, child)| self.answer(args, child))
-    }
-
-    fn spawn(&self, args: &[&str]) -> io::Result<Child> {
-        Command::new("pkg-config")
-            .args(args)
-            .env("PKG_CONFIG_PATH", &self.path)
-            .env("PKG_CONFIG_LIBDIR", &self.path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-    }
-
-    fn answer(&self, args: &[&str], child: io::Result<Child>) -> Result<Vec<u8>, String> {
-        let out = child
-            .and_then(Child::wait_with_output)
-            .map_err(|e| format!("running pkg-config: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "no usable pkg-config metadata in {} (pkg-config {}: {})",
-                self.path,
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(out.stdout)
     }
 }
 

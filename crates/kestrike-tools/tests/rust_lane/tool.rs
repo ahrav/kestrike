@@ -69,15 +69,16 @@ pub(crate) fn peak_binary(host: &str) -> PathBuf {
 }
 
 /// `supervising` returns `launcher`, the text of a stand-in for `scripts/tool.sh`, with one line
-/// ahead of its first command: a call of the tool `lane-supervise` starts that tool of the
-/// `kestrike-tools` binary Cargo built for this test executable, with `.` as the top level. The
-/// line stands behind a `#!` line where `launcher` opens with one.
+/// ahead of its first command: a call of the tool `lane-supervise` or of the tool
+/// `native-install`, through whose word `answer` the lane asks `pkg-config`, starts that tool of
+/// the `kestrike-tools` binary Cargo built for this test executable, with `.` as the top level.
+/// The line stands behind a `#!` line where `launcher` opens with one.
 pub(crate) fn supervising(launcher: &str) -> String {
     if launcher.contains("lane-supervise") {
         return launcher.to_owned();
     }
     let line = format!(
-        "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
+        "case \"${{1-}}\" in lane-supervise | native-install) exec {} . \"$@\" ;; esac\n",
         shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
     );
     match launcher.split_once('\n') {
