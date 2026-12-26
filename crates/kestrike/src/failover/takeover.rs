@@ -249,10 +249,10 @@ pub enum Check {
     Stale,
     /// Step 1: the record names this host owner; the caller runs the same-host restart.
     Restart,
-    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The takeover refuses before its compare-and-swap or any device command. The
-    /// final shard read: its record holds such a cut or suffix end, and the takeover refuses ahead of step 9 with
-    /// the own tenure (LAST-READ-JUDGED).
+    /// Step 1: the shard record's cut or a suffix end lies past `LSN_LIMIT + 1`, one past the last LSN this build's
+    /// journal issues (`ShardRecord::within_limit`). The takeover refuses before its compare-and-swap or any device
+    /// command. The final shard read: its record holds such a cut or suffix end, and the takeover refuses ahead of
+    /// step 9 with the own tenure (LAST-READ-JUDGED).
     PastLimit(PastLimit),
     /// Step 1: the record admits no further session.
     Exhausted(SessionRefusal),

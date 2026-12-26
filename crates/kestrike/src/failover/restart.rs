@@ -381,9 +381,9 @@ pub enum Check {
     /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
     /// bump or flip request.
     Reach(Reach),
-    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command. The lineage arm's
-    /// shard read behind Report #2 that returns such a record refuses it under [`Lineage::Confirm`]
+    /// Step 1: the shard record's cut or a suffix end lies past `LSN_LIMIT + 1`, one past the last LSN this build's
+    /// journal issues (`ShardRecord::within_limit`). The restart refuses before the bump or any device command. The
+    /// lineage arm's shard read behind Report #2 that returns such a record refuses it under [`Lineage::Confirm`]
     /// (LAST-READ-JUDGED).
     PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
@@ -1175,8 +1175,8 @@ pub(crate) fn named_tenure<S: Store, L: WatermarkLog>(
 /// `completable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastRead<C> {
-    /// The record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`).
+    /// The record's cut or a suffix end lies past `LSN_LIMIT + 1`, one past the last LSN this build's journal
+    /// issues (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// The record names suffixes and no checkpoint, which the warm read cannot replay.
     SuffixOnly,
