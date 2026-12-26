@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -167,7 +167,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   state is neither fresh nor active, or its origin is no longer intact (`reservable` in
   `failover/reconcile.rs`, which `Zone::enroll` reads ahead of `Closed::of`). No stall of this runbook fits
   such a row and no bullet below applies: read the record's state, creation source, lineage, modification and
-  layout, and escalate to `{escalation_owner}` with the row and the record. For a host with
+  layout, and escalate to `{escalation_owner}` with the row and the record. Nothing in the product sets the
+  record's modification mark: provisioning writes it absent and each later write keeps it as read
+  (`failover/reconcile.rs`, `failover/records.rs`), so a set mark is the work of a writer outside the product. For a host with
   no live attach the checks run in the order `OwnEntry`, `LiveCap`, `EntryCap` for a full entry list, the next
   entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`). An earlier bound
   can therefore stand in front of a full pair set, so match on the record's entries and pairs, not on the bound
