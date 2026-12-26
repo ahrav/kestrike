@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -544,7 +544,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     digest. A staging entry of the marker is no marker, and two procedures of RB-bind-volume move one, and
     nothing else does. The first is the item on a kept staging entry of
     [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), for an entry that a kept line with the pointer
-    `see RB-bind-volume step 3` names. The second is the move of RB-bind-volume's Entry conditions ahead of an
+    `see RB-bind-volume step 3` names. The second is the move of RB-bind-volume's step U1 ahead of an
     upgraded binary's first owner lock, which waits for no kept line. Each runs under its own guard, reads and
     sync and keeps its own exceptions, among them that a symbolic link under the name is not moved and is
     escalated, and a kept line that names no step authorizes no move. Exit A cannot end it. Exit B needs a
@@ -750,8 +750,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   a host-local fault is repaired by the host's own procedure, which never removes, renames or edits the marker
   `authority-refused-<hex>` itself; a staging entry of it is moved by two procedures of RB-bind-volume alone:
   [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s item on a kept staging entry, for an entry that a
-  kept line with the pointer `see RB-bind-volume step 3` names, and the move of RB-bind-volume's Entry
-  conditions ahead of an upgraded binary's first owner lock, which waits for no kept line.
+  kept line with the pointer `see RB-bind-volume step 3` names, and the move of RB-bind-volume's step
+  U1 ahead of an upgraded binary's first owner lock, which waits for no kept line.
 - **Expected invariant:** the owner's next Report or listing no longer shows the cause.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** the cause stays: return to step 2. A registrant cause is no deviation: inside the bound it goes
@@ -1019,7 +1019,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     ended, and no bind, release or client start touches that directory from the read until the release
     returns. The release stops no process. Where the instance's `kestrike-bind` is a later build than the one
     that made the bind, a release can be that binary's first owner lock over the directory, so the move of
-    RB-bind-volume's Entry conditions comes ahead of it.
+    RB-bind-volume's step U1 comes ahead of it.
 - **Expected invariant:** no other attachment of the volume changes. Behind step F1, once the zone loop's
   listings omit the instance, its next fenced end or mark of the displaced host proceeds and
   `part.events.alarms.foreign` stands still.

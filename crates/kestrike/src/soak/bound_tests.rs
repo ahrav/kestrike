@@ -445,7 +445,7 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
     );
 }
 
-const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
 #[test]
 fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
@@ -3084,7 +3084,8 @@ const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of
     RB-bind-volume ask; a release clears \
     such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
     boot instead, so keep every other bind, release and client start off the directory until the \
-    release has returned; where a bind or a release has run there since this soak run started, or that hold cannot be kept, \
+    release has returned; where a hosted client ran on this boot, as the entry conditions of RB-bind-volume state, \
+    where a bind or a release has run there since this soak run started, or where that hold cannot be kept, \
     release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
     cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
     else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
@@ -3809,7 +3810,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     );
     assert_eq!(
         lines[1],
-        "kestrike-soak: cause: the volume's metadata ended StaleSession: its bootstrap refused, its format failed, or a metadata write failed for good"
+        "kestrike-soak: cause: the volume's metadata ended StaleSession: a valid root slot holds a session at or above the one this run took from its soak store"
     );
     assert!(
         lines[2].starts_with(
@@ -3849,11 +3850,11 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
             run: Duration::from_secs(60),
             ..SMOKE_BOUND
         },
-        &recorded,
+        (&recorded, None),
         &nvme,
         reach,
         session,
-        None,
+        &AttachShape::EBS,
     );
     for member in [
         "\"seed\": 1, \"seconds\": 60,".to_owned(),
@@ -3863,7 +3864,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
         "\"reach\": \"Shared\"".to_owned(),
         format!("\"instance\": \"{instance}\""),
         format!("\"boot\": \"{boot}\""),
-        format!("\"tenure_session\": {session}}}}}"),
+        format!("\"tenure_session\": {session}, \"attach\": "),
     ] {
         assert!(line.contains(&member), "{member}: {line}");
     }
@@ -4220,7 +4221,15 @@ fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
         instance: "i-0a".to_owned(),
         boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
     };
-    let line = run_line(&SMOKE, &QUICK_BOUND, &host, &nvme, Reach::Shared, 1, None);
+    let line = run_line(
+        &SMOKE,
+        &QUICK_BOUND,
+        (&host, None),
+        &nvme,
+        Reach::Shared,
+        1,
+        &AttachShape::EBS,
+    );
     let (failure, mut written) = {
         let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, SMOKE);
         soak.begin(&line, None);
@@ -4571,13 +4580,17 @@ fn attached_from(
         BufferArena<TestPlatform>,
     ),
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
-    attached_with(steps, built, || {
+    attached_with(steps, built, |shape| {
         Ok(super::bound::Activated {
             session: crate::storage::next_session(),
             records: None,
-            line: super::bound::DRIVEN.to_owned(),
+            line: driven_under(shape),
         })
     })
+}
+
+fn driven_under(shape: &AttachShape) -> String {
+    format!("{} under {shape:?}", super::bound::DRIVEN)
 }
 
 fn attached_with<'c>(
@@ -4587,7 +4600,7 @@ fn attached_with<'c>(
         Storage<TestPlatform>,
         BufferArena<TestPlatform>,
     ),
-    begin: impl FnOnce() -> Result<super::bound::Activated<'c>, String>,
+    begin: impl FnOnce(&AttachShape) -> Result<super::bound::Activated<'c>, String>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
     let mut receipt = Vec::new();
@@ -4627,11 +4640,15 @@ fn built_shapes(steps: &Steps) -> Vec<AttachShape> {
     steps.builds.iter().map(|(shape, _)| *shape).collect()
 }
 
-fn assert_one_run_line(steps: &Steps) {
+fn assert_one_run_line(steps: &Steps, served: &AttachShape) {
     let receipt = std::str::from_utf8(&steps.receipt).expect("a receipt of text");
-    let line = super::bound::DRIVEN;
+    let line = driven_under(served);
     assert!(receipt.starts_with(&format!("{line}\n")), "{receipt}");
-    assert_eq!(receipt.matches(line).count(), 1, "{receipt}");
+    assert_eq!(
+        receipt.matches(super::bound::DRIVEN).count(),
+        1,
+        "{receipt}"
+    );
 }
 
 fn assert_no_run_line(steps: &Steps) {
@@ -4673,7 +4690,7 @@ fn attaches_once(
     assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
     assert_eq!(built_shapes(&steps), [first], "no rebuild");
     assert_eq!(steps.served_buffer, Some(served_buffer));
-    assert_one_run_line(&steps);
+    assert_one_run_line(&steps, &first);
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(address));
 }
@@ -4702,7 +4719,7 @@ fn attaches_twice(
     );
     assert_unmapped_in_reverse(&steps.builds[1].1);
     assert_eq!(steps.served_buffer, Some(served_buffer));
-    assert_one_run_line(&steps);
+    assert_one_run_line(&steps, &selected(granted));
     assert!(!scripted_attached(address));
     assert!(steps.grants.is_empty());
 }
@@ -4860,7 +4877,7 @@ fn a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own() {
             const FAILED: &str = "soak session: the scripted bump fails behind its acknowledgement";
             let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
             steps.lease_first = true;
-            let error = attached_with(&mut steps, (EBS, storage, serving_arena()), || {
+            let error = attached_with(&mut steps, (EBS, storage, serving_arena()), |_| {
                 Err(FAILED.to_owned())
             })
             .expect_err("the registration keeps a device that proved no stop");
@@ -5386,7 +5403,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                 differ(&mut steps);
                 let (mut client, mut written) = (None, Vec::new());
                 let env = Environment::detached();
-                let line = |session| format!("{{\"tenure_session\": {session}}}");
+                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
                 let outcome = super::bound::attach_and_bump(
                     &env,
                     (EBS, storage, serving_arena()),
@@ -5425,7 +5442,7 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     const FAILED: &str = "soak store: the scripted bump fails";
     let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
     steps.watched = true;
-    let outcome = attached_with(&mut steps, (EBS, storage, serving_arena()), || {
+    let outcome = attached_with(&mut steps, (EBS, storage, serving_arena()), |_| {
         Err(FAILED.to_owned())
     });
     assert_eq!(

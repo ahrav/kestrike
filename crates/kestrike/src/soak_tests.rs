@@ -623,6 +623,46 @@ fn a_report_answered_in_the_turn_of_the_device_s_stop_that_shows_another_holder_
     assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
 }
 
+#[test]
+fn a_report_answered_behind_a_first_quiesce_that_reads_pending_and_shows_another_holder_fails_the_close_withdrawn()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    let turns = Rc::new(Cell::new(0_u32));
+    let out_at_first = Rc::new(Cell::new(false));
+    let (seen, out, answers) = (
+        Rc::clone(&turns),
+        Rc::clone(&out_at_first),
+        Rc::clone(&registry),
+    );
+    crate::soak::AT_QUIESCE.set(Some(Box::new(move || {
+        match seen.get() {
+            0 => out.set(answers.borrow().budget == Some(0)),
+            _ => answers.borrow_mut().budget = None,
+        }
+        seen.set(seen.get() + 1);
+    })));
+    let ended = soak.close();
+    crate::soak::AT_QUIESCE.take();
+    assert!(
+        out_at_first.get(),
+        "premise: the driver held the Report's answer through the first quiesce"
+    );
+    assert!(
+        turns.get() > 1,
+        "premise: the first quiesce read Pending, so the close took a second turn: {}",
+        turns.get()
+    );
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
+}
+
 fn unwritten_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Option<SoakFailure> {
     let error = ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
     Some(SoakFailure::Receipt { error, withdrawn })
@@ -2233,6 +2273,24 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     );
 }
 
+#[test]
+fn a_stalled_read_s_cause_states_no_verdict_by_its_own_deadline() {
+    let op = crate::storage::ReadOp {
+        slot: 3,
+        generation: 2,
+    };
+    let stalled = SoakFailure::Stalled {
+        run: 1,
+        id: 7,
+        op,
+        deadline: 1_500_000,
+    };
+    assert_eq!(
+        stalled.to_string(),
+        "read 7 was still live at its deadline, 1500000 microseconds after the run began, so the volume gave it no verdict by that deadline"
+    );
+}
+
 const KEEP: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt";
 
 #[test]
@@ -2545,4 +2603,113 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
     }
     assert_eq!(covered, [true; 24], "a row for each kind");
     assert_eq!(causes.len(), rows.len(), "each row words its own cause");
+}
+
+#[test]
+fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
+    use crate::failover::records::Reach;
+    use crate::storage::{GateRefusal, LoadRefusal, MetadataOutcome, Slot};
+    let outcomes = [
+        (
+            MetadataOutcome::Bootstrapping,
+            "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed",
+        ),
+        (
+            MetadataOutcome::Unformatted,
+            "both root slots decode invalid, and the volume was not formatted",
+        ),
+        (
+            MetadataOutcome::Open,
+            "the volume stood open: both first roots are persisted, or a warm load committed its readiness",
+        ),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
+            "the read of that root slot ended in a failure or a stop, or the command table refused its submit for good",
+        ),
+        (
+            MetadataOutcome::Unsupported {
+                slot: Slot::B,
+                version: 0x8004,
+            },
+            "that root slot holds a block of the encoding version shown, which this build reads as foreign or damaged",
+        ),
+        (
+            MetadataOutcome::FormatMismatch,
+            "the root slots hold roots of two formats, or a slot records another layout than this build's",
+        ),
+        (
+            MetadataOutcome::TiedRoots,
+            "both root slots hold roots of one generation and root sequence whose other fields differ",
+        ),
+        (
+            MetadataOutcome::StaleSession,
+            "a valid root slot holds a session at or above the one this run took from its soak store",
+        ),
+        (
+            MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+            "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation",
+        ),
+        (
+            MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            "the attach was refused at its gate for the reason shown, ahead of any command to the medium",
+        ),
+        (
+            MetadataOutcome::EntropyUnavailable,
+            "the format drew no entropy",
+        ),
+        (
+            MetadataOutcome::MetadataFailed,
+            "a metadata write or the warm load failed for good",
+        ),
+        (
+            MetadataOutcome::Collided,
+            "two restored keys share one fingerprint",
+        ),
+        (
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: 0x8004,
+            },
+            "that root slot holds a whole root of the encoding version shown, which this build refuses, and neither slot holds a root of this build's version: another build formatted the volume",
+        ),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            "the warm load refused for the reason shown, ahead of any device or record write",
+        ),
+        (
+            MetadataOutcome::OtherDevice,
+            "a valid root carries another format ID than the soak store's label, or stands under a soak store that holds no label",
+        ),
+        (
+            MetadataOutcome::BlankDevice,
+            "both root slots decode invalid under a committed label of the soak store",
+        ),
+    ];
+    let mut sentences = std::collections::BTreeSet::new();
+    for (outcome, clause) in outcomes {
+        let failure = SoakFailure::Metadata { outcome };
+        let receipt = std::path::Path::new("receipts/soak");
+        let (status, printed) =
+            crate::soak::soak_status(Ok(Some((failure, Reach::Shared))), receipt);
+        let printed = printed.expect("a failure prints its lines");
+        let cause = printed
+            .lines()
+            .nth(1)
+            .and_then(|line| line.strip_prefix("kestrike-soak: cause: "))
+            .unwrap_or_else(|| panic!("the second line states the cause: {printed}"))
+            .to_owned();
+        let value = format!("{outcome:?}");
+        assert_eq!(status, 1, "{printed}");
+        assert_eq!(
+            cause,
+            format!("the volume's metadata ended {value}: {clause}"),
+            "the cause line names the outcome and states its clause"
+        );
+        sentences.insert(cause.replace(&value, "<outcome>"));
+    }
+    assert_eq!(
+        sentences.len(),
+        outcomes.len(),
+        "each outcome's cause line holds a sentence of its own beside its value: {sentences:#?}"
+    );
 }

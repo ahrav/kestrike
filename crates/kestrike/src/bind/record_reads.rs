@@ -129,14 +129,23 @@ pub fn record_reads(
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
     let walked = Trusted::read(owner)
-        .map_err(|_| dir.to_owned())
+        .map_err(|_| (dir.to_owned(), None))
         .and_then(|owners| match owners.canonical(dir) {
             Ok(_) => Ok(owners),
-            Err(refused) => Err(refused.path),
+            Err(refused) => Err((refused.path, refused.cause)),
         });
     let owners = match walked {
         Ok(owners) => owners,
-        Err(path) => {
+        Err((path, Some(cause))) => {
+            return said(
+                out,
+                &format!(
+                    "record: refused: {path:?} could not be examined: {}",
+                    one_line(&cause.to_string())
+                ),
+            );
+        }
+        Err((path, None)) => {
             return said(
                 out,
                 &format!(
@@ -159,6 +168,17 @@ pub fn record_reads(
                 out,
                 &format!("record: none: {dir:?} holds no mappings record"),
             );
+        }
+        Err(MappingsError::Version) => {
+            let stated = Mappings::other_format_in(&held, MAPPINGS_NAME.as_ref(), trusted);
+            let line = match stated {
+                Some(format) => format!(
+                    "record: unread: Version: the record's first line states format {format}, this build reads format {}",
+                    crate::bind::MAPPINGS_VERSION
+                ),
+                None => "record: unread: Version".to_owned(),
+            };
+            return said(out, &line);
         }
         Err(error) => return said(out, &format!("record: unread: {error:?}")),
     };

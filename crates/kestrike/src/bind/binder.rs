@@ -915,6 +915,17 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor, so each
 /// level's own parent is checked.
+///
+/// # Errors
+///
+/// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
+/// creating any directory. Every other error carries a [`StateDirRefusal`],
+/// which identifies the refused path. A path that fails a rule returns a
+/// `PermissionDenied` error with the [`PathFault`] of that rule, and its
+/// message states the rule's owner, write-bit and file system type
+/// requirements for the failing component. A failed directory creation
+/// returns an error of the creation error's kind that holds the creation
+/// error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;

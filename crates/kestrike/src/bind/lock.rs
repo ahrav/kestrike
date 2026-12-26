@@ -721,6 +721,12 @@ impl OwnerLock {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
 
+    /// `other_format` returns `Some(format)` when the first line of the `mappings` entry states a format other
+    /// than this build's. It reads the entry through the lock's directory descriptor.
+    pub fn other_format(&self) -> Option<u32> {
+        Mappings::other_format_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    }
+
     pub(crate) fn mappings_pin(&self) -> io::Result<(File, io::Result<super::local_fs::Magic>)> {
         let pin = self.directory.pinned(OsStr::new(MAPPINGS_NAME))?;
         let kind = super::binder::file_system_type(pin.as_fd());

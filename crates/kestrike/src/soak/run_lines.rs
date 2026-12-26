@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use super::{BoundConfig, SoakConfig, SoakFailure};
 use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
+use crate::storage::AttachShape;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecordedHost {
@@ -32,15 +33,15 @@ pub(super) fn json_string(text: &str) -> String {
 pub(super) fn run_line(
     config: &SoakConfig,
     bound: &BoundConfig,
-    host: &RecordedHost,
+    (host, started): (&RecordedHost, Option<u64>),
     nvme: &NvmeBinding,
     reach: Reach,
     session: u64,
-    started: Option<u64>,
+    shape: &AttachShape,
 ) -> String {
     let started = started.map_or_else(|| "null".to_owned(), |seconds| seconds.to_string());
     format!(
-        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\", \"occupied_bytes\": {}, \"volume_bytes\": {}}}, \"host\": {{\"instance\": {}, \"boot\": {}, \"own_wall_clock_unix_seconds\": {started}}}, \"tenure_session\": {session}}}}}",
+        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\", \"occupied_bytes\": {}, \"volume_bytes\": {}}}, \"host\": {{\"instance\": {}, \"boot\": {}, \"own_wall_clock_unix_seconds\": {started}}}, \"tenure_session\": {session}, \"attach\": {{\"buffer_bytes\": {}, \"table_depth\": {}, \"read_ahead\": {}}}}}}}",
         config.seed,
         bound.run.as_secs(),
         config.keys,
@@ -57,6 +58,9 @@ pub(super) fn run_line(
         nvme.capacity,
         json_string(&host.instance),
         json_string(&host.boot),
+        shape.buffer_bytes,
+        shape.table_depth,
+        shape.read_ahead,
     )
 }
 
