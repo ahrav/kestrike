@@ -392,7 +392,15 @@ built() {
         "$top/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs" "$2" \
         >| "$at/libkestrike.d"
 }
+fresh() {
+    local found=("$1"/kani/stub/debug/deps/lib*-earlier.rlib)
+    [ ! -e "${found[0]}" ] || {
+        printf 'error: %s of an earlier build stands in the target directory\n' "${found[0]}" >&2
+        exit 101
+    }
+}
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
+    fresh "$CARGO_TARGET_DIR"
     [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
     built "$CARGO_TARGET_DIR" ''
     exit 0
