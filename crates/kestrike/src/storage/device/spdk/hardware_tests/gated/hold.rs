@@ -1590,9 +1590,9 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
             capacity: whole("capacity")?,
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
+        kind,
         block_write: *block_write,
         read_share: *read_share,
-        kind,
     };
     (stated.len() == members).then_some(facts)
 }

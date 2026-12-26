@@ -10,7 +10,6 @@ use super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyRaw, IdentifySnapshot,
     ReadShare, TransferLimits,
 };
-use crate::bind::DeviceKind;
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
@@ -279,8 +278,8 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
             capacity: sectors * u64::from(sector_size),
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
+        kind: crate::bind::DeviceKind::Ebs,
         block_write: BlockWrite::Atomic,
         read_share: ReadShare::Lent,
-        kind: DeviceKind::Ebs,
     }
 }

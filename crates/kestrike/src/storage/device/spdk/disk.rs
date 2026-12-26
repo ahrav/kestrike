@@ -1730,9 +1730,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 capacity: expected.capacity,
             },
             identify,
+            kind,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
-            kind,
         };
         let (attach_facts, acceptance) = DeviceAcceptance::form_over(
             kind,
@@ -1916,9 +1916,9 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                     command: limits.transfer,
                 },
             ),
+            kind: crate::bind::DeviceKind::Ebs,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
-            kind: crate::bind::DeviceKind::Ebs,
         };
         let (facts, acceptance) = DeviceAcceptance::form_over(
             crate::bind::DeviceKind::Ebs,
