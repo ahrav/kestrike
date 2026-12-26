@@ -5954,6 +5954,104 @@ fn an_input_whose_claim_is_unknown_is_a_repeat_of_its_own_bytes_alone() {
 }
 
 #[test]
+fn one_panic_site_is_one_key_whatever_its_message() {
+    session!(case, plan, worker, session);
+    let site = "the run panicked at crates/kestrike/src/net/fetch.rs:118:9";
+    let other = "the run panicked at crates/kestrike/src/net/fetch.rs:204:13";
+    let unknown = "the run panicked at an unknown location";
+    let panicked = |name: &str, claim: &str| {
+        let claim = format!("{claim}\n");
+        let files = [
+            ("first-failure.input", name),
+            ("first-failure.claim", claim.as_str()),
+        ];
+        filed(&session, &left(&session, name, &files)).unwrap().key
+    };
+    let indexed = |index: u8| format!("{site}: the len is 16 but the index is {index}");
+    assert_eq!(panicked("w0", &indexed(17)), site);
+    assert_eq!(panicked("w1", &indexed(18)), site);
+    assert_eq!(panicked("w2", &format!("{other}: left: 3")), other);
+    let payloads = ["a non-text payload", "left: 3"].map(|text| format!("{unknown}: {text}"));
+    assert_eq!(panicked("w3", &payloads[0]), payloads[0]);
+    assert_eq!(panicked("w4", &payloads[1]), payloads[1]);
+    assert_eq!(
+        keys(&plan.root),
+        [site, other, payloads[0].as_str(), payloads[1].as_str()]
+    );
+    assert_eq!(count(&plan.root, site), Some(2));
+    assert_eq!(input(&plan.root, site), "w0");
+    let stored = plan.root.join("failures").join(id(site));
+    let kept = std::fs::read_to_string(stored.join("claim")).unwrap();
+    assert_eq!(kept, format!("{}\n", indexed(17)));
+}
+
+#[test]
+fn a_root_stored_under_the_earlier_keys_keeps_them_beside_the_new_ones() {
+    session!(case, plan, worker, session);
+    let earlier = [
+        "faulted: complete violation fired=03 required=03",
+        "worker: input without a claim",
+        "the run panicked at crates/kestrike/src/net/fetch.rs:118:9: the len is 16 but the \
+         index is 17",
+        JUDGED_AT,
+        "",
+    ];
+    let records: Vec<_> = earlier
+        .iter()
+        .map(|key| {
+            let stored = recorded_at(&plan.root, key);
+            (
+                stored.clone(),
+                std::fs::read(stored.join("record.json")).unwrap(),
+            )
+        })
+        .collect();
+    let mut counted = BTreeMap::new();
+    repaired(session.root, &mut counted).unwrap();
+    let stood: BTreeSet<&str> = earlier.into_iter().collect();
+    assert_eq!(
+        counted.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        stood
+    );
+    session.filing.lock().unwrap().record.keys = counted;
+    let panic = "the run panicked at crates/kestrike/src/net/fetch.rs:118:9: the len is 16 \
+                 but the index is 18\n";
+    let violation = format!("{BYTES}\n");
+    let later = [
+        ("w0", &[("first-failure.input", "i")][..]),
+        (
+            "w1",
+            &[("first-failure.input", "j"), ("first-failure.claim", panic)],
+        ),
+        (
+            "w2",
+            &[
+                ("first-failure.input", "k"),
+                ("first-failure.claim", violation.as_str()),
+            ],
+        ),
+    ];
+    let filed: Vec<_> = later
+        .iter()
+        .map(|(name, files)| filed(&session, &left(&session, name, files)).unwrap())
+        .collect();
+    let fresh = [
+        digest_key("i"),
+        "the run panicked at crates/kestrike/src/net/fetch.rs:118:9".to_owned(),
+        BYTES.to_owned(),
+    ];
+    for (filed, key) in filed.iter().zip(&fresh) {
+        assert_eq!((&filed.key, filed.rerun), (key, Some("not run")));
+        assert_eq!(count(&plan.root, key), Some(1), "{key}");
+    }
+    for (key, (stored, record)) in earlier.iter().zip(&records) {
+        assert_eq!(count(&plan.root, key), Some(1), "{key:?}");
+        assert_eq!(&std::fs::read(stored.join("record.json")).unwrap(), record);
+    }
+    assert_eq!(findings(&plan.root).len(), earlier.len() + fresh.len());
+}
+
+#[test]
 fn two_intakes_at_once_take_turns_at_the_corpus_discard() {
     use crate::step::Step;
     use std::sync::atomic::{AtomicBool, Ordering};

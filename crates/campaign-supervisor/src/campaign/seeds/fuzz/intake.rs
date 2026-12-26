@@ -496,13 +496,34 @@ fn whole(opened: &mut Opened) -> io::Result<Vec<u8>> {
 
 const ESCAPE: &str = "claim: ";
 
+const PANICKED: &str = "the run panicked at ";
+
+/// The key of a panic's claim, `the run panicked at FILE:LINE:COLUMN:
+/// MESSAGE`, ends at the column, so one panic site has one key under
+/// every message. Other claims use their full text as the key.
+fn sited(claim: &str) -> &str {
+    let located = claim.strip_prefix(PANICKED);
+    let Some((at, _)) = located.and_then(|panic| panic.split_once(": ")) else {
+        return claim;
+    };
+    let mut parts = at.rsplitn(3, ':');
+    let number = |part: Option<&str>| {
+        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let numbered = number(parts.next()) && number(parts.next());
+    match parts.next() {
+        Some(file) if numbered && !file.is_empty() => &claim[..PANICKED.len() + at.len()],
+        _ => claim,
+    }
+}
+
 /// Escapes reserved claim keys so a claim named [`OTHER`] stays distinct
 /// from the overflow key, and one that starts as a key [`evidence`]
 /// derives from a process's end or a libFuzzer file from that key. A
 /// claim that starts with [`ESCAPE`] is escaped too, so it stays distinct
 /// from an escaped claim.
 fn claimed(claim: &str) -> String {
-    let text = key(claim.strip_suffix('\n').unwrap_or(claim));
+    let text = key(sited(claim.strip_suffix('\n').unwrap_or(claim)));
     let reserved = [ESCAPE, "worker: ", "libfuzzer: "];
     if text == OTHER || reserved.iter().any(|prefix| text.starts_with(prefix)) {
         key(&format!("{ESCAPE}{text}")).to_owned()
