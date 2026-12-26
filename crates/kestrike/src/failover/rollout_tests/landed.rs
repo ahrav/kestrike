@@ -463,27 +463,35 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 
 #[test]
 fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
-    let (six, seven) = (Versions::one(6), Versions::one(7));
-    let owed = (BREAKS.iter()).any(|each| {
-        each.family == "Link"
-            && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (six, seven))
+    let now = FormatSet::current().versions(Family::Link);
+    let last = (BREAKS.iter()).find_map(|each| match each.migration {
+        Migration::Owed { before, after, .. } if each.family == "Link" && after == now => {
+            Some(before)
+        }
+        _ => None,
     });
-    assert!(owed, "the link step from 6 to 7 is an owed break");
-    assert_eq!(FormatSet::current().versions(Family::Link), seven);
-    assert_eq!(unrecorded(&with_row("Link", 6), &BREAKS), [""; 0]);
-    let unexcused = ["Link 6 to 7 is refused with no break that holds its two rows"];
+    let before = last.expect("the link's last step is an owed break");
+    let (from, to) = (before.writes.1, now.writes.1);
+    assert_eq!((before, now), (Versions::one(from), Versions::one(to)));
+    assert_eq!(unrecorded(&with_row("Link", from), &BREAKS), [""; 0]);
+    let unexcused = [format!(
+        "Link {from} to {to} is refused with no break that holds its two rows"
+    )];
     assert_eq!(
-        unrecorded(&with_rows("Link", (5, 7), (5, 6)), &BREAKS),
+        unrecorded(
+            &with_rows("Link", (from - 1, to), (from - 1, from)),
+            &BREAKS
+        ),
         unexcused
     );
     assert_eq!(
-        unrecorded(&with_rows("Link", (5, 6), (6, 6)), &BREAKS),
+        unrecorded(&with_rows("Link", (from - 1, from), (from, from)), &BREAKS),
         unexcused
     );
     let without: Vec<Break> = (BREAKS.into_iter())
-        .filter(|each| !(each.family == "Link" && each.step() == (6, 7)))
+        .filter(|each| !(each.family == "Link" && each.step() == (from, to)))
         .collect();
-    assert_eq!(unrecorded(&with_row("Link", 6), &without), unexcused);
+    assert_eq!(unrecorded(&with_row("Link", from), &without), unexcused);
 }
 
 #[test]
