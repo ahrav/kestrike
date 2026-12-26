@@ -136,17 +136,12 @@ fn a_lost_host_s_successors_park_on_their_refusal_and_page_where_its_registratio
 
 #[test]
 fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registration_ends() {
-    let wide = |refusal, commands| {
-        [
-            (1, 1004, refusal, commands),
-            (2, 1004, None, DONE),
-            (3, 1006, None, DONE),
-        ]
-    };
     let narrow = [
         "hold-device",
         "owner-attach-ended",
         "owner-stalled",
+        "producer-missing",
+        "shard-blocked",
         "shard-silent",
     ];
     for root in ROOTS {
@@ -157,15 +152,18 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let commands = if ends { ONE_REPORT } else { DONE };
                 let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
 
-                let row = armed(&Config::settle(root), case_of(form, Some((0, lead))));
+                let detached = |cell| Case {
+                    rerun: Some(hosts::HELD_RERUN_ROUNDS),
+                    ..case_of(form, Some((cell, lead)))
+                };
+                let alarms = [&narrow[..], page].concat();
+                let row = armed(&Config::settle(root), detached(0));
                 let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
-                let alarms = [&narrow[..], &["producer-missing"], page].concat();
-                judge(&row, &wide(refusal, commands), parked, &alarms);
+                judge(&row, &[(1, 1004, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
 
-                let row = armed(&Config::settle(root), case_of(form, Some((3, lead))));
+                let row = armed(&Config::settle(root), detached(3));
                 let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
-                let alarms = [&narrow[..], page].concat();
                 judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
             }
@@ -554,17 +552,9 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 }
 
 #[test]
-fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_six() {
+fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_three() {
     let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let done = |shard, host| (shard, host, None, DONE);
-    let taken = [
-        refused(H0),
-        refused(1003),
-        done(1, H3),
-        done(2, H3),
-        refused(1005),
-        done(5, H5),
-    ];
+    let taken = [refused(H0), refused(1003), refused(1005)];
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -590,7 +580,7 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
-        assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
+        assert_eq!(moves(&silent.case), [0, 0, 3, 0, 0, 0]);
         assert_eq!(silent.case.not_live[HANDED_AT], 600);
     }
 }

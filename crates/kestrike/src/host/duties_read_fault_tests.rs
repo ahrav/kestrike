@@ -253,12 +253,14 @@ struct Ran {
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
     last: Option<u8>,
+    placed: Vec<(u8, u64)>,
 }
 
 struct ShortEnd {
     exit: Exit,
     outcome: Option<MetadataOutcome>,
     warm: Option<RecoveryReport>,
+    reason: Option<String>,
     verdict: String,
     fell: String,
     entries: Vec<VolumeEntry>,
@@ -339,6 +341,7 @@ struct Mutations<'w> {
     refusals: BTreeMap<String, u64>,
     ever: BTreeSet<(u8, Vec<u8>)>,
     last: Option<u8>,
+    placed: Vec<(u8, u64)>,
 }
 
 impl<'w> Mutations<'w> {
@@ -351,6 +354,7 @@ impl<'w> Mutations<'w> {
             refusals: BTreeMap::new(),
             ever: held.iter().map(|(n, bytes)| (*n, bytes.clone())).collect(),
             last: None,
+            placed: Vec::new(),
         }
     }
 
@@ -442,6 +446,8 @@ impl<'w> Mutations<'w> {
         }
         if self.fills + self.removals > before {
             self.last = Some(n);
+            let block = storage.with_suffix(|log| log.last_block());
+            self.placed.push((n, block.unwrap_or(u64::MAX)));
         }
     }
 }
@@ -531,6 +537,13 @@ fn live<'w>(
             exit
         },
     );
+    assert!(
+        checks_done.get(),
+        "the tenure ended {:?} ahead of its GET sweep, with {} of {} keys answered",
+        ending.exit,
+        served.len() + odd.len(),
+        keys.len()
+    );
     Ran {
         exit: ending.exit,
         served,
@@ -544,6 +557,7 @@ fn live<'w>(
         warm,
         log: log_end,
         last: mutations.last,
+        placed: mutations.placed,
     }
 }
 
@@ -554,13 +568,15 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         unbrought,
         rounds,
         given,
+        arena,
     } = shorted;
-    let (outcome, warm) = match &unbrought.custody {
-        Custody::Driver { .. } => (None, None),
-        Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None),
+    let (outcome, warm, reason) = match &unbrought.custody {
+        Custody::Driver { .. } => (None, None, None),
+        Custody::Volume { volume, .. } => (Some(volume.metadata_outcome()), None, None),
         Custody::Owner(owner) => (
             Some(owner.volume_metadata_outcome()),
             Some(owner.recovery_report()),
+            Some(owner.open_reason().to_string()),
         ),
     };
     let verdict = format!("{:?}", unbrought.verdict());
@@ -579,6 +595,16 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     );
     entries.extend(link.status.take().and_then(|status| status.entry));
     entries.extend(settled.unpublished.as_ref().and_then(|status| status.entry));
+    assert!(
+        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+        "the settled start releases its custody down to the driver"
+    );
+    let pool = arena.report(crate::storage::PoolKind::Maintenance);
+    assert_eq!(
+        (pool.free, pool.held_high_water > 0),
+        (pool.count, true),
+        "the settled start gave back each maintenance buffer its reads held"
+    );
     let fell = match &settled.fallback {
         Fell::Back(Fallback::Dropped(_)) => "Dropped".to_owned(),
         Fell::Back(other) => format!("{other:?}"),
@@ -588,6 +614,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         exit: settled.exit.clone(),
         outcome,
         warm,
+        reason,
         verdict,
         fell,
         entries,
@@ -790,6 +817,53 @@ struct Base {
     tail: Vec<u64>,
     slot: Vec<u64>,
     closed: Option<u8>,
+    tail_keys: BTreeSet<u8>,
+    slot_first: u64,
+    log_first: u64,
+}
+
+impl Base {
+    fn place(&self, unit: u64) -> (Option<u32>, Option<u64>) {
+        let mut lsns = self.log_first..self.log_first + region();
+        match class_of(unit) {
+            Class::Unit => (u32::try_from(unit - self.slot_first).ok(), None),
+            _ => (None, lsns.find(|lsn| journal_unit(*lsn) == unit)),
+        }
+    }
+
+    fn located(&self, inc: &Inc, unit: u64, disputed: bool, what: &str) {
+        let warm = refusal_of(inc).warm;
+        let place = self.place(unit);
+        assert_eq!(
+            (warm.first_unread_unit, warm.first_unread_lsn),
+            place,
+            "{what}"
+        );
+        let again = reissued(inc);
+        assert_eq!(warm.second_reads as usize, again, "{what}");
+        let count = |at: Option<u64>| match at {
+            Some(at) => (1, at.to_string()),
+            None => (0, "-".to_owned()),
+        };
+        let ((units, unit), (blocks, lsn)) = (count(place.0.map(u64::from)), count(place.1));
+        let (disputed_units, disputed_blocks) = match disputed {
+            true => (units, blocks),
+            false => (0, 0),
+        };
+        let line = format!(
+            "LoadRefusal::Unreadable unread_units={units} first_unread_unit={unit} unread_blocks={blocks} \
+             first_unread_lsn={lsn} disputed_units={disputed_units} disputed_blocks={disputed_blocks} \
+             second_reads={again}"
+        );
+        assert_eq!(inc.end().reason.as_deref(), Some(&line[..]), "{what}");
+    }
+}
+
+fn reissued(inc: &Inc) -> usize {
+    let loaded = |span: &&(u64, u64)| matches!(class_of(span.0), Class::Unit | Class::Journal);
+    let spans: Vec<&(u64, u64)> = inc.spans.iter().filter(loaded).collect();
+    let distinct: BTreeSet<&(u64, u64)> = spans.iter().copied().collect();
+    spans.len() - distinct.len()
 }
 
 fn journal_unit(lsn: u64) -> u64 {
@@ -828,6 +902,10 @@ fn built(seed: u64, plan: Plan) -> Base {
     );
     let ever = ran.ever.clone();
     let closed = ran.last;
+    let tail_keys: BTreeSet<u8> = (ran.placed.iter())
+        .filter(|(_, block)| Some(*block) == head.checked_sub(1))
+        .map(|(n, _)| *n)
+        .collect();
     let mut control = world.fork();
     let again = control.incarnate(Identity::owner(), VERIFY, None);
     let whole = Tally {
@@ -855,6 +933,11 @@ fn built(seed: u64, plan: Plan) -> Base {
         tail: (head..suffix.end).map(journal_unit).collect(),
         slot,
         closed,
+        tail_keys,
+        slot_first: FIRST_SLOT_UNIT
+            + u64::from(built.after.checkpoint.expect("a checkpoint").slot)
+                * u64::from(layout().slot_units),
+        log_first: suffix.start,
     }
 }
 
@@ -991,6 +1074,12 @@ fn serves_warm(inc: &Inc, base: &Base, what: &str) {
     assert_eq!(firing(&ran.entries), NONE, "{what}");
     let warm = ran.warm.as_ref().expect("the tenure's report").warm;
     assert_eq!((warm.unread_units, warm.suffix_unread), (0, 0), "{what}");
+    assert_eq!(
+        (warm.first_unread_unit, warm.first_unread_lsn),
+        (None, None),
+        "{what}"
+    );
+    assert_eq!(warm.second_reads as usize, reissued(inc), "{what}");
     assert_eq!(warm.installed as usize, base.world.held.len(), "{what}");
 }
 
@@ -1036,6 +1125,7 @@ fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_open
                 (0, 0),
                 "{what}"
             );
+            base.located(&incs[0], unit, false, &what);
             serves_warm(&incs[1], &base, &what);
         }
         for (unit, what) in [
@@ -1054,6 +1144,10 @@ fn a_read_that_fails_once_in_a_warm_load_holds_the_start_and_the_next_start_open
         for unit in [0, 1] {
             let mut world = base.world.fork();
             let incs = recover(&mut world, (unit, Form::Always(Bad::Failed)), [1, 0]);
+            assert!(
+                incs[0].applied >= 1,
+                "root slot {unit}: the start reads the slot and its read fails"
+            );
             let served = tally(incs[0].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "root slot {unit}");
         }
@@ -1213,6 +1307,7 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 "{what}"
             );
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
+            base.located(&incs[0], unit, true, &what);
             assert!(
                 saved_state(&base.world.volume.1) == saved_state(&world.volume.1),
                 "{what}: the saved state stands"
@@ -1310,9 +1405,11 @@ fn a_last_block_that_two_reads_fail_alike_is_the_tail_and_its_records_leave_no_b
             served.wrong.is_empty() && served.stale.is_empty() && served.odd == 0,
             "{bad:?}: {served:?}"
         );
+        let off: BTreeSet<u8> = (served.lost.iter().chain(&served.back).copied()).collect();
         assert!(
-            served.lost.len() + served.back.len() >= 1,
-            "{bad:?}: the block's records are behind the tail: {served:?}"
+            !off.is_empty() && off.is_subset(&base.tail_keys),
+            "{bad:?}: the tail costs records of the last written block alone, those of {:?}: {served:?}",
+            base.tail_keys
         );
         let warm = ran.warm.as_ref().expect("the tenure's report").warm;
         assert_eq!((warm.suffix_tails, warm.suffix_damage), (1, 0), "{bad:?}");

@@ -170,7 +170,7 @@ impl Retention {
         Self {
             first_damage: warm.first_damage.as_ref().map(Damage::from),
             installed: warm.installed,
-            omitted: warm.omitted,
+            omitted: warm.left_out(),
             held_units: report.held_units,
             failed_units: warm.failed_units,
             unread_units: warm.unread_units,
