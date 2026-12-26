@@ -4192,14 +4192,18 @@ head says its citation resolves: a quotation of `docs/DECISIONS.md` or of the ot
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
 store with replacement objects and lazy fetches off. `pinned` reads commits of the project's
 history: it lists the tree of each commit a record names, holds the listing to the form and the
-order Git writes, and has Git look each cited path up as well, so a path at which the two name
-different objects has no verdict. `moved` reads every quotation in the working tree
+order Git writes, and has Git look up each cited path that the listing holds as a file, so a
+path at which the look-up
+fails or names another object has no verdict. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
 path is a fault of both readings, the cell word `not stated` aside, which is counted as a cell.
 `bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
+reading keeps at most 1,048,576 line numbers for all its quotations together and at most 16,777,216
+bytes of report lines above the count lines, each line feed uncounted, and has no verdict, exit 2,
+past either. A
 path of the working tree names no file where a part of it reads `.git` in letters of either case
 once its trailing dots are taken off. A reading holds for a tree that no other process changes
 while it runs.
@@ -4209,8 +4213,8 @@ that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
 then the case runs where an author or a landing check runs that test target. On a host that is not
-Linux the test target holds no such case, and `bash scripts/tool.sh record-places pinned` is the
-author's check there. The case needs the record's commit in
+Linux the test target holds no such case and the launcher runs no tool, so an author there runs
+both readings on a Linux host on the same tree. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
 `moved`. A change to a quoted line of `docs/DECISIONS.md` or of the other record fails `pinned`,
 which reads those quotations in the working tree, once the quoted words stand on no line of that
@@ -4224,13 +4228,20 @@ the change's own branch is such a commit once it holds the cited files' change, 
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
 
-Where a record's commit moves from one commit to another, read again each row whose cited line, or
-one of the three lines on either side of it, differs between the two commits.
-`git diff -U3 OLD NEW -- PATH` prints those lines for a cited path: a row is read again where a
-line it quotes stands in a hunk, changed or as context. Both readings compare the quoted words alone
+Where a record's commit moves from one commit to another, read again each row that cites a path
+whose text differs between the two commits: read in the new commit whether the item the row names
+still holds the lines it quotes. At the checkout's top,
+`env -u GIT_DIFF_OPTS git --no-replace-objects diff --no-ext-diff --no-textconv --text -U3 OLD NEW -- PATH`
+prints the changed lines of a cited path with three lines on either side, from the objects `pinned`
+reads, where `PATH` is the row's path as written. Where a line a row quotes stands in a hunk,
+changed or as context, read also whether two quotations side by side are still consecutive lines.
+Both readings compare the quoted words alone
 and read no item around a line, so a quoted line that now stands under an item of another name, and
 two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
-step is their check.
+step is their check for the quotations read at the record's commit. A quotation of
+`docs/DECISIONS.md` or of the other record is read in the working tree, so a moved commit changes
+nothing of it: after an edit of that file, read again each row that quotes a line in or beside the
+edit.
 
 ## The tool workload-inputs
 
