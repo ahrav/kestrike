@@ -4487,7 +4487,7 @@ fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(
                 .map_err(failed)?;
             owned(&rewritten)
                 .write_all(text.replace(from, to).as_bytes())
-                .map_err(failed)?;
+                .map_err(|error| std::format!("{}: {error}", rewritten.display()))?;
         }
     }
     Ok(())
