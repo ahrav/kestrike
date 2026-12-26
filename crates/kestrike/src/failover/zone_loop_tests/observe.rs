@@ -68,7 +68,7 @@ pub(super) fn condition(state: ListedVolumeState, status: VolumeStatus) -> Volum
     VolumeCondition { state, status }
 }
 
-pub(super) fn in_use() -> VolumeCondition {
+pub(crate) fn in_use() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Ok)
 }
 
@@ -76,7 +76,7 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
-fn period() -> NonZeroU64 {
+pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
 
