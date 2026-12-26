@@ -2615,6 +2615,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
 }
 
 /// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
+///
+/// # Errors
+///
+/// For the class `candidate`, `patched` returns an error that starts with `KESTRIKE_CELL_CLASS` and names both patch sets when `installed` is `None` or differs from `committed`. The error names a `None` as `none`.
 pub(crate) fn patched(
     class: &str,
     (installed, committed): (Option<&str>, &str),

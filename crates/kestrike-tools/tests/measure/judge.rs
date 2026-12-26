@@ -2501,7 +2501,9 @@ fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
         fio and in each of its jobs, the file that fio-run's descriptor N holds: the kernel binds \
         an open descriptor directory to its process and not to that process's number, so the \
         name opens the held device while fio-run lives and opens no file once fio-run has \
-        exited. A name that is pointed at another file behind fio-run's open so leaves fio's \
+        exited. Two facts of fio carry that, and both were read with fio 3.32: it keeps standard \
+        input as inherited, by processes and by threads, and it opens a job's filename with \
+        open(2). A name that is pointed at another file behind fio-run's open so leaves fio's \
         writes on the device fio-run admitted.";
     let texts = [
         (tool(&["fio-shape-job"]), TAPE_SHAPE, false),

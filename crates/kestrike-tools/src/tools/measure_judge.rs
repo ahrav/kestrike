@@ -431,7 +431,9 @@ starts
 with that directory as fio's standard input. /proc/self/fd/0/N then names, in fio and in each of
 its jobs, the file that fio-run's descriptor N holds: the kernel binds an open descriptor directory
 to its process and not to that process's number, so the name opens the held device while fio-run
-lives and opens no file once fio-run has exited. A name that is pointed at another file behind
+lives and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
+with fio 3.32: it keeps standard input as inherited, by processes and by threads, and it opens a
+job's filename with open(2). A name that is pointed at another file behind
 fio-run's open so leaves fio's writes on the device fio-run admitted. Behind fio's exit fio-run reads each name's identity once more and publishes no
 receipt, again with both identities, where a name then names another file. JOBFILE and FILE are
 --job and --output, made and read as stated for --device. The receipt is one JSON object of form 2
