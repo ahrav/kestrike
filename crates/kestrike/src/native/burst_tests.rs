@@ -1126,7 +1126,7 @@ fn cleanup_counts_are_inert_and_its_returns_release_their_chains() {
     );
 }
 
-/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back.
+/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back. The two accepted sends and the cleanups that return their chains draw no frame: the count of drawn frames stays zero.
 #[test]
 fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
     let mut f = fixture();
@@ -1167,6 +1167,7 @@ fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
         4,
         "once every chain is back, turns stop asking"
     );
+    assert_eq!(f.burst.rx_drawn(), 0, "sends and cleanups draw no frame");
 }
 
 /// Takes a receive buffer through the ops as the device's refill does and writes `frame` into it with the descriptor fields `meta`, at `headroom`.
