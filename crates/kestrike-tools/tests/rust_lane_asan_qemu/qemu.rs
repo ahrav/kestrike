@@ -966,6 +966,36 @@ fn a_reference_provisioned_in_the_evidence_directory_stands_behind_the_lane() {
 }
 
 #[test]
+fn the_qemu_envelope_binds_the_inputs_the_lane_parsed_where_the_file_is_replaced_behind_its_start()
+{
+    let fx = Fixture::new();
+    let (env, _, inputs) = setup(&fx, Case::Pass);
+    let first = inputs.expect("the fixture wrote the guest inputs");
+    let later = [first.as_slice(), b"KESTRIKE_GUEST_CPUS=3\n"].concat();
+    fx.write("later.env", &later);
+    fx.copy_before(
+        "lane-read provisioned-apart",
+        &fx.lane.path("later.env"),
+        &fx.lane.path(INPUTS),
+    );
+    let (lane, credit) = attempt(&fx, &env, 0);
+    success(&lane);
+    refusal_codes(
+        &credit,
+        &[],
+        "an inputs file replaced behind the lane's copy",
+    );
+    assert_eq!(fx.lane.bytes(&fx.lane.path(INPUTS)), later);
+    let envelope = parsed(&fx.lane.read("evidence/qualified.json"));
+    assert_eq!(
+        string(member(&envelope, "inputs"), "sha256"),
+        hexdigest(&first)
+    );
+    assert_eq!(number(member(&envelope, "guest"), "cpus"), 2);
+    assert_eq!(private_copies(&fx), [] as [&str; 0]);
+}
+
+#[test]
 fn a_stop_during_provisioned_apart_replaces_a_fifo_at_exit_txt_with_a_file_that_holds_143() {
     let fx = Fixture::new();
     let (env, _, _) = setup(&fx, Case::Pass);

@@ -1778,13 +1778,15 @@ GUEST_EXECUTABLE=usr/lib/kestrike/kestrike-tests
 # outside `KESTRIKE_GUEST_NAME=value`, an unknown or repeated name, a carriage
 # return, or a required input that the file leaves unset.
 guest_inputs() {
-  local line name value ref seen=" "
+  local line name value ref seen=" " copy=$1
   GUEST_ACCEL=kvm GUEST_MEMORY_MIB=2048 GUEST_CPUS=2 GUEST_BACKING_MIB=64
   GUEST_QEMU= GUEST_KERNEL= GUEST_INITRD= GUEST_ARTIFACT= GUEST_REFUSED=
   [ -n "${KESTRIKE_GUEST_INPUTS:-}" ] \
     || { GUEST_REFUSED="KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file"; return; }
   [ -f "$KESTRIKE_GUEST_INPUTS" ] \
     || { GUEST_REFUSED="the guest inputs file $KESTRIKE_GUEST_INPUTS is missing; the platform owner provisions it"; return; }
+  [ -n "$copy" ] && cat -- "$KESTRIKE_GUEST_INPUTS" > "$copy" \
+    || { GUEST_REFUSED="the lane could not copy the guest inputs file $KESTRIKE_GUEST_INPUTS into a directory of its own"; return; }
   while IFS= read -r line || [ -n "$line" ]; do
     [[ $line != *$'\r'* ]] \
       || { GUEST_REFUSED="the guest inputs file holds a carriage return; write it with Unix line ends"; return; }
@@ -1797,7 +1799,7 @@ guest_inputs() {
     [[ $seen != *" $name "* ]] || { GUEST_REFUSED="the guest inputs file sets KESTRIKE_GUEST_$name twice"; return; }
     seen+="$name "
     printf -v "GUEST_$name" '%s' "$value"
-  done < "$KESTRIKE_GUEST_INPUTS"
+  done < "$copy"
   for name in "${GUEST_REQUIRED[@]}"; do
     ref=GUEST_$name
     [ -n "${!ref}" ] || { GUEST_REFUSED="the guest inputs file sets no KESTRIKE_GUEST_$name"; return; }
@@ -1818,12 +1820,18 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0 at
+  local code=0 record install executable overlay initrd envelope size bound reference inputs refused earlier apart=0 at
   local what=("the guest inputs file" "the artifact reference") provisioned
   earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  guest_inputs
+  # The lane reads its own copies of the inputs file and of the artifact reference in QEMU_REFERENCE.
+  # A failed `mktemp` leaves QEMU_REFERENCE empty, and `guest_inputs` then refuses the inputs file.
+  unset -v QEMU_REFERENCE
+  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
+  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") || QEMU_REFERENCE=
+  inputs=${QEMU_REFERENCE:+$QEMU_REFERENCE/guest-inputs.env}
+  guest_inputs "$inputs"
   # The lane checks existing `provisioned` files against `earlier` until `provisioned-apart` returns a nonzero
   # status. On exit 1 the lane fails before the removal, and the provisioned file stays in place. On every other
   # nonzero status the lane removes the files in `earlier` and then fails. When all `provisioned-apart` checks
@@ -1839,10 +1847,6 @@ qemu() {
   [ "$apart" -eq 0 ] || fail "lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
   [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  unset -v QEMU_REFERENCE
-  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
-  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") \
-    || fail "mktemp could not make the directory for the lane's copy of the artifact reference"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
   install=$(bash scripts/tool.sh json-field "$reference" install) \
@@ -1887,7 +1891,7 @@ qemu() {
   envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$reference" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
-    --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
+    --accel "$GUEST_ACCEL" --inputs "$inputs" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
     || { refused=$(cat "$EVIDENCE/envelope.txt"); fail "the qualified envelope was refused: ${refused//"$reference"/"$GUEST_ARTIFACT"}"; }
   rm -rf "$QEMU_REFERENCE"
