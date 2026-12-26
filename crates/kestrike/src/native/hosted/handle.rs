@@ -63,7 +63,7 @@ struct Turns {
     port: PortRead,
     /// The client port's recoveries as the last look that wrote them counted them; absent until a look has written them, and for the runtime's life over a transport with no port.
     recoveries: Option<Recoveries>,
-    /// The client port's link as the last look that wrote read it, written with the recoveries; absent until a look has written, and for the runtime's life over a transport with no port. The snapshot reads an absent link as up. The member is one byte behind the report's other members, so the members a turn's report writes stand where they stood without it.
+    /// The client port's link as the last look that wrote read it, written with the recoveries; absent until a look has written, and for the runtime's life over a transport with no port. The snapshot reads an absent link as up. It is a member of its own and no member of [`Recoveries`], where it would give `Option<Recoveries>` another niche and, by that niche, another order to the members a turn's report writes.
     link: Option<Link>,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
     refused_reports: u64,
@@ -73,7 +73,7 @@ struct Turns {
     /// The records the polling side read over every finished turn: the listed ones its pass reads, and every record where a turn listed its requests anew.
     #[cfg(test)]
     visited_records: u64,
-    /// The writes the polling side's looks at the port made: one for each look that read the port, ended its counts or found its recoveries changed.
+    /// The writes the polling side's looks at the port made: one for each look that read the port, ended its counts or found its recoveries or its link changed.
     #[cfg(test)]
     port_writes: u64,
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
