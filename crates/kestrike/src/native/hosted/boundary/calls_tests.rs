@@ -21,6 +21,7 @@ use super::abi::{
 };
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
+use crate::native::Link;
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{
     Plant, Script, UP, hosted_start, process_latch, run_in_scratch,
@@ -1407,7 +1408,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The count of strangers, the client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The count of strangers, the client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1454,6 +1455,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         last_failure: Some(Some(32)),
         port_resets: Some(WIDE + 33),
         port_recoveries: Some(WIDE + 34),
+        link: Link::Lost,
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

@@ -1,6 +1,6 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; a read of the endpoints' rows copies the last report's rows whole, in endpoint order, or none, and neither the report nor the read allocates; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's, and read the port's link as the last look wrote it; a read of the endpoints' rows copies the last report's rows whole, in endpoint order, or none, and neither the report nor the read allocates; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use super::handle::{
 };
 use super::lock::Report;
 use crate::failover::identity::Exhid;
-use crate::native::PortCounts;
+use crate::native::{Link, PortCounts};
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -940,7 +940,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         begun: 0,
         left_up: 0,
     };
-    shell.port(Some(read), none);
+    shell.port(Some(read), none, Link::Up);
     let written = [11, 22, 33, 44, 55, 66, 77].map(Some);
     assert_eq!(
         (four(), seven()),
@@ -951,7 +951,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         begun: 2,
         left_up: 1,
     };
-    shell.port(None, recoveries);
+    shell.port(None, recoveries, Link::Lost);
     let both = (failed, (Some(2), Some(1)));
     assert_eq!(four(), both, "a look's write of the two alone");
     assert_eq!(seven(), written, "which leaves the seven as the read wrote");
@@ -968,6 +968,38 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         ((Some(4), Some(Some(0))), (Some(2), Some(1))),
         "a failure numbered zero"
     );
+}
+
+/// The snapshot reads the link a look wrote until another look writes. From the runtime's start until a look writes, it reads the link up beside the port's two counts absent, also behind a turn's report, which carries no link: that window ends at the first look's write over a port, and a transport with no port has no look, so its snapshot reads so for good. Behind the write of a look that found one recovery begun, none that left the link up and the link down, the snapshot reads `Down` beside those counts, and it reads the same behind the reports of two later turns and a refused report between them; likewise `Lost`.
+///
+/// The case rejects a write that reads the link up whatever the look found; a snapshot that reads `Lost` as `Down`, or either from the two counts of recoveries, which are the same in both rows; a link written by the turn's report that follows the look, which reads up behind the look's write; and a turn's report that sets the link back.
+#[test]
+fn the_link_a_look_wrote_reads_down_or_lost_through_later_turns() {
+    for left in [Link::Down, Link::Lost] {
+        let shell = shell(1);
+        let handle = shell.handle();
+        let read = || {
+            let counters = handle.counters();
+            (
+                counters.port_resets,
+                counters.port_recoveries,
+                counters.link,
+            )
+        };
+        assert_eq!(read(), (None, None, Link::Up), "no look has written");
+        shell.report(quiet(), None, 0);
+        assert_eq!(read(), (None, None, Link::Up), "a turn's report");
+        let failed = Recoveries {
+            begun: 1,
+            left_up: 0,
+        };
+        shell.port(None, failed, left);
+        assert_eq!(read(), (Some(1), Some(0), left), "the look's write");
+        shell.report(quiet(), None, 0);
+        shell.refused(1);
+        shell.report(quiet(), None, 0);
+        assert_eq!(read(), (Some(1), Some(0), left), "behind two later turns");
+    }
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
