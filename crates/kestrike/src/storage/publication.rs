@@ -392,6 +392,9 @@ fn install<'s, P: Platform>(
     if storage.closed().load(Ordering::Relaxed) {
         return Err(refuse(FillPublishError::Closed));
     }
+    if index.hasher.installed() != record.installed {
+        return Err(refuse(FillPublishError::Superseded));
+    }
     let route = index
         .hasher
         .reroute_prefetching(

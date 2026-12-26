@@ -66,7 +66,7 @@
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use super::bucket::Bucket;
 use super::geometry::{ShardIndex, ValidatedIndex};
@@ -287,12 +287,17 @@ pub(crate) type Seam = fn(&Key) -> u64;
 thread_local! {
     /// Counts derivations on this thread.
     pub(crate) static DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The hook runs once on this thread, in the next [`KeyHasher::rekey`] call that initializes `installed`.
+    pub(crate) static PUBLISHING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// The engine's keyed hash state: the initial SipHash state in four atomic
-/// words.
+/// `drawn` holds the hasher's initial SipHash state. `installed` holds the
+/// state [`KeyHasher::rekey`] publishes, written once as one value. A
+/// derivation reads `installed` where it is set and `drawn` otherwise.
 pub struct KeyHasher {
-    initial: [AtomicU64; 4],
+    drawn: State,
+    installed: OnceLock<State>,
     lanes: Lanes,
     #[cfg(test)]
     seam: Option<Seam>,
@@ -301,7 +306,8 @@ pub struct KeyHasher {
 impl Clone for KeyHasher {
     fn clone(&self) -> Self {
         Self {
-            initial: self.state().map(AtomicU64::new),
+            drawn: self.state(),
+            installed: OnceLock::new(),
             lanes: self.lanes,
             #[cfg(test)]
             seam: self.seam,
@@ -334,7 +340,8 @@ impl KeyHasher {
 
     pub(crate) fn keyed(keys: KeyPair) -> Self {
         Self {
-            initial: keys.initial_state().map(AtomicU64::new),
+            drawn: keys.initial_state(),
+            installed: OnceLock::new(),
             lanes: Lanes::detect(),
             #[cfg(test)]
             seam: None,
@@ -350,13 +357,15 @@ impl KeyHasher {
 
     #[inline(always)]
     fn state(&self) -> State {
-        let [v0, v1, v2, v3] = &self.initial;
-        [
-            v0.load(Ordering::Relaxed),
-            v1.load(Ordering::Relaxed),
-            v2.load(Ordering::Relaxed),
-            v3.load(Ordering::Relaxed),
-        ]
+        match self.installed.get() {
+            Some(installed) => *installed,
+            None => self.drawn,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn installed(&self) -> bool {
+        self.installed.get().is_some()
     }
 
     /// `key_pair` recovers the pair by XORing the first two state words
@@ -366,12 +375,24 @@ impl KeyHasher {
         KeyPair::new(v0 ^ CONSTANTS[0], v1 ^ CONSTANTS[1])
     }
 
-    /// `rekey` installs the initial state for the checkpoint's key pair.
-    pub(crate) fn rekey(&self, pair: KeyPair) {
+    /// `rekey` returns `true` if it observes `installed` empty and `pair`'s
+    /// initial state equals `drawn`, or if `installed` holds `pair`'s
+    /// initial state. The call that initializes `installed` publishes its
+    /// pair's initial state as one value. `rekey` returns `false` when
+    /// `installed` holds another pair's state, and that state stays.
+    pub(crate) fn rekey(&self, pair: KeyPair) -> bool {
         let words = pair.initial_state();
-        for (held, word) in self.initial.iter().zip(words) {
-            held.store(word, Ordering::Relaxed);
+        if self.installed.get().is_none() && words == self.drawn {
+            return true;
         }
+        let published = self.installed.get_or_init(|| {
+            #[cfg(test)]
+            if let Some(pause) = PUBLISHING.with(|hook| hook.borrow_mut().take()) {
+                pause();
+            }
+            words
+        });
+        *published == words
     }
 
     /// A hasher whose pass is `seam` instead of the keyed rounds. The keys
@@ -754,6 +775,60 @@ pub(super) mod tests {
             (pair, KeyPair::new(1, 2))
         );
         assert_eq!(format!("{pair:?}"), "KeyPair(..)");
+    }
+
+    #[test]
+    fn a_derivation_beside_a_rekey_reads_one_whole_state() {
+        let (drawn, pair) = (KeyPair::new(1, 2), KeyPair::new(0x0051_a7ed, 0x0ddb_a110));
+        let index = geometry(&[16, 16, 16]);
+        let routes = |hasher: &KeyHasher| -> Vec<Option<KeyRoute>> {
+            (0..=u8::MAX)
+                .map(|n| hasher.route_unpaid(&[n; 32], &index, Prefetch::NONE))
+                .collect()
+        };
+        let before = routes(&KeyHasher::keyed(drawn));
+        let after = routes(&KeyHasher::keyed(pair));
+        assert_ne!(before, after, "premise: the two pairs route apart");
+        let hasher = &KeyHasher::keyed(drawn);
+        let wait = std::time::Duration::from_secs(30);
+        let (inside, entered) = std::sync::mpsc::channel::<()>();
+        let (resume, resumed) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let rekeying = scope.spawn(move || {
+                PUBLISHING.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || {
+                        inside.send(()).expect("the case waits for the publication");
+                        let _ = resumed.recv_timeout(wait);
+                    }));
+                });
+                hasher.rekey(pair)
+            });
+            let resume = resume;
+            (entered.recv_timeout(wait)).expect("the rekey reached its publication");
+            assert!(!hasher.installed());
+            assert_eq!(routes(hasher), before, "inside the publication");
+            assert_eq!(hasher.key_pair(), drawn);
+            assert_eq!(hasher.clone().key_pair(), drawn);
+            resume.send(()).expect("the rekey waits in its publication");
+            assert!(rekeying.join().expect("the rekey returns"));
+        });
+        assert!(hasher.installed());
+        assert_eq!(routes(hasher), after);
+        assert_eq!(hasher.key_pair(), pair);
+    }
+
+    #[test]
+    fn a_rekey_to_the_built_pair_publishes_nothing_and_a_second_pair_is_refused() {
+        let pair = KeyPair::new(0x0051_a7ed, 0x0ddb_a110);
+        let hasher = KeyHasher::with_key_pair(1, 2);
+        assert!(hasher.rekey(KeyPair::new(1, 2)));
+        assert!(!hasher.installed());
+        assert!(hasher.rekey(pair));
+        assert!(hasher.installed());
+        assert!(hasher.rekey(pair));
+        assert!(!hasher.rekey(KeyPair::new(3, 4)));
+        assert!(!hasher.rekey(KeyPair::new(1, 2)));
+        assert_eq!(hasher.key_pair(), pair);
     }
 
     /// The route the module documentation describes, spelled out from the

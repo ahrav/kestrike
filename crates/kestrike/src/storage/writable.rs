@@ -1494,7 +1494,7 @@ fn revalidate<P: Platform>(
         })?;
     // The grant routed this fingerprint to `shard`; a different route
     // supersedes the attempt.
-    if route.shard() != shard {
+    if route.shard() != shard || index.hasher.installed() != record.installed {
         return Err(FillReserveError::Superseded);
     }
     let table = storage

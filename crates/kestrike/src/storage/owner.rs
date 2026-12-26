@@ -661,8 +661,10 @@ impl<P: Platform> Storage<P> {
         if !empty || *index.stated.get_or_init(|| pair) != pair {
             return Rekey::Occupied;
         }
-        index.hasher.rekey(pair);
-        Rekey::Installed
+        match index.hasher.rekey(pair) {
+            true => Rekey::Installed,
+            false => Rekey::Occupied,
+        }
     }
 
     /// Replaces the index's keyed hash state with `hasher`, a fixed key pair
