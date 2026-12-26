@@ -861,10 +861,14 @@
   {"case": "a_committed_handoff_says_where_flipped_stands_with_no_later_tenure_in_the_shard_record",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
-   "in": ["That says nothing of where the shard record stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does `flipped` (`Cause::shows_successor`), with one exception: where the owner's view read its own volume's record naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in `net/owner_view.rs`), the shard record need hold no later tenure. The zone's row of the shard then reads `NamedElsewhere`: open the row `volume-named-elsewhere` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)).",
+   "in": ["That says nothing of where the shard record stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does `flipped` (`Cause::shows_successor`), apart from two cases in which the owner's view read no later tenure itself (`OwnerView::observe` in `net/owner_view.rs`).",
+          "Where the view read its own volume's record retired, the shard record holds a later tenure that the view has yet to read: the reconciler writes a volume's retired state only while the shard record names another volume active.",
+          "Where it read that record naming another shard than the session's beside a shard read that returned no value, the shard record need hold no later tenure. The zone's row of the shard then reads `NamedElsewhere`: open the row `volume-named-elsewhere` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)).",
           "A retirement cause (`report`, `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`)."],
-   "order": ["the shard record need hold no later tenure.",
+   "order": ["the shard record holds a later tenure that the view has yet to read",
+             "the shard record need hold no later tenure.",
              "The zone's row of the shard then reads `NamedElsewhere`",
              "A retirement cause (`report`, `force-detach`"],
-   "out": ["`flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard"]}
+   "out": ["`flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard",
+           "with one exception: where the owner's view read its own volume's record"]}
 ]}
