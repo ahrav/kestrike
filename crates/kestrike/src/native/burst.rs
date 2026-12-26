@@ -375,6 +375,8 @@ enum Unbuilt {
 /// Why burst logic was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstError {
+    /// The recovery watch's worker did not start, so no recovery could arm its watchdog.
+    Watch,
     /// The port holds no device lease, or its lease is not the device the header pool serves.
     Port,
     /// A pool is not of the role its argument names or of its siblings' device, the device is not `registration`'s lease, or the header pool's stride has no packet layout.
