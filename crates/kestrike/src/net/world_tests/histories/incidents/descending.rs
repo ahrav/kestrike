@@ -275,7 +275,7 @@ fn rows(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         PeerId(1),
         second,
         held,
-        ADMITTED,
+        rule!(ADMITTED),
         "the settled GET left no admitted request",
     ) == 0
     {
@@ -287,7 +287,7 @@ fn rows(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         PeerId(1),
         first,
         held,
-        ADMITTED,
+        rule!(ADMITTED),
         "the first successor left no admitted request",
     )
 }
@@ -429,7 +429,7 @@ mod tests {
     use super::super::super::super::bundle::{admit, failure_code, traced};
     use super::super::super::super::replay::{Replayed, replay};
     use super::super::super::tests::manifest;
-    use super::{ADMITTED, DESCENDING, Expect};
+    use super::{ADMITTED, DESCENDING, Expect, cataloged};
 
     /// The roots the seeded test pins: a small one and two drawn from the
     /// 64-bit range.
@@ -505,7 +505,10 @@ mod tests {
                     ran_at(name, root),
                     (
                         Outcome::Violation,
-                        Some(failure_code(&Failure::Violation(obligation, rule))),
+                        Some(failure_code(&Failure::Violation(
+                            obligation,
+                            cataloged(rule)
+                        ))),
                         true
                     ),
                     "{name} at {root}"

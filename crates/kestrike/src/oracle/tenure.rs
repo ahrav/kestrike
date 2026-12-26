@@ -439,7 +439,7 @@ impl ActivationLog {
                 return Err(Violation {
                     obligation: Obligation::History,
                     op: row.op,
-                    rule: "a recorded restore from a checkpoint the store did not name",
+                    rule: rule!("a recorded restore from a checkpoint the store did not name"),
                 });
             }
         }

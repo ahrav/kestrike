@@ -50,7 +50,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::oracle::{Hypothesis, KeyId, Label, Obligation, Outcome as Judged, Script, check};
+use crate::oracle::{
+    Hypothesis, KeyId, Label, Obligation, Outcome as Judged, RuleText, Script, Verdict, check,
+};
 use crate::sim::action::Profile;
 use crate::sim::choice::{Admission, CANDIDATE_LEN, Candidate, ChoiceError, Chooser, Domain, Site};
 use crate::sim::cut::{Boundary, Child, Class, Cut};
@@ -68,6 +70,7 @@ use super::super::observe::{Lenses, Tables, tables};
 use super::super::owner_tests::{key, payload};
 use super::super::put_tests::Scene;
 use super::super::restart::{Disposition, Fresh, Lifecycle, Manifest, Run, restart_scene_with};
+use super::narrate::rules::cataloged;
 
 /// The turn controller's site.
 pub(crate) const TURN: Site = Site {
@@ -191,7 +194,7 @@ pub(crate) struct Ran {
     pub(crate) compared_writes: Vec<(u32, usize)>,
     pub(crate) report: Report,
     pub(crate) draws: Rc<RefCell<Chooser>>,
-    pub(crate) failed: Option<&'static str>,
+    pub(crate) failed: Option<RuleText>,
     pub(crate) inconclusive: Option<&'static str>,
     pub(crate) restarted: bool,
     pub(crate) skipped: bool,
@@ -227,7 +230,7 @@ struct Recovering<'r, 's, 'm> {
     link: LinkLimits,
     log: Vec<Event>,
     progress: u64,
-    failed: Option<&'static str>,
+    failed: Option<RuleText>,
     inconclusive: Option<&'static str>,
     restarted: bool,
     skipped: bool,
@@ -550,11 +553,11 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
         let passed = answered && verdict.satisfies(&[Obligation::Restart]);
         self.restarted |= passed;
         if !passed {
-            match verdict.violated() {
-                Some((_, rule)) => {
-                    self.failed.get_or_insert(rule);
+            match verdict {
+                Verdict::Violation(violation) => {
+                    self.failed.get_or_insert(violation.rule);
                 }
-                None => {
+                Verdict::Pass(_) | Verdict::Inconclusive(_) => {
                     self.inconclusive.get_or_insert(if answered {
                         "the recovery check reached no verdict"
                     } else {
@@ -672,7 +675,7 @@ impl World for Recovering<'_, '_, '_> {
             match tables(scene.storage, &mut self.lenses) {
                 Tables::Conserved => {}
                 Tables::Violated(rule) => {
-                    self.failed.get_or_insert(rule);
+                    self.failed.get_or_insert(cataloged(rule));
                 }
                 Tables::Unreadable(reason) => {
                     self.break_with(reason);

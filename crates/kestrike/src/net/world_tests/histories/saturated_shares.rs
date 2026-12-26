@@ -233,10 +233,10 @@ fn judge_unsaturated(
         }
     }
     if !eligible {
-        return fail(world, Obligation::Progress, RULE);
+        return fail(world, Obligation::Progress, rule!(RULE));
     }
     if !rest {
-        return fail(world, Obligation::Resources, HEALED_INEXACT);
+        return fail(world, Obligation::Resources, rule!(HEALED_INEXACT));
     }
     mark(world, LATER_SETTLED);
     mark(world, "qualified exact read")
@@ -541,7 +541,7 @@ fn retire_traded(
             return Some(premised(world, false, TRADED));
         }
         if outcome != Some(Outcome::Complete) || bytes != version_a() {
-            return Some(fail(world, Obligation::Resources, HEALED_INEXACT));
+            return Some(fail(world, Obligation::Resources, rule!(HEALED_INEXACT)));
         }
     }
     None

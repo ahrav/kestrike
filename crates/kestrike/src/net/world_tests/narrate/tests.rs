@@ -3,7 +3,7 @@
 //! producers that write each code, windows and context, and the refusals
 //! and incomplete outcomes of malformed input and failed output.
 
-use crate::oracle::{KeyId, Label, Obligation};
+use crate::oracle::{KeyId, Label, Obligation, RuleText};
 use crate::sim::action::ActionKind;
 use crate::sim::choice::{Candidate, ChoiceError, Domain, PutAction, Site as ChoiceSite};
 use crate::sim::manifest::Manifest;
@@ -434,7 +434,7 @@ fn events_name_their_producers_meaning() {
     }
     let failures = [
         (
-            Failure::Violation(Obligation::Custody, "short rule"),
+            Failure::Violation(Obligation::Custody, RuleText::unlisted("short rule")),
             "event FAILURE variant=violation obligation=Custody length=10 rule=\"short rule\"",
         ),
         (
@@ -457,7 +457,7 @@ fn events_name_their_producers_meaning() {
         "event OBSERVED variant=oracle obligation=none length=12 rule=\"inconclusive\""
     );
     let rule = "a rule longer than the forty-one bytes a record holds";
-    let long = Failure::Violation(Obligation::Bytes, rule);
+    let long = Failure::Violation(Obligation::Bytes, RuleText::unlisted(rule));
     let cut = format!(
         "rule=\"{}\" (the rule may continue past its 41 recorded bytes)",
         &rule[..41]
@@ -477,7 +477,11 @@ fn events_name_their_producers_meaning() {
     };
     let audit = Violated::Audit(device).identity(Site::Run);
     assert!(event_line(&audit).starts_with("event IDENTITY version=2 variant=audit obligation=none class=Harness site=settled length=15"));
-    let run = Violated::Observed(Failure::Violation(Obligation::Bytes, "x")).identity(Site::Run);
+    let run = Violated::Observed(Failure::Violation(
+        Obligation::Bytes,
+        RuleText::unlisted("x"),
+    ))
+    .identity(Site::Run);
     assert!(
         event_line(&run).contains(" site=run "),
         "{}",
@@ -923,8 +927,13 @@ fn capped(turns: u64) -> Vec<u8> {
 fn timeline() -> Vec<[u8; RECORD]> {
     let mut acts = Vec::new();
     act_events(&mut acts, ActionKind::Get, 1, false);
-    let violated =
-        violation_record(&failure_event(&Failure::Violation(Obligation::Bytes, "x")).payload);
+    let violated = violation_record(
+        &failure_event(&Failure::Violation(
+            Obligation::Bytes,
+            RuleText::unlisted("x"),
+        ))
+        .payload,
+    );
     vec![
         clock(600),
         turn(600, 1),
@@ -1106,7 +1115,7 @@ fn windows_hold_their_turns_and_mark_context() {
 /// the turn it followed. Neither notes an unrecorded site.
 #[test]
 fn a_settled_violation_renders_at_settlement() {
-    let failure = Failure::Violation(Obligation::Restart, "x");
+    let failure = Failure::Violation(Obligation::Restart, RuleText::unlisted("x"));
     for (site, place) in [(Site::Settled, "settle context"), (Site::Run, "turn 0")] {
         let violated = Violated::Observed(failure.clone());
         let violation = violation_record(&violated.code());
@@ -2000,12 +2009,16 @@ fn terminals_name_the_class_and_work_their_recorder_wrote() {
 #[test]
 fn every_vocabulary_matches_its_producer_enumeration() {
     for obligation in Obligation::ALL {
-        let line = event_line(&failure_event(&Failure::Violation(obligation, "r")));
+        let line = event_line(&failure_event(&Failure::Violation(
+            obligation,
+            RuleText::unlisted("r"),
+        )));
         assert!(
             line.contains(&format!(" obligation={obligation:?} ")),
             "{line}"
         );
-        let identity = Violated::Observed(Failure::Violation(obligation, "r")).identity(Site::Run);
+        let identity = Violated::Observed(Failure::Violation(obligation, RuleText::unlisted("r")))
+            .identity(Site::Run);
         assert!(event_line(&identity).contains(&format!(" obligation={obligation:?} ")));
     }
     for class in Class::ALL {
@@ -2217,8 +2230,11 @@ fn every_vocabulary_matches_its_producer_enumeration() {
 /// decoder does not know names no field it selects.
 #[test]
 fn unknown_encodings_name_nothing_they_cannot_read() {
-    let mut identity =
-        Violated::Observed(Failure::Violation(Obligation::Bytes, "x")).identity(Site::Settled);
+    let mut identity = Violated::Observed(Failure::Violation(
+        Obligation::Bytes,
+        RuleText::unlisted("x"),
+    ))
+    .identity(Site::Settled);
     for version in [1, 3] {
         identity.payload[0] = version;
         let line = raw_event_line(&identity);
@@ -2229,7 +2245,10 @@ fn unknown_encodings_name_nothing_they_cannot_read() {
         assert!(line.ends_with("(this decoder reads the fields of identity version 2 alone)"));
     }
     identity.payload[0] = 1;
-    let violated = Violated::Observed(Failure::Violation(Obligation::Bytes, "x"));
+    let violated = Violated::Observed(Failure::Violation(
+        Obligation::Bytes,
+        RuleText::unlisted("x"),
+    ));
     let violation = violation_record(&violated.code());
     let records = [clock(5), turn(5, 1), violation, event_record(&identity)];
     let bytes = handmade(&records, VIOLATED);
@@ -2580,8 +2599,13 @@ fn refusal_reasons_are_cut_to_a_bound() {
 fn records_after_a_clock_belong_to_its_boundary() {
     let mut acts = Vec::new();
     act_events(&mut acts, ActionKind::Get, 1, false);
-    let violated =
-        violation_record(&failure_event(&Failure::Violation(Obligation::Bytes, "x")).payload);
+    let violated = violation_record(
+        &failure_event(&Failure::Violation(
+            Obligation::Bytes,
+            RuleText::unlisted("x"),
+        ))
+        .payload,
+    );
     let records = [
         clock(5),
         turn(5, 1),
@@ -2634,8 +2658,11 @@ fn each_settlement_record_opens_the_settlement() {
         incarnation: 1,
         error: ChoiceError::Trailing { bytes: 1 },
     };
-    let identity =
-        Violated::Observed(Failure::Violation(Obligation::Bytes, "x")).identity(Site::Run);
+    let identity = Violated::Observed(Failure::Violation(
+        Obligation::Bytes,
+        RuleText::unlisted("x"),
+    ))
+    .identity(Site::Run);
     let coverage = coverage_event(
         Topology {
             owners: 1,
