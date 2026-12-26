@@ -56,6 +56,10 @@ mod receipt;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
+#[cfg(test)]
+mod second_store_tests;
+#[cfg(test)]
+mod shared_store_tests;
 pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
