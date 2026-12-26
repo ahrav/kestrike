@@ -283,21 +283,26 @@ fn a_kani_target_directory_in_the_checkout_fails_the_lane_ahead_of_provisioning(
     let fixture = BatchLane::new();
     let top = fs::canonicalize(&fixture.top).expect("the top resolves");
     let inside = top.join("target/tmp");
-    let step = fixture.run("pr", &[("RUNNER_TEMP", &inside.display().to_string())]);
-    assert_eq!(step.code, Some(1), "{step:?}");
-    assert_eq!(
-        fixture.lane.read("evidence/failure.txt"),
-        format!(
-            "the Kani target directory {}/kani-target stands in the checkout {}; set \
-             RUNNER_TEMP or TMPDIR to a directory outside it\n",
-            inside.display(),
-            top.display()
-        )
-    );
-    assert!(
-        !exists(&fixture.evidence.join("provision.txt")) && !exists(&inside),
-        "the lane provisioned or built with its target directory in the checkout"
-    );
+    let linked = fixture.lane.path("linked");
+    symlink(&inside, &linked).expect("the link beside the top is made");
+    for named in [&inside, &linked] {
+        let step = fixture.run("pr", &[("RUNNER_TEMP", &named.display().to_string())]);
+        assert_eq!(step.code, Some(1), "{named:?} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            format!(
+                "the Kani target directory {}/kani-target stands in the checkout {}; set \
+                 RUNNER_TEMP or TMPDIR to a directory outside it\n",
+                inside.display(),
+                top.display()
+            ),
+            "{named:?}"
+        );
+        assert!(
+            !exists(&fixture.evidence.join("provision.txt")) && !exists(&inside),
+            "the lane provisioned or built with its target directory in the checkout: {named:?}"
+        );
+    }
 }
 
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {
