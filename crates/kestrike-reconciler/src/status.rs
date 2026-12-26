@@ -29,6 +29,7 @@ use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+use kestrike::failover::rollout::GateReading;
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
@@ -44,7 +45,7 @@ use crate::file::FileError;
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 8;
+pub const FORMAT: u32 = 9;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
@@ -163,6 +164,47 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     let past = unserved.is_some_and(|held| held.past);
     row.insert("unserved_past".into(), json!(past));
     Value::Object(row)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn gate(reading: &GateReading) -> Value {
+    let abandoned = reading.abandoned.iter().map(|row| {
+        json!({
+            "id": hex(&row.id.bytes()),
+            "host": row.host.get(),
+            "shard": row.shard.get(),
+            "generation": row.generation.get(),
+            "attempts": row.attempts,
+            "exiting": row.exiting,
+        })
+    });
+    let release = reading.release.as_ref().map(|held| {
+        json!({
+            "id": held.release.to_string(),
+            "target": hex(&held.target),
+            "until_us": held.until_us,
+            "on_target": held.on_target,
+            "canary_released": held.canary_released,
+            "color": held.color.0,
+            "done": held.done.iter().map(|color| color.0).collect::<Vec<_>>(),
+        })
+    });
+    json!({
+        "state": format!("{:?}", reading.state),
+        "reason": reading.reason.map(|reason| format!("{reason:?}")),
+        "hold_alarm": reading.hold_alarm,
+        "unreleased": reading.unreleased,
+        "transfers": reading.transfers,
+        "moves": reading.moves,
+        "rebuilt": reading.rebuilt,
+        "halt": reading.halt.map(|reason| format!("{reason:?}")),
+        "abandoned": abandoned.collect::<Vec<_>>(),
+        "abandoned_omitted": reading.abandoned_omitted,
+        "release": release,
+    })
 }
 
 /// `Run` supplies the fields of the JSON `run` member.
@@ -416,12 +458,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
             "store": complete.store,
         },
         "unnamed_volumes": status.unnamed,
-        "gate": status.gate.map(|(state, reason)| {
-            json!({
-                "state": format!("{state:?}"),
-                "reason": reason.map(|reason| format!("{reason:?}")),
-            })
-        }),
+        "gate": status.gate.as_ref().map(gate),
         "shards": rows.collect::<Vec<_>>(),
         "part": part::view(part),
     })

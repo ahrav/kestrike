@@ -128,7 +128,7 @@
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"cells": "producer-missing", "cell": 2}],
    "in": ["`Agent::seal` in `host/agent.rs`", "and that have no sealed entry that credits them", "an incarnation that ended ahead of serving, whose final entry names no tenure under a phase other than `standby`, `parked` and `held` and credits none",
-          "and a process whose entry the report's codec refuses, as an entry whose load cause and clock class do not pair is: the seal leaves such an entry out of the report and counts its owned role as missing."],
+          "and a process whose entry the report's codec refuses, as an entry whose load cause and clock class do not pair is: the seal leaves such an entry out of the report and counts its owned role as missing.", "A wave's restart and a planned handoff's target read so until the new tenure publishes; `gate.unreleased` above 0 in `status.json` shows one in flight."],
    "out": ["no sealed entry of a phase other than `standby`", "and no deployment of this tree seals it)."]},
   {"case": "the_committed_telemetry_guide_reads_a_missing_producer_by_the_agents_seal_and_health_rules",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",

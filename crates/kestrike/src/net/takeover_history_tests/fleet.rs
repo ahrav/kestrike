@@ -186,6 +186,8 @@ mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
 #[cfg(test)]
+mod queue_tests;
+#[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
 mod rerun_tests;

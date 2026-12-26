@@ -622,6 +622,36 @@ run, by the unit's `InvocationID` as
 reads it; a count that fell is a new run's count and shows nothing of the
 events between.
 
+`gate` holds one tick's reading of the deploy gate, or `null` while the loop
+holds no open deploy phase. From `"format": 8` on it carries, beside `state`
+and `reason`: `hold_alarm`, `unreleased`, `transfers`, `moves`, `rebuilt`, `halt`,
+`abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
+`until_us`, `on_target`, `canary_released`, `color` and `done`, each as
+[the reconciler guide](../../agents/reconciler.md#status-output) defines it.
+Every member is of the tick that gave `state`, and that tick is the last
+deploy phase, or unread survey, before the document's own tick: a command
+that the document's tick decides shows from the next document on. A phase
+that has run neither prints `Held` with `Rebuilding` beside the gate's
+members as they stand. Five rules bound what a
+member shows. Beside `rebuilt` false, a zero in `unreleased`, `transfers`
+or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
+controller's log, which that gate has not taken: record them as unread. A
+document below format 9 holds `state` and `reason` alone:
+read `format` first, and record each other member as unread, never as
+zero, false or empty. `release.on_target` and an operation's `exiting` read
+`null` where the tick read no zone or holds no fresh report of the host,
+which is unknown and neither zero nor false. `abandoned` lists at most 32
+operations: where `abandoned_omitted` is above zero the list is cut, and
+the operations it leaves out are read from the controller's action log.
+`abandoned` holds the abandons of the gate that published it and of each
+gate whose record it took: a gate that took the record of the gate before it
+lists that gate's abandons too, and an abandon of a gate whose record was not
+handed on stands in the controller's action log alone.
+
+```sh
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_us, gate}'
+```
+
 ### Reading a host report
 
 A host report entry carries the fields of

@@ -210,6 +210,12 @@
     "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave)"
   },
   {
+    "id": "wave-held",
+    "earlier_ticks": null,
+    "names": "the zone's deploy gate: `.gate.state`, `.gate.reason` and `.gate.hold_alarm`",
+    "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 4 (a held wave)"
+  },
+  {
     "id": "fresh-held-zone-host",
     "earlier_ticks": null,
     "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",

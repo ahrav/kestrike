@@ -94,6 +94,7 @@ impl Hosting {
                 fresh: true,
                 reported: true,
                 recovery: Gauge::known(0, 1),
+                schema: crate::failover::report::SCHEMA,
             };
             around.hosts.insert(number, hosted);
         }
