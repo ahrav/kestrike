@@ -226,6 +226,8 @@ type Selected = Result<Text, selector::Error>;
 /// [`Held::selected`], the digest the receipt binds is the digest of the bytes that one read
 /// returned. [`Held::bytes`] reads a name once, so a later read replaces no recorded digest.
 /// For a name with no record, [`Held::digest`] reads the file to hash it alone.
+/// [`Held::record`] parses the bytes whose digest [`Held::bytes`] records, so the receipt binds
+/// each embedded record to the digest of the same bytes.
 struct Held<'a> {
     evidence: &'a Path,
     /// `digests` maps each name read to the SHA-256 of its bytes or to null if the read found
@@ -291,6 +293,20 @@ impl<'a> Held<'a> {
         let path = named(self.evidence, name);
         let bytes = self.bytes(name)?;
         Ok(bytes.map(|bytes| selector::read_bytes(&path, bytes)))
+    }
+
+    /// `record` parses the bytes from [`Held::bytes`] with [`json_of`] and the `NUMBER_BYTES`
+    /// limit. It returns null when `name` is absent or the parse refuses the bytes.
+    ///
+    /// # Errors
+    ///
+    /// `record` returns the faults of [`Held::bytes`].
+    fn record(&mut self, name: &str) -> Result<Value, Fault> {
+        let path = named(self.evidence, name);
+        let parsed = self
+            .bytes(name)?
+            .and_then(|bytes| json_of(&path, &bytes, NUMBER_BYTES, json::try_parse).ok());
+        Ok(parsed.unwrap_or(Value::Null))
     }
 
     /// `digest` returns the recorded digest of `name`, or `None` for a recorded absence. A name
@@ -778,6 +794,14 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         .collect(),
         None => Vec::new(),
     };
+    let qualified = match job.to_str() {
+        Some(job) if ENVELOPED.contains(&job) => Some(held.record("qualified.json")?),
+        _ => None,
+    };
+    let guest = match job.to_str() {
+        Some("qemu") => Some(held.record("guest.json")?),
+        _ => None,
+    };
     let inputs = digests(lane, &mut held, fuzz)?;
     let name = match (job.to_str(), module) {
         (Some("loom"), Some(module)) => text!("loom ", module),
@@ -811,12 +835,11 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     }
     let texts = |names: Vec<Text>| Value::Array(names.into_iter().map(Value::String).collect());
     let mut receipt = Object::new();
-    let record = |name: &str| read_json(&named(evidence, name)).unwrap_or(Value::Null);
-    if job.to_str().is_some_and(|job| ENVELOPED.contains(&job)) {
-        receipt.insert("qualified", record("qualified.json"));
+    if let Some(qualified) = qualified {
+        receipt.insert("qualified", qualified);
     }
-    if *job == "qemu" {
-        receipt.insert("guest", record("guest.json"));
+    if let Some(guest) = guest {
+        receipt.insert("guest", guest);
     }
     if *job == "miri" {
         let controls = member(member(lane.inventory, "miri")?, "controls")?;
