@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner's entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the shard's row also still reads the blocker `DeviceFailureHold`, and the holding host's entry, where one holds, reads as step D1 recorded it. |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
-| Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. |
+| Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
 
 The lineage-arm section rests on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The index
@@ -44,7 +44,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 
 - **Effect:** READ-ONLY
 - **Precondition:** `hold-device` fired, or a shard row in `status.json` reads the blocker `DeviceFailureHold`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)), or
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)), or RB-zone-return referred a
+  device-failure hold that a host's report shows behind the blocker `StandbySilent`, or
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) routed a held `driver` or `ready`
   entry of a single-reach restart here. A stalled serving owner keeps its tenure and a true health bit
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)), so the stall starts no restart
@@ -78,7 +79,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `RecordedHolderHold` or none, and a row in state `Enrolling` also prints it for the owner's device hold beside a
   `host` that holds nothing. So read the owner's entry on every row. On a row in state `Enrolling` read the row's
   `host` beside it, and on a row in state `NoCandidate` each host whose entry for that shard and volume reads phase
-  held: first the hosts with a live attach in the active volume's record, then the zone's other hosts. `target` in
+  held: first the hosts with a live attach in the active volume's record, then the zone's other hosts. A row that
+  RB-zone-return referred carries `StandbySilent` in the blocker's place: read the host, the shard and the volume
+  of the entry it read, and where the row prints no `host`, the named standby, each other host with a live attach
+  in the active volume's record and a deposed host whose mark that record keeps. `target` in
   `status.json` is the census slot's and names no owner.
 - **Action:** read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
   ([reading a host report](README.md#reading-a-host-report)). The check names the step: `driver` a held device
@@ -138,9 +142,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   stops, which can be the device lock and the attached controller. The watchdog thread writes its notice at the
   expiry, and the owner thread stops at its next check of the deadline or stays inside a native call that does not
   return, so a notice does not show the device lock free. A parked thread makes at most one attempt at a notice on
-  standard error, a line that ends `custody stays held until the host is contained` (`hold` in
+  standard error, two lines whose first ends `custody stays held until the host is contained` (`hold` in
   `storage/device/spdk/connect.rs`), and a standard error that refuses the notice drops it, so a missing notice
-  shows no exit. While the process behind a printed record has not exited, read the device as held by that
+  shows no exit. The second line names what ends the custody, SIGKILL, another fatal signal or a unit's stop
+  timeout, and says that none of them proves the device contained; a parked process ignores SIGINT, SIGHUP and
+  SIGQUIT. While the process behind a printed record has not exited, read the device as held by that
   process: what ends a parked process reads `TBD - BLOCKS EXECUTION`, since no step names the host's containment;
   escalate to `{escalation_owner}` with the record, the notice where one was read and the process's state.
   The mode's standard output is one report of that attach
@@ -166,7 +172,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close
   that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as
   any run that has not exited. A SIGTERM sent while the mode's native startup waits on standard error's reader
-  does not end the mode until that wait returns. An output whose
+  does not end the mode until that wait returns, and neither does a SIGINT or a SIGHUP that the mode was not
+  started with ignored. A SIGQUIT or a kill ends the mode inside that wait, where it holds the owner lock and the
+  device's claim and has attached no controller. An output whose
   last line is not a device line that ends
   with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and
   a verdict that disagrees with the status route nothing in this step. Take an output only as the bytes of a
@@ -233,9 +241,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   output that lacks one of those lines above such a device line is a cut capture and routes nothing in this
   step, and so does an output of either form that holds any other line. In a
   record that mode printed, a line
-  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` in every build. It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted `nvme` device either. A line starting `S3 SupplyRefusal::SharedNamespace`:
+  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` on `1d0f:cd02` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` and for an `st1` volume of kind `hdd` in every build. It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted device of either kind. A line starting `S3 SupplyRefusal::SharedNamespace`:
   the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
-  attach of the namespace refuses once the build attaches the kind. Route by the line's start: it carries
+  attach of the namespace refuses once a build serves the kind. Route by the line's start: it carries
   `shared_namespace=true` where the ownership reading decoded and no such text where the reading is
   undecodable. For either, and for a `driver` entry of a single-reach shard whose device no
   such record was printed for, retain the volume, open no provider case by step D2 for it, and
@@ -642,14 +650,14 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
   again, and read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
   the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
-  lines on a tick's timing ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
-  is an overrun: the tick ran long, its observation counts and the run goes on across it.
-  `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)` is a slow publish, and the run goes on across it as well, unless the same tick prints the line on no progress.
-  `tick <n> made no progress for <s> us` is a standstill inside that tick: its listing counts from the tick's start, the run starts again at that listing where it answered behind the standstill, and it starts again where the next tick prints a gap line.
-  `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
-  and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
-  `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of
-  its first status line. A row that still reads `VolumeImpaired` over the volume in state `error` at
+  lines on a tick's timing, and read the lines of one tick together, as
+  [a late status](RB-control-plane.md#a-late-status) reads them. A tick that printed an overrun line, a line on
+  a slow publish or both, and no line on no progress: its observation counts and the volume's run goes on
+  across it. A tick that printed a line on no progress, or the line on a failed reading of the clock in its
+  place: the run starts again at that tick's listing where the listing answered behind the standstill, and it
+  starts again where the next tick prints a gap line. A tick that printed a gap line: the run started again at
+  that tick, so a gap line on every tick keeps the volume impaired; escalate to
+  `{escalation_owner}` with the lines. A row that still reads `VolumeImpaired` over the volume in state `error` at
   `{recovery_wait}`, whatever share of the ticks printed a gap line: escalate to `{escalation_owner}` with the
   lines and each document's `complete.volumes`; steps V2 and V3 run meanwhile.
 - **Rollback or roll-forward:** none.

@@ -1041,7 +1041,7 @@ pub(super) fn peer_flip(
     let mut peer = peer(cell);
     let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
-    let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
+    let witness = peer.displacement(&gate, shard(1), target, spare, &peers, &[])?;
     let listings = witness.emptied([S, 2 * S]);
     let timing = Settle {
         requested: 0,
@@ -3880,6 +3880,7 @@ fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let before = [cell.shard(1), cell.shard(3)];
     let owner = before[0].owner;
     assert_eq!(before[1].owner, owner);
@@ -6364,6 +6365,7 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
 fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation() {
     let mut cell = Cell::with(2, 3, true, super::config::config_of(8).validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let lost = cell.shard(1);
     let standby = lost.standby.unwrap();
     let census = super::actuate::census_of(cell.store()).unwrap();
@@ -7205,6 +7207,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
 
 #[test]
 fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for listed in [true, false] {
         let (mut cell, lost) = lost_zone();
         let first = lost.active;

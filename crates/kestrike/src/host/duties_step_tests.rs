@@ -451,6 +451,7 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
         let mut turn = 0;
         let mut bound = None;
         let mut at_bound = None;
+        let mut counted = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 gets.step(rounds, ended.get());
@@ -501,6 +502,15 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                     let mut budget = WorkBudget::new(1 << 20);
                     let removal = owner.invalidate(&object_key(1), 4, &mut budget);
                     at_bound = Some((storage.probe_append(nanos(now)), removal.err()));
+                    let before = owner.report().invalidations_unrecorded;
+                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+                    let held = owner.invalidate_interval(&object_key(1), interval, 4, &mut budget);
+                    let report = owner.report();
+                    counted = Some((
+                        held.err(),
+                        report.invalidations_unrecorded - before,
+                        report.invalidations_full,
+                    ));
                 }
                 ended.set(at_bound.is_some());
                 exit
@@ -525,6 +535,11 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             removal,
             Some(InvalidateError::History),
             "an INVALIDATE refuses at the bound"
+        );
+        assert_eq!(
+            counted,
+            Some((Some(InvalidateError::History), 1, 0)),
+            "the owner counts the held INVALIDATE that the suffix refused, apart from a full held list"
         );
         let (head, start) = bound.unwrap();
         assert!(
@@ -1162,7 +1177,7 @@ pub(super) fn run_cycle_as(
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
         if requested {
             duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
@@ -1830,7 +1845,7 @@ fn step_that_withdraws_the_client(how: Withdrawing) -> Withdrew {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
                 let idle = !duties.writing && !duties.paging && duties.viewing.is_none();
-                let covers = duties.page_next.is_some()
+                let covers = !duties.page_next.is_empty()
                     || duties.page_after.is_some()
                     || owner.cover_waits();
                 let due = duties.open == Open::Opened
@@ -2219,6 +2234,21 @@ fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
     let left = planted_step_refusal(WriteRefused::Layout, Some(policy_every(1_000)));
     assert_eq!(left.open, Open::Stopped);
     assert_eq!(left.refusal, Some(WriteRefused::Layout));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
+    assert_eq!((left.steps, left.starts), (0, 0));
+}
+
+#[test]
+fn a_step_refused_for_its_bounds_stops_the_steps_and_the_passes() {
+    use crate::storage::checkpoint::BoundsRefusal;
+    let refused = WriteRefused::Bounds(BoundsRefusal::Region {
+        step: 23,
+        margin: 5,
+        region: 22,
+    });
+    let left = planted_step_refusal(refused, Some(policy_every(1_000)));
+    assert_eq!(left.open, Open::Stopped);
+    assert_eq!(left.refusal, Some(refused));
     assert_eq!(left.read, Some(left.before), "the read is kept");
     assert_eq!((left.steps, left.starts), (0, 0));
 }
@@ -2926,7 +2956,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     });
     let wide = SuffixBounds {
         step: 22,
-        margin: 22,
+        margin: 21,
         ..bounds()
     };
     let arms = [BlockWrite::Atomic, BlockWrite::Sealed]
@@ -2935,6 +2965,8 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     for (write, end) in arms {
         let arm = format!("{write:?}, the reserved end {end}");
         let (storage, store, session) = floor_zero_log(write, end);
+        let landed = storage.probe_widest(0);
+        assert!(matches!(landed, Some(Ok(_))), "{arm}: {landed:?}");
         let client = Client::open(store.clone(), MemLog::default()).unwrap();
         let gates = (
             &HostGate::qualified(),
@@ -2962,7 +2994,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
         let log = || {
             storage
                 .with_suffix(|log| {
-                    let due = (log.handoff_due(22), log.publication_due(22));
+                    let due = (log.handoff_due(21), log.publication_due(21));
                     (due, log.capacity(), log.recorded())
                 })
                 .unwrap()

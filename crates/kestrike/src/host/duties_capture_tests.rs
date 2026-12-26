@@ -4424,7 +4424,7 @@ fn placement_under(at: AtPlacement) -> Placed {
 fn capture_turn_under(at: AtPlacement, owed: bool) -> (Placed, bool) {
     use super::roll::Asked;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline());
+        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline(), 0);
         let storage = stage.storage;
         let placed = std::cell::RefCell::new(None);
         let (served, _) = stage.serve_until(
@@ -4995,6 +4995,30 @@ fn a_settled_layout_or_manifest_refusal_stops_the_open_and_a_store_error_views_a
     });
 }
 
+#[test]
+fn a_settled_bounds_refusal_stops_the_open() {
+    use crate::storage::checkpoint::BoundsRefusal;
+    staged_over(warm_volume_certified(0), |stage| {
+        let rows = [
+            BoundsRefusal::Limits,
+            BoundsRefusal::Margin { margin: 4, span: 5 },
+            BoundsRefusal::Step { step: 5, span: 5 },
+            BoundsRefusal::Region {
+                step: 23,
+                margin: 5,
+                region: 22,
+            },
+        ];
+        for refused in rows.map(WriteRefused::Bounds) {
+            let mut duties = capture_duties(&stage);
+            (duties.open, duties.writing) = (Open::Opening, true);
+            duties.settle((Err(refused), false), Open::Opened, 0);
+            assert_eq!(duties.open, Open::Stopped, "{refused:?}");
+            assert!(!duties.writing, "{refused:?}: the write ended");
+        }
+    });
+}
+
 /// A warm volume admits its source's layout alone. A stage whose set is under a layout of another entry cap, with
 /// the session, the reservation and the unit's address of the control, ends the pass abandoned with no unit write.
 #[test]
@@ -5129,3 +5153,6 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
 
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;
+
+#[path = "duties_capture_absent_pair_tests.rs"]
+mod absent_pair_tests;

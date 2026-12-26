@@ -2460,6 +2460,8 @@ fn an_error_code_is_held_only_as_64_letters_digits_and_periods() {
         code: None,
     };
     let refused_codes = [
+        "Unauthorized&#10;Operation".to_owned(),
+        "Unauthorized\u{9b}31mOperation".to_owned(),
         "A".repeat(65),
         "Unauthorized Operation".to_owned(),
         "Unauthorized\u{1b}[31m".to_owned(),
@@ -2524,11 +2526,15 @@ fn a_200_outside_the_reads_shape_is_held_with_its_action() {
     assert_eq!(refused(vec![other], 3), unusable);
     let unset = fixture("describe-volumes-zone-1.xml").replace("volumeSet", "volumes");
     assert_eq!(refused(vec![ok(&unset)], 3), unusable);
-    let mut repeated = zone_pages();
-    let second = fixture("describe-volumes-zone-2.xml")
-        .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
-    repeated[1] = ok(&second);
-    assert_eq!(refused(repeated, 3), unusable);
+    let repeated = |pages: u16| {
+        let mut answers = zone_pages();
+        let second = fixture("describe-volumes-zone-2.xml")
+            .replace("eyJ2IjoyLCJjIjoiYTA0In0+/=", "eyJ2IjoyLCJjIjoiYTAyIn0+/=");
+        answers[1] = ok(&second);
+        refused(answers, pages)
+    };
+    assert_eq!(repeated(3), unusable);
+    assert_eq!(repeated(2), unusable);
 }
 
 /// A page behind the page bound is held with its action and the bound, and the refusal's text names both.
