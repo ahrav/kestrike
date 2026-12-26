@@ -3,9 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`], and the same variable names a kind of
-//!   damage at rest by one of the four words of [`Kind`]; an empty word is neither, and another word is refused
-//!   ahead of any launch.
+//! - WORD-ADMITTED: an instant is one of the four words of [`Instant`], and the same variable names a kind of
+//!   damage at rest by one of the four words of [`Kind::resting`]; an empty word is neither, and another word is
+//!   refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
@@ -78,7 +78,7 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
 
-/// The instant of a cycle's kill. The two held instants park the owner; `Streaming` leaves it serving. A record
+/// The instant of a cycle's kill. The three held instants park the owner; `Streaming` leaves it serving. A record
 /// holds an instant as its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -91,10 +91,18 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    /// The pattern and one round of refills are acknowledged, and the journal's persisted prefix lies above its
+    /// certified end.
+    PrefixUncertified,
 }
 
 impl Instant {
-    const ALL: [Self; 3] = [Self::PayloadWrite, Self::SuffixWrite, Self::Streaming];
+    const ALL: [Self; 4] = [
+        Self::PayloadWrite,
+        Self::SuffixWrite,
+        Self::Streaming,
+        Self::PrefixUncertified,
+    ];
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
         (Self::ALL.into_iter()).find(|instant| instant.word() == word)
@@ -105,11 +113,22 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::PrefixUncertified => "prefix-uncertified",
         }
     }
 
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
+    }
+
+    /// The rounds of refills that a fill of this instant sends behind the pattern, which size its tenure: `stream`
+    /// beside `streaming`, one beside `prefix-uncertified` and none beside the others.
+    fn rounds(self, stream: u64) -> u64 {
+        match self {
+            Self::Streaming => stream,
+            Self::PrefixUncertified => 1,
+            Self::PayloadWrite | Self::SuffixWrite => 0,
+        }
     }
 }
 
@@ -191,10 +210,11 @@ impl Given {
         let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
         let (instant, kind) = match set(INSTANT)? {
             None => (None, None),
-            Some(word) => match (Instant::parse(&word), Kind::parse(&word)) {
+            Some(word) => match (Instant::parse(&word), Kind::resting(&word)) {
                 (None, None) => {
+                    let kinds = Kind::ALL.into_iter().filter(|kind| kind.rests());
                     let words = Instant::ALL.map(Instant::word).into_iter();
-                    let words: Vec<_> = words.chain(Kind::ALL.map(Kind::word)).collect();
+                    let words: Vec<_> = words.chain(kinds.map(Kind::word)).collect();
                     let values = format!("one of {}", words.join(", "));
                     return Err(admits(INSTANT, &values));
                 }
@@ -270,13 +290,10 @@ impl Given {
         [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
     }
 
-    /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
-    /// instant.
+    /// The rounds of refills that size the tenure, as [`Instant::rounds`] states them, and 0 beside no instant.
     pub(crate) fn streamed(&self) -> u64 {
-        match self.instant {
-            Some(Instant::Streaming) => self.rounds,
-            _ => 0,
-        }
+        self.instant
+            .map_or(0, |instant| instant.rounds(self.rounds))
     }
 
     /// `streams` holds the stream of a `streaming` start to its domain, as [`stream_admitted`] does; a held
@@ -292,8 +309,8 @@ impl Given {
         }
     }
 
-    /// The refills a stream of this instant sends behind `acts`: `rounds` for each key that [`refilled`] counts
-    /// beside `streaming`, and 0 beside every other instant. `None` where the count passes `u64`.
+    /// The refills that the fill of this instant sends behind `acts`: [`Given::streamed`]'s rounds for each key that
+    /// [`refilled`] counts. `None` where the count passes `u64`.
     pub(crate) fn refills(&self, acts: &Pattern) -> Option<u64> {
         self.streamed().checked_mul(refilled(acts))
     }
@@ -314,7 +331,8 @@ pub(crate) fn refilled(acts: &Pattern) -> u64 {
 /// `recorded` returns an error that names the record and none of its text: for an entry it cannot read, for text
 /// that is no JSON object, for a record of another form, run, cycle or ordinal, for one that lacks a member of `T`
 /// or holds one outside it, and for text that is another than `line`'s rendering of the record read (padded or
-/// on several lines, a member twice, members in another order, an absent member that reads as none).
+/// on several lines, a member twice, members in another order, an absent member that reads as none, unless the
+/// rendering leaves that member out, as it does [`Record::ends`]).
 pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     dir: &Path,
     kind: &str,
@@ -411,10 +429,10 @@ pub(crate) fn earlier(
 }
 
 /// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
-/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
+/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start was armed with,
+/// as [`Instant::rounds`] states them: none where that start holds no armed record. An accepted start that
 /// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
-/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
+/// It compares the rounds alone: they size a tenure, and a word with no rounds and a pace size none.
 ///
 /// # Errors
 ///
@@ -426,14 +444,16 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
         return Ok(());
     };
-    let armed = Armed::read(dir, base, before)?.and_then(|armed| armed.rounds);
-    let (armed, given) = (armed.unwrap_or(0), given.streamed());
-    if armed == given {
+    let armed = Armed::read(dir, base, before)?.map(|armed| (armed.instant, armed.rounds));
+    let sized = |(instant, rounds): (Instant, Option<u64>)| instant.rounds(rounds.unwrap_or(0));
+    let given = (given.instant).map(|instant| (instant, Some(given.rounds)));
+    if armed.map_or(0, sized) == given.map_or(0, sized) {
         return Ok(());
     }
-    let worded = |rounds: u64| match rounds {
-        0 => "no stream".to_owned(),
-        _ => format!("stream rounds {rounds}"),
+    let worded = |of: Option<(Instant, Option<u64>)>| match of.map(|of| (of.0, sized(of))) {
+        None | Some((_, 0)) => "no stream".to_owned(),
+        Some((Instant::Streaming, rounds)) => format!("stream rounds {rounds}"),
+        Some((instant, _)) => format!("the one round of {}", instant.word()),
     };
     Err(format!(
         "{}, {}: start {before} of the cycle was armed with {}, and a start behind it takes the same: it is \
@@ -644,12 +664,13 @@ impl Outstanding {
         }
     }
 
-    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming`, which holds at none.
+    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming` and `prefix-uncertified`,
+    /// which hold at none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::PrefixUncertified => None,
         }
     }
 }
@@ -662,6 +683,13 @@ pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+}
+
+impl Journal {
+    /// Whether a written block lies above the certified end.
+    fn uncertified(&self) -> bool {
+        self.persisted > self.certified
+    }
 }
 
 /// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
@@ -768,6 +796,10 @@ pub(crate) struct Record {
     pub(crate) ranges: Vec<[u64; 2]>,
     pub(crate) unlisted_rise: u64,
     pub(crate) reuse: Option<Reuse>,
+    /// The sample of the journal's end of each acknowledged act, in the acknowledgments' order. A hold at
+    /// `prefix-uncertified` alone states it: every other record has no such member.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ends: Option<Vec<u64>>,
 }
 
 impl Record {
@@ -799,22 +831,33 @@ impl Record {
                 "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
+            Some(record) if record.ask.is_some() && record.ends.is_some() => Err(format!(
+                "{} answers an ask with the sampled ends of a hold",
+                record_name("instant", ordinal)
+            )),
             record => Ok(record),
         }
     }
 
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
     /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
-    /// prefix below the head; and no range without a fill in flight.
+    /// prefix below the head; beside `prefix-uncertified` a persisted prefix above the certified end and one
+    /// sampled end for each acknowledged act, and beside every other word no such end; and no range without a
+    /// fill in flight.
     fn held(&self) -> bool {
         let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
             return false;
         };
         let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
-        let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
+        let ends = self.ends.as_ref().map(|ends| ends.len() as u64);
+        let reached = match (instant, self.outstanding.of_kind(instant)) {
+            (Instant::PrefixUncertified, _) => self.journal.uncertified(),
+            (Instant::SuffixWrite, Some(1..)) => self.journal.persisted < self.journal.head,
+            (_, outstanding) => outstanding.is_some_and(|count| count > 0),
+        };
         self.reuse.is_none()
-            && (self.outstanding.of_kind(instant)).is_some_and(|count| count > 0)
-            && written
+            && reached
+            && ends == (instant == Instant::PrefixUncertified).then_some(self.acked)
             && (self.ranges.is_empty() || filling)
     }
 }
@@ -901,7 +944,8 @@ struct Earlier {
 pub(crate) struct Watch {
     base: Base,
     ordinal: u64,
-    keys: u64,
+    /// The count of acknowledged acts at which the watch of a held instant is armed.
+    arms_at: u64,
     instant: Option<Instant>,
     earlier: Option<Earlier>,
     park: Box<dyn FnMut()>,
@@ -969,7 +1013,7 @@ impl Watch {
         Ok(Self {
             base: base.clone(),
             ordinal,
-            keys,
+            arms_at: keys / 2,
             instant,
             earlier,
             park,
@@ -986,11 +1030,21 @@ impl Watch {
         })
     }
 
-    /// A held instant is armed once the tenure acknowledged half of the pattern's first fills, in a tenure that
+    /// `arming` arms a watch of `prefix-uncertified` behind the acknowledgment of every act that sizes its tenure:
+    /// the pattern's and its one round's. A watch of every other instant stays as [`Watch::of`] built it.
+    pub(crate) fn arming(mut self, tenure: super::sizing::Pattern) -> Self {
+        if self.instant == Some(Instant::PrefixUncertified) {
+            self.arms_at = tenure.fills + tenure.invalidations;
+        }
+        self
+    }
+
+    /// A held instant is armed once the tenure acknowledged half of the pattern's first fills, and
+    /// `prefix-uncertified` once it acknowledged every act of its fill ([`Watch::arming`]), in a tenure that
     /// stands behind no earlier start. The cell's `fill` sends each key's first fill ahead of every other act, so
     /// the count of acknowledged acts is the count of acknowledged first fills up to the key count.
     pub(super) fn armed(&self, acked: u64) -> bool {
-        self.instant.is_some_and(Instant::held) && self.earlier.is_none() && acked >= self.keys / 2
+        self.instant.is_some_and(Instant::held) && self.earlier.is_none() && acked >= self.arms_at
     }
 
     fn turn(&mut self, turn: &Turn<'_>) {
@@ -1042,13 +1096,14 @@ impl Watch {
     }
 
     /// `hold` publishes the record and parks at the end of the first turn of an armed watch on which the
-    /// instant's device operation is outstanding and the journal's words are read. It takes one try of the
-    /// capture mutex on such a turn, and none on a turn whose report reads no operation of the instant's kind
-    /// outstanding; where the try finds the mutex held, the hold waits for the next such turn whose try succeeds,
-    /// which can be the turn of a later write. It parks no owner whose stop its own read has seen: as its last
-    /// step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's exit
-    /// predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn itself
-    /// saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
+    /// instant's device operation is outstanding, or at `prefix-uncertified` the persisted prefix lies above the
+    /// certified end, and the journal's words are read. It takes one try of the capture mutex on such a turn, and
+    /// none on a turn whose report reads no operation of the instant's kind outstanding; at `prefix-uncertified` it
+    /// takes one on each armed turn. Where the try finds the mutex held, the hold waits for the next such turn whose
+    /// try succeeds, which can be the turn of a later write. It parks no owner whose stop its own read has seen: as
+    /// its last step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's
+    /// exit predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn
+    /// itself saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
     /// behind that read meets a parked owner.
     ///
     /// The owner parks behind a publication that failed too. A publication can fail behind its rename, with the
@@ -1062,14 +1117,20 @@ impl Watch {
             return false;
         };
         let outstanding = Outstanding::of(&turn.report, turn.table_commands);
-        if outstanding.of_kind(instant).is_none_or(|count| count == 0) {
+        if outstanding.of_kind(instant) == Some(0) {
             return false;
         }
         let Some((journal, pending)) = self.sampled(turn) else {
             return false;
         };
         let write_outstanding = journal.persisted < journal.head && !pending;
-        if instant == Instant::SuffixWrite && !write_outstanding {
+        let reached = match instant {
+            Instant::PayloadWrite => true,
+            Instant::SuffixWrite => write_outstanding,
+            Instant::Streaming => false,
+            Instant::PrefixUncertified => journal.uncertified(),
+        };
+        if !reached {
             return false;
         }
         let stopped = (turn.stopped)();
@@ -1158,6 +1219,7 @@ impl Watch {
             ranges,
             unlisted_rise,
             reuse,
+            ends: (word == Instant::PrefixUncertified.word()).then(|| self.ends.clone()),
         };
         let name = record_name("instant", self.ordinal);
         let Err(error) = (turn.publish)(&name, line(&record).as_bytes()) else {

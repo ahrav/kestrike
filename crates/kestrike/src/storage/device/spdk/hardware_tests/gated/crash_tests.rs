@@ -184,9 +184,11 @@ pub(super) fn tenure<T: Send>(
         raised.store(true, Ordering::Release);
     });
     let of = (ordinal, cycle.exercise.keys);
-    let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
-    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let refills = given.refills(&cycle.acts).unwrap();
+    let whole = counted(&cycle.acts).refilling(refills).unwrap();
+    let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park);
+    let watch = watch.unwrap().arming(whole);
+    let watching = super::commands::watched((cycle.base(), ordinal), given, watch);
     let requested = AtomicBool::new(false);
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
@@ -199,7 +201,7 @@ pub(super) fn tenure<T: Send>(
             commands(&kill)
         });
         let run = Run {
-            pattern: counted(&cycle.acts).refilling(refills).unwrap(),
+            pattern: whole,
             keys: cycle.exercise.keys,
             shape: cycle.shape.clone(),
             stop: Some(&stop),
@@ -302,7 +304,11 @@ impl std::io::Write for Relayed<'_> {
 
 /// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
 /// before setting `kill`.
-fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+pub(super) fn driven(
+    exercise: &Exercise,
+    given: &Given,
+    kill: &AtomicBool,
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at an instant");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -1873,9 +1879,9 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-pub(super) struct Stale<C> {
-    pub(super) call: C,
-    pub(super) hit: Option<(u64, Vec<u8>)>,
+struct Stale<C> {
+    call: C,
+    hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {
@@ -8098,7 +8104,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
     );
 }
 
-fn armed(word: &str, rounds: Option<u64>) -> Armed {
+pub(super) fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
@@ -8106,7 +8112,11 @@ fn armed(word: &str, rounds: Option<u64>) -> Armed {
     serde_json::from_value(record).unwrap()
 }
 
-fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]]) -> Record {
+pub(super) fn held_record(
+    word: &str,
+    (payload, metadata): (u64, u64),
+    ranges: &[[u64; 2]],
+) -> Record {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "ask": null, "session": SESSION,
@@ -8251,6 +8261,10 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     let sent = cut("streaming", Some(asked), None, 16);
     assert!(sent.contains("the stream's last act"), "{sent}");
+    assert_eq!(
+        cut("prefix-uncertified", None, None, 0),
+        "start 1 was armed with prefix-uncertified, and no damage record of the cycle stands behind it"
+    );
 }
 
 #[test]

@@ -38,11 +38,12 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("prefix-uncertified", Instant::PrefixUncertified),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
@@ -60,11 +61,13 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
+    let others = ["Streaming", "payload", "suffix-write-outstanding ", ASKED];
+    // The kind that `damage` alone takes is no word of a start.
+    for word in others.into_iter().chain([Kind::BlocksUncertified.word()]) {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
         let words = "payload-write-outstanding, suffix-write-outstanding, streaming, \
-                     checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header, \
-                     journal-block-chunk";
+                     prefix-uncertified, checkpoint-unit-header, checkpoint-unit-chunk, \
+                     journal-block-header, journal-block-chunk";
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
@@ -2000,6 +2003,102 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
         (&None, 0),
         "no fill is in flight, so the record names no range"
     );
+}
+
+/// The journal's certified end stands at 2 behind two written blocks, and the third act's block is written ahead of
+/// no certification: the acts' sampled ends 1, 2 and 3 lie below that end, at it and above it.
+#[test]
+fn a_prefix_hold_waits_for_every_act_and_a_written_block_above_the_certified_end_and_records_each_end()
+ {
+    use super::instants::owed;
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PrefixUncertified);
+    // Two keys, so half of the first fills are acknowledged with the first act.
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let acts = super::sizing::Pattern {
+        fills: 2,
+        invalidations: 1,
+    };
+    let _watching = watching(watch.arming(acts));
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let turn = |acked| {
+        let acts = Counts {
+            taken: acked,
+            acked,
+            flight: None,
+        };
+        tenure.turn(acked, acts, VolumeReport::default());
+        parks.get()
+    };
+    let appended = |n: usize| {
+        let change = Change::Insert(wide(n, 8 * n as u64, 1));
+        let log = storage.with_suffix(|log| log.append(n as u64, &change).unwrap());
+        log.unwrap();
+    };
+    let written = || {
+        let log = storage.with_suffix(|log| {
+            log.seal_cut();
+            let (lsn, _) = take(log).expect("a sealed block");
+            log.written(lsn);
+        });
+        log.unwrap();
+    };
+    assert!(storage.with_suffix(opened).unwrap());
+    appended(0);
+    assert_eq!(turn(1), 0);
+    written();
+    assert_eq!(turn(1), 0, "a block above the end, and acts to come");
+    appended(1);
+    assert_eq!(turn(2), 0);
+    written();
+    storage.with_suffix(|log| log.certified(2)).unwrap();
+    appended(2);
+    assert_eq!(turn(3), 0, "every act, and the prefix at the end");
+    written();
+    assert_eq!((turn(3), tenure.published.get()), (1, 1));
+    let hold = tenure.record().expect("the record of the hold");
+    let journal = (hold.journal.certified, hold.journal.persisted);
+    assert_eq!((journal, hold.journal.head), ((2, 3), 3));
+    let ends = hold.ends.clone().unwrap();
+    assert_eq!(
+        (ends.as_slice(), hold.acked, hold.owed),
+        (&[1, 2, 3][..], 3, 3)
+    );
+    assert_eq!(owed(&ends, hold.journal.certified), 2, "below it and at it");
+    let refused = |change: &dyn Fn(&mut Record)| {
+        let mut record = hold.clone();
+        change(&mut record);
+        let text = super::instants::line(&record);
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+        Record::read(&dir, &base, 1).unwrap_err()
+    };
+    let changes: [&dyn Fn(&mut Record); 5] = [
+        &|record| record.ends = None,
+        &|record| record.ends = Some(vec![1, 2]),
+        &|record| record.journal.certified = record.journal.persisted,
+        &|record| (record.instant, record.ask) = (ASKED.to_owned(), Some(1)),
+        &|record| {
+            record.instant = Instant::PayloadWrite.word().to_owned();
+            record.outstanding.payload_writes = 1;
+        },
+    ];
+    for change in changes {
+        let refused = refused(change);
+        assert!(refused.starts_with("cell-instant.1 "), "{refused}");
+    }
 }
 
 /// The two held instants at their bounds. A payload write that failed has ended: the hold counts it among the

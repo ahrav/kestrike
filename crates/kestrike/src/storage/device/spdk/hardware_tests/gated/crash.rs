@@ -21,7 +21,12 @@
 //!   publish at one time, and the crash's rules judge the ledger that the standing check read, with that
 //!   check's own refills, and open it no second time.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
-//!   unchanged, in the order they were asked.
+//!   unchanged, in the order they were asked, but for one: in a cycle whose damage record is of the kind
+//!   `journal-blocks-uncertified`, [`Tap`] returns a miss in the place of an error answer to the first read of a
+//!   key that the record names, that has a ledger row above its stated end and that no later session filled
+//!   ([`overwritten`]). An error answer serves no byte. One for any other key, one behind the check's own refill and
+//!   any in another cycle ends the standing check with no result.
+//!   The exception covers a key whose last ledger row is a fill, as defined by [`Behind::excused`].
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -85,9 +90,9 @@
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
 //! - DAMAGE-FIRST: a cycle with a damage record below the judged start, or whose judged start was given a kind of
 //!   damage, is judged by [`Behind::ruled`] in the place of the crash's rules. It is no result where no damage
-//!   record stands, where the judged start stands behind an interrupted one, where a record of the damage or a
-//!   reuse record of the cycle is not read, where the cycle has an event, and where an owner answered behind a
-//!   refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
+//!   record stands, where [`Behind::killed`] does not place the cycle's interrupted starts, where a record of the
+//!   damage or a reuse record of the cycle is not read, where the cycle has an event, and where an owner answered
+//!   behind a refused open; `check:1` and `check:2` stand ahead of these as they do of the crash's.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -542,9 +547,10 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// and streams in the directory that hold pins, whatever the configured path names later.
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
-/// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
-/// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
-/// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
+/// sends nothing more, and its wait ends with the channel or at the limit. At `prefix-uncertified` it first sends
+/// one round of refills behind the pattern, whose last acknowledgment arms the hold. Beside `streaming` the fill
+/// asks for the record behind the acknowledgment of half of the first fills, relays it once it stands and streams
+/// behind the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. The watcher and the settlement take a record only under the session of the last start's open record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
@@ -731,6 +737,15 @@ pub(super) fn filling_with<C: Call>(
                 Err("the fill published no ask for the owner's record".to_owned())
             }
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
+            // The instant's one round behind the pattern, with no pause between two refills.
+            (0, Some(Instant::PrefixUncertified)) => {
+                let round = Given {
+                    rounds: given.streamed(),
+                    pace_ms: 0,
+                    ..*given
+                };
+                streamed(exercise, &round, &noted, pause)
+            }
             _ => Ok(()),
         };
         let awaited =
@@ -961,7 +976,8 @@ impl Interrupted {
     /// `halved` holds the start's record to the count of acknowledged acts at which a watch over `keys` keys is
     /// armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a record that names a
     /// range are each written by an armed watch alone, on a turn that counts no fewer acknowledged acts than
-    /// the turn that armed it. `reuse` and `check` call it with their exercise's count of keys, which the
+    /// the turn that armed it. The watch of `prefix-uncertified` is armed behind more, every act of its fill, so
+    /// the half is a lower bound there. `reuse` and `check` call it with their exercise's count of keys, which the
     /// owner's command hands its watch, for each interrupted start whose record they read.
     ///
     /// # Errors
@@ -1354,8 +1370,10 @@ pub(crate) fn reusing<C: Call>(
 }
 
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
-/// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one, and
-/// each refill that its owner acknowledged: the key, the version and the reply's session.
+/// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one,
+/// each refill that its owner acknowledged: the key, the version and the reply's session, the keys that
+/// [`overwritten`] named ahead of the reads, and, in the order read, those of them whose first read ended in an
+/// error answer, which are none of the missed ones.
 #[derive(Default)]
 struct Reads {
     read: BTreeSet<u64>,
@@ -1363,11 +1381,14 @@ struct Reads {
     session: Option<u64>,
     adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
+    overwritten: BTreeSet<u64>,
+    unreadable: Vec<u64>,
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, and notes the key of each read whose first answer is a miss and each refill that the
-/// owner acknowledges.
+/// the reply unchanged, but for an error answer to the first read of a key that [`Reads`] holds as overwritten,
+/// which it returns as a miss and notes. It notes the key of each read whose first answer is a miss and each
+/// refill that the owner acknowledges.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
@@ -1375,12 +1396,16 @@ struct Tap<'n, C> {
 
 impl<C: Call> Call for Tap<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let reply = self.call.call(request)?;
+        let mut reply = self.call.call(request)?;
         let mut reads = self.reads.borrow_mut();
         reads.session.get_or_insert(reply.session);
         let first = request.op == Op::Get && reads.read.insert(request.key);
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
+        }
+        if first && reply.replied == Replied::Error && reads.overwritten.contains(&request.key) {
+            reply.replied = Replied::Miss;
+            reads.unreadable.push(request.key);
         }
         if request.op == Op::Fill && reply.replied == Replied::Acked {
             let refill = (request.key, request.version, reply.session);
@@ -1388,6 +1413,22 @@ impl<C: Call> Call for Tap<'_, C> {
         }
         Ok(reply)
     }
+}
+
+/// `overwritten` names the keys whose read behind `opening`, the open of start `last`, can end in the owner's error:
+/// those that [`Behind::excused`] names, by `ledger` as it stands ahead of the standing check's reads and refills. It
+/// names none in a cycle of another kind than `journal-blocks-uncertified`, and none where the cycle's records are
+/// refused: an error answer then ends the standing check, and a check that reads on tells the refusal behind its
+/// reads.
+fn overwritten(base: &Base, (last, opening): (u64, &Opening), ledger: &Ledger) -> BTreeSet<u64> {
+    let dir = base.state.as_path();
+    let excused = || {
+        let behind = Behind::read(dir, base, last)?.ok_or("no damage")?;
+        let interrupted = Interrupted::all(dir, base, (last, opening))?;
+        let killed = behind.killed(&interrupted, ledger)?.ok_or("no kill")?;
+        Ok::<_, String>(behind.excused(&killed, ledger))
+    };
+    excused().unwrap_or_default()
 }
 
 /// `written` holds a reuse record's counts to those a `reuse` writes. [`tried`] counts a key as read ahead of its
@@ -1571,7 +1612,9 @@ pub(super) struct Stream {
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
-/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
+/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. A start that was held
+/// at `prefix-uncertified` is no result here either: its cycle is judged behind the damage that its hold is for,
+/// and a `damage` that failed behind its first write leaves blocks zeroed with no record.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -1580,6 +1623,11 @@ pub(super) fn unreached(
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
+    if instant == Instant::PrefixUncertified {
+        return Some(format!(
+            "start {start} was armed with {word}, and no damage record of the cycle stands behind it"
+        ));
+    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
@@ -2310,7 +2358,7 @@ fn unended(pattern: &Pattern, ledger: &Ledger, session: u64) -> Option<String> {
 
 /// `scanned` opens a separate descriptor so it can read the ledger while a [`Book`] holds the lock. The scan
 /// preserves any unterminated ledger tail.
-fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
+pub(super) fn scanned(exercise: &Exercise) -> Result<Ledger, String> {
     let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
     let file = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)?;
     let rows = std::io::BufReader::new(file.ok_or("the cycle holds no ledger")?);
@@ -2527,10 +2575,11 @@ fn judged(
         if matches!(met, Ok(Carried::Hit)) {
             super::check::failed_as(&mut result, "check:1");
         }
-        let unread = match met.and(interruptions) {
-            Ok(interrupted) if interrupted.is_empty() => None,
-            Ok(_) => Some("the rule on damage at rest judges no interrupted start".to_owned()),
-            Err(why) => Some(why),
+        let killed = met.and(interruptions);
+        let killed = killed.and_then(|interrupted| behind.killed(&interrupted, ledger));
+        let (killed, unplaced) = match killed {
+            Ok(killed) => (killed, None),
+            Err(why) => (None, Some(why)),
         };
         // The standing check names its first failure alone, so a later rule of an event could stand behind the
         // one that this rule replaces, and behind a refused open it compares no hit of an owner that answers.
@@ -2538,9 +2587,13 @@ fn judged(
             .then(|| "the rule on damage judges no event and no adopted owner".into());
         // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
         // reason to withhold a result.
-        let withheld = behind.unmade().or(unread).or(beyond);
+        let withheld = behind.unmade().or(unplaced).or(beyond);
         let withheld = withheld.filter(|_| stood(&result).is_none());
-        report["damage"] = behind.ruled(&opening, (ledger, missed), &mut result);
+        let owing = killed.as_ref().map(|killed| (killed, &reads.overwritten));
+        report["damage"] = behind.ruled(&opening, (ledger, missed), owing, &mut result);
+        if killed.is_some() {
+            report["damage"]["unreadable"] = json!(reads.unreadable);
+        }
         report["no_result"] = withheld.clone().into();
         let verdict = withheld.map_or(Ok(result), Err);
         report["result"] = verdict.clone().unwrap_or_default();
@@ -3128,11 +3181,14 @@ pub(crate) fn checking<C: Call>(
     let unended_fill = Cell::new(false);
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
-        if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session)
-            && let Some(why) = unended(pattern, &scanned(exercise)?, session)
-        {
-            unended_fill.set(true);
-            return Err(format!("{why}\n{USAGE}"));
+        if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session) {
+            let ledger = scanned(exercise)?;
+            if let Some(why) = unended(pattern, &ledger, session) {
+                unended_fill.set(true);
+                return Err(format!("{why}\n{USAGE}"));
+            }
+            let excused = overwritten(&exercise.base, (start, opening), &ledger);
+            reads.borrow_mut().overwritten = excused;
         }
         connect(exercise, pattern, opening).map(|call| Tap {
             call,

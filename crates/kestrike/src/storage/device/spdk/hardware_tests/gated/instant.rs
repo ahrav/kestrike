@@ -42,8 +42,8 @@ The gated start and its owner also read:
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
-                             streaming) name no state here, and neither does a kind of damage at rest
-                             (checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header,
+                             streaming, prefix-uncertified) name no state here, and neither does a kind of damage at
+                             rest (checkpoint-unit-header, checkpoint-unit-chunk, journal-block-header,
                              journal-block-chunk), which is read under either arm as a crash's instant is.
                              suffix-write is a state of the write path, read under
                              the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
@@ -184,7 +184,7 @@ pub(crate) enum Word {
     /// No state: the control arm, an unset word or an empty one.
     Unset,
     /// A word of the crash's reader under the event arm: a crash's instant ([`super::instants::Instant`]) or a
-    /// kind of damage ([`super::damage::Kind`]). It names no state either. A
+    /// kind of damage at rest ([`super::damage::Kind::resting`]). It names no state either. A
     /// start and an owner route it to the crash's reader; a check, which reads no crash, refuses it.
     Crash,
     /// One of the nine named states.
@@ -225,7 +225,7 @@ pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
         return Ok(Word::Unset);
     }
     let crash = super::instants::Instant::parse(&word).is_some();
-    if crash || super::damage::Kind::parse(&word).is_some() {
+    if crash || super::damage::Kind::resting(&word).is_some() {
         return Ok(Word::Crash);
     }
     (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))

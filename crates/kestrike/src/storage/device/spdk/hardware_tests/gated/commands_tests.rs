@@ -3562,13 +3562,15 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
     let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
                  Ok(pattern) => pattern,\n";
     assert_eq!(served.matches(bound).count(), 1, "{bound}");
+    let armed = "        Ok(watch) => watch.arming(pattern.0),\n";
     assert_eq!(
         (
             served.matches("            (shape, pattern),\n").count(),
+            served.matches(armed).count(),
             served.matches("pattern").count()
         ),
-        (1, 4),
-        "the binding is the tenure's argument and stands nowhere else"
+        (1, 1, 5),
+        "the binding is the tenure's argument and the count that arms its watch, and stands nowhere else"
     );
     let tenure = body("\nfn tenure(");
     let paired = "    let (wide, pattern) = handed(shape, carried);\n    let shape = &wide;\n";
@@ -3890,6 +3892,16 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         (plain.fills + 2 * refilled(&acts), plain.invalidations),
         "the tenure holds the pattern's acts and the stream's refills"
     );
+    let round = Given {
+        instant: Some(Instant::PrefixUncertified),
+        ..Given::default()
+    };
+    let round = carried(&round).unwrap();
+    assert_eq!(
+        (round.fills, round.invalidations),
+        (plain.fills + refilled(&acts), plain.invalidations),
+        "the pattern's acts and one round of refills"
+    );
     let many = Given {
         rounds: 1_000,
         ..given
@@ -4120,6 +4132,24 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         admitted(&cycle),
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
+    );
+    let round = Given {
+        instant: Some(Instant::PrefixUncertified),
+        ..Given::default()
+    };
+    let refused = ahead(&cycle, &round).unwrap_err();
+    assert!(
+        refused.ends_with("it is given the one round of prefix-uncertified"),
+        "{refused}"
+    );
+    cycle.started(6);
+    opened(&cycle, 6, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &round), 0);
+    assert_eq!(ahead(&cycle, &round), Ok(()));
+    assert_eq!(
+        admitted(&cycle),
+        [false; 4],
+        "the one round of `prefix-uncertified` sizes the tenure"
     );
 }
 

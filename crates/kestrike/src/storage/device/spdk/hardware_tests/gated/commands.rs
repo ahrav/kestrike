@@ -533,8 +533,9 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 }
 
 /// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
-/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills that
-/// `crash` counts, and the concurrency that the workload's admitted bytes state. The exercise's shape keeps its own
+/// the tenure's arena holds the storage's fills: the workload's acts, the refills behind them that `crash` counts
+/// beside `streaming` and `prefix-uncertified`, and the concurrency that the workload's admitted bytes state. The
+/// exercise's shape keeps its own
 /// concurrency, and the sizing reads the width beside it. The tenure places the arena of that shape's pool plan
 /// ([`arena`]), whose receive-write buffers follow no width, so [`fills_held`] refuses here, on the plan, a width
 /// that the tenure's own check would refuse behind its bind.
@@ -816,7 +817,7 @@ pub(crate) fn served(
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
     let watch = instants::Watch::of(&base.state, base, of, crash.instant, instants::parked());
     let watch = match watch {
-        Ok(watch) => watch,
+        Ok(watch) => watch.arming(pattern.0),
         Err(why) => return usage(&why),
     };
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
