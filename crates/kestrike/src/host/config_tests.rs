@@ -879,12 +879,13 @@ fn the_file_rules_refuse_each_with_its_own_error() {
         assert_eq!(load(&path), refused(resolved), "{tail}");
     }
     // A spelling of the valid file's path that is as long as the kernel's bound on a path is one the kernel
-    // does not resolve, though each name of it stands.
-    let long = format!(
-        "{}{}/owner.conf",
-        scratch.path("").display(),
-        "./".repeat(2048)
-    );
+    // does not resolve, though each name of it stands: the same spelling with eight of its `./` loads.
+    let spelled = |repeats: usize| {
+        let base = scratch.path("");
+        format!("{}{}/owner.conf", base.display(), "./".repeat(repeats))
+    };
+    assert_eq!(load(Path::new(&spelled(8))), Ok(()));
+    let long = spelled(2048);
     let unresolved = fs::symlink_metadata(&long).map_err(|error| error.raw_os_error());
     assert_eq!(unresolved.map(drop), Err(Some(libc::ENAMETOOLONG)));
     assert_eq!(load(Path::new(&long)), refused(FileError::Open));
