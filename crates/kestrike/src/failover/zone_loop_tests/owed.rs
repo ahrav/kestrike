@@ -630,7 +630,7 @@ fn answers(cell: &Cell, arm: Arm) -> Box<dyn FnOnce()> {
 }
 
 /// The retirement another reconciler's rejection of `replacement` makes.
-fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
+pub(super) fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
     let target = Target::of(&cell.shard(1));
     Retirement::new(
         shard(1),

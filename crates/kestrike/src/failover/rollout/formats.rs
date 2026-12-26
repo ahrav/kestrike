@@ -260,11 +260,11 @@ impl FormatSet {
             Family::Receipt => Versions {
                 reads: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_FENCE_VERSION),
+                    version(loss::RECEIPT_JUDGED_VERSION),
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX),
+                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),

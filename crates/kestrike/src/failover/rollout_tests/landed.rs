@@ -50,7 +50,7 @@ const TABLE: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 2), (1, 1)),
+    ("Receipt", (1, 3), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),

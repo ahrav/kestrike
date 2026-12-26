@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-loss-provisions-only-on-isolated-permanent-loss-judged-tenure",
+  "kind": "contract-change",
+  "changed": "The transition and invariant of volume-loss-provisions-only-on-isolated-permanent-loss take the receipt's third format, which carries the judged tenure (JudgedTenure in failover/loss.rs): the owner, the attempt E and the committed reading of the label of the tenure whose device was judged lost, 13 bytes behind format 1's. Receipt::succeeds keeps a stored tenure for its generation, its owner unchanged and its attempt never lowered, and refuses a receipt that carries both marks. The store client refuses each write that introduces the tenure while RECEIPT_JUDGED_WRITE_MAX is below format 3, a ceiling apart from the fence mark's. The rollout's format table reads receipt formats 1 to 3 and writes format 1. The record had two receipt formats and one mark.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-loss-provisions-only-on-isolated-permanent-loss",
+    "reason": "The invariant states the change in the clauses from \"a receipt that carries the judged tenure\" to \"and a rewrite that keeps the stored one passes\". failover::loss::tests::the_hand_written_bytes_of_a_format_three_receipt_decode_to_its_judged_tenure_and_encode_back holds the bytes, written by hand, in each phase; failover::loss::tests::a_format_three_receipt_refuses_every_other_length_and_version_and_each_tenure_no_record_holds the refusals; and failover::loss::tests::a_stored_judged_tenure_stays_through_its_generation_under_its_owner_at_no_lower_attempt the successor rule. Under failover::zone_loop::tests::replace::barrier, each_mark_s_writer_is_held_by_its_own_ceiling_alone holds and opens each writer apart, a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any_request counts the store's requests, a_create_of_a_receipt_with_both_marks_is_refused_with_no_request counts none, a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_through_each_phase_and_a_raise reads every version the loop wrote, and a_raise_of_the_attempt_writes_a_fence_marked_receipt_in_format_one the format behind a raise."
+  }
+}
