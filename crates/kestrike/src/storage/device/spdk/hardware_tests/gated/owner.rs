@@ -670,9 +670,13 @@ fn store_code(error: &StoreError) -> String {
     format!("StoreError::{}", variant(error))
 }
 
+/// The code of an exit: the name of its report label behind `Exit::`, with its refusal behind `Exit::Refused` and
+/// its kind behind `Exit::Rerun`, so an ending that this code names tells one refusal from another and one rerun
+/// from another.
 fn exit_code(exit: &Exit) -> String {
     match exit {
         Exit::Refused(refusal) => format!("{} {refusal:?}", ended_code(Ended::Refused)),
+        Exit::Rerun(rerun) => format!("{} {rerun:?}", ended_code(Ended::Rerun)),
         exit => ended_code(Ended::from(exit)),
     }
 }
@@ -1764,17 +1768,21 @@ where
                         return Some(Exit::Fault(why));
                     }
                     let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
-                    super::instants::turned(|| super::instants::Turn {
-                        now_us: now,
-                        acts: serving.wire.counts(),
-                        report: owner.volume_report(),
-                        table_commands: u64::from(owner.report().retained.commands),
-                        storage,
-                        session: session.1,
-                        ending: duty_ended.get() || serving.drain.is_some(),
-                        stopped: &stopped,
-                        dir: &scope.dir,
-                        publish: &published,
+                    super::instants::turned(|| {
+                        let reported = owner.report();
+                        super::instants::Turn {
+                            now_us: now,
+                            acts: serving.wire.counts(),
+                            report: owner.volume_report(),
+                            table_commands: u64::from(reported.retained.commands),
+                            capture_lost: (reported.lane_lost, reported.capture_lost),
+                            storage,
+                            session: session.1,
+                            ending: duty_ended.get() || serving.drain.is_some(),
+                            stopped: &stopped,
+                            dir: &scope.dir,
+                            publish: &published,
+                        }
                     });
                     match *write {
                         Write::Idle => {

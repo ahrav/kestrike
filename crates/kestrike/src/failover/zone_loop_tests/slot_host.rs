@@ -377,13 +377,18 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
     let designated = mine
         .iter()
         .find(|o| matches!(o.step, Step::Designate { .. }));
-    assert_eq!(designated.unwrap().verdict, Verdict::Advance);
+    assert_eq!(
+        designated.unwrap().verdict,
+        Verdict::Wait(Reason::Moved),
+        "B's End wrote the shard record back ahead of A's designation"
+    );
     let before = cell.shard(1);
     let next = slot_host(&cell);
     assert_ne!(next, first);
     let end = Step::End {
         shard: shard(1),
         host: first,
+        fenced: false,
     };
     let reserve = Step::Reserve {
         shard: shard(1),
@@ -401,7 +406,7 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
         moved, advanced,
         "B ends S's attach and reserves its slot's host"
     );
-    assert_eq!(before.standby, Some(first));
+    assert_eq!(before.standby, None);
     assert!(cell.volume(1).live(first).is_none());
     let writes = census_commits(&cell);
     let roles = [before.owner, first, next];
@@ -753,6 +758,7 @@ fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_na
         let end = Step::End {
             shard: shard(1),
             host: next,
+            fenced: false,
         };
         let ending = ended || steps(&survey).contains(&end);
         assert!(ending || planned.is_empty(), "{:?}", steps(&survey));
@@ -936,6 +942,7 @@ fn ended(outcomes: &[Outcome], named: Host) -> bool {
     let end = Step::End {
         shard: shard(1),
         host: named,
+        fenced: false,
     };
     let mut ends = outcomes.iter().filter(|o| o.step == end);
     ends.any(|o| o.verdict == Verdict::Advance && o.reclaim == Some(Reclaim::Ended))
@@ -1153,4 +1160,38 @@ fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
     assert_eq!(unread, 3);
     assert_eq!(ended_us, Some(sighted_us + stuck_us));
     yields_to(&mut cell, first, next, writes);
+}
+
+#[test]
+fn a_capacity_end_gives_way_to_the_takeover_fence_s_end_of_the_same_host() {
+    use super::takeover_fence::{FRESH_US, nomination};
+    use crate::failover::records::MAX_ATTACHED;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let owner = cell.shard(1).owner;
+    let third = (1..=6)
+        .map(host)
+        .find(|host| ![owner, first, next].contains(host));
+    let third = third.unwrap();
+    super::takeover_set::attach(&mut cell, third);
+    assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
+    let end = |fenced| Step::End {
+        shard: shard(1),
+        host: third,
+        fenced,
+    };
+    let ends = |survey: &Survey| -> Vec<Step> {
+        let steps = survey.plan().steps.iter().copied();
+        steps
+            .filter(|step| [end(true), end(false)].contains(step))
+            .collect()
+    };
+    assert_eq!(ends(&cell.survey()), [end(false)], "the capacity end alone");
+    let entry = nomination(&cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == first.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert_eq!(ends(&survey), [end(true)], "the fence's end alone");
 }

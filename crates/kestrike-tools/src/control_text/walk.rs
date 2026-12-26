@@ -2,14 +2,16 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::classes::word_edges;
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::rust_text::{Lexeme, lexemes};
+use crate::rust_tokens::{interpreted, shebang_end};
 use crate::text::Text;
 
 use super::cfg::word_of;
@@ -49,8 +51,6 @@ pub(super) enum Walk {
     /// return as written.
     /// A module's default file and directory take the id's segment as written, `r#` included.
     Roots,
-    /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
-    /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
     /// A strict walk follows the module whose name libtest lists as the id's segment, `probe`
     /// for `mod r#probe` and `r#type` for `mod r#type`, and names a module's default file and
     /// directory by the identifier's word without `r#`. It refuses a module declared with no
@@ -386,6 +386,7 @@ fn child_path(base: &Path, child: &str) -> PathBuf {
 /// One declaration in a form that holds for every directory its scope text is read under.
 enum Child {
     Unknown,
+    Unowned,
     File(Option<String>),
     Inline(String, Option<String>),
 }
@@ -425,6 +426,24 @@ fn unweighed(source: &Path, attributes: &str) -> PathError {
 
 fn unread(source: &Path, words: String) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
+}
+
+fn interpreter_runs_on(text: &str) -> bool {
+    if !interpreted(text) {
+        return false;
+    }
+    let line = shebang_end(text);
+    let mut ahead = lexemes(text).into_iter();
+    ahead.any(|(_, start, end)| start < line && line < end)
+}
+
+fn names_path(inner: &str) -> bool {
+    if !inner.contains("path") {
+        return false;
+    }
+    let masked = crate::rust_text::code(inner);
+    let mut named = masked.match_indices("path");
+    named.any(|(at, _)| word_edges(&masked, at, at + 4))
 }
 
 fn absent(source: &Path, files: &[&Path]) -> PathError {
@@ -494,6 +513,7 @@ impl Declared {
             .map(|(run, at, declaration)| {
                 let child = match declaration {
                     Declaration::Unknown => Child::Unknown,
+                    Declaration::Unowned => Child::Unowned,
                     Declaration::File(path) => Child::File(path.map(str::to_owned)),
                     Declaration::Inline(text, path) => {
                         Child::Inline(text.to_owned(), path.map(str::to_owned))
@@ -525,19 +545,6 @@ fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> 
     Err(too_large(path, words))
 }
 
-/// Each successful read of `target` counts separately toward `total`, including repeated reads
-/// of the same path.
-fn module_text(
-    file: File,
-    target: &Path,
-    walk: Walk,
-    total: &mut u64,
-) -> Result<String, PathError> {
-    let text = spliced_text(file, target, walk)?;
-    counted(total, text.len(), target)?;
-    Ok(text)
-}
-
 /// The scope texts the module path `names` reaches from `first` over a package's roots, with
 /// no step observed: the walk's own cases.
 #[cfg(test)]
@@ -549,10 +556,6 @@ pub(super) fn walk(
     walk_with(first, names, declared, &mut |_| {})
 }
 
-/// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] with
-/// every declaration of a name followed, as a reader that asks for no build reads them: the
-/// walk's own cases.
-///
 /// # Errors
 ///
 /// The errors of [`gated_listing_walk`] but the gate's.
@@ -562,7 +565,15 @@ pub(super) fn listing_walk(
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
-    let walked = walked(first, names, declared, Walk::Listing, &mut |_| {}, None);
+    let gate: &mut Gate<'_> = &mut |_| Some(true);
+    let walked = walked(
+        first,
+        names,
+        declared,
+        Walk::Listing,
+        &mut |_| {},
+        Some(gate),
+    );
     walked.map(|(found, _)| texts(found))
 }
 
@@ -650,7 +661,7 @@ fn walked(
 ) -> Result<(Vec<(String, bool)>, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
-    let listing = walk == Walk::Listing && gate.is_some();
+    let listing = walk == Walk::Listing;
     let read = if listing { Walk::Placed } else { walk };
     // A state holds whether its text is the root's own: the root, or an inline module of the
     // root's own text, whose sibling includes the walk splices where it selects the module.
@@ -686,7 +697,7 @@ fn walked(
                     }
                     continue;
                 };
-                let text = module_text(file, &target, walk, &mut beyond)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -714,7 +725,7 @@ fn walked(
                     }
                     (None, None) => continue,
                 };
-                let text = module_text(file, &target, walk, &mut beyond)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -728,9 +739,17 @@ fn walked(
                 ),
             ));
         }
+        if listing && opens_file && interpreter_runs_on(&body) {
+            let words = "the file's interpreter line opens a comment or a literal that ends \
+                         below it, and the compiler reads the file without that line";
+            return Err(unread(&source, words.to_owned()));
+        }
         if listing && names.is_empty() && body.contains("/*") {
             let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;
             if lexemes(&body).iter().any(unclosed) {
+                if declaring.is_some() {
+                    counted(&mut beyond, body.len(), &source)?;
+                }
                 found.push((body, opens_file));
                 continue;
             }
@@ -751,9 +770,18 @@ fn walked(
                 }
                 None => return Err(unweighed(&source, &inner)),
             }
+            if !names.is_empty() && names_path(&inner) {
+                let shown: Vec<&str> = inner.split_whitespace().collect();
+                let words = format!(
+                    "a module on the way to the test opens with an inner path attribute, \
+                     which the reader does not read: {}",
+                    shown.join(" ")
+                );
+                return Err(unread(&source, words));
+            }
         }
-        // The walk weighs a module's gates before it counts a selected inline module's text.
-        if !opens_file {
+        // Gate selection precedes byte accounting for both file and inline modules on this path.
+        if declaring.is_some() {
             counted(&mut beyond, body.len(), &source)?;
         }
         // The module is selected: its gates are weighed, so its sibling includes are read.
@@ -794,16 +822,24 @@ fn walked(
             }
             let mut inline = false;
             let child = match decl {
+                Child::Unowned if listing => {
+                    let words = format!(
+                        "the module {name} on the way to the test is declared behind an \
+                         attribute outside the run its header owns, a form the reader does \
+                         not read"
+                    );
+                    return Err(unread(file, words));
+                }
                 Child::Unknown if listing => {
                     let shown: Vec<&str> = run.split_whitespace().collect();
                     let words = format!(
-                        "a module on the way to the test is declared with a path attribute \
-                         the reader does not read: {}",
+                        "the module {name} on the way to the test is declared with a path \
+                         attribute the reader does not read: {}",
                         shown.join(" ")
                     );
                     return Err(unread(file, words));
                 }
-                Child::Unknown => Input::Unknown,
+                Child::Unknown | Child::Unowned => Input::Unknown,
                 Child::Inline(text, path) => {
                     let dir = path.as_deref().map_or_else(
                         || child_path(&directory, place),

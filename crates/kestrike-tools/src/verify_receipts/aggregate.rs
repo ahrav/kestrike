@@ -47,8 +47,7 @@ pub trait Children {
     /// `read` returns a crash with the reason the child returned no document.
     fn read(&mut self, evidence: &Path, reading: Reading, limit: Limit) -> Result<Value, Crash>;
 
-    /// `judge` returns the refusals `recredit` gives the lane of `receipt` from `evidence`, a
-    /// list of refusal objects, computed under `limit`.
+    /// On success, `judge` returns a list of refusal objects computed under `limit`.
     ///
     /// # Errors
     ///
@@ -232,9 +231,12 @@ fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
     }
 }
 
-/// One artifact's receipt for a lane: its directory, the receipt, and the codes of its
-/// refusals, or `None` for a receipt that credit has yet to judge.
-type Found = (PathBuf, Object, Option<Vec<Text>>);
+/// One artifact's receipt for a lane: its directory, the receipt, the codes of its refusals,
+/// or `None` for a receipt that credit has yet to judge, and the mark the aggregate sent for
+/// the read that gave the receipt, the `judge` of its [`Reading`]. The mark records what the
+/// aggregate asked of that read and is no proof that the child ran the scan's judgment. An
+/// empty list of those codes is taken for a judgment only from a read sent with the mark set.
+type Found = (PathBuf, Object, Option<Vec<Text>>, bool);
 
 /// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
 /// executed names than the domain's, or another execution count than the declared one.
@@ -275,9 +277,11 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 ///
 /// An artifact is a directory directly below `lanes`; they are read in the order of their
 /// names. Where `domains` selects the barrier lane, an artifact the first read answers as that
-/// lane's scan is read once more, with the judgment, behind every other artifact. An artifact
-/// the read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt
-/// of another attempt than the expected one is listed in `other` and left out. A receipt whose
+/// lane's scan is read once more, with the judgment, behind every other artifact. A scan that
+/// any other read answers, one under an unselected barrier lane or one of the second read, is
+/// no document: the artifact is refused and marked as the barrier lane's. An artifact the
+/// read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt of
+/// another attempt than the expected one is listed in `other` and left out. A receipt whose
 /// artifact's name does not end in `-<run>-<attempt>` of its own `ci` carries the refusal
 /// `identity`, and credit does not judge it again.
 ///
@@ -288,17 +292,20 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// receipt that leaves the domain uncovered. The artifact's own refusals are the list its read
 /// gave and the `identity` its name earned. Where it has either, they are the lane's judgment
 /// and no second judgment starts; where it has neither, the second judgment starts. An empty
-/// list with no `identity` is a judgment for the barrier lane alone, whose scan the read
-/// judges: for every other lane it is the lane's own `unbound-input`, the code of a second
-/// judgment that returned no list, and no second judgment starts. `blocks` returns the Quint
-/// records withheld at an external gate, which the Quint lane's entry lists. A pending job
-/// with no receipt gets one more entry.
+/// list with no `identity` is taken for a judgment only from a read sent with the mark `judge`
+/// set, the second read of a selected barrier lane's scan, and for the barrier lane alone:
+/// from any other read, and for every other lane, it is the lane's own `unbound-input`, the
+/// code of a second judgment that returned no list, and no second judgment starts. The mark
+/// is what the aggregate asked of the read: it does not show that the child ran the scan's
+/// judgment. `blocks` returns the Quint records withheld at an external gate, which the Quint
+/// lane's entry lists. A pending job with no receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
-/// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
-/// receipt for the lane, the lane `barriers` is incomplete with the first such artifact and
-/// its refusal. With such an artifact the job `barriers` gets no pending entry, so an unread
-/// barrier artifact never reads as a lane that did not run.
+/// read marked it, where it answered a scan, or where its name opens with
+/// `evidence-barriers-`. With such an artifact and no receipt for the lane, the lane
+/// `barriers` is incomplete with the first such artifact and its refusal. With such an
+/// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
+/// reads as a lane that did not run.
 ///
 /// # Errors
 ///
@@ -357,12 +364,15 @@ pub fn aggregate(
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
         };
         let (receipt, mut codes) = match read {
-            Artifact::Scan if !judge => {
+            Artifact::Scan if selected && !judge => {
                 queue.push_back((evidence, true));
                 continue;
             }
-            // A read that judges returns the judgment, so a second `scan` is no document.
+            // A scan is the first reply for a selected barrier lane's artifact alone. Under an
+            // unselected lane, and from the read asked to judge, a `scan` is no document; the
+            // reply names the artifact as the barrier lane's, so it is refused under the mark.
             Artifact::Scan => {
+                marked.insert(name.clone());
                 refused.push((name, text!(what, " returned no artifact document")));
                 continue;
             }
@@ -404,7 +414,7 @@ pub fn aggregate(
         found
             .entry(key)
             .or_default()
-            .push((evidence, receipt, codes));
+            .push((evidence, receipt, codes, judge));
     }
     // Every second read follows the first reads, so the list takes the order of the
     // artifacts' names here.
@@ -475,7 +485,7 @@ pub fn aggregate(
                     ),
                 })
             }
-            (Some(domain), [(evidence, receipt, codes)]) => {
+            (Some(domain), [(evidence, receipt, codes, judged)]) => {
                 let completion = receipt.get("completion").unwrap_or(&Value::Null);
                 let completed = Value::String(Completion::Completed.word().into());
                 if let Some(gap) = identity_gap(receipt, expected)? {
@@ -483,10 +493,13 @@ pub fn aggregate(
                 } else if !python::equal(completion, &completed) {
                     Some(text!("completion ", said(completion)))
                 } else {
+                    // A lane is complete only behind a judgment, and the aggregate asks a read
+                    // to judge for the barrier lane's scan alone: the empty list of a read's
+                    // document is taken for a judgment only from a read sent with the mark set,
+                    // which `judged` holds, and only under the barrier lane's key.
+                    let scanned = *judged && *key == barriers;
                     let codes = match codes {
-                        // A lane other than the barrier lane is complete only behind a
-                        // judgment, and the read judges the barrier lane's scan alone.
-                        Some(codes) if codes.is_empty() && *key != barriers => unbound(),
+                        Some(codes) if codes.is_empty() && !scanned => unbound(),
                         Some(codes) => codes.clone(),
                         None => rejudged(children, ends, receipt, evidence),
                     };
@@ -504,7 +517,7 @@ pub fn aggregate(
             }
         };
         let held = match entries {
-            [(evidence, receipt, _)] => Some(Held {
+            [(evidence, receipt, _, _)] => Some(Held {
                 executions: receipt.get("executions").cloned().unwrap_or(Value::Null),
                 executed: receipt
                     .get("executed")

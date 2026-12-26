@@ -748,16 +748,16 @@ fn recorded_document(path: &str) -> Option<&'static str> {
 }
 
 /// `ANCHORS` pairs each campaign anchor of the recorded frame on a Python source with the anchor
-/// the twin's frame holds in its place: a declaration of a Rust source that the recorded frame
-/// anchors as well, so the twin's tree holds no further file for it.
+/// the twin's frame holds in its place: a declaration of a Rust source that no other source of the
+/// frame anchors, so the reply of that source's file is read by the one field's lookup alone.
 const ANCHORS: [(&str, &str); 2] = [
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def latency_us""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FillReadiness""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/statistics.rs", "symbol": "pub fn latency_us""#,
     ),
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def judge""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FirstSafeHit""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/judgment.rs", "symbol": "pub fn judge""#,
     ),
 ];
 
@@ -1103,12 +1103,28 @@ fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
 
 /// `check` refuses a repeated key or an unreadable record before it builds the context, so the
 /// replaying stand-ins keep every reply unread. Where the record parses, `check` builds the context
-/// and the frame check reads replies.
+/// and the frame check reads replies. The twin's frame anchors `request_tail` and `hit_latency`
+/// each on a file that no other source of it anchors, so the two files' replies stand unread ahead
+/// of that check and neither stands unread behind it: a check that resolves neither field's source
+/// leaves both unread.
 #[test]
 fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_context() {
     let mut twin = twin();
     let unread = twin.tree.unread();
     assert!(!unread.is_empty());
+    let frame = fs::read_to_string(twin.tree.root().join(FRAME)).expect("the twin's frame reads");
+    let replies = [
+        "crates/kestrike-tools/src/hit_gate/statistics.rs",
+        "crates/kestrike-tools/src/hit_gate/judgment.rs",
+    ]
+    .map(|path| {
+        assert_eq!(frame.matches(path).count(), 1, "{path} has one anchor");
+        hexdigest(&fs::read(twin.tree.root().join(path)).expect("the anchor's file reads"))
+    });
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
     let record = json::parse(std::str::from_utf8(&twin.record).expect("UTF-8")).expect("JSON");
     let text = json::indented_in_order_by(&record, 1);
     let repeated = [
@@ -1146,7 +1162,12 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     let given = parsed.to_str().expect("UTF-8");
     let (code, _, err) = ran(&["check", "--record", given], &mut twin.sources);
     assert_eq!(code, 2, "{err}");
-    assert_ne!(twin.tree.unread(), unread);
+    let behind = twin.tree.unread();
+    assert_ne!(behind, unread);
+    assert!(
+        !replies.iter().any(|reply| behind.contains(reply)),
+        "a check that resolves neither field's source leaves {replies:?} among {behind:?}"
+    );
 }
 
 #[test]
@@ -3278,22 +3299,15 @@ fn admits(limit: usize, longest: usize) {
     }
 }
 
-/// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
-/// twice and writes each `é` of it as six bytes, so a reason of `é` alone that keeps the twin's
-/// record under [`RECORD_LIMIT`] of `1 << 20` bytes gives a report of 5,848,670 bytes at the most,
-/// measured with the twin as it stands, and that is under `UNFIT_LIMIT`. The case's twin holds the
-/// committed catalog, so this value bounds that catalog's length as well: [`admits`] panics where
-/// the catalog no longer fits under it, and since a limit above the case's longest report loses
-/// the refusal, the remedy is then a longer report or a twin with a catalog of its own.
-const REPORT_UNFIT_LIMIT: usize = 5 << 20;
-
-/// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
-/// 460,000 of them gives a report longer than the limit from a record under it, where the same
-/// 920,000 bytes in ASCII give a report that fits.
+/// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
+/// escape `\u007f`, so 600,000 of them behind the id give a report longer than the limit from a
+/// record under [`RECORD_LIMIT`], where 600,000 `e` in the same place give a report that fits. The
+/// case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog, so [`admits`]
+/// panics where that catalog is not under the limit.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
-    const WAIVED: &str = "no shard recovers in this scenario, so it has no retained set to keep";
-    let limit = REPORT_UNFIT_LIMIT;
+    const WAIVED: &str = "rollback-refusal-retention";
+    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3301,10 +3315,10 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let mut twin = twin();
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
-    assert_eq!(record.matches(WAIVED).count(), 1, "one waiver's reason");
-    let (plain, wide) = ("e".repeat(920_000), "\u{e9}".repeat(460_000));
-    let at = |name: &str, reason: &str| {
-        let text = record.replace(WAIVED, reason);
+    assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
+    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(600_000)));
+    let at = |name: &str, id: &str| {
+        let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
         let path = scratch.0.join(name);
         written(&path, text.as_bytes());
@@ -3322,7 +3336,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
-    assert!(narrow.1.contains(&plain), "the report holds the reason");
+    assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));

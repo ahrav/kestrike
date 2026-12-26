@@ -127,7 +127,9 @@ Compound values can share a line. Collections print a count and item lines:
   reserved for, and its host.
 - a replacement receipt: `shard`, `generation`, `namespace`, `layout`,
   `attempt`, `phase` (open, issued, or created with its volume), `held`,
-  `released` and `token`, the create request's token.
+  `released`, `fence` (the loss fence's mark: the volume it displaces, the
+  run of complete views and the settle origin) and `token`, the create
+  request's token.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,

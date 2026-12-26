@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-agent-restart-grace-is-sixty-seconds-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of host-agent-restart-grace-is-sixty-seconds: the fleet's one run that depends on the grace plants the takeover at the mark out.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-agent-restart-grace-is-sixty-seconds",
+    "reason": "The invariant states it in its sentence on the fleet. The plain ended-target handoff settles at the mark and reads no grace."
+  }
+}
