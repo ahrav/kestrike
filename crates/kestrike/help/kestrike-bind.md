@@ -752,11 +752,13 @@ opened, whose path does not resolve, or that is no directory; a release
 whose state directory does not stand and a bind whose state directory has
 no directory above it; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, a FIFO, a socket or a device, below an entry that is
-no directory or named with a trailing separator, denied permission at its open, `fstat` or read, not
-UTF-8, owned by another user than root or writable by others, or whose line
-the parser refuses, while another error of its open, `fstat` or read
-prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
+follows, a directory, a FIFO, a socket or a device, below an entry that is no
+directory or named with a trailing separator, denied permission at its
+open, file system type read, `fstat` or read, not UTF-8, owned by another
+user than root or writable by others, or whose line the parser refuses,
+while another error of its open, file system type read, `fstat` or read
+prints `Manifest("file")` alone and a manifest on a file system type
+outside the list prints `Manifest("file system")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Request` for more
@@ -824,7 +826,8 @@ lines:
   a bind makes the state directory with mode 0700 where it is absent and
   the directory above it stands, and makes no directory above it.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
-  could not be opened or read (`file`), grants its group or other users
+  could not be opened or read (`file`), stands on a file system type
+  outside the list above (`file system`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
   a line with no `=` (`line`) or a key other than the four (`key`), holds
   a `kernel`, `config_sha256` or `patch` line that is absent, repeated,

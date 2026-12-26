@@ -2504,6 +2504,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             holder: *inputs.holder(),
             shard: inputs.shard(),
             run: run(2),
+            ended: None,
             status: &link.status,
             recovery: status,
             tries: 1,

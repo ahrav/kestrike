@@ -186,6 +186,9 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 /// a Bash ends by itself after that many seconds, so the member runs until the KILL only where
 /// the run is not held that long. The shell copies the pipe to descriptor 3 ahead of the
 /// background start, which with job control off takes its input from the null device.
+///
+/// When `pass` is 0, the TERM's `signal` call records `stop`. `cleared` then reads the stop
+/// before entering its wait, ending the grace.
 fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -224,6 +227,9 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         if signal == libc::SIGTERM {
             termed.set(Some(Instant::now()));
+            if pass == 0 {
+                interrupt.record(stop);
+            }
         }
         if signal == libc::SIGKILL {
             let leader = to.unsigned_abs();
@@ -269,7 +275,7 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
         .get()
         .zip(killed.get())
         .is_some_and(|(termed, killed)| killed.duration_since(termed) < super::GRACE);
-    if pass == 1 || inside {
+    if pass <= 1 || inside {
         assert_eq!(
             interrupt.recorded(),
             Some(stop),
@@ -298,11 +304,13 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     );
 }
 
-/// A drain's grace ends at each signal that the tool records, where the stop stands at the
-/// grace's first reading of it and where it arrives behind that reading. The case records the
-/// signal itself, so it holds nothing of the handlers that record one.
+/// A drain's grace ends at each signal that the tool records. The row at pass 0 records the stop
+/// in the TERM's `signal` call, before `cleared` first reads it. The rows at passes 1 and 2
+/// record `stop` during the corresponding wait pass. The case records the signal itself through
+/// `Interrupt::record`.
 #[test]
 fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+    stopped_in_the_grace(libc::SIGTERM, 0);
     for stop in process::SIGNALS {
         stopped_in_the_grace(stop, 1);
     }
@@ -2259,8 +2267,13 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
         return;
     }
     let interrupt = Interrupt::new();
-    let lines = RefCell::new(Vec::new());
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let recorded_at_the_line = Cell::new(None);
     let launch = Duration::from_millis(300);
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
     let pause = |time: Duration| {
         if interrupt.recorded().is_some() {
             RELEASED.store(true, Ordering::SeqCst);
@@ -2271,10 +2284,15 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
         }
         (Kernel::REAL.pause)(time)
     };
+    let say = |line: String| {
+        recorded_at_the_line.set(interrupt.recorded());
+        lines.borrow_mut().push(line);
+    };
     let kernel = Kernel {
+        signal: &signal,
         pause: &pause,
         start: held_start,
-        say: &|line| lines.borrow_mut().push(line),
+        say: &say,
         ..Kernel::REAL
     };
     let command = words(&["sh", "-c", "exit 0"]);
@@ -2285,7 +2303,12 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
     let code = supervised(&request, &kernel, &interrupt);
     let said = "deadline: the start of sh passed its 300ms; stopping it";
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
-    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
+    assert_eq!(
+        recorded_at_the_line.get(),
+        Some(libc::SIGTERM),
+        "the case recorded no SIGTERM ahead of the bound's line"
+    );
+    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
 }
 
 #[test]

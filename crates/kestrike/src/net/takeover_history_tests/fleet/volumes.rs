@@ -689,7 +689,7 @@ impl Fleet<'_> {
         }
         reconciler.add_spare(shard, target, &attached).ok()?;
         let trigger = Trigger::Format { version: 0x8003 };
-        let request = Retirement::new(refused, Role::Active, target, trigger)?;
+        let request = Retirement::new(shard, refused, Role::Active, target, trigger)?;
         let release = OperatorRelease::diagnosed();
         if !parked {
             reconciler.flip_for(&release, shard, &request).ok()?;
@@ -1108,7 +1108,8 @@ impl Fleet<'_> {
         if let Some(named) = named
             && self.config.planted_at(super::Plant::RoleReadActivation, at)
         {
-            self.activations.push((at, named, of.host));
+            self.activations
+                .push((at, named, of.host, super::BringUp::Rising));
             self.planted = true;
         }
         let closed = self.restart_close(at, start);

@@ -2069,6 +2069,41 @@ fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_bef
 }
 
 #[test]
+fn attach_restart_refuses_a_recorded_sector_size_of_zero_before_the_device_claim_and_the_connect() {
+    let bdf = "0000:ab:1e.5";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().sector_size = 0;
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let before = calls().len();
+    let refused = SpdkDisk::<Scripted>::attach_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        crate::failover::assignment_tests::record(),
+        crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap(),
+    )
+    .map(drop);
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "no native call"
+    );
+    assert_eq!(refused, Err(SpdkAttachError::Geometry));
+    assert!(
+        !super::connect_tests::lock_entry_stands(&setup, bdf),
+        "no device claim was taken"
+    );
+    assert!(
+        !attached().contains(bdf),
+        "the address is not in the attached set"
+    );
+}
+
+#[test]
 fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     for (bdf, driver) in [("0000:ab:1f.2", Some("nvme")), ("0000:ab:1f.3", None)] {
         let setup = crate::bind::authority_tests::Setup::new();
@@ -2914,16 +2949,41 @@ fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attac
             if let Some(paused) = paused {
                 Scripted::entering(Call::Pci, paused);
             }
-            (attach_refusal(&setup), calls())
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let attached = SpdkDisk::<Scripted>::attach_without_authority(
+                setup.host(),
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                own(),
+                crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+            );
+            let log = calls();
+            let refusal = match attached {
+                Ok(disk) => {
+                    stop(disk, registration);
+                    None
+                }
+                Err(refusal) => Some(refusal),
+            };
+            (refusal, log)
         })
     };
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_data = Some(Box::default());
+    });
     let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    assert_eq!(plain.0, None, "the unpaused attach connects");
     let (pause, paused) = super::disk_tests::pause();
     let attaching = attach("0000:ae:0d.1", Some(paused));
     pause.entered();
     SCRIPT.with_borrow_mut(|script| {
-        script.controller = None;
-        script.namespace_data = None;
+        assert!(
+            script.controller.take().is_some() && script.namespace_data.take().is_some(),
+            "this thread's script held both fixtures"
+        );
     });
     assert_eq!(calls(), [], "this thread's script logged no call");
     pause.resume();

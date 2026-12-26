@@ -582,6 +582,18 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
     "ec2::volumes::tests::a_row_with_no_zone_field_lists",
     "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported",
+    "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
+    "activation_records::a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check",
+    "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
+    "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file",
+    "rust_lane_native::an_install_at_its_record_s_prefix_digests_as_its_raw_bytes",
+    "rust_lane_native::an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused",
+    "rust_lane_native::negative_control_a_digest_of_the_raw_bytes_is_refused_at_the_second_prefix",
+    "rust_lane_native::two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record",
+    "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",
+    "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
+    "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
+    "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

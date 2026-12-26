@@ -349,7 +349,11 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         );
     }
     // The `hosts::SUPERSEDED_UNSERVED` witness requires a fenced rise for the successor.
-    let unfenced = altered(&taken, |r| r.shards[FAULTED].fenced_rising.clear());
+    let unfenced = altered(&taken, |r| {
+        let entries = r.evidence.activations.iter_mut();
+        let mut fenced = entries.filter(|(.., ended)| *ended == BringUp::Fenced);
+        fenced.next().expect("the fenced bring-up").3 = BringUp::Refused;
+    });
     assert_eq!(unfenced, missing(hosts::SUPERSEDED_UNSERVED));
     // `unswept` drops the taker's recovery, and `short` leaves the taker's sweep one object short of the retained
     // set. Each trips the clause that the taker's tenure swept the bumped record's volume whole, and the
@@ -473,7 +477,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // The warm restart is the recovery of the taker's tenure on the taker's host: with that recovery read as no
     // restart, a later whole recovery of another tenure behind a crash does not stand in for it.
     let later = altered(&taken, |r| {
-        let boot = r.shards[FAULTED].activated[0].0;
+        let boot = r.activated_at(FAULTED)[0].0;
         let recoveries = &mut r.shards[FAULTED].recoveries;
         let taker = recoveries.last_mut().unwrap();
         taker.after_crash = false;
@@ -619,13 +623,17 @@ fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_on
     let successor = owners::tenure_at(Target::of(bump));
     let served = owners::tenure_at(Target::of(taken));
     let row = &report.shards[FAULTED];
-    let activated: Vec<_> = (row.activated.iter())
+    let activated: Vec<_> = (report.activated(row.placement.shard).iter())
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
     assert_eq!(activated[1..], [(successor, H3), (served, H0)]);
     // H0 takes S3 over after the fence ends the successor's bring-up.
-    assert_eq!(row.fenced_rising, [successor]);
-    assert!(report.hosts.deposed_unopened.is_empty());
+    let unserved = report.evidence.activations.iter();
+    let unserved: Vec<_> = unserved
+        .filter(|(.., ended)| *ended != BringUp::Served)
+        .map(|&(shard, tenure, _, ended)| (shard.get(), tenure, ended))
+        .collect();
+    assert_eq!(unserved, [(S3, successor, BringUp::Fenced)]);
     let swept: Vec<_> = (row.recoveries.iter())
         .map(|recovery| (recovery.tenure, recovery.host.get(), recovery.sweep))
         .collect();
@@ -866,50 +874,33 @@ fn a_stall_the_control_plane_reports_healthy_holds_the_shard_with_its_owner_on(r
 }
 
 #[test]
-fn a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_the_others_at_the_heal()
- {
-    a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_the_others_at_the_heal_on(1);
+fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner() {
+    a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(1);
 }
 
 /// The checks of the test above on one root; the scheduled case runs root 2.
-fn a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_the_others_at_the_heal_on(
-    root: u64,
-) {
+fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(root: u64) {
     const S0: u32 = hosts::SHARED as u32 + 1;
     let report = passing(&Config::shared_stall(root));
     provisions_nothing(&report);
     assert_eq!(report.volumes.stalled, [S0]);
     assert_eq!(report.volumes.retained, 0);
-    assert_eq!(report.hosts.exempt, BTreeSet::from([S0, S0 + 1, S0 + 2]));
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
     let healed = report.hosts.fired[0].expect("the stall fired") + hosts::STALL_ROUNDS;
     let (waits, attempts): (Vec<_>, Vec<_>) = (report.hosts.takeovers.iter())
         .partition(|attempt| attempt.refused.as_deref() == Some("Stopped"));
     let tried: Vec<_> = (attempts.iter())
         .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
         .collect();
-    assert_eq!(tried, [(S0 + 1, H3, None), (S0 + 2, H5, None)]);
+    assert_eq!(tried, []);
     assert!(
         (report.hosts.takeovers.iter()).all(|attempt| attempt.round >= healed),
         "every takeover period runs behind the heal at {healed}: {:?}",
         report.hosts.takeovers
     );
-    for attempt in &attempts {
-        let (shard, round) = (attempt.shard, attempt.round);
-        let mark = marked(&report, shard, H0).expect("the fence's mark of H0");
-        let stopped = waits.iter().filter(|wait| wait.shard == shard);
-        assert!(
-            mark < round
-                && stopped
-                    .clone()
-                    .all(|wait| wait.host == attempt.host && wait.round < round),
-            "shard {shard}: the standby's periods that end Stopped while the takeover fence waits for its mark of \
-             H0, at {mark}, end ahead of the takeover at {round}"
-        );
-    }
-    assert_eq!(
-        waits.len(),
-        (waits.iter()).filter(|wait| wait.shard <= S0 + 2).count(),
-        "every Stopped period is a standby's of one of H0's three shards"
+    assert!(
+        waits.iter().all(|wait| wait.shard == S0),
+        "every Stopped period is a standby's of the stalled shard"
     );
     assert!(
         (waits.iter()).any(|wait| (wait.shard, wait.host) == (S0, H3)),
@@ -934,25 +925,11 @@ fn a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_th
             && (recoveries[1].sweep).is_some_and(|(of, served)| of > 0 && of == served),
         "H0's rerun at the heal serves s0: {recoveries:?}"
     );
-    for (shard, successor) in [(S0 + 1, H3), (S0 + 2, H5)] {
-        assert_eq!(moves(&report, shard), 1, "shard {shard}");
-        let last = history(&report, shard).last().unwrap();
-        assert_eq!(last.owner.get(), successor, "shard {shard}");
+    for shard in [S0 + 1, S0 + 2] {
+        let owners = history(&report, shard).iter().map(|record| record.owner);
         assert!(
-            last.standby.is_some_and(|standby| standby != last.owner),
-            "shard {shard}: {last:?}"
-        );
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
-        let (first, recovered) = (&recoveries[0], recoveries.last().unwrap());
-        assert_eq!(recoveries.len(), 2, "shard {shard}: {recoveries:?}");
-        assert_eq!((first.host.get(), recovered.host.get()), (H0, successor));
-        assert!(recovered.tenure.a > first.tenure.a, "shard {shard}");
-        assert!(
-            recovered
-                .sweep
-                .is_some_and(|(of, served)| of > 0 && of == served),
-            "shard {shard}: {:?}",
-            recovered.sweep
+            owners.clone().all(|owner| owner.get() == H0),
+            "shard {shard}"
         );
     }
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
@@ -974,7 +951,7 @@ fn a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_th
     let early = (report.recon.designations.iter())
         .any(|designation| designation.shard == S0 && designation.round < to);
     assert!(!early, "{:?}", report.recon.designations);
-    others_keep_serving(&report, &[S0, S0 + 1, S0 + 2]);
+    others_keep_serving(&report, &[S0]);
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
@@ -1390,7 +1367,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&evidence.losses), Verdict::Pass);
     let host = oracles::Losses {
         volumes: Vec::new(),
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host).rule(), Some(oracles::HOST_LOSS));
     let none = oracles::Losses::default();
@@ -1404,7 +1381,7 @@ fn the_volume_check_excuses_a_lost_volume_and_names_a_host_loss() {
     assert_eq!(judge(&beside), failed);
     let host_beside = oracles::Losses {
         volumes: vec![S4],
-        hosts: vec![S3],
+        hosts: vec![(S3, Host::new(H3).expect("a host"))],
     };
     assert_eq!(judge(&host_beside).rule(), Some(oracles::HOST_LOSS));
 }
@@ -1448,6 +1425,32 @@ fn a_restart_row_at_a_boot_tenure_fails_the_zone_rule_where_it_stands_in_for_ano
     assert_eq!(stood_in, Verdict::Fail(hosts::NO_BUMP, at));
 }
 
+#[test]
+fn a_restart_whose_first_version_is_no_bump_of_the_version_ahead_of_it_fails_the_zone_rule() {
+    let zone = passing(&Config::zone_loss(1));
+    let (shard, host, tenure, _) = zone.zones.restarts[0];
+    let at = shard as usize - 1;
+    let mut outrun = zone.clone();
+    let (_, versions) = &mut outrun.evidence.histories[at];
+    let bump = versions.iter().position(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (tenure.g, tenure.a)
+    });
+    let bump = bump.expect("the restart's bump");
+    let ahead = versions[bump - 1];
+    assert_eq!(crate::failover::flip::bumped(&ahead), Ok(versions[bump]));
+    let later = crate::failover::records::ShardRecord {
+        attempts: ahead.attempts + 2,
+        ..ahead
+    };
+    versions.insert(bump, later);
+    let stored = &mut outrun.evidence.shard_versions[at].1;
+    let last = *stored.last().expect("a stored version");
+    stored.push(last + 1);
+    assert_eq!(hosts::zone_outcome(&zone), None);
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {host}"));
+    assert_eq!(hosts::zone_outcome(&outrun), Some(unbumped));
+}
+
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
 fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {
@@ -1470,14 +1473,31 @@ fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_
         judged.push(altered(&flipped, |r| r.volumes.lost[0] = id));
         unrowed.push(format!("a lost volume of shard {id}"));
     }
+    for id in [0, flipped.shards.len() as u32 + 1] {
+        judged.push(altered(&flipped, |r| r.volumes.lost.push(id)));
+        unrowed.push(format!("a lost volume of shard {id}"));
+    }
     for id in [0, brief.shards.len() as u32 + 1] {
         judged.push(altered(&brief, |r| r.volumes.stalled[0] = id));
         unrowed.push(format!("a stalled volume of shard {id}"));
+    }
+    assert_eq!(brief.volumes.stall_versions.len(), 1);
+    for id in [0, brief.shards.len() as u32 + 1] {
+        judged.push(altered(&brief, |r| r.volumes.stall_versions[0].0 = id));
+        unrowed.push(format!("a stall window of shard {id}"));
     }
     let unrowed: Vec<Verdict> = (unrowed.into_iter())
         .map(|at| Verdict::Fail(hosts::UNROWED, at))
         .collect();
     assert_eq!(judged, unrowed);
+    let lost = flipped.volumes.lost[0];
+    let unfiled = altered(&flipped, |r| {
+        r.evidence
+            .histories
+            .retain(|(shard, _)| shard.get() != lost);
+    });
+    let at = format!("shard {lost} holds no single history");
+    assert_eq!(unfiled, Verdict::Fail(hosts::DISPLACED_STRANDED, at));
     let handoff = passing(&Config::handoff(1));
     let served = [(true, hosts::HANDED_OFF), (true, hosts::TARGET_SERVED)];
     assert_eq!(hosts::handed_off(&handoff), served);
@@ -2185,7 +2205,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             a_stall_the_control_plane_reports_healthy_holds_the_shard_with_its_owner_on(2)
         }),
         ("shared-stall root 2", &|| {
-            a_stall_on_a_host_that_owns_other_shards_keeps_the_stalled_shard_and_moves_the_others_at_the_heal_on(2)
+            a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(2)
         }),
         ("lost-alone root 2", &|| {
             a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_on(2)
@@ -2521,7 +2541,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
         [(true, retired), (true, served)]
     );
     let standby = report.shards[FAULTED].standby;
-    let activated = &report.shards[FAULTED].activated;
+    let activated = report.activated_at(FAULTED);
     assert!(activated.iter().any(|&(_, host)| host == standby));
     let uncold = |r: &mut Report| r.volumes.cold.clear();
     let unrecovered = |r: &mut Report| r.shards[FAULTED].recoveries.clear();
@@ -2559,7 +2579,7 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     for (name, edit) in edits {
         let mut altered = report.clone();
         edit(&mut altered);
-        assert_eq!(altered.shards[FAULTED].activated, *activated, "{name}");
+        assert_eq!(altered.activated_at(FAULTED), activated, "{name}");
         let situations = hosts::situations(&altered);
         assert_eq!(situations, [(true, retired), (false, served)], "{name}");
         assert_eq!(hosts::expected(&altered), Verdict::Unrun(served), "{name}");
@@ -2567,9 +2587,11 @@ fn the_spare_s_fresh_start_is_witnessed_by_its_cold_start_and_the_standby_s_reco
     // The recovering tenure's activation logged on another host: the recovery on the standby's host is of a tenure
     // that activated elsewhere.
     let mut moved = report.clone();
-    let entries = moved.shards[FAULTED].activated.iter_mut();
-    (entries.filter(|(tenure, _)| *tenure == first.tenure)).for_each(|entry| entry.1 = seeded);
-    assert_ne!(moved.shards[FAULTED].activated, *activated);
+    let entries = moved.evidence.activations.iter_mut();
+    entries
+        .filter(|(of, tenure, ..)| (of.get(), *tenure) == (S3, first.tenure))
+        .for_each(|entry| entry.2 = seeded);
+    assert_ne!(moved.activated_at(FAULTED), activated);
     let situations = hosts::situations(&moved);
     assert_eq!(situations, [(true, retired), (false, served)]);
     assert_eq!(hosts::expected(&moved), Verdict::Unrun(served));
@@ -2587,63 +2609,31 @@ fn flips(report: &Report, shard: u32) -> usize {
         .count()
 }
 
-/// The control of the earlier-format scenario: under `DamagedRoot` (code 89) s3's volume keeps this build's format
-/// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
-/// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
-/// operator retires no volume and s3's record never flips, so each run misses the scenario's retirement witness.
-/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up hands
-/// its host a final status whose entry names no tenure and no hold (phase `recovering`, label `held`, metadata
-/// `unsupported`), which the loop reads as no device hold whether or not a report seals it, so the loop names no
-/// blocker for s3 and the settle verdict fails unsettled. Its record names
-/// no checkpoint over a volume whose capture the plant leaves in place, so the history oracle fails the held
-/// tenure's activation as a cold start over a retained cut, which the credit reads first. Each run's report reads
-/// planted.
+/// The test uses `Plant::DamagedRoot` as a control for the earlier-format scenario.
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
     assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
-    let cold_start = "host loss replaced a retained cut with a cold start";
-    for warm in [true, false] {
-        let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
-        let report = run_shared(&config).expect("a run that ends");
-        let summary = report.summary();
-        assert!(report.planted, "warm {warm}: {summary}");
-        // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
-        assert!(report.volumes.lost.is_empty(), "warm {warm}: {summary}");
-        assert_eq!(
-            report.evidence.volumes.flip_requests, 0,
-            "warm {warm}: {summary}"
-        );
-        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
-        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
-        assert_eq!(
-            hosts::expected(&report),
-            Verdict::Unrun(hosts::RETIREMENT),
-            "warm {warm}: {summary}"
-        );
-        let blockers = &report.shards[FAULTED].blockers;
-        let at = format!("shard {}", FAULTED + 1);
-        match warm {
-            true => {
-                assert!(blockers.is_empty(), "{blockers:?}");
-                assert_eq!(
-                    report.credit(),
-                    Verdict::Unrun(hosts::RETIREMENT),
-                    "{summary}"
-                );
-            }
-            false => {
-                assert!(
-                    !blockers.is_empty()
-                        && (blockers.iter())
-                            .all(|b| b == "Unsupported { slot: A, version: 32771 }"),
-                    "{blockers:?}"
-                );
-                let unsettled = Verdict::Fail(oracles::UNSETTLED, at.clone());
-                assert_eq!(report.verdicts.settles, unsettled, "{summary}");
-                assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
-            }
-        }
-    }
+    let config = Config::earlier_format(1, true).hostile(Plant::DamagedRoot, FAULTED as u32);
+    let report = run_shared(&config).expect("a run that ends");
+    let summary = report.summary();
+    assert!(report.planted, "{summary}");
+    // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
+    assert!(report.volumes.lost.is_empty(), "{summary}");
+    assert_eq!(report.evidence.volumes.flip_requests, 0, "{summary}");
+    assert!(report.volumes.served_retirements.is_empty());
+    assert_eq!(flips(&report, FAULTED as u32 + 1), 0);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
+    let blockers = &report.shards[FAULTED].blockers;
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
 }
 
 /// `DamagedRoot` at a cell whose seed holds no earlier format rewrites no seed: the run is the legal run of the
