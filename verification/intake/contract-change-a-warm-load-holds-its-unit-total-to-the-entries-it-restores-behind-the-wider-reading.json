@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-warm-load-holds-its-unit-total-to-the-entries-it-restores-behind-the-wider-reading",
+  "kind": "contract-change",
+  "changed": "The invariant, the transition and the test list of a-warm-load-holds-its-unit-total-to-the-entries-it-restores, in the history of the wider reading. The record ended that history at the third load's refusal of Units and the fourth load that opens under the second load's reading. It now runs on: a host that restarts over the record under the wider reading refuses its load the same way, its fallback drops the checkpoint, and the start behind the drop opens cold with no entry installed, every key missing and version 0 of the covered key refused. The history covers one of its three keys for that. The test list gains the same history with the kept entry evicted ahead of the first tenure's end and its REMOVE in a block that stands at a closed end.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-warm-load-holds-its-unit-total-to-the-entries-it-restores",
+    "reason": "Two of the crate's cases hold the two states. a_load_under_a_wider_reading_restores_an_entry_omitted_as_expired_and_refuses_units_beside_the_fills runs the restart, the drop and the cold start. an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_wider_reading_and_refuses_units holds the refusal that the closed end and the unit total open together: a replay that read the block would apply the REMOVE and open under the wider reading, as the control in the record a-replay-reads-a-followed-suffix-only-below-its-certified-end shows."
+  }
+}

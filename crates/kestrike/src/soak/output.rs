@@ -9,6 +9,8 @@ use kept_threads::Kept;
 use crate::bind::OwnerLockShare;
 use crate::native::write_signals_blocked;
 
+use super::partial::{Partial, Step};
+
 pub(super) static WRITERS: Kept<()> = Kept::new();
 
 const PAUSE: Duration = Duration::from_millis(1);
@@ -22,6 +24,12 @@ pub(super) trait Output: Write + Send + 'static {
     /// `ready` returns `true` when `attempt` may be called again and `false` once `until` has passed. A `true`
     /// result permits a retry; the next `attempt` can return `WouldBlock` or another error.
     fn ready(&self, until: Instant) -> std::io::Result<bool>;
+
+    /// The caller invokes `publish` after writing the complete final record. `publish` renames only after
+    /// `admitted` returns `true`.
+    fn publish(&mut self, _admitted: &dyn Fn() -> bool) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn wrote<W: Output>(writer: &mut W, record: &[u8], until: Instant) -> std::io::Result<bool> {
@@ -68,9 +76,10 @@ pub(super) struct Descriptor {
     file: std::fs::File,
     nowait: Option<bool>,
     empties: bool,
+    partial: Option<Partial>,
     #[cfg(test)]
     ahead: Option<Ahead>,
-    // Rust drops fields in declaration order, so `file` closes before `_lock` does.
+    // Rust drops fields in declaration order, so `file` and `partial` close before `_lock` does.
     _lock: Option<OwnerLockShare>,
 }
 
@@ -80,6 +89,7 @@ pub(super) enum Attempt {
     Kind,
     Emptying,
     Part,
+    Publish(Step),
 }
 
 #[cfg(test)]
@@ -96,6 +106,7 @@ impl Descriptor {
             file,
             nowait: None,
             empties: false,
+            partial: None,
             #[cfg(test)]
             ahead: AHEAD.take(),
             _lock: None,
@@ -107,6 +118,19 @@ impl Descriptor {
             empties: true,
             _lock: lock,
             ..Self::new(file)
+        }
+    }
+
+    /// For a regular `file`, `partial.begin()` opens the partial file on the attempt after the file-type
+    /// check.
+    pub(super) fn publishing(
+        file: std::fs::File,
+        partial: Partial,
+        lock: Option<OwnerLockShare>,
+    ) -> Self {
+        Self {
+            partial: Some(partial),
+            ..Self::emptying(file, lock)
         }
     }
 
@@ -152,12 +176,21 @@ impl Output for Descriptor {
             let kind = self.file.metadata()?.file_type();
             self.nowait = Some(kind.is_fifo());
             self.empties &= kind.is_file();
+            if !kind.is_file() {
+                self.partial = None;
+            }
             return Err(std::io::ErrorKind::Interrupted.into());
         };
         if self.empties {
             #[cfg(test)]
             self.reached(Attempt::Emptying)?;
-            self.file.set_len(0)?;
+            match &mut self.partial {
+                Some(staged) => {
+                    let file = staged.begin()?;
+                    staged.hold(std::mem::replace(&mut self.file, file));
+                }
+                None => self.file.set_len(0)?,
+            }
             self.empties = false;
             return Err(std::io::ErrorKind::Interrupted.into());
         }
@@ -210,6 +243,39 @@ impl Output for Descriptor {
             }
         }
     }
+
+    fn publish(&mut self, admitted: &dyn Fn() -> bool) -> std::io::Result<()> {
+        let Some(staged) = &self.partial else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        let hook = &mut self.ahead;
+        staged.publish(&self.file, |step| {
+            #[cfg(test)]
+            if let Some(hook) = hook.as_mut() {
+                hook(Attempt::Publish(step))?;
+            }
+            if step == Step::Rename && !admitted() {
+                let ended = "the wait for the receipt's last line ended before its rename";
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, ended));
+            }
+            Ok(())
+        })
+    }
+}
+
+const GIVEN_UP: u8 = 1;
+const ADMITTED: u8 = 2;
+
+/// `settle` returns `true` exactly when the prior bitmask was zero. On timeout, the waiter attempts to settle
+/// [`GIVEN_UP`]. Immediately before the rename, the output thread attempts to settle [`ADMITTED`].
+#[derive(Clone, Default)]
+struct Commit(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl Commit {
+    fn settle(&self, state: u8) -> bool {
+        self.0.fetch_or(state, std::sync::atomic::Ordering::SeqCst) == 0
+    }
 }
 
 /// `print` returns once the write of `record` has ended or the sink's bound has passed.
@@ -220,23 +286,33 @@ pub(super) trait Sink {
 /// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
 /// `SIGTTOU` before its first write and keeps them blocked until exit.
 pub(super) struct Threaded {
-    records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
+    records: Option<std::sync::mpsc::Sender<(String, Instant, bool)>>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
     patience: Duration,
+    commit: Commit,
     writer: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Threaded {
     pub(super) fn new<W: Output>(mut writer: W, patience: Duration) -> std::io::Result<Self> {
-        let (records, queued) = std::sync::mpsc::channel::<(String, Instant)>();
+        let (records, queued) = std::sync::mpsc::channel::<(String, Instant, bool)>();
         let (ended, written) = std::sync::mpsc::channel();
+        let commit = Commit::default();
+        let admitting = commit.clone();
         let writer = std::thread::Builder::new()
             .name("soak-output".to_owned())
             .spawn(move || {
                 let blocked = write_signals_blocked();
-                for (record, until) in queued {
+                for (record, until, last) in queued {
                     let result = if blocked {
-                        delivered(&mut writer, record.as_bytes(), until)
+                        delivered(&mut writer, record.as_bytes(), until).and_then(|whole| {
+                            if !(whole && last) {
+                                return Ok(whole);
+                            }
+                            let admitted = || Instant::now() <= until && admitting.settle(ADMITTED);
+                            writer.publish(&admitted)?;
+                            Ok(true)
+                        })
                     } else {
                         Err(std::io::Error::other(
                             "the output thread could not block SIGXFSZ, SIGPIPE and SIGTTOU",
@@ -251,6 +327,7 @@ impl Threaded {
             records: Some(records),
             written,
             patience,
+            commit,
             writer: Some(writer),
         })
     }
@@ -261,6 +338,16 @@ impl Threaded {
     }
 
     pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
+        self.queued(record, false)
+    }
+
+    /// The writer calls [`Output::publish`] after writing the complete final `record`. The admission callback
+    /// checks the deadline before attempting to settle [`ADMITTED`].
+    pub(super) fn conclude(&mut self, record: String) -> std::io::Result<Instant> {
+        self.queued(record, true)
+    }
+
+    fn queued(&mut self, record: String, last: bool) -> std::io::Result<Instant> {
         let records = (self.records.as_ref())
             .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
         let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
@@ -268,7 +355,7 @@ impl Threaded {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
         })?;
         let unheard = |_| std::io::Error::other("the writer ended with no result");
-        records.send((record, until)).map_err(unheard)?;
+        records.send((record, until, last)).map_err(unheard)?;
         Ok(until)
     }
 
@@ -297,6 +384,7 @@ impl Threaded {
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
                 self.records = None;
+                self.commit.settle(GIVEN_UP);
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("the write did not end within {:?}", self.patience),
@@ -315,6 +403,18 @@ impl Drop for Threaded {
         self.records = None;
         WRITERS.keep_and_join_finished(self.writer.take(), kept_threads::forget_payload);
     }
+}
+
+/// `writers_joined` waits until every kept output thread has finished or `patience` has passed, joins the
+/// finished threads, and returns the number of output threads still running.
+#[cfg(test)]
+pub(crate) fn writers_joined(patience: Duration) -> usize {
+    let waiting = Instant::now();
+    while WRITERS.unfinished() > 0 && waiting.elapsed() < patience {
+        std::thread::sleep(PAUSE);
+    }
+    WRITERS.join_finished(kept_threads::forget_payload);
+    WRITERS.unfinished()
 }
 
 impl Sink for Threaded {

@@ -1307,6 +1307,7 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
         ("pin", "tlc needs the pinned toolchain"),
         ("link", "not a plain directory"),
         ("directory", "not a regular file"),
+        ("record", "an old evidence record is not a regular file"),
         ("mount", "is a mount point"),
     ] {
         let lane = Lane::new();
@@ -1328,6 +1329,9 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
         } else if kind == "directory" {
             fs::create_dir(root.join("receipt.json")).unwrap();
             fs::write(root.join("receipt.json/kept"), b"previous").unwrap();
+        } else if kind == "record" {
+            fs::create_dir(root.join("commit.txt")).unwrap();
+            fs::write(root.join("commit.txt/kept"), b"previous").unwrap();
         } else if kind == "pin" {
             command.env_remove("STABLE");
         } else if kind == "mount" {
@@ -1352,12 +1356,56 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
                 b"previous"
             );
         }
+        if kind == "record" {
+            assert_eq!(run.code, Some(2), "{kind}: {run}");
+            assert_eq!(fs::read(root.join("commit.txt/kept")).unwrap(), b"previous");
+        }
         assert!(!root.join("failure.txt").exists(), "{kind}");
     }
 }
 
 #[cfg(target_os = "linux")]
-const EARLIER_TLC_RUN: [&str; 14] = [
+#[test]
+fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails() {
+    use std::{fs, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    let lane = Lane::new();
+    let held = lane.path("evidence/tlc");
+    fs::create_dir_all(&held).unwrap();
+    executable(&lane.bin().join("mountpoint"), "#!/bin/sh\nexit 1\n");
+    let script = "mount -t tmpfs tmpfs \"$HELD\" || exit 0\n\
+                  : > \"$HELD/kept\" || exit 97\n\
+                  code=0\n\
+                  bash scripts/rust-lane.sh tlc pr > /dev/null || code=$?\n\
+                  [ -e \"$HELD/kept\" ] && echo \"kept $code\" || echo \"lost $code\"\n";
+    let mut command = lane.command("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "bash", "-c", script])
+        .current_dir(top())
+        .env("HELD", &held);
+    let run = capture(command, Duration::from_secs(30));
+    if run.out().is_empty() {
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {run}"
+        );
+        eprintln!("not run: no tmpfs mounts in a user and mount namespace here: {run}");
+        return;
+    }
+    assert_eq!(run.out(), "kept 2\n", "{run}");
+    let line = format!(
+        "tlc: the old TLC output holds an entry the lane could not remove: {}\n",
+        held.display()
+    );
+    assert!(run.err().ends_with(&line), "{run}");
+}
+
+#[cfg(target_os = "linux")]
+const EARLIER_TLC_RUN: [&str; 15] = [
     "tlc/results.json",
     "results.json",
     "tlc.argv",
@@ -1372,10 +1420,11 @@ const EARLIER_TLC_RUN: [&str; 14] = [
     "failure.txt",
     "tlctools.txt",
     "identity.txt",
+    "commit.txt",
 ];
 
 #[cfg(target_os = "linux")]
-const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n";
+const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scripts/tool.sh judge-tlc installed') exit 0 ;;\n  'scripts/tool.sh judge-tlc identity') printf 'identity reached\\n'; exit 19 ;;\nesac\nexec /bin/bash \"$@\"\n";
 
 #[cfg(target_os = "linux")]
 fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -1431,8 +1480,8 @@ fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
     assert!(run.out().contains(expected), "{options:?}: {run}");
     for name in old {
         let path = evidence.join(name);
-        if name == "failure.txt" || (!fail_lock && matches!(name, "tlctools.txt" | "identity.txt"))
-        {
+        let rewritten = matches!(name, "tlctools.txt" | "identity.txt" | "commit.txt");
+        if name == "failure.txt" || (!fail_lock && rewritten) {
             if path.exists() {
                 assert_ne!(
                     fs::read(path).unwrap(),

@@ -473,7 +473,7 @@ pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(ro
 /// A wave halted by a failed restart: s0's volume stalls once s0's boot tenure has ended its planned exit, so
 /// H0's restart of s0, the wave's first admitted action in zone 1, holds at its first Report and H0 reports the
 /// shard held. The deploy phase that reads that report halts zone 1's gate `RestartRefused`; the halt stays latched
-/// to the end of the run, through the takeovers of H0's three shards and the stalled shard's recovery, and zone 1
+/// to the end of the run, through the takeover of the stalled shard and its recovery, and zone 1
 /// admits nothing more. Zone 2's gate restarts H6's s6 and reads both colors done. The run replays its tape to an
 /// equal report.
 ///
@@ -517,8 +517,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{log:?}"
     );
     assert!(log.unhalted.is_empty() && !log.restarted.iter().any(|&(zone, ..)| zone == 1));
-    // H0's restart and then its successor's takeover hold at the stalled device, and the standbys of H0's other
-    // shards take them over.
+    // H0's restart and then its successor's takeover hold at the stalled device.
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -544,37 +543,17 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)], "{attempts:?}");
-    let first_taken = taken.iter().map(|attempt| attempt.3).min();
+    assert_eq!(moved, [(1, H3)], "{attempts:?}");
     assert!(
         waited
             .iter()
-            .all(|attempt| moved.contains(&(attempt.0, attempt.1))
-                && first_taken.is_some_and(|round| attempt.3 <= round)),
-        "each period that ended Stopped is a standby's wait, its takeover's step 1 refused Unfenced until the fence's mark of H0's entry stands, ahead of its takeover: {attempts:?}"
+            .filter(|attempt| taken[0].3 >= attempt.3)
+            .all(|attempt| (attempt.0, attempt.1) == (1, H3)),
+        "each period that ended Stopped ahead of the takeover is H3's wait for s0, its step 1 refused Unfenced until the fence's mark of H0's entry stands: {attempts:?}"
     );
-    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
-    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
-    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
-    for (shard, host) in [(2, H3), (3, H5)] {
-        let recoveries = &report.shards[shard - 1].recoveries;
-        let taken = recoveries.last().expect("a takeover");
-        assert_eq!(
-            (taken.host.get(), taken.sweep),
-            (host, Some((7, 7))),
-            "shard {shard}"
-        );
-        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
-        // names the taking host, carries the checkpoint the takeover loads.
-        let (_, versions) = &report.evidence.histories[shard - 1];
-        let taking = Host::new(host).expect("a host identity");
-        let bump = versions.iter().find(|version| version.owner == taking);
-        let loaded = bump.expect("the takeover's bump").checkpoint;
-        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
-        assert_eq!(
-            loaded, versions[0].checkpoint,
-            "shard {shard} loads the seeded checkpoint"
-        );
+    for (shard, versions) in &report.evidence.histories[1..3] {
+        let owners: BTreeSet<u64> = versions.iter().map(|version| version.owner.get()).collect();
+        assert_eq!(owners, BTreeSet::from([H0]), "shard {shard:?}");
     }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
@@ -1227,4 +1206,129 @@ fn a_successor_loop_of_a_served_zone_stops_the_run_by_name_at_its_start() {
         assert_eq!(successor(&config), stopped);
     }
     assert_eq!(successor(&Config::settle(1)), (false, None, true));
+}
+
+const LADDER_ROUNDS: u64 = 6_930;
+
+struct Swept {
+    report: Report,
+    answered: u64,
+    waited: u64,
+    cut: bool,
+}
+
+fn restarted_in_sweep(config: &Config) -> Swept {
+    use super::super::{Answer, Event};
+    use super::waves::APART;
+    refuse_armed_controls();
+    let gets = u64::from(config.shape.objects) + 1;
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.restart_in_sweep = true;
+    let _guards = super::guards(config);
+    let mut reads = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.horizon = hosts::HORIZON_ROUNDS + gets * (LADDER_ROUNDS + 1);
+        let ran = fleet.run_hosts(live, slots);
+        for event in &fleet.cells[APART].world.events {
+            if let Event::Read { tenure, answer, .. } = event {
+                let waited = matches!(answer, Answer::Unanswered(Decider::Wait));
+                reads.push((*tenure, event.answered().is_some(), waited));
+            }
+        }
+        ran
+    });
+    let report = ran.expect(
+        "the run settles inside a horizon of one fetch ladder more for each GET of a sweep",
+    );
+    let shard = APART as u32 + 1;
+    let handed: Vec<_> = (report.waves.handed.iter())
+        .filter(|handed| handed.shard == shard)
+        .collect();
+    let [_, restart] = handed[..] else {
+        panic!("the wave's request and the controller's restart: {handed:?}");
+    };
+    let ended = restart.tenure;
+    let sweeps: Vec<_> = (report.hosts.sweeps.iter())
+        .filter(|(of, ..)| *of == shard)
+        .collect();
+    let [&(_, from, to), _] = sweeps[..] else {
+        panic!("the sweeps of the ended tenure and of the next: {sweeps:?}");
+    };
+    assert!(
+        (from..to).contains(&restart.round),
+        "premise: the restart is handed inside the sweep of the tenure it binds: {restart:?}, {sweeps:?}"
+    );
+    let of_ended = || reads.iter().filter(|(tenure, ..)| *tenure == ended);
+    let answered = of_ended().filter(|(_, answered, _)| *answered).count() as u64;
+    let waited = of_ended().filter(|(.., waited)| *waited).count() as u64;
+    let sent = of_ended().count() as u64;
+    let recoveries = &report.shards[APART].recoveries;
+    let [_, recovery, next] = recoveries[..] else {
+        panic!("the boot, the ended tenure and the next: {recoveries:?}");
+    };
+    assert_eq!(recovery.tenure, ended);
+    let cut = recovery.sweep.is_none();
+    assert_eq!(
+        answered + waited,
+        sent,
+        "the owner answers each GET the sweep sent or the client's own wait decides it: {reads:?}"
+    );
+    assert!(
+        sent == gets || (cut && sent < gets),
+        "a whole sweep sends a GET for each object, and a sweep the tenure's exit ended sends none behind that exit: {sent} of {gets}, {recovery:?}"
+    );
+    let settled = answered + u64::from(cut);
+    let bound = settled * super::degraded::SETTLE_ROUNDS + waited * (LADDER_ROUNDS + 1);
+    assert!(
+        to - from <= bound,
+        "an answered GET and the GET an exit interrupts settle in `SETTLE_ROUNDS`, and a GET the wait decides one ladder and the round of its collection after its send: {sweeps:?}, {answered} answered, {waited} waited, cut {cut}"
+    );
+    let torn = &report.duties.torn;
+    assert!(
+        torn.contains(&(shard, ended, true)),
+        "the ended tenure is torn down with its owner shut down: {torn:?}"
+    );
+    assert!(
+        matches!(next.sweep, Some((eligible, served)) if eligible > 0 && served == eligible),
+        "the next tenure's sweep serves every eligible object: {next:?}"
+    );
+    Swept {
+        report,
+        answered,
+        waited,
+        cut,
+    }
+}
+
+#[test]
+fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_its_tenure_down() {
+    let fetch = crate::net::owner_tests::client_config(0).fetch;
+    assert_eq!(
+        (fetch.retry_us, fetch.attempts, ROUND_US),
+        (3_000, 30, 100),
+        "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
+    );
+    let legal = restarted_in_sweep(&Config::wave_case(1, WaveCase::Apart));
+    assert_eq!(
+        legal.report.credit(),
+        Verdict::Pass,
+        "{}",
+        legal.report.summary()
+    );
+    assert_eq!(
+        (legal.waited, legal.cut),
+        (0, false),
+        "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
+    );
+    let planted = [1, 2].map(|root| {
+        let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
+        let run = restarted_in_sweep(&config);
+        assert!(run.report.planted, "root {root}: the plant fired");
+        (run.answered, run.waited, run.cut)
+    });
+    assert!(
+        planted.iter().any(|&(.., cut)| cut),
+        "premise: under `HealthyAtBump` a tenure names its exit inside its sweep on root 1 or on root 2, and the sweep ends at that exit: {planted:?}"
+    );
 }
