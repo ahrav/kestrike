@@ -5949,9 +5949,9 @@ fn a_cleanup_whose_unlink_fails_refuses_with_durable_write_and_keeps_the_local_r
 }
 
 /// The directory check judges the type, owner and mode of the directory the lock holds. The held directory is
-/// moved aside and given a mode that admits its group, and a private stand-in takes its path; an act ahead of the
-/// check's reading of the path puts the held directory back there. The check refuses the held directory by its own
-/// mode, whatever the path named at an earlier reading. A private held directory at its path is admitted.
+/// moved aside and given a mode that admits its group, and a private stand-in takes its path; an act ahead of
+/// the check's walk of the path puts the held directory back there. The check refuses the held directory by its
+/// own mode, whatever the path named at an earlier reading. A private held directory at its path is admitted.
 #[test]
 fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     use std::os::unix::fs::DirBuilderExt;
@@ -5971,7 +5971,7 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
         .create(&setup.state)
         .unwrap();
     let (state, held, away) = (setup.state.clone(), aside.clone(), stand_in.clone());
-    let ahead = super::replay_control::ahead_of("directoryIdentity", move || {
+    let ahead = super::replay_control::ahead_of("directoryWalk", move || {
         fs::rename(&state, &away).unwrap();
         fs::rename(&held, &state).unwrap();
     });
@@ -6319,29 +6319,16 @@ fn an_unread_overflow_user_id_refuses_as_overflow_user_ahead_of_the_directory_s_
 fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
     let setup = Setup::new();
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let held = fs::symlink_metadata(&setup.state).unwrap();
-    let root = fs::symlink_metadata("/").unwrap();
-    assert_eq!(
-        (root.uid(), root.mode() & 0o022),
-        (0, 0),
-        "the premise: / is root's and neither its group nor others can write it"
-    );
-    if owner == 0 {
-        super::fixture::not_run(
-            "under root the walk refuses / for the same overflow user ID, so the held owner's refusal decides nothing",
-        );
-        return;
-    }
     let judged = |overflow: u32| {
         let _overflow =
             super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
-        super::authority::admitted_directory(Path::new("/"), &held)
+        super::authority::admitted_directory(&setup.state).map(|(owner, _)| owner)
     };
     assert_eq!(
         [judged(u32::MAX), judged(owner)],
         [Ok(owner), Err(AdmissionError::StateDirectory)],
-        "admitted_directory of / with the state directory's metadata, with the overflow user ID no file carries, \
-         then with the state directory's owner"
+        "admitted_directory of the state directory, with the overflow user ID no file carries, then with the \
+         state directory's owner"
     );
 }
 
@@ -6365,7 +6352,7 @@ fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_ano
         aside.clone(),
         stand_in.clone(),
     );
-    let ahead = super::replay_control::ahead_of("directoryIdentity", move || {
+    let ahead = super::replay_control::ahead_of("directoryWalk", move || {
         fs::rename(&state, &away).unwrap();
         fs::rename(&held, &state).unwrap();
         acted.set(acted.get() + 1);
@@ -6387,8 +6374,8 @@ fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_ano
     );
 }
 
-/// `directoryWalk` sees `target` at the `parent` path; `directoryIdentity` sees the original directory at that
-/// path.
+/// `directoryWalk` sees `target` at the `parent` path; `directoryIdentity`, behind the walk, puts the original
+/// directory back at that path.
 struct Detour {
     _walk: super::replay_control::Ahead,
     _back: std::rc::Rc<std::cell::RefCell<Option<super::replay_control::Ahead>>>,
@@ -6631,7 +6618,7 @@ fn the_directory_check_refuses_another_spelling_of_a_volatile_root_ahead_of_a_wa
 }
 
 /// The saved path resolves into the stand-in tree. The unregistered control restores the locked directory before
-/// `directoryIdentity`; the registered check rejects the locked directory before that hook runs.
+/// `directoryWalk`; the registered check rejects the locked directory before that hook runs.
 #[test]
 fn the_directory_check_refuses_a_held_directory_below_a_volatile_root_while_a_stand_in_holds_its_path()
  {
@@ -6660,7 +6647,7 @@ fn the_directory_check_refuses_a_held_directory_below_a_volatile_root_while_a_st
             stand_in.clone(),
         );
         let by_names = super::authority::volatile(lock.state_dir()).map_err(|error| error.kind());
-        let back = super::replay_control::ahead_of("directoryIdentity", move || {
+        let back = super::replay_control::ahead_of("directoryWalk", move || {
             put_back(&to, &from, &by);
             ran.set(true);
         });
@@ -6677,7 +6664,7 @@ fn the_directory_check_refuses_a_held_directory_below_a_volatile_root_while_a_st
         (lock.state_dir(), unregistered),
         (state.as_path(), (Ok(false), Ok(owner), true)),
         "the control with no stand-in root: (the lock's saved path, (the saved path's place by its names, the \
-         check, the locked directory put back before the identity read))"
+         check, the locked directory put back before the walk))"
     );
     let roots = Roots::named(vec![root.anchored()]);
     let registered = checked();
@@ -6687,8 +6674,7 @@ fn the_directory_check_refuses_a_held_directory_below_a_volatile_root_while_a_st
     assert_eq!(
         registered,
         (Ok(false), Err(AdmissionError::StateDirectory), false),
-        "(the saved path's place by its names, the check, the locked directory put back before the identity \
-         read)"
+        "(the saved path's place by its names, the check, the locked directory put back before the walk)"
     );
 }
 
@@ -8005,6 +7991,40 @@ fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk()
         "the check of a lock given by the entry of a descriptor of the calling thread, by the same entry \
          under /proc/self and under the process's id, with a further name behind the number, with `..` \
          behind it, with a `/` behind it, with a letter in the number, and with no number"
+    );
+}
+
+/// A lock given by the entry of a descriptor of the calling thread is held to the directory its saved
+/// canonical path leads to: with another private directory at that path, the walk ends at a directory the
+/// lock does not hold, and the check refuses. A check that took such a lock's directory with no walk held to
+/// it would admit the second reading.
+#[test]
+fn the_directory_check_holds_a_lock_given_by_a_descriptor_s_entry_to_the_directory_its_saved_path_leads_to()
+ {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::DirBuilderExt;
+    let mut setup = Setup::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let held = fs::File::open(&setup.state).unwrap();
+    let entry = format!("/proc/thread-self/fd/{}", held.as_raw_fd());
+    let lock = std::mem::replace(&mut setup.lock, OwnerLock::acquire(&setup.root).unwrap());
+    let lock = lock.reached_by(Path::new(&entry)).unwrap();
+    let at_its_path = lock.check_authority_directory();
+    let aside = setup.state.with_extension("aside");
+    fs::rename(&setup.state, &aside).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&setup.state)
+        .unwrap();
+    let led_elsewhere = lock.check_authority_directory();
+    fs::remove_dir(&setup.state).unwrap();
+    fs::rename(&aside, &setup.state).unwrap();
+    setup.lock = lock.reached_by(&setup.state).unwrap();
+    assert_eq!(
+        (at_its_path, led_elsewhere),
+        (Ok(owner), Err(AdmissionError::StateDirectory)),
+        "(the check with the locked directory at its saved path, the check with another private directory \
+         there)"
     );
 }
 

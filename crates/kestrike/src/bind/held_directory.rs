@@ -154,6 +154,10 @@ fn component(name: &OsStr) -> io::Result<CString> {
 /// `opened_at` tolerates eight consecutive `EINTR` results and returns `Interrupted` on the ninth.
 pub(crate) const OPEN_RETRIES: u32 = 8;
 
+/// The directory of the calling thread's descriptor entries, which [`HeldDirectory::anchored`] names a held
+/// directory under.
+const ANCHOR: &str = "/proc/thread-self/fd";
+
 impl HeldDirectory {
     /// `open` follows a final symbolic link and holds the resulting directory.
     ///
@@ -225,7 +229,19 @@ impl HeldDirectory {
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under
     /// `/proc/thread-self/fd` and holds the descriptor at the same number.
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
-        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+        Path::new(ANCHOR).join(self.0.as_raw_fd().to_string())
+    }
+
+    /// Whether `path` has, byte for byte, the form of a path [`anchored`](Self::anchored) gives: the entry of
+    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. The kernel leads
+    /// such an entry to the descriptor's own directory, and no user's link or directory stands on the way. A
+    /// spelling with anything more, a trailing `/` or a doubled one among them, has no such form.
+    pub(crate) fn anchors(path: &Path) -> bool {
+        let spelled = path.as_os_str().as_bytes();
+        let number = spelled
+            .strip_prefix(ANCHOR.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b"/"));
+        number.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
     }
 
     /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.

@@ -841,6 +841,26 @@ fn the_file_rules_refuse_each_with_its_own_error() {
     assert_eq!(load(&link), refused(FileError::Link));
     assert_eq!(load(&scratch.path("absent.conf")), refused(FileError::Open));
     assert_eq!(load(&scratch.path(".")), refused(FileError::Kind));
+    // A path that goes on behind its last name, or ends in `..`, asks for a directory there, as the kernel
+    // resolves it: a directory is no regular file, and a file, or a link to one, is no directory. The loader
+    // pins the last name in the judged parent, and what stands behind that name still decides.
+    let beside = scratch.path("beside");
+    std::os::unix::fs::symlink(scratch.path("."), &beside).unwrap();
+    for (path, error) in [
+        ("owner.conf/", FileError::Open),
+        ("owner.conf/.", FileError::Open),
+        ("owner.conf/..", FileError::Open),
+        ("owner.conf/below.conf", FileError::Open),
+        ("link.conf/", FileError::Open),
+        ("absent.conf/", FileError::Open),
+        ("beside/", FileError::Kind),
+        ("beside/.", FileError::Kind),
+        ("beside/..", FileError::Kind),
+        ("..", FileError::Kind),
+    ] {
+        assert_eq!(load(&scratch.path(path)), refused(error), "{path}");
+    }
+    assert_eq!(load(&beside), refused(FileError::Link));
     let fifo = scratch.path("fifo.conf");
     let named = |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     let name = named(&fifo);
