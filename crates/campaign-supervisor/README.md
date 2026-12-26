@@ -83,7 +83,10 @@ every option, and so do the bundle forms of `replay` and `reduce`.
   `corpus add`, `corpus remove`, `triage`, `admit`, `calibrate` and
   `dispatch` make neither: where the ancestor check passes and the
   `--state` path names no directory, an absent entry and a regular file
-  alike, each exits 2 with `names no directory` and makes nothing. A
+  alike, each exits 2 with `names no directory` and makes nothing. `status`,
+  `show`, `findings`, `report`, `collect` and `dispose` make no state
+  directory either and exit 2 with the same words for such a path, ahead of
+  any read under it. A
   directory that stands and passes the checks above becomes a state where
   it is empty or holds only what an interrupted start left; the store
   refuses an unmarked directory whose `.staging` holds anything else. A

@@ -183,6 +183,23 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
                 "/absent",
             ],
         ),
+        ("status", vec!["status"]),
+        ("show", vec!["show"]),
+        ("findings", vec!["findings"]),
+        ("report", vec!["report"]),
+        ("collect", vec!["collect"]),
+        (
+            "dispose",
+            vec![
+                "dispose",
+                "--finding",
+                "f-1",
+                "--disposition",
+                "resolved",
+                "--evidence",
+                "e",
+            ],
+        ),
     ] {
         let mut args = line.clone();
         args.extend(["--state", path]);

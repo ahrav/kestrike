@@ -308,6 +308,7 @@ fn execute(command: &str, args: &[OsString]) -> Result<Output, Error> {
     if command == "status" {
         let args = Args::parse(command, args)?;
         let path = PathBuf::from(args.required("--state")?);
+        state_directory(&path)?;
         return super::status(&path).map(|snapshot| Output::Status(Box::new(snapshot)));
     }
     let ran = match command {
@@ -594,6 +595,25 @@ fn fuzz_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error>
     Ok(ran)
 }
 
+/// Refuses a `--state` path that names no directory, an absent entry and
+/// a file alike, ahead of every read or write under it. `configure` alone
+/// makes the directory, so each other command that takes a state checks
+/// its path here.
+///
+/// # Errors
+///
+/// [`Error::Rejected`] for such a path, and the failed query's error for
+/// a path whose kind cannot be read.
+fn state_directory(path: &Path) -> Result<(), Error> {
+    if crate::store::directory_host(path)? {
+        return Ok(());
+    }
+    Err(Error::Rejected(format!(
+        "--state {} names no directory; `campaign configure` makes a state directory",
+        path.display()
+    )))
+}
+
 fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
     let (command, args) = if command == "corpus" {
         let (operation, args) = args
@@ -634,10 +654,15 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
             crate::record::Digest::parse(args.string("--asset")?)
                 .ok_or_else(|| Error::Rejected("invalid corpus asset digest".into()))?,
         ),
-        "show" => return super::show(&path),
-        "report" => return super::report(&path),
-        "collect" => return super::collect::collect(&path, args.values.contains_key("--dry-run")),
-        "findings" => return super::findings(&path),
+        "show" | "report" | "collect" | "findings" => {
+            state_directory(&path)?;
+            return match command {
+                "show" => super::show(&path),
+                "report" => super::report(&path),
+                "findings" => super::findings(&path),
+                _ => super::collect::collect(&path, args.values.contains_key("--dry-run")),
+            };
+        }
         "dispose" => {
             let label = args.string("--disposition")?;
             let decision = crate::record::Decision::ALL
@@ -655,12 +680,10 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                         names.join(", ")
                     ))
                 })?;
-            return super::dispose(
-                &path,
-                text(args.string("--finding")?)?,
-                decision,
-                text(args.string("--evidence")?)?,
-            );
+            let finding = text(args.string("--finding")?)?;
+            let evidence = text(args.string("--evidence")?)?;
+            state_directory(&path)?;
+            return super::dispose(&path, finding, decision, evidence);
         }
         "triage" => {
             super::triage::controller_limit()?;
@@ -833,11 +856,8 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
     crate::store::given_ancestors(&path).map_err(Error::input_path)?;
     if matches!(action, Action::Configure(_)) {
         crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
-    } else if !crate::store::directory_host(&path)? {
-        return Err(Error::Rejected(format!(
-            "--state {} names no directory; `campaign configure` makes a state directory",
-            path.display()
-        )));
+    } else {
+        state_directory(&path)?;
     }
     let store = Store::open(&path)?;
     store.check_path()?;
