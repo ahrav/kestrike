@@ -4753,11 +4753,16 @@ fn spent(action: &Action, observation: &Observation<'_>) -> bool {
     if observation.retirees.contains(&action.host) {
         return true;
     }
+    let report = observation.report(action.host);
     let record = observation.shard(shard).and_then(|fact| fact.record);
-    if record.is_some_and(|record| (record.generation, record.attempts) > (generation, attempts)) {
+    let past =
+        record.filter(|record| (record.generation, record.attempts) > (generation, attempts));
+    let serves =
+        |record| (report.and_then(|report| owner_entry(report, record))).is_some_and(usable);
+    if past.is_some_and(|record| record.owner != action.host || serves(record)) {
         return true;
     }
-    let Some(report) = observation.report(action.host) else {
+    let Some(report) = report else {
         return false;
     };
     let mut resumed = admitted_entries(report, action)

@@ -7183,6 +7183,12 @@ fn a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restar
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
     let sent = zone.requests().len();
     zone.restart_owner();
+    zone.serving = Serving::Recovering;
+    for _ in 0..2 {
+        zone.step();
+        assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    }
+    zone.serving = Serving::Serving;
     zone.step();
     assert_eq!(held_slots(&zone), []);
     assert_eq!(zone.requests().len(), sent);

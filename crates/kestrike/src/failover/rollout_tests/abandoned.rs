@@ -27,6 +27,28 @@ fn record_past_the_tenure(world: &mut World, action: &Action) {
     world.entries.insert(record.shard, serving_entry(&record));
 }
 
+fn record_under_another_owner(world: &mut World, action: &Action) {
+    let record = world.records.get_mut(&action.shard.0).unwrap();
+    record.attempts += 1;
+    record.owner = host(3);
+    let record = *record;
+    world.entries.insert(record.shard, serving_entry(&record));
+}
+
+fn owner_recovering_past_the_tenure(world: &mut World, action: &Action) {
+    record_past_the_tenure(world, action);
+    world.entry(action.shard.0.get()).serving = Some(Serving::Recovering);
+}
+
+fn stale_report_past_the_tenure(world: &mut World, action: &Action) {
+    record_past_the_tenure(world, action);
+    world.hosts.get_mut(&action.host).unwrap().fresh = false;
+}
+
+fn entry_behind_the_record(world: &mut World, action: &Action) {
+    world.records.get_mut(&action.shard.0).unwrap().attempts += 1;
+}
+
 fn host_retired(world: &mut World, action: &Action) {
     world.retired.push(action.host);
 }
@@ -80,10 +102,11 @@ fn abandoned_handoff() -> (Gate, World, Action) {
 
 #[test]
 fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_request() {
-    let ends: [(&str, Written); 4] = [
+    let ends: [(&str, Written); 5] = [
         ("the cancel request resumed", cancel_resumed),
         ("the abandoned operation resumed", operation_resumed),
         ("the record past the tenure", record_past_the_tenure),
+        ("another owner past the tenure", record_under_another_owner),
         ("the host retired", host_retired),
     ];
     for (name, end) in ends {
@@ -109,7 +132,13 @@ fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_requ
 
 #[test]
 fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
-    let short: [(&str, Written); 7] = [
+    let short: [(&str, Written); 10] = [
+        ("the owner recovering", owner_recovering_past_the_tenure),
+        (
+            "the owner's entry behind the record",
+            entry_behind_the_record,
+        ),
+        ("the owner's report stale", stale_report_past_the_tenure),
         ("the cancel request received", cancel_received),
         ("a resume in a stale report", resumed_in_a_stale_report),
         ("a resume at another tenure", resumed_at_another_tenure),
@@ -217,6 +246,16 @@ fn an_abandoned_restart_that_its_owner_then_runs_keeps_the_flight_within_a_host_
         assert_eq!(read.abandoned, [abandoned], "{status:?}");
     }
     world.complete(&abandoned);
+    world.entry(2).serving = Some(Serving::Recovering);
+    let held = (State::Verifying, Some(Reason::Busy));
+    for _ in 0..2 {
+        let read = step(&mut gate, &mut world, Vec::new());
+        assert_eq!((read.state, read.reason), held, "recovering");
+        assert_eq!(admitted_pairs(&read), [], "recovering");
+        assert_eq!(flying(&gate, &mut world), (vec![2], 0), "recovering");
+        assert_eq!(read.abandoned, [abandoned], "recovering");
+    }
+    world.entry(2).serving = Some(Serving::Serving);
     let returned = step(&mut gate, &mut world, Vec::new());
     assert_eq!(returned.abandoned, []);
     assert_eq!(admitted_pairs(&returned), [(2, 2)]);
