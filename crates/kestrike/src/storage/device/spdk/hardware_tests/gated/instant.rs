@@ -1,9 +1,7 @@
 //! The nine named states of the cache's write path and the two words of a gated command that name one.
 //!
-//! Invariants:
+//! Invariant:
 //!
-//! - POINT-WORDS: `KESTRIKE_CELL_POINT` names a state of [`Instant::POINTS`], and `KESTRIKE_CELL_INSTANT` a
-//!   state of [`Instant::ALL`].
 //! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
 //!   Under the control arm it names no state of the write path, whatever the instant's word holds. The arm is
 //!   that reader's: the crash's reader knows none and reads the word under either. The cell's reader of a
@@ -97,10 +95,6 @@ pub(crate) enum Instant {
     HeaderLanded,
     SuffixWrite,
     SuffixLanded,
-    CheckpointWrite,
-    CheckpointLanded,
-    InvalidationWrite,
-    InvalidationLanded,
 }
 
 impl Instant {
@@ -116,19 +110,6 @@ impl Instant {
         Self::SuffixLanded,
     ];
 
-    pub(crate) const POINTS: [Self; 10] = [
-        Self::SegmentWrite,
-        Self::SegmentLanded,
-        Self::HeaderWrite,
-        Self::HeaderLanded,
-        Self::SuffixWrite,
-        Self::SuffixLanded,
-        Self::CheckpointWrite,
-        Self::CheckpointLanded,
-        Self::InvalidationWrite,
-        Self::InvalidationLanded,
-    ];
-
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ActivationWrite => "activation-write",
@@ -140,20 +121,11 @@ impl Instant {
             Self::HeaderLanded => "header-landed",
             Self::SuffixWrite => "suffix-write",
             Self::SuffixLanded => "suffix-landed",
-            Self::CheckpointWrite => "checkpoint-write",
-            Self::CheckpointLanded => "checkpoint-landed",
-            Self::InvalidationWrite => "invalidation-write",
-            Self::InvalidationLanded => "invalidation-landed",
         }
     }
 
     pub(crate) fn parse(name: &str) -> Option<Self> {
-        let stated = Self::ALL.into_iter().chain(Self::POINTS);
-        stated.into_iter().find(|instant| instant.name() == name)
-    }
-
-    fn worded(word: &str) -> Option<Self> {
-        Self::parse(word).filter(|instant| Self::ALL.contains(instant))
+        Self::ALL.into_iter().find(|instant| instant.name() == name)
     }
 
     /// Whether the state keeps its write from the device, a `-write` state. A `-landed` state passes the
@@ -164,15 +136,11 @@ impl Instant {
             | Self::RootSlotWrite
             | Self::SegmentWrite
             | Self::HeaderWrite
-            | Self::SuffixWrite
-            | Self::CheckpointWrite
-            | Self::InvalidationWrite => true,
+            | Self::SuffixWrite => true,
             Self::RootSlotLanded
             | Self::SegmentLanded
             | Self::HeaderLanded
-            | Self::SuffixLanded
-            | Self::CheckpointLanded
-            | Self::InvalidationLanded => false,
+            | Self::SuffixLanded => false,
         }
     }
 
@@ -253,7 +221,7 @@ pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     if super::instants::Instant::parse(&word).is_some() {
         return Ok(Word::Crash);
     }
-    (Instant::worded(&word).map(Word::State)).ok_or_else(|| refused(rule))
+    (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))
 }
 
 /// `crash_words` is `var` as the crash's reader takes it ([`super::instants::Given::read`]): the instant's
@@ -263,7 +231,7 @@ pub(crate) fn crash_words(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '
     move |name| {
         let value = var(name)?;
         let state = name == Reader::name(INSTANT)
-            && (value.to_str()).is_some_and(|word| Instant::worded(word).is_some());
+            && (value.to_str()).is_some_and(|word| Instant::parse(word).is_some());
         (!state).then_some(value)
     }
 }
