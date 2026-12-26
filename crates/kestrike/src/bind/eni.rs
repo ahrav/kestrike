@@ -2425,13 +2425,13 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     Some((u32::from(address) & mask(length), length))
 }
 
-/// The bits of an address that a prefix of `length` bits holds, for a
-/// `length` of at most 32.
 fn prefix_length(text: &str) -> Option<u8> {
     let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
     (length.to_string() == text).then_some(length)
 }
 
+/// The bits of an address that a prefix of `length` bits holds, for a
+/// `length` of at most 32.
 fn mask(length: u32) -> u32 {
     u32::MAX.checked_shl(32 - length).unwrap_or(0)
 }
