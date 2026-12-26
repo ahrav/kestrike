@@ -413,3 +413,53 @@ fn a_shard_value_outside_its_generation_or_its_attempts_is_refused_at_its_observ
         "control: the same key and version at the greatest generation and attempts"
     );
 }
+
+#[test]
+fn a_merge_of_two_clients_marks_keeps_the_later_version_value_and_adopted_checkpoint_of_the_two() {
+    let shard = Shard::new(1).unwrap();
+    let named = |session: u64, capture| NamedCheckpoint {
+        slot: 1,
+        session: (5 << 32) | session,
+        capture,
+        units: 4,
+    };
+    let at = |generation, named| Some((ShardGeneration::new(generation).unwrap(), named));
+    let marked = |(version, value, adopted)| {
+        let mark = Mark {
+            version: Version::new(version).unwrap(),
+            value,
+            adopted,
+            seen: super::Presence::default(),
+        };
+        let mut watermark = Watermark::default();
+        watermark.marks.insert(Entry::Shard(shard), mark);
+        watermark
+    };
+    let (early, late) = (at(5, named(2, 1)), at(5, named(2, 3)));
+    let mut seen = Vec::new();
+    let rows = [
+        // A later version with no checkpoint, one with an earlier capture, and one of a later generation.
+        ((6, (5, 2), late), (7, (5, 3), None), (7, (5, 3), late)),
+        ((6, (5, 2), late), (7, (5, 3), early), (7, (5, 3), late)),
+        (
+            (6, (5, 2), late),
+            (7, (6, 0), at(6, named(0, 1))),
+            (7, (6, 0), at(6, named(0, 1))),
+        ),
+        // A later version whose value lies below the other mark's.
+        ((6, (5, 2), late), (7, (4, 9), None), (7, (5, 2), late)),
+    ];
+    for (one, other, merged) in rows {
+        for (held, from) in [(one, other), (other, one)] {
+            let mut floor = marked(held);
+            floor.adopt(&marked(from), &[Key::Shard(shard)]);
+            let loads = Watermark::decode(&floor.encode().unwrap()).as_ref() == Ok(&floor);
+            seen.push((floor == marked(merged), loads));
+        }
+    }
+    assert_eq!(
+        seen,
+        [(true, true); 8],
+        "(the merged mark is the row's, its encoding loads), each row in both orders"
+    );
+}

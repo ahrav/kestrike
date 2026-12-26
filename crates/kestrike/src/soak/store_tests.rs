@@ -4378,6 +4378,47 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
 }
 
 #[test]
+fn a_shared_client_s_raise_keeps_the_checkpoint_that_another_client_adopted() {
+    use crate::failover::records::NamedCheckpoint;
+    let state = state("shared-log-adopted");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let marks = || {
+        let log = FileLog::new(state.join(STORE_DIR).join("watermark")).unwrap();
+        log.load().unwrap()
+    };
+    let (mut one, _) = gated_client(&lock).unwrap();
+    let (mut two, _) = gated_client(&lock).unwrap();
+    let read = one.read::<ShardRecord>(key).unwrap();
+    let named = NamedCheckpoint {
+        slot: 0,
+        session: crate::net::ownership::session_of(1, 2 * read.value().attempts),
+        capture: 1,
+        units: 1,
+    };
+    let published = ShardRecord {
+        checkpoint: Some(named),
+        ..*read.value()
+    };
+    let bare = marks();
+    one.replace(&read, published).unwrap();
+    let adopted = marks();
+    let raised = two.read::<ShardRecord>(key).map(|read| read.version());
+    let after = marks();
+    drop((one, two));
+    drop(lock);
+    remove(&state);
+    assert_ne!(bare, adopted, "premise: the publish raised the log");
+    assert_eq!(
+        (raised, after),
+        (Ok(read.version().next().unwrap()), adopted),
+        "(another client's read of the published record, which raises its own mark; the log behind it, \
+         which still holds the checkpoint the publishing client adopted)"
+    );
+}
+
+#[test]
 fn a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free() {
     run_body(
         "soak::store::tests::a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free",

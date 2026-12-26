@@ -430,16 +430,26 @@ impl Watermark {
         }
     }
 
+    /// `adopt` preserves or raises each mark field independently for the selected `keys`.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) {
         for entry in keys.iter().copied().filter_map(Entry::of) {
-            let Some(mark) = from.marks.get(&entry) else {
-                continue;
-            };
-            let held = self.marks.get(&entry);
-            if held.is_none_or(|held| held.version <= mark.version) {
-                self.marks.insert(entry, mark.clone());
+            if let Some(mark) = from.marks.get(&entry) {
+                self.merge(entry, mark);
             }
+        }
+    }
+
+    #[cfg(any(test, feature = "measure"))]
+    fn merge(&mut self, entry: Entry, mark: &Mark) {
+        let order = |adopted: &Option<(ShardGeneration, NamedCheckpoint)>| {
+            adopted.map(|(generation, named)| (generation.get(), named.session, named.capture))
+        };
+        let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
+        held.version = held.version.max(mark.version);
+        held.value = held.value.max(mark.value);
+        if order(&held.adopted) < order(&mark.adopted) {
+            held.adopted = mark.adopted;
         }
     }
 
