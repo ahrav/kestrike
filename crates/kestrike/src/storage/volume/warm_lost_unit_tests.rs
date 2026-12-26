@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::FillReserveError;
 use crate::storage::device::DeviceStatus;
 use crate::storage::device::sim::Captured;
 use crate::storage::recovery::Labeled;
@@ -151,7 +152,15 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
                     matches!(lookup(&mut reader, &gone, 4), Err(LookupError::Missing)),
                     "a key with its row on the lost unit misses"
                 );
+                let fill = |key| crate::storage::owner_fixture::reserve(storage, key, 0, 40);
+                assert!(
+                    matches!(fill(&gone), Err(FillReserveError::Bootstrapping)),
+                    "no fill is taken while the slot waits for its replacement"
+                );
                 volume.replaced();
+                fill(&entries[2 * ROWS + 1].key)
+                    .expect("a fill of a lost key is taken behind the replacement")
+                    .abort();
                 assert!(
                     lookup(&mut reader, &kept, 4).is_ok(),
                     "the restored slot grants behind the replacement"
@@ -272,6 +281,143 @@ fn a_lost_unit_beside_an_unread_suffix_block_holds_the_load() {
     );
     held(&beside, "a suffix block that no read returned");
     assert_eq!(beside.warm.suffix_unread, 1);
+}
+
+fn each_of(units: &[u64], fault: Fault) -> impl FnMut(u64, u32) -> Option<Fault> {
+    let units = units.to_vec();
+    move |start, len| {
+        let read = start..start + u64::from(len);
+        units.iter().any(|at| read.contains(at)).then_some(fault)
+    }
+}
+
+#[test]
+fn a_load_loses_at_most_the_units_of_one_read_window_and_holds_above_that() {
+    let (store, _, named, layout) = wide_checkpoint();
+    let before = store.borrow().clone();
+    let slot = slot_start(named, &layout);
+    let open = |buffer_len: u32, units: &[u64]| {
+        let at: Vec<u64> = units.iter().map(|unit| slot + unit * UNIT).collect();
+        let media = (&store, named, layout);
+        let plant = each_of(&at, UNREADABLE);
+        attached(
+            wide(|_| {}),
+            media,
+            (buffer_len, true, &[]),
+            plant,
+            untouched,
+        )
+    };
+    let two = open(16_384, &[3, 7]);
+    assert_eq!(
+        (two.outcome, two.resident, two.writes, two.replacing),
+        (MetadataOutcome::Open, WIDE - 2 * ROWS, 0, true),
+        "reads of four units: two lost units cost their 82 rows alone"
+    );
+    assert_eq!(
+        (two.warm.installed, two.warm.unread_units),
+        ((WIDE - 2 * ROWS) as u64, 2)
+    );
+    assert_eq!(two.warm.first_damage, Some(UnitDamage::Unread { unit: 3 }));
+    for (buffer_len, units, what) in [
+        (
+            16_384,
+            &[1, 2, 3, 5, 6][..],
+            "reads of four units, five units",
+        ),
+        (4096, &[3, 7][..], "reads of one unit, two units"),
+    ] {
+        let above = open(buffer_len, units);
+        assert_eq!(
+            (above.outcome, above.readiness, above.resident),
+            (
+                MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+                State::Withheld,
+                0
+            ),
+            "{what}: more units than one read window holds end unreadable, and the load holds"
+        );
+        assert_eq!(
+            (
+                above.writes,
+                above.replacing,
+                above.warm.unread_units as usize
+            ),
+            (0, false, units.len()),
+            "{what}"
+        );
+    }
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
+}
+
+#[test]
+fn a_failed_read_of_several_units_whose_units_each_read_alone_loads_the_whole_slot() {
+    let (store, _, named, layout) = wide_checkpoint();
+    let at = slot_start(named, &layout) + 3 * UNIT;
+    let whole = attached(
+        wide(|_| {}),
+        (&store, named, layout),
+        (16_384, true, &[]),
+        |start, len| covering(at, UNREADABLE)(start, len).filter(|_| len > IO_UNIT as u32),
+        untouched,
+    );
+    assert_eq!(
+        (whole.outcome, whole.resident, whole.writes, whole.replacing),
+        (MetadataOutcome::Open, WIDE, 0, false),
+        "every entry installs, and no restored slot waits for a replacement"
+    );
+    let warm = whole.warm;
+    assert_eq!(
+        (warm.installed, warm.failed_units, warm.unread_units),
+        (WIDE as u64, 0, 0)
+    );
+    assert_eq!(warm.first_damage, None);
+    assert_eq!(
+        whole.reads_of(at),
+        2,
+        "the read of several units, then one read of the unit alone"
+    );
+}
+
+#[test]
+fn the_last_data_unit_of_a_slot_the_device_cannot_read_costs_its_rows_alone() {
+    let (store, entries, named, layout) = wide_checkpoint();
+    let last = u64::from(named.units) - 1;
+    let at = slot_start(named, &layout) + last * UNIT;
+    let rows = WIDE - 9 * ROWS;
+    let (kept, gone) = (entries[9 * ROWS - 1].key, entries[9 * ROWS].key);
+    for buffer_len in [4096, 16_384] {
+        let ended = attached(
+            wide(|_| {}),
+            (&store, named, layout),
+            (buffer_len, true, &[]),
+            covering(at, UNREADABLE),
+            |storage, volume, _| {
+                live(storage, volume);
+                volume.replaced();
+                let mut reader = storage.register().unwrap();
+                assert!(lookup(&mut reader, &kept, 4).is_ok());
+                assert!(matches!(
+                    lookup(&mut reader, &gone, 4),
+                    Err(LookupError::Missing)
+                ));
+            },
+        );
+        assert_eq!(
+            (ended.outcome, ended.resident, ended.writes, ended.replacing),
+            (MetadataOutcome::Open, WIDE - rows, 0, true),
+            "reads of {buffer_len} bytes: the 31 rows of the last unit are lost alone"
+        );
+        let warm = ended.warm;
+        assert_eq!(
+            (warm.installed, warm.failed_units, warm.unread_units),
+            ((WIDE - rows) as u64, 0, 1)
+        );
+        assert_eq!(
+            warm.first_damage,
+            Some(UnitDamage::Unread { unit: last as u32 })
+        );
+    }
 }
 
 #[test]
