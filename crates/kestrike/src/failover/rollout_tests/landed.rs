@@ -124,8 +124,10 @@ impl Break {
 const MAPPINGS_ROAD: &str = "\
 a host crosses the step by step 9 of RB-wave: the build that wrote the host's mappings record releases the \
 binding, the other build is installed and binds again, and the host is withheld where that step says so; the \
-deploy gate refuses a Start and a Rollback between the two builds, and a release of an earlier boot's record \
-or of a record that names a network interface is the escalation's to rule";
+deploy gate refuses a Start and a Rollback between the two builds; the step releases no record of an earlier \
+boot: one of format 4 is cleared first by the build that wrote it, by the item on AlreadyBound of \
+RB-bind-volume step 3, and the host then crosses with no record, while one of format 3 and a record that \
+names a network interface are withheld and escalated";
 
 const STATUS_ROAD: &str = "\
 ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
