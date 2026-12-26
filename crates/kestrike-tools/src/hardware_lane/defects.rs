@@ -82,22 +82,19 @@ fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
     Ok(holds(inputs, name)? || pinned)
 }
 
-/// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
-/// declared case `case` in `role`, ends as a release by its own values, and none for every other
-/// entry. An entry ends as a release where the case or the role's `env` names
-/// `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`, the entry holds its
-/// [`mappings_identity`], its `mappings_after` is null and [`released_record`] finds the two
-/// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
-/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry,
-/// and the judge's reads of a run's files hold each such entry's start event and its two
-/// observations to the observer's log, and the two observations' lines to the case's transcripts.
+/// `releases` returns the recorded `mappings.sha256` where the declared case `case` of `role` is a
+/// release by its declaration and `entry`, its recorded case, holds its [`mappings_identity`], and
+/// none for every other case. A case is a release by its declaration where it or the role's `env`
+/// names `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`. It is the one owner
+/// of that condition: [`released`] of the pass calls it, and so do the judge's reads of a run's
+/// files, which hold each such case to the observer's log and to the case's transcripts whatever
+/// `mappings_after` its entry records.
 ///
 /// # Errors
 ///
-/// `released` returns a fault for a `case` without `inputs`, for `inputs` that cannot be tested
-/// for a name, and each fault of [`mappings_identity`]. Where the case and the entry pass the tests
-/// ahead of it, `released` returns a fault for a `case` without `id`.
-pub(super) fn released<'e>(
+/// `releases` returns a fault for a `case` without `inputs`, for `inputs` that cannot be tested
+/// for a name, and each fault of [`mappings_identity`].
+pub(super) fn releases<'e>(
     role: &Object,
     case: &Object,
     entry: &'e Object,
@@ -110,8 +107,30 @@ pub(super) fn released<'e>(
     {
         return Ok(None);
     }
+    let recorded = shape::object(keyed(Some(entry), "mappings")).ok();
+    Ok(Some(keyed(recorded, "sha256")))
+}
+
+/// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
+/// declared case `case` in `role`, ends as a release by its own values, and none for every other
+/// entry. An entry ends as a release where the case is a release by its declaration, by
+/// [`releases`], its `mappings_after` is null and [`released_record`] finds the two
+/// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
+/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry.
+///
+/// # Errors
+///
+/// `released` returns each fault of [`releases`]. Where the case and the entry pass the tests of
+/// [`releases`], `released` returns a fault for a `case` without `id`.
+fn released<'e>(
+    role: &Object,
+    case: &Object,
+    entry: &'e Object,
+) -> Result<Option<&'e Value>, Text> {
+    let Some(digest) = releases(role, case, entry)? else {
+        return Ok(None);
+    };
     let id = member(case, "the declared case", "id")?;
-    let digest = keyed(shape::object(keyed(Some(entry), "mappings")).ok(), "sha256");
     let null = matches!(entry.get("mappings_after"), Some(Value::Null));
     Ok((null && released_record(entry, id, digest)).then_some(digest))
 }
@@ -182,8 +201,9 @@ pub(super) fn released<'e>(
 /// The pass reads the two events from the entry alone, by their `name`, `case` and `detail`. An
 /// entry's `observed` is the receipt's own copy of what the lane appended to the observer's log,
 /// so a receipt written or edited outside a run can hold two such objects with no release behind
-/// them. [`released`] states the rule once, and the lane's command `judge`, which reads the files
-/// of a run, holds each entry the rule passes to the observer's log of the receipt's episode: the
+/// them. [`released`] states the rule once. The lane's command `judge`, which reads the files
+/// of a run, holds each case that is a release by its declaration, by [`releases`], to the
+/// observer's log of the receipt's episode, whatever `mappings_after` its entry records: the
 /// start event the case records, and one observation of each name for the case with the recorded
 /// digest, the selection behind that start event and ahead of the release and both ahead of the
 /// case's exit event; and to the case's own transcripts, which must print the line of each of

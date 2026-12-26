@@ -9,8 +9,8 @@
 //! only where the observer's log holds the case's two observations of the record the lane read,
 //! between the start event and the exit event the case records, and the case's own transcripts
 //! print the line of each of the two observations once with the recorded digest. The release cases
-//! run the lane's release role, then change the receipt alone, the log alone or the standard error
-//! transcript alone, or run the role twice under one episode and give the second run's receipt the
+//! run the lane's release role, then change the receipt alone, the log alone or one of the two
+//! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
 
 use std::fs;
@@ -151,13 +151,29 @@ fn log_of(receipt: &Path) -> PathBuf {
     run.join("../observer/e7.jsonl")
 }
 
+/// The first recorded case of the `hardware` section of the receipt `whole`.
+fn first_case(whole: &mut Object) -> &mut Object {
+    let Some(Value::Array(cases)) = at(whole, "hardware").get_mut("cases") else {
+        panic!("the section holds its cases")
+    };
+    let Some(Value::Object(case)) = cases.first_mut() else {
+        panic!("the section's first case is an object")
+    };
+    case
+}
+
 /// A release case that prints no line leaves a null end digest, an entry with no event and a log
 /// with no observation of a record, and the judge refuses its receipt by the pass's own sentence.
-/// The receipt alone is then given the release's two events, each an observation of the receipt's
+/// The receipt alone is first given the recorded digest as its end digest, with no event: the pass
+/// finds the two digests equal, and the judge refuses, by the log, in words that name the case a
+/// release by its declared inputs, since the manifest declares it one whatever end digest its
+/// receipt records. The receipt as the lane left it
+/// is then given the release's two events, each an observation of the receipt's
 /// role, profile and episode for the case, under an ordinal the log does not hold, with the
 /// recorded digest as its detail: the pass over the receipt's own values now finds the release, and
 /// the judge still refuses, by the log, which holds neither observation and stands as the run left
-/// it. A judge that takes the two events from the receipt credits the edited receipt.
+/// it. A judge that holds a release to the log only where its end digest is null credits the first
+/// edited receipt, and one that takes the two events from the receipt credits the second.
 #[test]
 fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
     let mut state = release_state("");
@@ -179,14 +195,23 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
         !events.contains("mappings-"),
         "the log holds no observation of a record: {events}"
     );
-    let whole = fs::read_to_string(&receipt).expect("the receipt reads");
-    let mut whole = parsed(&whole);
-    let Some(Value::Array(cases)) = at(&mut whole, "hardware").get_mut("cases") else {
-        panic!("the section holds its cases")
-    };
-    let Some(Value::Object(case)) = cases.first_mut() else {
-        panic!("the section's first case is an object")
-    };
+    let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
+    let mut ended = parsed(&recorded);
+    first_case(&mut ended).insert("mappings_after", text(RECORD_SHA256));
+    fs::write(&receipt, json::text(&Value::Object(ended))).expect("the receipt is written");
+    let declared = unreleased(&log, RELEASED[0]).replacen(
+        "names a mappings file that has another digest at the case's end than before it, or none",
+        "is a release by its declared inputs",
+        1,
+    );
+    assert_ne!(declared, unreleased(&log, RELEASED[0]));
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, declared),
+        "the end digest is the recorded one in the receipt alone"
+    );
+    let mut whole = parsed(&recorded);
+    let case = first_case(&mut whole);
     assert_eq!(case.get("mappings_after"), Some(&Value::Null));
     let Value::Object(start) = member(case, "start") else {
         panic!("the case records its start event: {case:?}")
@@ -224,13 +249,18 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
 /// case; the release ahead of the selection; either observation with the digest of another record;
 /// either observation twice; the release behind the case's exit event; and the selection ahead of
 /// the case's start event. A log without the start event the case records takes the credit by a
-/// line that names that event. The log put back as the run left it credits again. A
+/// line that names that event, and so does the receipt with its `start` set to null over the log
+/// as the run left it. The receipt with the recorded digest as its end digest, over the log and
+/// the transcripts as the run left them, keeps the credit: the release's files bear it out
+/// whatever end digest the receipt records. The log and the receipt put back as the run left them
+/// credit again. A
 /// judge that reads the two events from the receipt credits each changed log, one that reads the
 /// log for the two names alone credits the retold events, one that compares no digest credits the
-/// other record's, one that reads no order and no count credits the four changes of place and
+/// other record's, one that reads no order and no count credits the five changes of place and
 /// count, one that takes the first selection and counts the release alone credits the selection
-/// twice, and one that bounds the two by the case's exit alone, or does so where the log holds no
-/// start event of the case, credits the changes of the start.
+/// twice, one that bounds the two by the case's exit alone, or does so where the log holds no
+/// start event of the case, credits the changes of the start, and one that skips the bound where
+/// the receipt records no start event credits the receipt with the null `start`.
 #[test]
 fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_the_log() {
     let mut state = release_state("selected=$(digest)\nreleased=$(digest)\n");
@@ -370,14 +400,38 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
     );
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
-        (1, unstarted),
+        (1, unstarted.clone()),
         "the log without the case's start event"
     );
+    fs::write(&log, &whole).expect("the log is written");
+    let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
+    let mut edited = parsed(&recorded);
+    let case = first_case(&mut edited);
+    assert!(
+        matches!(case.get("start"), Some(Value::Object(_))),
+        "the case records its start event: {case:?}"
+    );
+    case.insert("start", Value::Null);
+    fs::write(&receipt, json::text(&Value::Object(edited))).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, unstarted),
+        "the receipt records no start event"
+    );
+    let mut edited = parsed(&recorded);
+    first_case(&mut edited).insert("mappings_after", text(RECORD_SHA256));
+    fs::write(&receipt, json::text(&Value::Object(edited))).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the end digest is the recorded one and every file of the release stands"
+    );
+    fs::write(&receipt, recorded).expect("the receipt is written");
     fs::write(&log, &whole).expect("the log is written");
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (0, release_credited()),
-        "the log as the run left it"
+        "the log and the receipt as the run left them"
     );
 }
 
@@ -391,9 +445,11 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
 /// event the second run's case records. The receipt is then given the first run's start event as
 /// well, and then its exit event too, so that the receipt's own events bound the two observations
 /// in the log: the judge still refuses, by the second run's own transcripts, which print neither
-/// line. A judge that bounds the two observations by the case's exit alone credits the second
-/// receipt, so does one that takes any start event of the case, and one that holds a release to
-/// the log alone credits both further receipts.
+/// line. A judge that bounds the two observations by the case's exit alone, or one that takes any
+/// start event of the case, finds no defect of the log in the receipt given the two events: it
+/// refuses that receipt by the transcripts' line in the place of the log's, and the case holds the
+/// log's refusal by the words of its line. A judge that holds a release to the log alone credits
+/// both further receipts.
 #[test]
 fn a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_no_credit() {
     let once = "if [ ! -e \"$KESTRIKE_RELEASE_STATE_DIR/ran\" ]; then\n    \
@@ -492,12 +548,14 @@ fn a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_n
 }
 
 /// A release case's own transcripts print each of its two lines once with the recorded digest, and
-/// the judge credits the run as the lane left it. Each change of the standard error transcript
-/// alone, with the receipt and the log as the run left them, then takes the credit by a line that
-/// names the observation the transcripts no longer print so: the release's line twice, and the
-/// selection's line with the digest of another record. The transcript put back credits again. A
-/// judge that asks for a line of each name and counts none credits the first change, and one that
-/// compares no digest credits the second.
+/// the judge credits the run as the lane left it. Each change of one transcript alone, with the
+/// receipt and the log as the run left them, then takes the credit by a line that names the
+/// observation the transcripts no longer print so: the release's line twice in the standard error
+/// transcript, the selection's line there with the digest of another record, and the release's
+/// line in the standard output transcript as well. The transcripts put back credit again. A judge
+/// that asks for a line of each name and counts none credits the first change, one that compares
+/// no digest credits the second, and one that reads the standard error transcript alone credits
+/// the third.
 #[test]
 fn a_release_keeps_its_credit_only_with_each_of_its_two_lines_once_in_its_own_transcripts() {
     let mut state = release_state("selected=$(digest)\nreleased=$(digest)\n");
@@ -511,17 +569,21 @@ fn a_release_keeps_its_credit_only_with_each_of_its_two_lines_once_in_its_own_tr
         "the release run as the lane left it"
     );
     let run = receipt.parent().expect("the receipt stands in a directory");
-    let transcript = run.join(format!("{}.stderr", RELEASE_CASE.replace("::", "-")));
+    let [output, transcript] = ["stdout", "stderr"]
+        .map(|stream| run.join(format!("{}.{stream}", RELEASE_CASE.replace("::", "-"))));
+    let printed = fs::read_to_string(&output).expect("the transcript reads");
     let whole = fs::read_to_string(&transcript).expect("the transcript reads");
     let [selected, released] = RELEASED.map(|name| format!("observe: {name} {RECORD_SHA256}\n"));
     let changes = [
         (
             "the release's line twice",
+            &transcript,
             whole.replacen(&released, &format!("{released}{released}"), 1),
             RELEASED[1],
         ),
         (
             "the selection's line of another record",
+            &transcript,
             whole.replacen(
                 &selected,
                 &selected.replacen(RECORD_SHA256, OTHER_SHA256, 1),
@@ -529,26 +591,33 @@ fn a_release_keeps_its_credit_only_with_each_of_its_two_lines_once_in_its_own_tr
             ),
             RELEASED[0],
         ),
+        (
+            "the release's line in the standard output transcript as well",
+            &output,
+            format!("{released}{printed}"),
+            RELEASED[1],
+        ),
     ];
     let mut otherwise = Vec::new();
-    for (what, changed, missing) in changes {
-        assert_ne!(changed, whole, "{what}");
-        fs::write(&transcript, changed).expect("the transcript is written");
+    for (what, changed_file, changed, missing) in changes {
+        assert!(changed != whole && changed != printed, "{what}");
+        fs::write(changed_file, changed).expect("the transcript is written");
         let judged = state.judge(RELEASE, &[&receipt]);
         if judged != (1, unprinted(missing)) {
             otherwise.push((what, missing, judged));
         }
+        fs::write(&output, &printed).expect("the transcript is written");
+        fs::write(&transcript, &whole).expect("the transcript is written");
     }
     assert_eq!(
         otherwise,
         Vec::new(),
         "each change is refused by the transcripts and the observation they no longer print once"
     );
-    fs::write(&transcript, &whole).expect("the transcript is written");
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (0, release_credited()),
-        "the transcript as the run left it"
+        "the transcripts as the run left them"
     );
 }
 

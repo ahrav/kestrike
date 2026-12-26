@@ -1,8 +1,8 @@
 //! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
 //! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
-//! of the receipt's episode and, for a case that ends as a release, its start event and its two
-//! observations of the released record in that log and the two lines of those observations in
-//! its own transcripts.
+//! of the receipt's episode and, for a case that is a release by its declaration, its start event
+//! and its two observations of the released record in that log and the two lines of those
+//! observations in its own transcripts.
 //!
 //! The lane makes a role's run directory under its artifacts directory, directly under it where the
 //! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
@@ -38,10 +38,14 @@
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
 //!
-//! They hold three more events to the log for one kind of case: a case whose null `mappings_after`
-//! the pass takes as a release, by [`released`]. A release is the one place where events of a
+//! They hold three more events to the log for one kind of case: a case that is a release by its
+//! declaration, by [`releases`], one that names `KESTRIKE_RELEASE_STATE_DIR` and no
+//! `KESTRIKE_MAPPINGS`. A release is the one place where events of a
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
-//! receipt's own copy. So the log must hold, among its events of kind `observed` for the receipt's
+//! receipt's own copy. The reads hold such a case whatever `mappings_after` its entry records: the
+//! pass takes an end digest equal to the recorded one as well as the null of a release, and both
+//! are the receipt's own word, so a receipt whose end digest alone was changed reaches the same
+//! reads. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
 //! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's
 //! own execution: behind the start event the case records under `start`, which the log must hold
@@ -66,7 +70,9 @@
 //! such line of the two transcripts into the log, and the reads repeat the relay's reading of a
 //! line here, by [`observation`], since the relay's module is built on Linux alone. A run that
 //! printed no such line earns no credit by another run's events in the log. A writer who changes
-//! the transcripts as well as the receipt is not refused.
+//! the transcripts as well as the receipt is not refused. Of the recorded `mappings.sha256`, which
+//! no file of the run states apart from the two observations, one change in the receipt alone is
+//! not refused: a change to the digest that the log and the transcripts already hold.
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
@@ -119,7 +125,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::hardware_lane::defects::{ENDED, RELEASED_RECORDS, released};
+use crate::hardware_lane::defects::{ENDED, RELEASED_RECORDS, releases};
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
@@ -134,6 +140,10 @@ const TRANSCRIPTS: [(&str, &str); 2] =
 
 /// The observer directory's name under a sweep's artifacts directory where the sweep is given none.
 const OBSERVER: &str = "observer";
+
+/// The words a reason opens with for a release case whose entry records an end digest: the case is
+/// a release by what the manifest declares, and the pass's words for a null do not hold of it.
+const DECLARED: &str = "is a release by its declared inputs";
 
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
@@ -215,7 +225,8 @@ struct Events {
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
 ///    under the same episode, of the same status, does not stand for it.
-/// 7. For a case that [`released`] reads as a release, the case's `start`, the start event the
+/// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
+///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
 ///    carry the section's `episode`, `profile` and `role` and the case's `id`. One of the log's
 ///    events of kind `start` for that episode, profile, role and case must equal the case's `start`
@@ -229,7 +240,10 @@ struct Events {
 ///    each line by [`observation`]. For each name of [`RELEASED_RECORDS`], exactly one line of
 ///    the two transcripts must state an observation of that name, and its detail must be the
 ///    recorded `mappings.sha256`. The defect names the first name the transcripts do not print
-///    so. A fault of [`released`], which the pass returns ahead of these reads, is a defect here.
+///    so. Each of these defects opens with the pass's words for a null end digest where the
+///    entry's `mappings_after` is null, and with the words that the case is a release by its
+///    declared inputs where it is not. A fault of [`releases`], which the pass returns ahead of
+///    these reads, is a defect here.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -566,7 +580,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
     let (Some(role), Some(declared), Some(entry)) = (held.role, declared, entry) else {
         return None;
     };
-    let digest = match released(role, declared, entry) {
+    let digest = match releases(role, declared, entry) {
         Ok(Some(digest)) => digest,
         Ok(None) => return None,
         Err(fault) => {
@@ -574,13 +588,15 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
         }
     };
     let start = keyed(Some(entry), "start");
+    let null = matches!(entry.get("mappings_after"), Some(Value::Null));
+    let said = if null { ENDED } else { DECLARED };
     let starts = events.starts.iter();
     let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
     let Some((started, _)) = starts.find(|(_, event)| equal(event, start)) else {
         return Some(text!(
             name,
             " ",
-            ENDED,
+            said,
             ": the observer's log ",
             log,
             " does not hold the start event the case records"
@@ -598,7 +614,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             return Some(text!(
                 name,
                 " ",
-                ENDED,
+                said,
                 ": the observer's log ",
                 log,
                 " does not hold one observation ",
@@ -622,7 +638,7 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             return Some(text!(
                 name,
                 " ",
-                ENDED,
+                said,
                 ": the case's transcripts do not print the observation ",
                 record,
                 " once, with the recorded digest"
