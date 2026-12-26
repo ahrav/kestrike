@@ -477,6 +477,11 @@
      "path": "crates/kestrike/src/bind/kind.rs",
      "symbol": "pub fn stated",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
     }
    ],
    "alarms": [],

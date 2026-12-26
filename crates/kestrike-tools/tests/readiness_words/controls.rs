@@ -1648,23 +1648,16 @@ fn a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook orders the release
 /// behind a refused attach once the owner's process has ended, in the place of the sentence on the two
-/// confirmations of a detach and of a normal end, fails: each failure is of a row of the bind runbook
-/// whose mark holds that sentence.
+/// confirmations of the attach's return and of the process's own exit, fails: each failure is of a row of the
+/// bind runbook whose mark holds that sentence.
 #[test]
 fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence()
  {
-    let on_the_end = "Otherwise run that release once the owner's process has ended, as the owner's \
-                      operator confirms";
-    let failures = bind_runbook_walked(&|text| {
-        replaced(
-            &text,
-            "Run that release only where",
-            "by its own exit",
-            on_the_end,
-        )
-    });
+    let confirmations = "Third, the owner's operator's confirmation of both";
+    let on_the_end = "Third, the owner's operator's word that the owner's process has ended";
+    let failures =
+        bind_runbook_walked(&|text| replaced(&text, confirmations, "by its own exit", on_the_end));
     let row = "document docs/runbooks/failover/RB-bind-volume.md: key ";
-    let confirmations = "Run that release only where the owner's operator confirms both";
     let failed = |line: &String| line.contains(row) && line.contains(confirmations);
     assert!(
         !failures.is_empty() && failures.iter().all(failed),
