@@ -2953,14 +2953,20 @@ fn a_nomination_revalidates_only_while_the_declaring_owner_omits_its_tenure() {
         .find(|n| n.shard.get() == 2)
         .expect("shard 2's nomination of the fourth window");
     assert!(valid(&w, &second, 41));
+    assert!(w.stands(&second, 41, clock(41), true));
     let both = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
     w.heartbeat(&listing(11, 5, &both), key, 42).unwrap();
     assert!(
         !valid(&w, &second, 43),
         "the owner's last unhealthy heartbeat lists the tenure"
     );
+    assert!(
+        !w.stands(&second, 43, clock(43), true),
+        "a nomination of a listed tenure stands no longer"
+    );
     w.heartbeat(&listing(11, 6, &neighbour), key, 44).unwrap();
     assert!(valid(&w, &second, 45), "the next one omits it again");
+    assert!(w.stands(&second, 45, clock(45), true));
 }
 
 #[test]
