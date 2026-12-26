@@ -1729,9 +1729,12 @@ fn a_suite_that_makes_a_link_at_exit_txt_gets_its_code_in_a_file_of_the_lane_s_o
     let lane = Lane::new();
     let kept = lane.path("kept.txt");
     fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
-    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "judge"]);
+    let functions = cut(
+        &lane_script(),
+        &["on_signal", "deadline", "fail", "commit_check", "judge"],
+    );
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LANE_COMMIT= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}trap on_signal TERM INT\n\
          RUN=(bash -c 'ln -s \"$KEPT\" \"$EVIDENCE/exit.txt\"; echo ran')\njudge 30s --cfg ordinary\n"
     );
@@ -1754,9 +1757,12 @@ fn a_judged_suite_writes_its_output_and_its_exit_through_no_link_left_at_their_n
     let lane = Lane::new();
     let kept = lane.path("kept.txt");
     fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
-    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "judge"]);
+    let functions = cut(
+        &lane_script(),
+        &["on_signal", "deadline", "fail", "commit_check", "judge"],
+    );
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LANE_COMMIT= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}trap on_signal TERM INT\n\
          for name in run.txt exit.txt report.json; do ln -s \"$KEPT\" \"$EVIDENCE/$name\"; done\n\
          RUN=(echo ran)\njudge 30s --cfg ordinary\n"

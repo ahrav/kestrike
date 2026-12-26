@@ -45,6 +45,8 @@ mod intake;
 mod items;
 mod lane;
 #[cfg(target_os = "linux")]
+mod lane_end;
+#[cfg(target_os = "linux")]
 mod lane_evidence;
 mod lane_listings;
 #[cfg(target_os = "linux")]
@@ -167,6 +169,8 @@ pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 pub use peak::{peak_gap, run_gap};
 pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
+#[cfg(target_os = "linux")]
+pub(crate) use receipt::COMMIT_RECORD;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 pub use records::unlisted;
