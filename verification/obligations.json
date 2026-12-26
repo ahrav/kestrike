@@ -25655,7 +25655,8 @@
         "oracle::drop_tests::the_monitor_fails_a_cold_recovery_behind_a_fence_that_carries_a_cut",
         "oracle::drop_tests::the_monitor_counts_no_drop_of_another_tenure_or_another_cut",
         "oracle::drop_tests::a_drop_step_of_a_tenure_with_no_fence_is_malformed",
-        "oracle::drop_tests::a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_the_cut"
+        "oracle::drop_tests::a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_the_cut",
+        "oracle::drop_tests::a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_that_reads_it"
       ],
       "controls": [
         {
