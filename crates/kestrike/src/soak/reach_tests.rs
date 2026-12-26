@@ -5496,7 +5496,8 @@ fn on_the_report_basis_another_holder_s_report_at_the_first_poll_behind_serving_
         let failure = soak.close().failure;
         (failure, printed(failure))
     };
-    let keep = "kestrike-soak: remedy: keep the receipt and the volume as they stand";
+    let keep = "kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where one \
+                stands, and the volume as they stand";
     let (failure, lines) = ended(false);
     assert_eq!(
         failure,

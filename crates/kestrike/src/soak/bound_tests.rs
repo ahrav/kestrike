@@ -3359,7 +3359,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces what this run wrote"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
                     .to_owned()
             )
         )
@@ -3381,6 +3381,24 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
                     .to_owned()
             )
         )
+    );
+    let taken = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::EEXIST)),
+        withdrawn: None,
+    };
+    let (status, diagnostic) = soak_status(Ok(Some((taken, Reach::Shared))), receipt);
+    assert_eq!(
+        (
+            status,
+            diagnostic.as_deref().and_then(|lines| lines.lines().nth(3))
+        ),
+        (
+            1,
+            Some(
+                "kestrike-soak: the receipt receipts/soak holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
+            )
+        ),
+        "a first line that found an entry at the partial receipt's name"
     );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,

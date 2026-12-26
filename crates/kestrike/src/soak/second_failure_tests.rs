@@ -27,8 +27,8 @@ const CONFIG: SoakConfig = SoakConfig {
     patience: Duration::from_secs(10),
 };
 
-const KEEPS: &str =
-    "keep the receipt and the volume as they stand until someone has read them: start no run";
+const KEEPS: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they \
+     stand until someone has read them: start no run";
 
 type Plain<'s, 'a, W> = Soak<'s, 'a, TestPlatform, SimDisk, W>;
 

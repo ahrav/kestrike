@@ -50,6 +50,10 @@ impl ReceiptError {
             code: error.raw_os_error(),
         }
     }
+
+    pub(super) fn exists(&self) -> bool {
+        self.code == Some(libc::EEXIST)
+    }
 }
 
 impl fmt::Display for ReceiptError {
@@ -183,7 +187,7 @@ impl fmt::Display for SoakFailure {
     }
 }
 
-const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces what this run wrote";
+const KEEP: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt";
 
 const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands";
 
@@ -203,7 +207,7 @@ macro_rules! rerun {
         concat!(
             "this run proves nothing about the volume",
             $what,
-            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces what this run wrote"
+            " once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
         )
     };
 }

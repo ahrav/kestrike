@@ -639,7 +639,7 @@ pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
 
 const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
      kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
-     kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces what this run wrote\n\
+     kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt\n\
      kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself";
 
 #[test]
@@ -2233,7 +2233,7 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     );
 }
 
-const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces what this run wrote";
+const KEEP: &str = "keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt";
 
 #[test]
 fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
@@ -2530,7 +2530,7 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
                 Act::Rerun => assert!(
                     remedy.starts_with("this run proves nothing about the volume")
                         && remedy.contains("run the soak again")
-                        && remedy.ends_with(" once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces what this run wrote"),
+                        && remedy.ends_with(" once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"),
                     "{failure:?}: {remedy}"
                 ),
                 Act::Step(step) => assert!(

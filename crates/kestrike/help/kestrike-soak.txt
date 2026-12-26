@@ -135,9 +135,12 @@ order holds until the write of the receipt's `concluded` line has returned,
 with the rename of a partial receipt behind it,
 and the run's last lines on standard error follow it under the signal's
 inherited action. A drained
-stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
-soak line of its receipt reads `lifecycle: drained` and its last line
-`"concluded": "failed"`. SIGINT and SIGHUP end a
+stop exits 1 behind a teardown that succeeds, and the soak line of its
+receipt reads `lifecycle: drained` and its last line
+`"concluded": "failed"`. Its failure is `Interrupted`, whose act is a
+rerun, or the failure that its close met where that failure's act names a
+step or keeps the volume: the run then prints that failure's three lines
+and names `Interrupted` on its `replaced:` line. SIGINT and SIGHUP end a
 run where it stands.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
@@ -172,13 +175,19 @@ run concludes. The run's lines go to a partial receipt beside it,
 The run replaces no entry at that name: where one stands, the open refuses
 the run with `<path>.partial exists`, and where one appears behind the open
 the run's first line fails with `File exists`. The entry keeps its bytes
-either way; move it to another name, which keeps what it holds, before the
+either way. Read an entry that stands there, and the lines of the run that
+left it, ahead of any run on that run's volume: where that run was killed
+or parked, or ended on a failure whose act keeps the volume, start no run
+and escalate with the entry; where its act was a rerun, or the entry is no
+run's, move it to another name, which keeps what it holds, before the
 next run at the path. Ahead of its first byte the partial receipt takes the
 owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
-open; where the file system refuses the group or the ACL, the run's first
-line fails. Behind the `concluded` line
+open, and so is a run that cannot give the group, the ACL or the permission
+bits to a new file in the receipt's directory. On a file system that makes
+no file with no name the open gives no such file its access, and the run's
+first line fails there. Behind the `concluded` line
 the run syncs the partial receipt, renames it over the receipt's name and
 syncs the directory. The receipt's name therefore holds a whole receipt,
 one that ends in its `concluded` line, or the empty file that the open made
@@ -310,11 +319,14 @@ lock and before it accesses a device. The open refuses a block device, a
 FIFO with no reader, a regular file that another run holds as its receipt,
 a regular receipt beside which a partial receipt stands or whose name holds
 another entry than the opened one, a regular receipt of another user for a
-run that is not root,
+run that is not root, a regular receipt at its own name that is a mount
+point, since a rename over a mount point fails, one whose directory takes
+no new file, one whose access the run cannot give to a new file,
 and a path of 4,096 bytes or more; a refusal names its cause. Behind its
 checks the open asks for room for one block of 4,096 bytes. For a regular
-receipt at its own name, whose run writes a partial receipt, it writes the
-block to a file with no name in the receipt's directory and drops that
+receipt at its own name, whose run writes a partial receipt, it makes a
+file with no name in the receipt's directory, gives it the access of the
+receipt that stood, writes the block to it and drops that
 file: the receipt that stood takes no byte and no block. For a regular file
 that takes its lines in place it reserves that block behind the file's end
 and reads
@@ -388,15 +400,21 @@ Exit status, each with what stands behind it:
      act was a rerun, a line `kestrike-soak: replaced:` ahead of the three
      names the earlier one. The act is one of three: the run proves nothing and runs
      again, once this process has exited and with a receipt path of its
-     own; a named step comes first; or the receipt and the volume stay
-     as they stand until someone has read them. A receipt that refuses the
+     own; a named step comes first; or the receipt, a partial receipt
+     beside it and the volume stay as they stand until someone has read
+     them. A receipt that refuses the
      run's last line turns a run with no failure into this status. A
      receipt that takes its lines in place holds the lines the run wrote,
      and a failed receipt write leaves it short of them. A regular receipt
      at its own name keeps what stood there while its partial receipt
      stands, which then holds the lines the run wrote; where the rename had
-     begun, the receipt's name holds them. A further line
-     on standard error names that receipt. In the device
+     begun, the receipt's name holds them. Where the run's receipt is not
+     confirmed as its whole receipt, one further line on standard error
+     says so and tells where the run's lines stand: behind the three lines
+     of a failed receipt write, and ahead of the three lines of any other
+     failure. Where a failed first line found another writer's entry at
+     the partial receipt's name, that line says that neither file holds a
+     line of this run. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
      the record stands on standard output. For --version or -V, the build
      recorded no revision or standard output refused the answer.
@@ -418,7 +436,10 @@ Exit status, each with what stands behind it:
      store, the device claim, the controller attach and each step up to
      the volume attach, with a stop error behind one of them. An error
      behind that write leaves the lines the run wrote, and the receipt
-     ends `"concluded": "error"`. In the device
+     ends `"concluded": "error"`; where that line or an earlier one did
+     not reach the receipt, a line on standard error ahead of the error
+     says that the receipt is not confirmed as the run's whole receipt.
+     In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
      no receipt, and what standard output holds is used only under status

@@ -28,6 +28,11 @@ const ACCESS_ACL: &CStr = c"system.posix_acl_access";
 /// The kernel limits an extended attribute's value to 64 KiB.
 const ACL_BYTES: usize = 64 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static UNGIVEN: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 pub(super) struct Access {
     owner: u32,
     group: u32,
@@ -76,7 +81,11 @@ impl Access {
     }
 
     /// The caller creates `file` with mode `0o600`.
-    fn give(&self, file: &File) -> io::Result<()> {
+    pub(super) fn give(&self, file: &File) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(code) = UNGIVEN.take() {
+            return Err(io::Error::from_raw_os_error(code));
+        }
         let own = file.metadata()?;
         if (own.uid(), own.gid()) != (self.owner, self.group) {
             std::os::unix::fs::fchown(file, Some(self.owner), Some(self.group))?;

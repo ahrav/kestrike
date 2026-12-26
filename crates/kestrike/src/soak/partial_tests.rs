@@ -243,8 +243,12 @@ fn a_new_receipt_stays_empty_at_its_name_until_its_concluded_line() {
     assert_eq!(concluded, (Some(lines(&[RUN, &passed()])), None));
 }
 
-const EXISTS: &str = "exists, and the run writes its lines to a new file of that name: move the entry to another \
-                      name, which keeps what it holds, and run again";
+const EXISTS: &str = "exists and keeps what it holds: a run that was killed, that parked or whose receipt was not \
+                      published leaves its lines in a file of that name. Read the entry and that run's printed \
+                      lines ahead of any run on its volume. Where that run was killed or parked, or its act \
+                      keeps the volume, start no run and escalate with the entry. Where its act was a rerun, \
+                      or the entry is no run's, move the entry to another name, which keeps what it holds, \
+                      and run again";
 
 #[test]
 fn an_entry_at_the_partial_s_name_refuses_the_open_and_the_entry_and_the_receipt_keep_their_bytes()
@@ -769,4 +773,224 @@ fn a_directory_sync_that_fails_behind_the_rename_fails_the_run_with_its_receipt_
         }))
     );
     assert_eq!(left, (Some(lines(&[RUN, &passed()])), None));
+}
+
+#[test]
+fn a_wait_that_ends_while_the_rename_runs_fails_the_conclusion_with_the_run_s_receipt_at_its_name()
+{
+    let state = state("partial-wait-in-rename");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let gate = Gated::at(Attempt::Publish(Step::Settle));
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    let line = concluded_line(&Ok(None));
+    let waited =
+        (receipt.conclude(&line, Duration::from_millis(100))).map_err(|error| error.kind());
+    let reached = gate.reached.recv_timeout(Duration::from_secs(20)).is_ok();
+    let held = both(&path);
+    drop(gate.release);
+    ended(receipt);
+    let left = both(&path);
+    drop(lock);
+    remove(&state);
+    assert!(
+        reached,
+        "premise: the output thread waited behind the rename, ahead of the directory's sync"
+    );
+    assert_eq!(waited, Err(io::ErrorKind::TimedOut));
+    let published = (Some(lines(&[RUN, &passed()])), None);
+    assert_eq!(
+        (held, left),
+        (published.clone(), published),
+        "(while the output thread waits, once it has ended)"
+    );
+}
+
+const UNCONFIRMED: &str = "kestrike-soak: this run's receipt is not confirmed as its whole receipt: No space left \
+                           on device (os error 28). The lines this run wrote stand in the file of the receipt's \
+                           name with .partial behind it where this run made that file, and the receipt's name \
+                           then holds what stood before the run. A receipt that took its lines in place, or \
+                           whose rename had begun, holds them itself\n";
+
+const KEPT: &str = "kestrike-soak: Bytes { key: 3, generation: 7 }\n\
+                    kestrike-soak: cause: a complete read of key 3 returned bytes other than the content of \
+                    generation 7, which the soak published under that key\n\
+                    kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where \
+                    one stands, and the volume as they stand until someone has read them: start no run, \
+                    release, bind or zeroing on this volume, and escalate with this failure's lines and both \
+                    files. A partial file that this run made holds this run's lines, and the receipt's name \
+                    then holds what stood before the run. A next run that concludes at the same receipt path \
+                    replaces the receipt";
+
+#[test]
+fn a_run_that_ends_on_another_failure_or_an_error_prints_one_line_for_a_receipt_it_did_not_publish()
+{
+    const ID: &str = "soak::partial::tests::a_run_that_ends_on_another_failure_or_an_error_prints_one_line_for_a_receipt_it_did_not_publish";
+    crate::exact_child::run(ID, Duration::from_secs(120), || {
+        use std::os::fd::AsFd;
+
+        use super::super::bound::soak_status;
+        use crate::failover::records::Reach;
+        let state = state("partial-unpublished-beside");
+        let path = state.join("receipt");
+        let log = state.join("printed");
+        let lock = Held::acquire(&state).unwrap();
+        let bytes = SoakFailure::Bytes {
+            key: 3,
+            generation: 7,
+        };
+        let withdrawn = crate::soak_tests::another_holder();
+        let beside = SoakFailure::Receipt {
+            error: ReceiptError::of(&io::Error::from_raw_os_error(libc::ENOSPC)),
+            withdrawn: Some(withdrawn),
+        };
+        let rows = [
+            ("wrong bytes, the line refused", Ok(Some(bytes)), 3, true),
+            (
+                "an error, the line refused",
+                Err("drain: refused".to_owned()),
+                3,
+                true,
+            ),
+            (
+                "a failed line beside a withdrawal",
+                Ok(Some(beside)),
+                3,
+                false,
+            ),
+            ("wrong bytes, the line written", Ok(Some(bytes)), 0, false),
+        ];
+        let mut seen = Vec::new();
+        for (what, outcome, full, told) in rows {
+            fs::write(&path, EARLIER).unwrap();
+            let file = fs::File::create(&log).unwrap();
+            full_at(full);
+            let mut receipt = opened(&path, &lock);
+            put(&mut receipt, RUN).unwrap();
+            put(&mut receipt, CUT).unwrap();
+            let begun = Begun {
+                receipt,
+                begun: true,
+            };
+            let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
+                concluded(begun, outcome.clone(), Duration::from_secs(20))
+            });
+            super::super::acceptance_tests::until("the output threads never ended", || {
+                WRITERS.unfinished() == 0
+            });
+            let printed = fs::read_to_string(&log).unwrap();
+            let published = read(&partial(&path)).is_none();
+            if !published {
+                fs::remove_file(partial(&path)).unwrap();
+            }
+            seen.push((what, ended.ok(), printed, published));
+            let expected = match told {
+                true => UNCONFIRMED.to_owned(),
+                false => String::new(),
+            };
+            let last = seen.last().unwrap();
+            assert_eq!(
+                (last.1.as_ref(), last.2.as_str(), last.3),
+                (Some(&outcome), expected.as_str(), full == 0),
+                "{what}: (the outcome stands, the line on standard error, the receipt was published)"
+            );
+        }
+        fs::remove_file(&log).unwrap();
+        drop(lock);
+        remove(&state);
+        let (status, lines) = soak_status(Ok(Some((bytes, Reach::Shared))), &path);
+        assert_eq!(
+            (status, lines.as_deref()),
+            (1, Some(KEPT)),
+            "the lines behind the receipt's own line"
+        );
+    });
+}
+
+const CUT_CHILD: &str =
+    "soak::partial::tests::the_child_of_the_cut_case_concludes_up_to_its_rename";
+const CUT_STATE: &str = "KESTRIKE_SOAK_PARTIAL_CUT_STATE";
+const AT_THE_RENAME: &str = "cut ahead of the rename";
+
+#[test]
+fn the_child_of_the_cut_case_concludes_up_to_its_rename() {
+    if !crate::exact_child::is_child(CUT_CHILD) {
+        return;
+    }
+    crate::exact_child::report(&crate::exact_child::entered(CUT_CHILD));
+    let state = PathBuf::from(std::env::var_os(CUT_STATE).expect("the parent names the state"));
+    let path = state.join("receipt");
+    let lock = Held::acquire(&state).unwrap();
+    AT_ATTEMPT.set(Some(Box::new(|attempt| {
+        if attempt == Attempt::Publish(Step::Rename) {
+            crate::exact_child::report(AT_THE_RENAME);
+            std::thread::sleep(Duration::from_secs(600));
+            std::process::exit(4);
+        }
+        Ok(())
+    })));
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    let concluded = conclude(&mut receipt);
+    crate::exact_child::report(&format!("concluded with no cut: {concluded:?}"));
+}
+
+#[test]
+fn a_process_cut_between_the_partial_file_s_sync_and_its_rename_leaves_both_files_and_refuses_the_next_run()
+ {
+    use std::ffi::OsStr;
+    use std::time::Instant;
+
+    use crate::exact_child::{ExactChild, Outcome};
+    let state = state("partial-cut-at-rename");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let env = [(CUT_STATE, OsStr::new(&state))];
+    let mut child = ExactChild::spawn(CUT_CHILD, &env).unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut reports = Vec::new();
+    let killed = loop {
+        let Some(report) = child.next_report(until) else {
+            panic!(
+                "the child never reached its rename: {reports:?}\n{:?}",
+                child.finish(until)
+            );
+        };
+        let at = report == AT_THE_RENAME;
+        reports.push(report);
+        if at {
+            break child.kill();
+        }
+    };
+    let left = both(&path);
+    let lock = Held::acquire(&state).unwrap();
+    let next = Locked::under(&lock)
+        .open_receipt(&path, &inputs())
+        .map(drop);
+    let kept = both(&path);
+    drop(lock);
+    remove(&state);
+    assert!(
+        matches!(
+            killed,
+            Outcome::Crashed {
+                signal: libc::SIGKILL,
+                ..
+            }
+        ),
+        "the child dies by the kill: {killed:?}"
+    );
+    let whole = (Some(EARLIER.to_owned()), Some(lines(&[RUN, &passed()])));
+    assert_eq!(
+        left, whole,
+        "the earlier receipt at its name, and the run's lines with its concluded line in the partial file"
+    );
+    assert_eq!(
+        next,
+        Err(format!("receipt: {}.partial {EXISTS}", path.display())),
+        "the next run at the path"
+    );
+    assert_eq!(kept, whole, "behind the refused open");
 }

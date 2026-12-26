@@ -3301,8 +3301,12 @@ fn a_run_behind_a_stalled_one(name: &str, attempt: Attempt) {
     assert_eq!(
         refused,
         Some(format!(
-            "receipt: {}.partial exists, and the run writes its lines to a new file of that name: move the \
-             entry to another name, which keeps what it holds, and run again",
+            "receipt: {}.partial exists and keeps what it holds: a run that was killed, that parked or whose \
+             receipt was not published leaves its lines in a file of that name. Read the entry and that \
+             run's printed lines ahead of any run on its volume. Where that run was killed or parked, or \
+             its act keeps the volume, start no run and escalate with the entry. Where its act was a \
+             rerun, or the entry is no run's, move the entry to another name, which keeps what it holds, \
+             and run again",
             path.display()
         )),
         "the next run's open while the first run's partial file stands"
@@ -5059,6 +5063,9 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
             let lock = OwnerLock::acquire(&state).unwrap();
             let (standing, fresh) = (outside.join("standing"), outside.join("fresh"));
             fs::write(&standing, EARLIER).unwrap();
+            let (in_place, link) = (outside.join("in-place"), outside.join("link"));
+            fs::write(&in_place, EARLIER).unwrap();
+            std::os::unix::fs::symlink(&in_place, &link).unwrap();
             assert!(
                 crate::storage::device::connect::file_size_signal_blocked(),
                 "premise: a write past the limit returns EFBIG on this thread"
@@ -5071,6 +5078,8 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
                 (&fresh, stood),
                 (&fresh, 4095),
                 (&fresh, 4096),
+                (&link, stood + 4095),
+                (&link, stood + 4096),
             ];
             let allocated = fs::metadata(&standing).unwrap().blocks();
             let seen = rows.map(|(path, limit)| {
@@ -5100,18 +5109,23 @@ fn a_receipt_whose_file_takes_no_further_block_is_refused_at_the_open_and_keeps_
                     (refused(&fresh), 1, absent()),
                     (refused(&fresh), 1, absent()),
                     (None, 1, Ok(Vec::new())),
+                    (refused(&link), 0, Ok(EARLIER.to_vec())),
+                    (None, 0, Ok(EARLIER.to_vec())),
                 ],
                 "(the refusal, the files the open staged, the bytes at the receipt's name) under a file size \
                  limit of 25, 4,095 and 4,096 bytes, for a standing receipt of 25 bytes, whose run writes a \
-                 partial file from its first byte, and for an absent receipt"
+                 partial file from its first byte, and for an absent receipt; and under a limit of 4,095 and \
+                 of 4,096 bytes past the end of a receipt of 25 bytes opened through a symbolic link, which \
+                 takes its lines in place"
             );
             assert_eq!(
                 grown, 0,
                 "the 512-byte blocks the opens added to the standing receipt"
             );
             assert_eq!(
-                entries, 2,
-                "the refused opens leave the standing receipt alone, and the admitted one made the absent"
+                entries, 4,
+                "the refused opens leave the two standing receipts and the link alone, and the admitted one \
+                 made the absent"
             );
         },
     );
@@ -5422,4 +5436,190 @@ fn a_partial_file_and_its_published_receipt_hold_the_access_acl_of_the_receipt_t
              mode))"
         );
     }
+}
+
+fn listed(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_access_the_run_cannot_give_to_a_new_file_refuses_the_open_and_makes_no_partial_file() {
+    use super::super::partial::UNGIVEN;
+    let state = state("receipt-access-ungiven");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    UNGIVEN.set(Some(libc::EPERM));
+    let refused = open_receipt(&receipt, &lock).err();
+    let given = UNGIVEN.take().is_none();
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(
+        given,
+        "premise: the open gave the receipt's access to a file"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: the run cannot give the receipt's owner, group, access ACL and permission bits to a \
+             new file in its directory: Operation not permitted (os error 1)",
+            receipt.display()
+        ))
+    );
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+#[test]
+fn a_receipt_directory_that_takes_no_new_file_refuses_the_open_on_a_line_that_names_that_cause() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: root makes a file in a directory of mode 0o555"
+        );
+        return;
+    }
+    let state = state("receipt-directory-unwritable");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let refused = open_receipt(&receipt, &lock).err();
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: the run writes its lines to a new file in the receipt's directory and cannot make a \
+             file there: Permission denied (os error 13)",
+            receipt.display()
+        ))
+    );
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+#[test]
+fn a_standing_receipt_of_another_user_refuses_the_open_of_a_run_that_is_not_root() {
+    use std::os::unix::fs::MetadataExt;
+    let state = state("receipt-other-user");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"an earlier receipt").unwrap();
+    let owner = fs::metadata(&receipt).unwrap().uid();
+    let other = owner.checked_add(1).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    AS_USER.set(Some(other));
+    let refused = open_receipt(&receipt, &lock).err();
+    let asked = AS_USER.take().is_none();
+    AS_USER.set(Some(0));
+    let as_root = open_receipt(&receipt, &lock).map(drop);
+    let left = (read(&receipt), listed(&outside));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(asked, "premise: the open read the run's user");
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {} belongs to user {owner}, and a run of user {other} cannot give that owner to the file \
+             it publishes there: run as that user or as root, or name a receipt of this run's user",
+            receipt.display()
+        ))
+    );
+    assert_eq!(as_root, Ok(()), "the control: a run of user 0");
+    assert_eq!(
+        left,
+        (Ok(b"an earlier receipt".to_vec()), vec!["receipt".into()]),
+        "(the receipt's bytes, the entries of its directory)"
+    );
+}
+
+fn mounted_open(state: &Path, receipt: &Path, other: &Path, note: &Path) -> i32 {
+    use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
+    }
+    if let Err(code) = mount_code(other, receipt, c"", libc::MS_BIND) {
+        return code;
+    }
+    let Ok(lock) = Held::acquire(state) else {
+        return NO_LOCK;
+    };
+    noted_open(receipt, &lock, note)
+}
+
+#[test]
+fn a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_their_bytes() {
+    run_body(
+        "soak::receipt::tests::a_receipt_that_is_a_mount_point_is_refused_at_the_open_and_both_files_keep_their_bytes",
+        MOUNT_DEADLINE,
+        || {
+            const EARLIER: &[u8] = b"an earlier receipt";
+            const MOUNTED: &[u8] = b"the file mounted at the receipt's name";
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let state = state("receipt-mount-point");
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let [receipt, other, note] =
+                ["receipt", "other", "note"].map(|name| outside.join(name));
+            fs::write(&receipt, EARLIER).unwrap();
+            fs::write(&other, MOUNTED).unwrap();
+            let code = in_a_copy_by(until, || mounted_open(&state, &receipt, &other, &note));
+            let refusal = fs::read_to_string(&note).ok();
+            let kept = [&receipt, &other].map(|path| read(path));
+            let entries = listed(&outside);
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            if code == NO_MOUNT {
+                return not_run("this host refuses a mount in a user and mount namespace");
+            }
+            assert_eq!(
+                (code, refusal),
+                (
+                    REFUSED,
+                    Some(format!(
+                        "receipt: {} is a mount point: the run publishes a regular receipt by a rename over its \
+                         name, and a rename over a mount point fails. Name a receipt that stands on its \
+                         directory's mount",
+                        receipt.display()
+                    ))
+                ),
+                "(the copy's exit code, the refusal)"
+            );
+            assert_eq!(
+                kept,
+                [Ok(EARLIER.to_vec()), Ok(MOUNTED.to_vec())],
+                "(the receipt under the mount, the mounted file)"
+            );
+            assert_eq!(
+                entries,
+                ["note", "other", "receipt"],
+                "the refused open makes no partial file"
+            );
+        },
+    );
 }

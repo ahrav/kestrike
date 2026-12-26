@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -190,12 +190,17 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the partial receipt, renames it over the receipt's name and syncs the directory, so the receipt's name holds
   a whole receipt, one that ends in its `concluded` line, or the empty file the open made where none stood. A
   run that is killed, that parks or whose receipt line fails ahead of the rename leaves the lines it wrote in
-  the partial receipt and the receipt's name as it stood: move the partial receipt to another name, which keeps
-  its lines, before a next run at that path, which is refused while it stands. Across a power cut only what a
+  the partial receipt and the receipt's name as it stood. A next run at that path is refused while the partial
+  receipt stands, and the refusal's line gives its rule: a partial receipt of a run that was killed or parked,
+  or that ended on a failure whose act keeps the volume, is evidence, so start no run and escalate to
+  `{escalation_owner}` with it; only where that run's act was a rerun, or the entry is no run's, move it to
+  another name, which keeps its lines, and run again. Across a power cut only what a
   sync covered is kept: the run syncs the partial receipt once, ahead of the rename, so a partial receipt can
   come back short or absent. The published receipt is a new file with the owner, the group, the access ACL and
   the permission bits of the receipt that stood, and a hard link to the earlier receipt keeps the earlier
-  receipt; a run that is neither root nor the receipt's owner is refused at the open. The run renames
+  receipt; a run that is neither root nor the receipt's owner is refused at the open, and so are a run that
+  cannot give that access to a new file in the receipt's directory, a receipt whose directory takes no new
+  file, and a receipt that is a mount point, over which a rename fails. The run renames
   only where the receipt's directory, its name and the partial receipt's name led to what it opened at its last
   look ahead of the rename; where one leads elsewhere there the `concluded` line fails with `Stale file handle`
   and each entry stays. The look and the rename are two calls: let no other program move, create or remove
@@ -210,7 +215,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   cover the open, and the `concluded` line shares one with the sync and the rename behind it. A line that fails or
   outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it is not
   confirmed as this run's whole receipt, and the lines the run wrote stand in the partial receipt where that
-  file stands, or in a receipt that took its lines in place or whose rename had begun. The soak polls
+  file stands, or in a receipt that took its lines in place or whose rename had begun; where the first line
+  failed with `File exists`, the line says that neither file holds a line of the run. The soak polls
   the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
@@ -232,8 +238,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   kill or a receipt line that failed, and no pass. A last line whose write outlasts
   its bound can still land whole, so a receipt can end `passed` beside exit 1 with `Receipt`: that is no pass. A receipt that refuses the
   `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
-  4,096 bytes: for a regular receipt at its own name it writes the block to a file with no name in the
-  receipt's directory and drops that file, and for a regular file that takes its lines in place it reserves
+  4,096 bytes: for a regular receipt at its own name it makes a file with no name in the
+  receipt's directory, gives it the access of the receipt that stood, writes the block to it and drops that
+  file, and for a regular file that takes its lines in place it reserves
   the block behind the file's end, with no byte written and the
   length kept,
   and reads the file size limit; where the file system has no room for it, the run exits 2 with
@@ -246,8 +253,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
-  once this process has exited and with a receipt path of its own, since a run at the same receipt path
-  replaces what this run wrote. A
+  once this process has exited and with a receipt path of its own, since a run that concludes at the same
+  receipt path replaces the receipt. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
   replacement, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
@@ -255,9 +262,13 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   and to run again once the process has exited, with a receipt path of its own where the receipt is a file: a
   run at the same path replaces what this run wrote, and it is refused while the partial receipt stands. A
   failed receipt line beside a withdrawal keeps the volume, as every other
-  failure does. For every other failure the receipt and the volume stay as they stand until someone has read them:
+  failure does. For every other failure the receipt and the volume stay as they stand until someone has read them,
+  and so does a partial receipt beside the receipt:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
-  lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
+  lines, the receipt and that partial receipt. A partial receipt that the run made holds the run's lines, and
+  the receipt's name then holds what stood before the run: a line `kestrike-soak: this run's receipt is not
+  confirmed as its whole receipt`, ahead of the three lines of such a failure or of an error, says that the
+  run's last receipt line or an earlier one did not reach the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
   with the withdrawal's cause.
 - A second failure inside the close: the first failure a run records is the run's, with one rule for its
   close. Where the recorded failure's act is a rerun (`Interrupted`, `Inconclusive`, or a failed receipt line
@@ -363,8 +374,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line it can end the process where it stands. That order holds until the write of the receipt's `concluded`
   line has returned; the run's last lines on standard error follow it under the signal's inherited action.
   The receipt's lifecycle line is written ahead of the controller's
-  stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
-  receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
+  stop, the unregistration and the detach. Where these succeed, a drained stop exits 1, its
+  receipt's soak line reading `lifecycle: drained`. Its failure is `Interrupted`, whose act is a rerun, or the
+  failure that its close met where that failure's act names a step or keeps the volume: the run then prints
+  that failure's three lines, names `Interrupted` on its `replaced:` line, and the failure's act is the one to
+  follow. Where one of the three fails, the run exits 2 behind the same receipt
   line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line, where the
   receipt takes it, reads
   `concluded: failed` and the run exits 1; where the stop, the unregistration or the detach is refused, the last

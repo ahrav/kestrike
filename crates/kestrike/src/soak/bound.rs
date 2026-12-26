@@ -819,8 +819,21 @@ pub(super) fn concluded<W: Concluding>(
                 withdrawn: None,
             }))
         }
-        (_, outcome) => outcome,
+        (Err(error), outcome) => {
+            if !matches!(outcome, Ok(Some(SoakFailure::Receipt { .. }))) {
+                complain(unconfirmed_line(&error));
+            }
+            outcome
+        }
+        (Ok(()), outcome) => outcome,
     }
+}
+
+/// [`soak_status`] prints its own line for a [`SoakFailure::Receipt`].
+fn unconfirmed_line(error: &std::io::Error) -> String {
+    format!(
+        "kestrike-soak: this run's receipt is not confirmed as its whole receipt: {error}. The lines this run wrote stand in the file of the receipt's name with .partial behind it where this run made that file, and the receipt's name then holds what stood before the run. A receipt that took its lines in place, or whose rename had begun, holds them itself"
+    )
 }
 
 pub(super) trait Concluding: Write {
@@ -1119,6 +1132,10 @@ pub fn soak_status(
         Ok(Some((failure, reach))) => {
             let lines = failure_lines(&failure, failure.remedy(reach));
             let diagnostic = match failure {
+                SoakFailure::Receipt { error, .. } if error.exists() => format!(
+                    "{lines}\nkestrike-soak: the receipt {} holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds",
+                    receipt.display()
+                ),
                 SoakFailure::Receipt { .. } => format!(
                     "{lines}\nkestrike-soak: the receipt {} is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself",
                     receipt.display()
