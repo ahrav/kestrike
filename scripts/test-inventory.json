@@ -281,11 +281,15 @@
     "crate": "kestrike",
     "target": "kestrike",
     "tests": [
+      "native::hosted::boundary::calls_tests::a_row_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::calls_tests::a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop",
       "native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing",
       "native::hosted::boundary::calls_tests::a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it",
       "native::hosted::boundary::calls_tests::every_refused_argument_of_a_start_calls_no_start_and_writes_nothing",
+      "native::hosted::boundary::calls_tests::every_refused_argument_of_the_rows_call_writes_no_row_and_no_count",
       "native::hosted::boundary::calls_tests::the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads",
+      "native::hosted::boundary::calls_tests::the_rows_are_written_in_order_where_the_room_holds_them_all_and_none_where_it_does_not",
+      "native::hosted::boundary::calls_tests::the_rows_call_writes_the_count_and_the_row_or_the_count_alone",
       "native::hosted::boundary::configuration_tests::a_null_pointer_beside_no_count_is_the_empty_list_or_path",
       "native::hosted::boundary::requests_tests::a_completion_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::requests_tests::a_loan_is_written_put_once_and_released_once_and_its_spent_token_names_nothing",
@@ -371,6 +375,7 @@
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
             "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
             "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind",
             "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
             "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes",
             "storage::device::spdk::hardware_tests::gated::hold_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
@@ -3679,6 +3684,7 @@
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
             "host::incarnation::tests::a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry",
             "host::incarnation::tests::a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_the_stop",
+            "host::incarnation::tests::a_called_vetting_step_that_unwinds_ends_the_incarnation_unwound_with_no_write_and_no_device_command",
             "host::incarnation::tests::a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends_unwound",
             "host::incarnation::tests::a_failed_role_read_ends_the_incarnation_with_a_rerun_and_no_device_command",
             "host::incarnation::tests::a_fall_back_that_unwinds_ends_unwound_through_the_teardown_with_the_driver_returned",
@@ -4237,6 +4243,13 @@
             "failover::zone_loop::tests::fence_waits::a_second_host_s_refused_detach_alarms_fence_at_the_bound_once_the_nomination_has_lapsed",
             "failover::zone_loop::tests::fence_waits::an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own",
             "host::standby_tests::a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced",
+            "host::plan::tests::a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservation_pool",
+            "host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget",
+            "host::plan::tests::an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client",
+            "host::plan::tests::the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind",
+            "host::plan::tests::the_serving_gate_refuses_a_plan_over_a_device_of_another_shape_by_the_member_that_differs",
+            "host::plan::tests::the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_assumption_held",
+            "host::plan::tests::the_vetting_step_refuses_a_record_of_another_reach_than_the_plan_s_ahead_of_its_layout",
             "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row",
             "failover::zone_loop::tests::fence_waits::a_listing_that_reads_on_every_second_survey_restarts_no_bound",
             "failover::zone_loop::tests::fence_waits::a_survey_that_cannot_read_the_shard_keeps_each_wait_s_clock_and_counts_no_line",
@@ -6570,6 +6583,7 @@
             "storage::device::spdk::reservation_tests::the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound",
             "storage::device::spdk::reservation_tests::the_stopped_drain_ends_a_timed_out_report_in_every_count_of_the_table",
             "storage::device::spdk::rollback_tests::a_detach_refused_behind_the_proven_disable_keeps_everything",
+            "storage::device::spdk::rollback_tests::a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_kept_its_controller",
             "storage::device::spdk::rollback_tests::a_refused_attach_detaches_once_behind_the_register_read_that_proves_its_disable",
             "storage::device::spdk::rollback_tests::a_rollback_whose_registers_prove_no_disable_makes_no_detach_and_keeps_everything",
             "storage::device::spdk::statistics_tests::an_owner_s_device_counts_sum_its_reads_and_writes",
@@ -6580,6 +6594,7 @@
             "storage::device::spdk::stop_tests::disconnect_results_change_no_custody_before_the_register_proof",
             "storage::device::spdk::stop_tests::negative_control_a_first_read_that_proves_the_disable_quiesces_at_call_1",
             "storage::device::spdk::stop_tests::quiesced_terminals_are_the_accepted_commands_left_undelivered",
+            "storage::device::spdk::withheld_tests::an_attach_at_an_address_that_another_device_took_refuses_ahead_of_its_connect",
             "storage::device::status::tests::every_nvme_status_word_classifies_by_its_code_and_type_alone",
             "storage::device::table_cancel_closed_tests::a_cancel_after_admission_was_lost_detaches_the_read",
             "storage::device::table_charge_tests::a_table_with_reservations_charges_its_slots_and_reservation_slots_together",
@@ -6608,6 +6623,8 @@
             "storage::device::table_tests::the_silent_wrapper_forwards_its_simulated_device_s_loss_and_word",
             "storage::device::table_tests::the_table_forwards_the_single_reach_statement_and_reads_none_from_a_stopped_driver",
             "storage::device::table_tests::unproven_and_failed_quiesce_keep_every_buffer_owned",
+            "storage::device::shape_tests::a_grant_below_the_record_chunk_is_refused_on_every_kind",
+            "storage::device::shape_tests::each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_the_grants_below_it",
             "storage::drain_tests::a_shard_busy_on_each_arrival_is_still_swept_within_twice_the_bound",
             "storage::drain_tests::a_slot_a_foreign_move_skipped_is_examined_before_the_stage_completes_and_released_later",
             "storage::drain_tests::every_eligible_obligation_drains_within_the_bound_once_interference_stops",
@@ -8309,7 +8326,8 @@
         "doc:kestrike_aws",
         "kestrike_aws",
         "kestrike_owner",
-        "owner_cli"
+        "owner_cli",
+        "owner_service"
       ],
       "required": {
         "kestrike_aws": {
@@ -8349,6 +8367,15 @@
           ],
           "tests": [
             "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
+          ]
+        },
+        "owner_service": {
+          "modules": [
+            "unit"
+          ],
+          "tests": [
+            "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+            "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings"
           ]
         }
       }
@@ -8417,7 +8444,7 @@
             "library"
           ],
           "tests": [
-            "library::the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor",
+            "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
             "library::control_each_check_fails_on_its_planted_defect"
           ]
         }
