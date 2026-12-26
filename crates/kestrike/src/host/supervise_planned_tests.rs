@@ -8,6 +8,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::Status;
 use crate::host::supervise_rules as rules;
+use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
 
 fn policy() -> Policy {
@@ -115,7 +116,7 @@ fn a_hundred_tenures_that_end_as_planned_at_once_start_one_second_apart() {
 
 #[test]
 fn the_keeper_s_planned_end_resets_the_streak_and_hands_the_status_over() {
-    let mut core = Core::new(policy(), None);
+    let mut core = Core::new(policy(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut now_us = S;
     let start = |core: &mut Core, now_us| match core.step(tick(now_us)) {
