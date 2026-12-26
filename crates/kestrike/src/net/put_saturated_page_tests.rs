@@ -3,9 +3,8 @@ use std::num::NonZeroU16;
 use super::adapters::drive;
 use super::coverage_room_tests::{acknowledged, fenced, seeded};
 use super::frame::{Kind, Status};
-use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, key};
-use super::put_tests::{Scene, attempts, error, named_begin, request, scene, scene_with, versions};
+use super::owner_tests::{PRINCIPALS, key};
+use super::put_tests::{Scene, attempts, error, named_begin, request, scene, versions};
 use super::upload::UploadOutcome;
 use crate::failover::records::CoveragePage;
 use crate::storage::page_coverage::page_len;
@@ -124,12 +123,9 @@ fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated
 
 #[test]
 fn a_spent_grant_budget_refuses_a_begin_with_contended_beside_a_saturated_page() {
-    let config = OwnerConfig {
-        lookup_work: 0,
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene(&PRINCIPALS, |mut scene| {
         let _client = saturated(&mut scene);
+        scene.owner.set_lookup_work(0);
         assert_eq!(
             refusal(&mut scene, request(0, 1), 2, 9),
             Some(Status::Contended),
