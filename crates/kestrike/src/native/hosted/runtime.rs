@@ -171,7 +171,7 @@ pub struct StopReport {
 ///
 /// In each the polling thread ends with the process inside the bring-up's call: the ordered release does not run, the port's stop is not proven, no request is given the stop's outcome and no report is read. The host is then left as a death by signal leaves it, which shows no return of its pages.
 ///
-/// So a service is ended through a path on which its manager's stop reaches [`Runtime::stop`] in ordinary code: it takes the signal its manager sends in a handler or a waiting thread of its own, leaves its own loop, and calls `stop` from the frame that owns the runtime, ahead of its return from `main`. The runtime installs no signal handler of its own.
+/// So a service is ended through a path on which its manager's stop reaches [`Runtime::stop`] in ordinary code: it takes the signal its manager sends in a handler or a waiting thread of its own, leaves its own loop, and calls `stop` from the frame that owns the runtime, ahead of its return from `main`. The runtime installs no signal handler of its own. A thread of the runtime that parks first sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, so behind a park, of those three and `SIGTERM`, only `SIGTERM` still reaches a handler of the service.
 pub struct Runtime {
     shell: Arc<Shell>,
     /// The polling thread, until the stop joins it.
@@ -318,6 +318,7 @@ pub(crate) fn starter_hold() -> (Owed, StarterHold) {
 
 impl Owed {
     fn arm(&self) {
+        crate::net::serving::ignore_terminal_signals();
         self.0.store(true, Ordering::SeqCst);
     }
 }
@@ -1152,6 +1153,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         self.transport.borrow().rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.transport.borrow().rx_drawn()
+    }
+
     /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
         self.owed.set(true);
@@ -1205,6 +1210,10 @@ impl<'a> Datagrams<'a> for Silent {
         self.rx_ring
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, _: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1253,6 +1262,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
 
     fn rx_ring(&self) -> u32 {
         self.transport.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.transport.rx_drawn()
     }
 
     fn reclaim(&mut self) {
