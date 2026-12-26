@@ -9,6 +9,7 @@ use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::bind::tool_tests::refuse;
 use crate::bind::{Word, raw};
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 use crate::own_peak::{LINE_MAX, line, process_id, sent, shielded};
@@ -36,7 +37,7 @@ fn own_kib() -> u64 {
     peak_kib(libc::RUSAGE_SELF)
 }
 
-fn no_file_size() {
+fn file_size_limit(soft: libc::rlim_t) {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -44,7 +45,7 @@ fn no_file_size() {
     // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills before `setrlimit` reads it.
     unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit), 0);
-        limit.rlim_cur = 0;
+        limit.rlim_cur = soft;
         assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
     }
 }
@@ -164,7 +165,7 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) },
                 libc::SIG_ERR
             );
-            no_file_size();
+            file_size_limit(0);
         }
         return;
     }
@@ -271,7 +272,7 @@ extern "C" fn delivered(_: libc::c_int) {
 fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone() {
     if !exact_child::is_child(SHIELD) {
         let scratch = own_dir(&std::env::temp_dir(), "own-peak-shield", 0o700);
-        for name in ["other", "raised"] {
+        for name in ["other", "raised", "short", "exact"] {
             File::create_new(scratch.join(name)).expect("the file is made");
         }
         let child = ExactChild::spawn(SHIELD, &[(PLACES, scratch.as_os_str())]);
@@ -284,7 +285,12 @@ fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone()
             (written("other"), written("raised")),
             (b"7\n".to_vec(), vec![])
         );
-        for name in ["other", "raised"] {
+        assert_eq!(
+            (written("short"), written("exact")),
+            (vec![], b"7\n".to_vec()),
+            "at a limit one byte below the line and at its length"
+        );
+        for name in ["other", "raised", "short", "exact"] {
             fs::remove_file(scratch.join(name)).expect("the file is removed");
         }
         fs::remove_dir(&scratch).expect("the scratch is removed");
@@ -313,28 +319,50 @@ fn the_shield_takes_the_signal_its_write_raised_and_unblocks_that_signal_alone()
         }
     });
     assert_eq!(DELIVERED.load(Ordering::Relaxed), 1, "another sender's");
-    no_file_size();
-    shielded(|| {
-        // SAFETY: `SIGXFSZ` is a valid signal number, and `raised.as_ptr()` points to a
-        // NUL-terminated path.
-        unsafe {
-            assert_eq!(libc::raise(libc::SIGXFSZ), 0);
-            sent(raised.as_ptr(), b"7\n")
-        }
-    });
-    assert_eq!(
-        DELIVERED.load(Ordering::Relaxed),
-        2,
-        "beside a refused line"
-    );
+    for (soft, name) in [(1, "short"), (2, "exact")] {
+        file_size_limit(soft);
+        let edge = place(name);
+        // SAFETY: `edge` is a NUL-terminated path.
+        shielded(|| unsafe { sent(edge.as_ptr(), b"7\n") });
+    }
+    for (soft, runs) in [(1 << 63, 2), (0, 3)] {
+        file_size_limit(soft);
+        shielded(|| {
+            // SAFETY: `SIGXFSZ` is a valid signal number, and `raised.as_ptr()` points to a
+            // NUL-terminated path.
+            unsafe {
+                assert_eq!(libc::raise(libc::SIGXFSZ), 0);
+                sent(raised.as_ptr(), b"7\n")
+            }
+        });
+        assert_eq!(
+            DELIVERED.load(Ordering::Relaxed),
+            runs,
+            "beside a refused line at a limit of {soft}"
+        );
+    }
     shielded(|| {
         let file = fs::OpenOptions::new()
             .write(true)
             .open(scratch.join("raised"));
-        let wrote = file.expect("the file opens").write(b"7\n");
-        matches!(wrote, Err(error) if error.raw_os_error() == Some(libc::EFBIG))
+        let error = file
+            .expect("the file opens")
+            .write(b"7\n")
+            .expect_err("a write at a zero file size limit");
+        assert_eq!(error.raw_os_error(), Some(libc::EFBIG), "{error}");
+        true
     });
-    assert_eq!(DELIVERED.load(Ordering::Relaxed), 2, "the write's own");
+    assert_eq!(DELIVERED.load(Ordering::Relaxed), 3, "the write's own");
+    shielded(|| true);
     let mask = masked(libc::SIG_BLOCK, None);
     assert_eq!(mask & (reserved | LIMIT), reserved, "{mask:#x}");
+    refuse(libc::SYS_rt_sigtimedwait, libc::EPERM);
+    shielded(|| {
+        // SAFETY: `SIGXFSZ` is a valid signal number.
+        assert_eq!(unsafe { libc::raise(libc::SIGXFSZ) }, 0);
+        true
+    });
+    let mask = masked(libc::SIG_BLOCK, None);
+    assert_eq!(mask & (reserved | LIMIT), reserved | LIMIT, "{mask:#x}");
+    assert_eq!(DELIVERED.load(Ordering::Relaxed), 3, "behind a failed poll");
 }

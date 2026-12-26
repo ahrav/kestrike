@@ -18,6 +18,7 @@ use super::segment_v2::{
     Attempt, Awaited, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, MarkerRead,
     Reader, Reopened, START_WAIT, SegmentV2Error, body, header, opened_waiting,
 };
+use crate::bind::descriptor_tests::Pending;
 
 const REAL: u64 = 1_700_000_000 * NANOS_PER_SECOND;
 const MONO: u64 = 100 * NANOS_PER_SECOND;
@@ -2490,7 +2491,6 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     let private = std::fs::Permissions::from_mode(0o644);
     std::fs::set_permissions(&segment, private.clone()).unwrap();
 
-    crate::bind::fixture::assert_exited_children_wait();
     let mut child = sleeper();
     let stat = format!("/proc/{}/stat", child.id());
     let start = living_start(&std::fs::read(&stat).unwrap()).expect("the child lives");
@@ -2632,14 +2632,13 @@ impl Drop for Live {
     }
 }
 
-fn sleeper() -> std::process::Child {
+/// `sleeper` spawns `sleep` only when exited children remain waitable.
+pub(super) fn sleeper() -> Pending {
+    crate::bind::fixture::assert_exited_children_wait();
     let quiet = crate::bind::fixture::spawn_quiet();
-    let child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let child = std::process::Command::new("sleep").arg("120").spawn();
     drop(quiet);
-    child
+    Pending(Some(child.expect("the child starts")))
 }
 
 impl Live {
@@ -2662,11 +2661,16 @@ impl Live {
     }
 
     fn fresh(generation: u16) -> Vec<u8> {
+        Self::aged(generation, 0)
+    }
+
+    fn aged(generation: u16, age: u64) -> Vec<u8> {
         let now = super::super::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+        let as_of = now.checked_sub(age);
         image(Fields {
             generation,
-            as_of: now,
-            void_after: now + 100 * NANOS_PER_SECOND,
+            as_of: as_of.expect("premise: the host has run for longer than the image's age"),
+            void_after: (u64::MAX / NANOS_PER_SECOND) * NANOS_PER_SECOND,
             ..SYNCED
         })
     }
@@ -2676,9 +2680,13 @@ impl Live {
     }
 
     fn made_at(&self, path: &std::path::Path, generation: u16) -> u64 {
+        self.laid(path, Self::fresh(generation))
+    }
+
+    fn laid(&self, path: &std::path::Path, image: Vec<u8>) -> u64 {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let next = self.dir.join("segment.next");
-        std::fs::write(&next, Self::fresh(generation)).unwrap();
+        std::fs::write(&next, image).unwrap();
         std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::rename(&next, path).unwrap();
         std::fs::metadata(path).unwrap().ino()
@@ -2785,6 +2793,68 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
     );
     second.kill().unwrap();
     second.wait().unwrap();
+}
+
+#[test]
+fn a_live_case_s_image_dated_101_seconds_back_reads_its_writer_s_cause() {
+    use super::clock::PhysicalClock;
+
+    let live = Live::new("segment-v2-aged");
+    live.device();
+    live.laid(&live.segment, Live::aged(2, 101 * NANOS_PER_SECOND));
+    let mut child = sleeper();
+    live.records(&child, &live.segment);
+    let mut reader = live.reader(true);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    assert_eq!(reader.writer(), ClockWriter::Admitted);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_sleeper_dropped_while_it_runs_is_killed_and_reaped() {
+    use std::os::unix::fs::FileExt;
+
+    let child = sleeper();
+    let stat = std::fs::File::open(format!("/proc/{}/stat", child.id())).unwrap();
+    let living = || -> Result<bool, Option<i32>> {
+        let mut line = [0; 1024];
+        let read = stat.read_at(&mut line, 0);
+        let read = read.map_err(|error| error.raw_os_error())?;
+        Ok(super::clock_writer::living_start(&line[..read]).is_some())
+    };
+    assert_eq!(living(), Ok(true), "premise: the sleeper lives");
+    drop(child);
+    assert_eq!(
+        living(),
+        Err(Some(libc::ESRCH)),
+        "the held descriptor of the dropped sleeper's line"
+    );
+}
+
+#[test]
+fn a_sleeper_starts_no_child_where_an_ended_child_leaves_without_a_wait() {
+    const ID: &str = "storage::portable::segment_v2_tests::a_sleeper_starts_no_child_where_an_ended_child_leaves_without_a_wait";
+    crate::exact_child::run(ID, Duration::from_secs(60), || {
+        // SAFETY: `SIG_IGN` is a valid disposition for `SIGCHLD`.
+        let earlier = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+        assert_ne!(earlier, libc::SIG_ERR, "premise: SIGCHLD is ignored");
+        let refused = std::panic::catch_unwind(sleeper).err();
+        let text = refused.and_then(|refused| refused.downcast_ref::<String>().cloned());
+        let text = text.unwrap_or_default();
+        assert!(
+            text.contains("premise: an exited child stays until this process waits"),
+            "the sleeper started or panicked with another text: {text}"
+        );
+        // SAFETY: a null status pointer is valid for `waitpid`, which then stores no status.
+        let waited = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        let error = std::io::Error::last_os_error().raw_os_error();
+        assert_eq!(
+            (waited, error),
+            (-1, Some(libc::ECHILD)),
+            "the refused sleeper left this process a child"
+        );
+    });
 }
 
 #[test]

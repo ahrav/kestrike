@@ -842,8 +842,10 @@
   document shows the new `directory_version`, which is why the Action's second read waits for it. No step moves an
   owner off a draining host by itself.
 - **Timeout:** one tick for the directory; `status.json` `directory_version` shows the new version.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
-  the README's rule.
+- **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
+  refused the file, or could not read it, and the two take different acts; follow
+  the README's rule for a refused file, which acts on `directory_read` alone and waits three tick periods where
+  this step's timeout is shorter.
 - **Retry or reconcile:** the drain ends when no shard record names the host owner and none names it standby where
   check 5 named another host or none; it does not end the standby roles the host held at check 5. The loop keeps a
   draining host's standby roles while the host reports and holds its attach (`need` in `failover/standbys.rs` asks

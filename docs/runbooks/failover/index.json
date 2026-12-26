@@ -2000,7 +2000,7 @@
     },
     {
      "path": "crates/kestrike-reconciler/src/status.rs",
-     "symbol": "pub fn of",
+     "symbol": "pub fn observed",
      "sha256": null
     },
     {

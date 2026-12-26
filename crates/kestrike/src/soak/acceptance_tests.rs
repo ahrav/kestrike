@@ -469,31 +469,20 @@ fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then
 }
 
 #[test]
-fn each_hdd_step_prints_each_supply_verdict_and_refuses() {
+fn the_direct_hdd_step_prints_each_supply_verdict_and_refuses() {
     child(
-        "each_hdd_step_prints_each_supply_verdict_and_refuses",
+        "the_direct_hdd_step_prints_each_supply_verdict_and_refuses",
         || {
             let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\"";
-            let cases = [
-                (
-                    2,
-                    "kind=hdd serial=AWS1F2E3D4C5B6A79802",
-                    format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
-                    "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
-                    "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
-                    "extended_host_id=false reservations=false",
-                    &[0, 1, 3][..],
-                ),
-                (
-                    3,
-                    "kind=hdd serial=vol0123456789abcdef0",
-                    "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
-                    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-                    "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                    "extended_host_id=false reservations=false",
-                    &[3][..],
-                ),
-            ];
+            let cases = [(
+                2,
+                "kind=hdd serial=AWS1F2E3D4C5B6A79802",
+                format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
+                "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
+                "extended_host_id=false reservations=false",
+                &[0, 1, 3][..],
+            )];
             for (row, kind, model, durable, atomic, ownership, refusing) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
@@ -539,6 +528,51 @@ fn each_hdd_step_prints_each_supply_verdict_and_refuses() {
                 );
                 assert_eq!(exit_status(ran.outcome), (1, None), "row {row}");
             }
+        },
+    );
+}
+
+#[test]
+fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops() {
+    child(
+        "the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops",
+        || {
+            const ST1_DEVICE: &str = "kind=hdd serial=vol0123456789abcdef0";
+            let (out, ran, _) = printing(3, Live::Recorded, "0000:5c:1c.6");
+            let reach = format!(
+                "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
+            );
+            let slots = [
+                "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+                &reach,
+                "Mechanism::LabelAtOpen reading=label-at-open state=volume limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
+            ];
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1c.6 {ST1_DEVICE} nsid=1"),
+                EBS_MODEL,
+                PAIR,
+                &slot_lines(slots),
+                "verdict=accepted",
+                &device_line(ST1_DEVICE, "accepted", &slot_reasons(slots, &[0, 1, 2, 3])),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(out, expected);
+            assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
+            assert_eq!(
+                ran.host_id,
+                Some([0; 16]),
+                "the step connects with no host identifier"
+            );
+            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
+            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(ran.maps, 0, "the registration is never mapped");
+            assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
+            assert_eq!(ran.log, TORN);
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert_eq!(exit_status(ran.outcome), (0, None));
         },
     );
 }

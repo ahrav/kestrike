@@ -1802,7 +1802,7 @@ fn bounded_record(path: &Path) -> Option<Vec<u8>> {
     Mappings::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()
 }
 
-fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
+pub(super) fn kernel_logs(binder: &Binder<FakeKernel>) -> [usize; 4] {
     [
         binder.kernel.writes.borrow().len(),
         binder.kernel.runs.borrow().len(),
@@ -3266,7 +3266,7 @@ fn without_effects(binder: &Binder<FakeKernel>) -> bool {
 /// A request for the fixture's controller when `volume` is set and its ENI
 /// when `eni` is, under the fixture's approved module and the allowlisted
 /// posture, refusing devices `others` records.
-fn request<'r>(
+pub(super) fn request<'r>(
     volume: bool,
     eni: bool,
     metadata: &'r FakeMetadata,
@@ -7651,7 +7651,7 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
 
-const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+pub(super) const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
 fn boot_id(fixture: &Fixture, boot: &str) {
     fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
@@ -7675,7 +7675,11 @@ fn stale(binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
     record
 }
 
-fn rebooted(fixture: &Fixture, binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
+pub(super) fn rebooted(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+    devices: (bool, bool),
+) -> Vec<u8> {
     let record = stale(binder, devices);
     boot_id(fixture, LATER_BOOT);
     record
