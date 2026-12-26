@@ -2265,7 +2265,10 @@ mod tests {
             (
                 WcManifest::read(Path::new("/")).expect_err("premise: / is a directory"),
                 "file",
-                &["/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO"],
+                &[
+                    "/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO",
+                    "or the reopen of its pin through /proc/thread-self/fd reached another file",
+                ],
                 &[named],
             ),
             (
