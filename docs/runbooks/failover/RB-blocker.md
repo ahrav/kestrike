@@ -1568,7 +1568,13 @@ The park publishes nothing, so what the host reports through it is what the star
   park itself reaches no report. Where the record names a standby on another host, the health bit reads false
   at any age of that status and the standby takes the shard over as
   [step H1](#step-h1-read-the-holds-cause-and-the-standbys-readiness) states.
-- A load that ended with no refusal to report, for a slot job or a conversion that panicked or helpers that did
+- A load that ended `collided` or `metadata-failed` behind its stage's account handed over a held final status
+  as well (`held_load_status` in `host/recover.rs`), which names no refusal. Every report through the park
+  carries that entry: `entries.phase` held, `entries.ended` `held` and `entries.metadata` `collided` or
+  `metadata-failed`, with no `entries.load_refusal` and with the account `entries.retention`. The host agent
+  gives that status no row of its own (`receive` in `host/agent.rs`), so the health bit reads by the agent's
+  last status of the process ahead of it, as the next item states for a start that handed nothing over.
+- A load that failed ahead of its stage's account, for a slot job that panicked or the read's helpers that did
   not start, handed nothing over, and neither did a bring-up whose turn unwound; a held final status that the
   host agent took on no try of its hand-over reads the same. The host's reports carry no
   entry of the shard, and the agent's last status of the process reads `Starting`, or `Recovering` where the
@@ -1576,7 +1582,8 @@ The park publishes nothing, so what the host reports through it is what the star
   standby on another host, the health bit reads false once that status is older than `RESTART_GRACE_US` (60 s),
   and from the agent's first turn where that status carries the label `held` of the process's last end.
 
-With no standby named the health bit stays true in both cases and no takeover follows: the park lasts until
+With no standby named the health bit stays true in each of the three cases and no takeover follows: the park
+lasts until
 step P1's act, until a role read fails on a withdrawn store client or unwinds, or until a standby is enrolled
 and takes the shard over. A successor that takes the shard over from a parked owner loads the same checkpoint.
 Where the cause lay in the first host,
@@ -1611,8 +1618,10 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   one start's bump, wait that long instead. The record counts five attempts or more: `attempts:` less
   the attempt of the newest session among the `checkpoint:` line's and the `suffix:` lines' whose generation is
   the record's. A session prints as one number `g*2^32 + a`, of generation `g` and attempt `a / 2`. The end that
-  parked the owner is read: from the owner's held entry on the host's reports, `entries.metadata` `unloadable`
-  at the record's tenure with its `entries.load_refusal` and `entries.load_cause`, or, where the reports carry no
+  parked the owner is read: from the owner's held entry on the host's reports at the record's tenure,
+  `entries.metadata` `unloadable` with its `entries.load_refusal` and `entries.load_cause`, or `entries.metadata`
+  `collided` or `metadata-failed` with no `entries.load_refusal`, the entry of
+  [step 3](#step-3-open-the-section-of-the-check)'s row for those two labels; or, where the reports carry no
   entry of the shard, from the refused open the owner process offered at its start (`Composition::opens`, module
   `host::incarnation`). The read of that open reads `TBD - BLOCKS EXECUTION`: where the reports carry no entry
   and the open is unread, the end is not shown, and neither is a park, since a start still inside its load reads
@@ -1627,7 +1636,10 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   rerun only behind step C1 of [RB-route-recovery](RB-route-recovery.md#a-warm-load-refused-unrestorable) that
   reads it so. An open refused with a failed metadata outcome is of helpers that did not start or of a job of the
   load that failed, which the open does not tell apart, and an open refused for a turn that unwound names no
-  cause: one rerun shows whether the cause stands. A refusal for memory is of the volume's budget for the load,
+  cause: one rerun shows whether the cause stands. An end whose entry reads `collided` or `metadata-failed` is
+  read from that entry and not from its open: it is escalated by
+  [step 3](#step-3-open-the-section-of-the-check)'s row for that entry, with `entries.metadata` and the account,
+  and this step makes no rerun for it. A refusal for memory is of the volume's budget for the load,
   which refuses again at every start of one build, configuration and checkpoint, or of the host's allocator, and
   the entry does not tell the two apart. A saved state the load refuses, an `unreadable` end whose
   `entries.load_cause` reads `saved` among them, is refused again at every start of one

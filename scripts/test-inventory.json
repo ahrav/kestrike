@@ -4101,6 +4101,7 @@
             "host::incarnation::tests::held_warm::at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park",
             "host::incarnation::tests::held_warm::a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_at_its_first_end",
             "host::incarnation::tests::held_warm::through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_as_silent",
+            "host::incarnation::tests::held_warm::through_the_park_the_agent_reads_a_load_that_ended_behind_its_account_by_its_entry_and_its_starting_status",
             "host::fallback::handover_tests::every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it",
             "failover::records::tests::the_attempts_past_the_manifest_count_from_its_newest_tenure_of_the_generation",
             "host::duties::read_fault_tests::a_read_that_fails_at_every_start_holds_the_owner_s_starts_and_parks_the_standby_s_at_the_bound",

@@ -14,7 +14,7 @@ use crate::host::fallback::{HELD_WARM_ENDS, Held as Hold, Plant};
 use crate::storage::DeviceStatus;
 use crate::storage::RECOVERY_PANIC;
 use crate::storage::device::sim::{Fault, Stage};
-use crate::storage::warm_sim::row_unit;
+use crate::storage::warm_sim::{COLLIDED, SPAWN_REFUSED, row_unit};
 
 /// The count of the bound, as a number: a warm bring-up that ends short of `Live` parks where its record counts
 /// five attempts or more past its manifest.
@@ -26,8 +26,14 @@ const PERIODS: u32 = 4;
 /// What ends a start's warm load short of `Live`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ends {
-    /// Every slot job of the load panics: the load ends `MetadataFailed` with no refusal to report.
+    /// Every slot job of the load panics: the load ends `MetadataFailed` ahead of its stage's account, with
+    /// nothing to report.
     SlotJob,
+    /// The load's marks fold as collided: the load ends `Collided` behind its stage's account, with no refusal.
+    Collides,
+    /// The first worker of the load's marks does not start: the load ends `MetadataFailed` behind its stage's
+    /// account, with no refusal.
+    Unspawned,
     /// The device fails each read of the checkpoint's first slot unit: the load ends `Unreadable`.
     Read,
     /// The recovery clock's one reading is untrusted: the load ends `Unrestorable` for the clock.
@@ -36,12 +42,14 @@ enum Ends {
     Unwinds,
 }
 
-/// Clears the slot-job plant on return and on unwind.
-struct SlotJobs;
+/// Clears the load's three plants on return and on unwind.
+struct LoadPlants;
 
-impl Drop for SlotJobs {
+impl Drop for LoadPlants {
     fn drop(&mut self) {
         RECOVERY_PANIC.with(|panic| panic.set(false));
+        COLLIDED.with(|collided| collided.set(false));
+        SPAWN_REFUSED.with(|refused| refused.set(false));
     }
 }
 
@@ -61,15 +69,17 @@ fn failing(unit: u32) -> Reading {
 }
 
 /// One start's drive whose warm load ends as `ends` states, and whose park, where one runs, waits [`PERIODS`]
-/// view periods. The slot-job plant stands while the returned value lives.
-fn drive_of<'d>(world: &World, ends: Ends, drive: Drive<'d>) -> (Drive<'d>, SlotJobs) {
+/// view periods. The load's plant, where `ends` names one, stands while the returned value lives.
+fn drive_of<'d>(world: &World, ends: Ends, drive: Drive<'d>) -> (Drive<'d>, LoadPlants) {
     let drive = Drive {
         park_periods: PERIODS,
         ..drive
     };
     RECOVERY_PANIC.with(|panic| panic.set(ends == Ends::SlotJob));
+    COLLIDED.with(|collided| collided.set(ends == Ends::Collides));
+    SPAWN_REFUSED.with(|refused| refused.set(ends == Ends::Unspawned));
     let drive = match ends {
-        Ends::SlotJob => drive,
+        Ends::SlotJob | Ends::Collides | Ends::Unspawned => drive,
         Ends::Clock => Drive {
             untrusted: true,
             ..drive
@@ -90,7 +100,7 @@ fn drive_of<'d>(world: &World, ends: Ends, drive: Drive<'d>) -> (Drive<'d>, Slot
             }
         }
     };
-    (drive, SlotJobs)
+    (drive, LoadPlants)
 }
 
 /// What the store and the reservation table hold of the starts so far: `E`, the commits of each coverage page,
@@ -159,7 +169,8 @@ fn short_of_live(ends: Ends, record: &ShardRecord) -> (Exit, &'static str) {
     };
     match ends {
         Ends::Unwinds => (Exit::Rerun(Rerun::Unwound), "Exit::Rerun"),
-        Ends::SlotJob => (held, "MetadataOutcome::MetadataFailed"),
+        Ends::SlotJob | Ends::Unspawned => (held, "MetadataOutcome::MetadataFailed"),
+        Ends::Collides => (held, "MetadataOutcome::Collided"),
         Ends::Read => (held, "LoadRefusal::Unreadable"),
         Ends::Clock => (held, "LoadRefusal::Unrestorable"),
     }
@@ -648,6 +659,94 @@ fn through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_
                 unloadable.1,
             );
             assert_eq!(read, [entry][..usize::from(handed)], "{row}: report {at}");
+        }
+    }
+}
+
+/// What the host's agent reads through the park behind a warm load that ended `collided` or `metadata-failed`
+/// behind its stage's account, with a standby named on another host and with none. Such a load names no
+/// refusal, and its start hands a held final status over all the same, so the park is not silent: four starts
+/// end held, the fifth parks, and the agent, which takes one status a turn here, takes the start's `Starting`
+/// status at its first turn, the final status at its second and nothing after. The final status reads the
+/// load's own label, no refusal, no cause and the account its stage recorded, and every report from that turn
+/// on carries its entry. The agent gives that status no row, so the health bit reads by the `Starting` status
+/// ahead of it, as behind an end that handed nothing over: true inside the restart grace and, where a standby
+/// is named, false once that status is older, where the held status of a refused load turns the bit at its
+/// first turn. A fallback that parked such an end with its handed-over status dropped, or an owner that
+/// reported no load behind the account, would seal no entry here.
+#[test]
+fn through_the_park_the_agent_reads_a_load_that_ended_behind_its_account_by_its_entry_and_its_starting_status()
+ {
+    const CALLS: u32 = 23;
+    let turns_run = (CALLS * PERIODS) as usize;
+    assert!(turns_run as u64 * STATUS_US > RESTART_GRACE_US.max(STALE_US));
+    for (ends, label, standby) in [
+        (Ends::Collides, Metadata::Collided, true),
+        (Ends::Collides, Metadata::Collided, false),
+        (Ends::Unspawned, Metadata::MetadataFailed, true),
+        (Ends::Unspawned, Metadata::MetadataFailed, false),
+    ] {
+        let row = format!("{ends:?}, a standby named {standby}");
+        let world = captured(false);
+        let link: &'static Link = Box::leak(Box::default());
+        rewrite(&world.store, |record| ShardRecord {
+            standby: standby.then(c_host),
+            ..record
+        });
+        held_starts(&world, link, ends, COUNT - 1);
+        let holder = *inputs().holder();
+        let (mut turn, turns) = watched(holder.host, &world.store, link);
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: CALLS,
+            ..Drive::plain()
+        };
+        let ran = parked_start(&world, link, ends, drive);
+        let ending = ran.ending.expect("the parked start's end");
+        assert_eq!(
+            (ending.unpublished, ending.fallback),
+            (None, Some(Fell::Back(Fallback::Held(Hold::Outcome)))),
+            "{row}"
+        );
+        let target = Target::of(&shard_now(&world.store));
+        let reports = sealed(&turns);
+        let turns = turns.borrow();
+        assert_eq!(turns.len(), turns_run, "{row}");
+        let took: Vec<_> = turns.iter().map(|turn| &turn.took[..]).collect();
+        let [[starting], [last], rest @ ..] = &took[..] else {
+            panic!("{row}: the agent's first two turns took {:?}", &took[..2]);
+        };
+        assert!(rest.iter().all(|took| took.is_empty()), "{row}");
+        assert_eq!(
+            (starting.phase, starting.ended, starting.entry),
+            (Phase::Starting, None, None),
+            "{row}"
+        );
+        assert_eq!(
+            (last.phase, last.ended, last.target),
+            (Phase::Held, Some(Label::Held), Some(target)),
+            "{row}"
+        );
+        let entry = last.entry.expect("the final status's entry");
+        assert!(entry.held_unrefused_load(), "{row}: {entry:?}");
+        assert_eq!(
+            (entry.metadata, entry.load_refusal, entry.load_cause),
+            (Some(label), None, None),
+            "{row}"
+        );
+        assert!(entry.retention.is_some(), "{row}: the account");
+        for (at, (turn, entries)) in turns.iter().zip(&reports).enumerate() {
+            let age = at as u64 * STATUS_US;
+            assert_eq!(
+                turn.healthy,
+                !(standby && age > RESTART_GRACE_US),
+                "{row}: turn {at}"
+            );
+            assert_eq!(
+                entries[..],
+                [entry][..usize::from(at > 0)],
+                "{row}: report {at}"
+            );
         }
     }
 }

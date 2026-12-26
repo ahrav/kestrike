@@ -73,7 +73,7 @@
 //!   role, behind the caller's stop, and that park publishes nothing, so the agent keeps the last status the
 //!   cell took of the incarnation: the held final status where the bring-up or [`settle`] handed one over, and
 //!   the bring-up's last status, `Starting` or a `Recovering` status of the load's progress, where neither did,
-//!   for a load that ended with no refusal to report, for a turn that unwound,
+//!   for a load that failed ahead of its stage's account, for a turn that unwound,
 //!   and for a hand-over the cell refused on every try, whose status waits unpublished for the park's end.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
