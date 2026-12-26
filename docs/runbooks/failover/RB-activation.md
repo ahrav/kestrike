@@ -301,10 +301,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
     publication of the loaded entries and a record-basis owner's wait for its record window among them.
     `bring_up` publishes a progress status, phase `Recovering` with no tenure and no entry, under the run of
     the incarnation's `Starting` status and, for a restart and a fresh acquisition, its exit label, while the
-    volume's bootstrap runs, where a metadata command of that bootstrap completed with success, or a warm read
-    of slot units or suffix blocks ended in the NVMe status Unrecovered Read Error, since the last
-    progress status and at least one status period (`STATUS_US`, 1 s) has passed since it. A command that failed
-    with another status, a refused or
+    volume's bootstrap runs, where a metadata command of that bootstrap completed with success, or a warm read of slot units or suffix blocks ended in the NVMe status Unrecovered Read Error, since the last
+    progress status and at least one status period (`STATUS_US`, 1 s) has passed since it. A command that failed with another status, a refused or
     expired command, a turn of the loop, a reservation report and a timer publish none. So the grace bounds the
     time a bring-up goes without such an answer of the device to a command of its load. Progress renews the grace for at most 600 s
     (`PROGRESS_US`, ten graces) behind the start of the incarnation's recovery attempt, which the reading ahead
