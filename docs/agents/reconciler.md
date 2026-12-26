@@ -1591,7 +1591,11 @@ latest tick's files, so a later tick can replace either file before a
 reader opens it. A reader that pairs the two requires the document's
 `tick` to equal the sealed zone part's `tick` and its `observed_at_us` to
 equal the seal's `sealed_at_us`. A tick stamps its seal with the wall-clock
-reading in its document's `observed_at_us`, and two runs' readings differ
+reading in its document's `observed_at_us`, or with a higher stamp its run
+holds: the run's previous stamp, or one microsecond above the stamp of the
+`status.sealed` that the run read in the state directory at its start. Two
+runs' stamps differ where the later run read the earlier run's last
+status, and where it read none they differ
 unless the wall clock stepped back to the same microsecond between them.
 Tick numbers repeat across runs: each run counts from 1. A publish replaces
 `status.sealed` and then `status.json`, so a new run's first seal stands
@@ -1600,7 +1604,10 @@ after a crash or a failure between them until a later publish replaces
 `status.json`; both read `tick` 1 when that document is the previous
 run's first. When the wall
 clock steps back during a run, the seal carries the run's previous stamp,
-and each pair reads unmatched until the clock reaches that stamp. A tick
+and each pair reads unmatched until the clock reaches that stamp. A run
+that starts under a wall clock at or below the stamp it read carries one
+microsecond above that stamp in each seal, and each of its pairs reads
+unmatched until the clock passes it. A tick
 whose publish fails prints no line. The files stay after the run ends, so
 `Admitted` in an old document describes the client at that tick: judge
 liveness by whether new statuses keep arriving.
@@ -1796,13 +1803,39 @@ The files:
   pins. A verifier accepts it with `StatusReader::accept`. A tick whose
   seal fails names the error on standard error and leaves no
   `status.sealed`. A verifier keeps the last four boots of a writer
-  (`BOOTS`), and each run of the service is a new boot that stamps its
-  seals with the wall clock. After the wall clock steps back across a
-  restart, a verifier can refuse the new run's statuses as `Duplicate`
-  until a new seal carries a stamp above the lowest seal stamp it kept, and
+  (`BOOTS`), each with the highest stamp it accepted from that boot, and
+  each run of the service is a new boot. A verifier that keeps four boots
+  refuses a boot it does not keep as `Duplicate` while that boot's stamp
+  stands at or below the lowest stamp it kept. A run therefore seals no
+  lower than the last stamp its own state directory holds. At its start it
+  reads `status.sealed` there, the last status a run published, and each of
+  its seals carries the higher of the wall clock's reading, one microsecond
+  above that status's stamp and the run's previous stamp. A verifier that
+  kept the directory's earlier runs then accepts the run at any reading of
+  the wall clock: behind a step back across a restart, and behind a clock
+  that ran ahead through earlier runs and was set right. The stamp counts
+  only from a file of the service's user with no group or other permission
+  and at most 17,280 bytes, the longest status, that verifies under the
+  run's status key as a status of its `writer` in the schema the build
+  seals. The first tick whose seal the floor raised prints, behind its
+  publish,
+  `tick <n>: the wall clock reads <w> us, <g> us below the last seal stamp this state directory held at the start (<s> us), so each seal carries <f> us until the clock passes it`
+  on standard error, once a run: `<g>` is the time until the pairs match
+  again where the clock keeps its rate. A run that read no stamp seals by
+  the wall clock alone and says so behind its first tick's publish:
+  `the state directory holds no status.sealed, so this run's seals carry the wall clock's reading`
+  behind `init` and behind a last tick whose seal failed,
+  `the state directory's status.sealed could not be read (<error>), ...`
+  for a file that fails those checks or a read that fails, and
+  `the state directory's status.sealed does not verify as a status of this run's writer (<refusal>), ...`
+  for a damaged file, another key, another `writer` or a status of another
+  schema. Behind such a line, and under a state directory made anew, the
+  floor is absent: after the wall clock steps back across that restart, or
+  is set right behind four runs under a clock that ran ahead, a verifier
+  can refuse the new run's statuses as `Duplicate` until a
+  new seal carries a stamp above the lowest seal stamp it kept, and
   `status-absent` fires meanwhile. Correct the clock against a trusted
-  source and keep the verifier's replay state; within one run the writer
-  stamps the higher of the wall clock and its previous stamp.
+  source and keep the verifier's replay state.
   Give each reconciler that runs at one time a `writer` of its own. A
   verifier looks up the status key and keeps its boots under the writer's
   number alone, and an evaluator that follows the alarm catalog counts a

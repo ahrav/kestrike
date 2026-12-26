@@ -201,8 +201,12 @@
   - The unit runs and prints a line every tick, `status.json` is fresh and `complete.instances` and `complete.volumes`
     read true, and `status-absent` still fires: the sealed status does not reach the evaluator, and step 2 does not
     apply. Read the journal for the tick's seal error (a tick whose seal fails names it on standard error and leaves no
-    `status.sealed`; a clock that stepped back across a restart makes a verifier refuse the run's statuses,
-    [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line, read the
+    `status.sealed`) and for the line that ends `so this run's seals carry the wall clock's reading`, which a run
+    prints behind its first tick's publish where its state directory gave it no seal stamp to stand above. Behind
+    that line a clock that stepped back across the restart, or that ran ahead through the last four runs and was
+    set right, makes a verifier refuse the run's statuses; a run that read the stamp seals above it, and a
+    verifier that kept the directory's earlier runs accepts it
+    ([the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line, read the
     schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
     invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
     and the start that `--timestamp=unix` prints as `ExecMainStartTimestamp=@<seconds>`, a count of seconds since the Unix
@@ -1645,8 +1649,12 @@ delay, less the old status's collection delay. A last status that reached the ev
 than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
 row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
 the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the
-host is suspended, and the window on the evaluator's receive clock. After a wall-clock
-step back across a restart, a verifier can refuse the new run's statuses as `Duplicate` until a new seal carries a
+host is suspended, and the window on the evaluator's receive clock. A run seals no lower than one microsecond
+above the stamp of the `status.sealed` it read in `{state_dir}` at its start, so a wall-clock step back across a
+restart, or a clock set right behind runs under a clock that ran ahead, leaves its statuses accepted by a
+verifier that kept the earlier runs. Where the run read no stamp, which its line
+`..., so this run's seals carry the wall clock's reading` says behind its first tick's publish, a verifier can
+refuse the new run's statuses as `Duplicate` until a new seal carries a
 stamp above the lowest it kept; correct the clock against a trusted source and keep the verifier's replay state
 ([the reconciler guide](../../agents/reconciler.md#status-output)).
 

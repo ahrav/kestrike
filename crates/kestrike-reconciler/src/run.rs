@@ -283,6 +283,13 @@ where
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
     cli::report(format_args!("{}", service.opening()));
+    let (last_us, mut unstamped) =
+        match status::sealed_stamp(state, service.writer, service.status_key) {
+            Ok(last_us) => (Some(last_us), None),
+            Err(unstamped) => (None, Some(unstamped)),
+        };
+    let floor_us = last_us.map_or(0, |last_us| last_us.saturating_add(1));
+    let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
     loop {
@@ -341,7 +348,8 @@ where
         };
         let fault = (failed.iter().find(|failed| failed.source == STORE))
             .and_then(|failed| failed.fault.as_deref());
-        let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
+        let stamp_us = wall_us.max(floor_us);
+        let sealed = writer.seal(std::slice::from_ref(&tick.part), stamp_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));
         }
@@ -377,6 +385,23 @@ where
         let published = status::publish(state, &document, sealed.as_deref().ok());
         let _ = marks.mark();
         report_failed();
+        if let Some(unstamped) = unstamped.take() {
+            cli::report(format_args!(
+                "{unstamped}, so this run's seals carry the wall clock's reading"
+            ));
+        }
+        if let Some(last_us) = last_us
+            && sealed.is_ok()
+            && wall_us <= last_us
+            && !std::mem::replace(&mut lifted, true)
+        {
+            cli::report(format_args!(
+                "tick {}: the wall clock reads {wall_us} us, {} us below the last seal stamp this state directory \
+                 held at the start ({last_us} us), so each seal carries {floor_us} us until the clock passes it",
+                tick.survey.status().tick,
+                last_us - wall_us
+            ));
+        }
         match published {
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::num::NonZeroU64;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,10 @@ use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
-use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{
+    CLASSES, Class, MAX_LEN, MAX_ROWS, StatusKey, StatusWriter, StoreAlarm, ZonePart,
+};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
@@ -22,7 +26,10 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
-use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use super::{
+    Context, DirectoryRead, JSON, Run, SEALED, Unread, Unstamped, document, line, name, publish,
+    sealed_stamp,
+};
 use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
@@ -1068,6 +1075,51 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
             sealed.as_bytes()
         );
     }
+}
+
+#[test]
+fn a_sealed_stamp_is_read_only_from_a_private_file_that_verifies_under_the_writer_and_key() {
+    const STAMP_US: u64 = 1_750_000_000_000_000;
+    let scratch = Scratch::new("sealed-stamp");
+    let directory = open(scratch.path());
+    let (writer, key) = (Host::new(900).unwrap(), StatusKey::derive(&[0x99; 32]));
+    let stamp = |writer, key| sealed_stamp(&directory, writer, key);
+    assert!(matches!(stamp(writer, key), Err(Unstamped::Absent)));
+    let mut sealer = StatusWriter::new(writer, key, NonZeroU64::MIN).unwrap();
+    let sealed = sealer.seal(&[ZonePart::blank(Zone(1))], STAMP_US, 0);
+    let sealed = sealed.unwrap();
+    publish(&directory, &json!({ "tick": 5 }), Some(&sealed)).unwrap();
+    assert_eq!(stamp(writer, key).unwrap(), STAMP_US);
+    let refused = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Refused(error)) => error,
+        other => panic!("{other:?}"),
+    };
+    let other = Host::new(901).unwrap();
+    assert_eq!(refused(stamp(other, key)), ReportError::Writer);
+    let another = StatusKey::derive(&[0x98; 32]);
+    assert_eq!(refused(stamp(writer, another)), ReportError::Tag);
+    let path = scratch.path().join(SEALED);
+    let mut changed = sealed.clone();
+    changed[45] ^= 1;
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Tag);
+    fs::write(&path, vec![0; MAX_LEN]).unwrap();
+    assert_eq!(refused(stamp(writer, key)), ReportError::Magic);
+    let unread = |read: Result<u64, Unstamped>| match read {
+        Err(Unstamped::Unread(error)) => error.to_string(),
+        other => panic!("{other:?}"),
+    };
+    fs::write(&path, vec![0; MAX_LEN + 1]).unwrap();
+    let longer = format!("larger than {MAX_LEN} bytes");
+    assert_eq!(unread(stamp(writer, key)), longer);
+    fs::write(&path, &sealed).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    assert_eq!(unread(stamp(writer, key)), shared);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(unread(stamp(writer, key)), "not a regular file");
 }
 
 /// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for

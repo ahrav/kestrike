@@ -68,6 +68,8 @@ const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
+/// The child adds this count of microseconds to each wall-clock reading it hands the run.
+const AHEAD: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_US";
 /// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
@@ -2153,8 +2155,9 @@ mod runs {
             signal::boot_us()
         };
         let mut stamps = 0;
+        let ahead_us: u64 = std::env::var(AHEAD).map_or(0, |ahead| ahead.parse().unwrap());
         let wall = || {
-            let stamp = run::wall_us();
+            let stamp = run::wall_us() + ahead_us;
             stamps += 1;
             if scenario == "stamped" && stamps == 2 {
                 replace_directory(&scratch, 2);
@@ -3364,6 +3367,125 @@ mod runs {
             "the run sealed no status"
         );
         assert!(!stdout.contains("status_schema="), "{stdout}");
+    }
+
+    const DAY_US: u64 = 86_400_000_000;
+    const UNSTAMPED: &str = "so this run's seals carry the wall clock's reading";
+    const LIFTED: &str = "below the last seal stamp this state directory held at the start";
+
+    fn stamped_run(scratch: &Scratch, ahead_us: u64) -> (String, Vec<(u64, Vec<u8>)>) {
+        let log = scratch.path().join("stderr");
+        let stderr = Stdio::from(fs::File::create(&log).unwrap());
+        let mut command = child_command(scratch, "steady", stderr);
+        command.env(AHEAD, ahead_us.to_string());
+        let mut child = ServiceChild(command.spawn().unwrap());
+        await_pause(scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(code, Some(0), "{log}");
+        fs::remove_file(scratch.path().join("paused")).unwrap();
+        let state = scratch.path().join("state");
+        let ticks = (1..=PAUSED_TICK).map(|tick| {
+            let (document, sealed) = match tick {
+                PAUSED_TICK => (state.join("status.json"), state.join("status.sealed")),
+                _ => (
+                    scratch.path().join(format!("status-{tick}.json")),
+                    scratch.path().join(format!("sealed-{tick}")),
+                ),
+            };
+            let document = read_json(&document);
+            assert_eq!(document["tick"], json!(tick), "{document}");
+            let observed_at_us = document["observed_at_us"].as_u64().unwrap();
+            (observed_at_us, fs::read(sealed).unwrap())
+        });
+        (log, ticks.collect())
+    }
+
+    #[test]
+    fn a_verifier_accepts_the_runs_behind_a_clock_that_ran_a_day_ahead_and_was_set_right() {
+        let scratch = Scratch::new("clock-ahead");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let key = StatusKey::derive(&[0x99; 32]);
+        let mut reader = StatusReader::default();
+        let mut last_us = None;
+        let mut logs = Vec::new();
+        for run in 1..=8 {
+            let began_us = wall_us();
+            let ahead_us = if run <= 4 { DAY_US } else { 0 };
+            let (log, ticks) = stamped_run(&scratch, ahead_us);
+            let floor_us = last_us.map_or(0, |last_us: u64| last_us + 1);
+            let mut stamped_us = floor_us;
+            for (tick, (observed_at_us, sealed)) in ticks.iter().enumerate() {
+                let status = reader.accept(sealed, |host| (host.get() == 900).then_some(key));
+                let status = status
+                    .unwrap_or_else(|refused| panic!("run {run}, tick {}: {refused:?}", tick + 1));
+                stamped_us = stamped_us.max(*observed_at_us);
+                assert_eq!(status.sealed_at_us, stamped_us, "run {run}: {log}");
+                let read_us = (began_us + ahead_us).saturating_sub(WALL_STEP_US);
+                assert!(*observed_at_us >= read_us, "run {run}: {observed_at_us}");
+                assert!(*observed_at_us < wall_us() + ahead_us + WALL_STEP_US);
+            }
+            assert_eq!(stamped_us == floor_us, run > 4, "run {run}: {log}");
+            logs.push((run, log, ticks[0].0, last_us, floor_us));
+            last_us = Some(stamped_us);
+        }
+        for (run, log, read_us, last_us, floor_us) in logs {
+            let lifted = run > 4;
+            assert_eq!(log.matches(LIFTED).count(), usize::from(lifted), "{log}");
+            assert_eq!(
+                log.matches(UNSTAMPED).count(),
+                usize::from(run == 1),
+                "{log}"
+            );
+            if let Some(last_us) = last_us.filter(|_| lifted) {
+                let line = format!(
+                    "kestrike-reconciler: tick 1: the wall clock reads {read_us} us, {} us {LIFTED} ({last_us} us), \
+                     so each seal carries {floor_us} us until the clock passes it\n",
+                    last_us - read_us
+                );
+                assert!(log.contains(&line), "{line}: {log}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_over_no_sealed_status_or_a_damaged_one_seals_by_the_clock_and_says_so() {
+        let scratch = Scratch::new("clock-unstamped");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let key = StatusKey::derive(&[0x99; 32]);
+        let (log, ahead) = stamped_run(&scratch, DAY_US);
+        let absent = format!(
+            "kestrike-reconciler: the state directory holds no status.sealed, {UNSTAMPED}\n"
+        );
+        assert_eq!(log.matches(UNSTAMPED).count(), 1, "{log}");
+        assert!(log.contains(&absent), "{log}");
+        let sealed = scratch.path().join("state").join("status.sealed");
+        let mut bytes = fs::read(&sealed).unwrap();
+        bytes[45] ^= 1;
+        fs::write(&sealed, &bytes).unwrap();
+        let (log, right) = stamped_run(&scratch, 0);
+        let damaged = format!(
+            "kestrike-reconciler: the state directory's status.sealed does not verify as a status of this run's \
+             writer (Tag), {UNSTAMPED}\n"
+        );
+        assert_eq!(log.matches(UNSTAMPED).count(), 1, "{log}");
+        assert!(log.contains(&damaged), "{log}");
+        assert_eq!(log.matches(LIFTED).count(), 0, "{log}");
+        let mut reader = StatusReader::default();
+        let mut stamped_us = 0;
+        for (observed_at_us, sealed) in &right {
+            let status = reader.accept(sealed, |host| (host.get() == 900).then_some(key));
+            stamped_us = stamped_us.max(*observed_at_us);
+            assert_eq!(status.unwrap().sealed_at_us, stamped_us, "{log}");
+        }
+        assert!(
+            stamped_us < ahead[0].0,
+            "{stamped_us} against {}",
+            ahead[0].0
+        );
     }
 }
 

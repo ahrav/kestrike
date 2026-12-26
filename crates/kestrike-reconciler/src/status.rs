@@ -22,13 +22,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+use kestrike::failover::records::Host;
+use kestrike::failover::report::ReportError;
+use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
 #[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::config::ZoneConfig;
@@ -40,7 +43,7 @@ use serde_json::{Map, Value, json};
 
 use crate::check;
 use crate::directory::DirectoryError;
-use crate::file::FileError;
+use crate::file::{self, Access, FileError};
 use crate::part;
 use crate::state::within;
 
@@ -501,6 +504,53 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
 /// The name in the state directory at which [`publish`] stages the status file `name`.
 pub(crate) fn staged(name: &str) -> String {
     format!(".{name}.staged")
+}
+
+/// The first condition of [`sealed_stamp`] that a state directory's `status.sealed` failed.
+#[derive(Debug)]
+pub enum Unstamped {
+    Absent,
+    /// The entry failed [`file::read`]'s checks of a private regular file of at most [`MAX_LEN`] bytes, or its open
+    /// or its read failed.
+    Unread(FileError),
+    /// `StatusReader::accept` refused the file's bytes under the run's writer and key.
+    Refused(ReportError),
+}
+
+impl fmt::Display for Unstamped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Absent => write!(f, "the state directory holds no {SEALED}"),
+            Self::Unread(error) => {
+                write!(
+                    f,
+                    "the state directory's {SEALED} could not be read ({error})"
+                )
+            }
+            Self::Refused(error) => write!(
+                f,
+                "the state directory's {SEALED} does not verify as a status of this run's writer ({error:?})"
+            ),
+        }
+    }
+}
+
+/// Returns the seal stamp of `status.sealed` in the open state directory `directory`, the last status a run
+/// published there. The file must be a private regular file of at most [`MAX_LEN`] bytes whose bytes
+/// `StatusReader::accept` verifies under `key` as a status of `writer`.
+///
+/// # Errors
+///
+/// [`Unstamped`] with the first condition that failed.
+pub fn sealed_stamp(directory: &File, writer: Host, key: StatusKey) -> Result<u64, Unstamped> {
+    let bytes = match file::read(&within(directory, SEALED), MAX_LEN as u64, Access::Private) {
+        Ok(bytes) => bytes,
+        Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Unstamped::Absent);
+        }
+        Err(error) => return Err(Unstamped::Unread(error)),
+    };
+    key.sealed_at(writer, &bytes).map_err(Unstamped::Refused)
 }
 
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
