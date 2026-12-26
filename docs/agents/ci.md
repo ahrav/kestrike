@@ -2094,6 +2094,15 @@ when the step's test selection or the nightly pin changes.
   on that host under Quint 0.33.0 and that host's aarch64 build of Node.js
   v24.22.3, after the build, 62.61 and 63.67 seconds in two of those runs
   as the case with cargo's start,
+  the 37 cases of `quint/unfenced.qnt` that the loss family lists, which
+  took 423 case-seconds at eight workers one case at a time on a 32-vCPU
+  Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+  that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1,
+  `loss-unfenced-safety-replaced` 72 seconds for 4,647,281 distinct states,
+  the 59 cases of `quint/succession.qnt` that the loss family lists, which
+  took 1,181 case-seconds at eight workers one case at a time on that host
+  under the same versions, `loss-succession-safety-flights` 350 seconds for
+  29,502,120 distinct states,
   the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
