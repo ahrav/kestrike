@@ -586,8 +586,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     a `retention` that wraps `bump` and at `E = 1` for one that wraps a later refusal; escalate to
     `{escalation_owner}`. A `retention` that wraps `write`, `confirm` or `named` stands at `E = 1` while its
     process stays parked, and a restart follows only a new start of that process. A `retention` request that
-    wraps `bump` does not stand once its bump has committed: the restart's entry replaces it. Where that entry reads `local` with no flip request
-    (`Local::Absent`), no request is left to serve or to escalate; record the two entries and take the
+    wraps `bump` does not stand once its bump has committed: the restart that follows replaces it. Where that restart
+    refuses `local` with no flip request (`Local::Absent`), it parks and publishes no entry behind `Starting`, so no
+    request is left to serve or to escalate; record the one entry that stands and take the
     host-local refusal through [RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal). Where
     the restart refuses `local` with `next` `flip`, or a check of its Report #1 with a flip request, it parks on a
     request of its own, which no entry carries: its incarnation hands that request to the caller of the driver,
@@ -760,8 +761,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `entries.recovery.check` `unheld`, and that entry pages `hold-no-holder`. A restart refused `unobserved` publishes
   no owner entry, and that refusal alone pages neither `hold-no-holder` nor `hold-device`: do not wait for
   `entries.recovery.check` for it. Read the refused `open` line only if it passes step 1's line check for this run.
-  The command to show it is `TBD - BLOCKS EXECUTION` (step 1). Without that line, do not infer either check from the
-  host report. With `restart::Check::Unheld`, the restart finds nobody holding among the admitted registrants and
+  The command to show it is `TBD - BLOCKS EXECUTION` (step 1). Read `unheld` on the parked owner entry. Without
+  that line, do not infer `unobserved` from the host report. With `restart::Check::Unheld`, the restart finds
+  nobody holding among the admitted registrants and
   calls for a park. A fresh acquisition can leave this reservation at `E = 1`. A rerun over the same reservation
   refuses again. [RB-blocker step U1](RB-blocker.md#step-u1-confirm-the-reservation-state) names the device read to
   confirm that nobody holds. With `restart::Check::Unobserved`, the restart selects `Exit::Held`, which does not park.
