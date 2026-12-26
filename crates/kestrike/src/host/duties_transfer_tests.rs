@@ -3843,6 +3843,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     use crate::failover::reconcile::{ReconcileError, Reconciler};
     use crate::failover::records::{EventKind, Record, VolumeState};
     use crate::failover::restart::{Check, Local};
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     use crate::host::recover::Recovery;
     use crate::host::{Refusal, recover_tests::Identity};
@@ -3909,7 +3910,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(&record_of(&store), volume.volume, c_host(), &[])
+                .detachable(Zone(1), &record_of(&store), volume.volume, c_host(), &[])
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
