@@ -53,7 +53,7 @@
 //!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
-//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. A suffix reread that waits for a free window stays queued while the reader issues the slot rereads queued behind it.
+//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. While a suffix reread waits for a free window, the reader keeps it queued and issues the slot rereads queued behind it. The reader issues a single-unit read of a split window ahead of every queued reread, reusing the window of its slot read.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -1762,9 +1762,10 @@ impl SlotReader {
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
     /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
-    /// for that read's terminal. While the decode holds a queued reread ([`Reread`]), the method returns that reread
-    /// or `None` (`RereadFirst`): a slot reread when fewer than [`READ_DEPTH`] reads are outstanding, and a suffix
-    /// reread when fewer than [`WINDOWS`] windows are held as well.
+    /// for that read's terminal. The reader returns a due single-unit read of a split window first, while fewer than
+    /// [`READ_DEPTH`] reads are outstanding. Otherwise, while the decode holds a queued reread ([`Reread`]), the
+    /// method returns an eligible queued reread or `None` (`RereadFirst`): a slot reread when fewer than
+    /// [`READ_DEPTH`] reads are outstanding, and a suffix reread when fewer than [`WINDOWS`] windows are held as well.
     /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
@@ -1776,11 +1777,11 @@ impl SlotReader {
         if self.decode.done() {
             return None;
         }
-        if self.decode.pending_reread().is_some() {
-            return self.reread(held);
-        }
         if let Some(range) = self.unit_read() {
             return Some(range);
+        }
+        if self.decode.pending_reread().is_some() {
+            return self.reread(held);
         }
         if full || exhausted {
             return None;
