@@ -245,7 +245,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
-    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
+    Binding, Readiness, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable,
+    reservable,
 };
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -307,6 +308,7 @@ pub enum Reason {
     /// A store read failed, or a store write ended before its first request byte (`Refusal::Unsent`) and left its
     /// record unchanged.
     Store,
+    /// A readiness result of `Unfenced`, `Unjudged`, or `Refused` yields `OwnerNotReady`.
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
     /// limit. A `Conflict` from the shard write-back after its write leaves the attach entry recorded.
     OwnerNotReady,
@@ -595,6 +597,10 @@ pub(crate) type Sightings = BTreeMap<(VolumeId, u32), (Shard, u64)>;
 /// whether the last survey that read the shard left it unjudged, which is where it found the entry waiting for its
 /// first attach request under a listing of its volume that cannot tell. Keyed as [`Sightings`].
 pub(crate) type Sighted = BTreeMap<(VolumeId, u32), (Shard, u64, bool)>;
+
+/// `PageZero` records the `Target` from each shard's latest [`Readiness::Unfenced`] result since survey
+/// admission.
+pub(crate) type PageZero = BTreeMap<Shard, Target>;
 
 /// Why the attach step sends no attach request for a host's entry, read from the volume record alone. The attach
 /// step refuses by it ([`Unrequestable::verdict`]), and [`ZoneLoop::stuck`] reads an entry with any of them as
@@ -1019,6 +1025,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
+        self.page_zero.clear();
         let surveyed = (self.actuated, surveyed_us);
         self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
@@ -2175,8 +2182,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (verdict, false);
         }
         match self.reconciler.standby_ready(shard, volume, host) {
-            Ok(true) => {}
-            Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
+            Ok(Readiness::Ready) => {}
+            Ok(Readiness::Unfenced(read)) => {
+                self.page_zero.insert(shard, read);
+                return (Verdict::Wait(Reason::OwnerNotReady), false);
+            }
+            Ok(Readiness::Unjudged | Readiness::Refused) => {
+                return (Verdict::Wait(Reason::OwnerNotReady), false);
+            }
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());

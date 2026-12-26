@@ -348,9 +348,9 @@ fn start(options: Run) -> Result<(Runner, std::os::unix::net::UnixDatagram), Str
     ] {
         file::private_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    let instance = instance::instance_id()
+    let (instance, service) = instance::identified()
         .map_err(|error| format!("{error}; the runner needs the EC2 instance id"))?;
-    let serving = instance::lock(&instance)?;
+    let serving = instance::lock(&instance, service)?;
     let state = state::load(&options.state)?;
     let unit = options
         .host

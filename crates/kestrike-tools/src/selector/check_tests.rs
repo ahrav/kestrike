@@ -3675,16 +3675,21 @@ fn a_keeper_in_a_nested_file_no_mod_line_mounts_keeps_no_test() {
 }
 
 #[test]
-fn a_file_no_mod_line_reaches_keeps_no_test_and_is_no_problem() {
+fn a_keeper_in_a_file_no_mod_line_reaches_keeps_no_test_and_is_a_problem() {
     const STALE: &str = "net::stale_tests::a_case";
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let raw = kept.replace("! unit_test {", "! r#unit_test {");
     let rows = [
-        ("stale_tests.rs", kept.clone()),
-        ("put_replay_fixtures/stale_tests.rs", raw),
+        ("stale_tests.rs", kept.clone(), "stale_tests", None),
+        (
+            "put_replay_fixtures/stale_tests.rs",
+            raw,
+            "put_replay_fixtures",
+            Some(super::RAW),
+        ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, source) in rows {
+    for (file, source, link, form) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         fs::create_dir_all(net.join("put_replay_fixtures")).expect("the directory is made");
@@ -3692,9 +3697,21 @@ fn a_file_no_mod_line_reaches_keeps_no_test_and_is_no_problem() {
         cite(&scratch, STALE);
         add_plant(&scratch, "c-stale", STALE);
         found.push((file, net_rules(&scratch.loaded())));
-        let cited = vec![format!(
-            "the cited test {STALE} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
-        )];
+        let form =
+            form.map(|words| format!("the unit_test! of crates/kestrike/src/net/{file}{words}"));
+        let cited: Vec<String> = form
+            .into_iter()
+            .chain([
+                unmounted_in(
+                    "net",
+                    file,
+                    &format!("mod.rs holds no mod line of the keeper {link}"),
+                ),
+                format!(
+                    "the cited test {STALE} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+                ),
+            ])
+            .collect();
         expected.push((file, (cited, vec![plant_problem("c-stale", STALE)])));
     }
     assert_eq!(found, expected);
@@ -3840,10 +3857,13 @@ fn a_keeper_in_a_file_whose_name_keeps_r_hash_keeps_no_test() {
         "",
     );
     let loaded = scratch.loaded();
-    assert_eq!(
-        net_rules(&loaded),
-        (client_moved(&loaded), vec![CLIENT_PLANT.to_owned()])
+    let stale = unmounted_in(
+        "net",
+        "r#client.rs",
+        "mod.rs holds no mod line of the keeper r#client",
     );
+    let cited = [vec![stale], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
 }
 
 #[test]
@@ -3851,26 +3871,35 @@ fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
     let inner = "crates/kestrike/src/net/client.rs declares the keeper inner under attributes outside the forms this check reads";
+    let moved = " under attributes outside the forms this check reads";
     let rows = [
         (
             "#[cfg(all(test, loom))]\nmod client;\n",
             "pub mod route;\n",
-            Some(loom),
+            loom.to_owned(),
         ),
         (
             "#[path = \"client.rs\"]\nmod client;\n",
             "pub mod route;\n",
-            None,
+            unmounted_in(
+                "net",
+                "client/route.rs",
+                &format!("mod.rs declares the keeper client{moved}"),
+            ),
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![cfg(any())]\n    pub mod route;\n}\n",
-            Some(inner),
+            inner.to_owned(),
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![path = \"elsewhere\"]\n    pub mod route;\n}\n",
-            None,
+            unmounted_in(
+                "net",
+                "client/inner/route.rs",
+                &format!("client.rs declares the keeper inner{moved}"),
+            ),
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
@@ -3893,8 +3922,7 @@ fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
         fs::write(net.join(below).join("route.rs"), &kept).expect("the file is written");
         let loaded = scratch.loaded();
         found.push((client, net_rules(&loaded)));
-        let problem: Vec<String> = problem.map(str::to_owned).into_iter().collect();
-        let cited = [problem, client_moved(&loaded)].concat();
+        let cited = [vec![problem], client_moved(&loaded)].concat();
         expected.push((client, (cited, vec![CLIENT_PLANT.to_owned()])));
     }
     assert_eq!(found, expected);
@@ -3918,12 +3946,17 @@ fn a_keeper_below_a_module_file_with_an_inner_cfg_keeps_no_test() {
 }
 
 #[test]
-fn a_file_no_mod_line_reaches_below_a_refused_ancestor_is_no_problem() {
+fn a_keeper_no_mod_line_reaches_below_a_refused_ancestor_is_a_problem() {
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
-    let rows = [kept, "// A line.\r".to_owned()];
+    let stale = unmounted_in(
+        "net",
+        "client/stale.rs",
+        "mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests",
+    );
+    let rows = [(kept, Some(stale)), ("// A line.\r".to_owned(), None)];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for source in rows {
+    for (source, stale) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         replace_in(
@@ -3935,7 +3968,8 @@ fn a_file_no_mod_line_reaches_below_a_refused_ancestor_is_no_problem() {
         fs::write(net.join("client/stale.rs"), &source).expect("the file is written");
         let loaded = scratch.loaded();
         found.push((source.clone(), net_rules(&loaded)));
-        let cited = [vec![loom.to_owned()], client_moved(&loaded)].concat();
+        let own: Vec<String> = [loom.to_owned()].into_iter().chain(stale).collect();
+        let cited = [own, client_moved(&loaded)].concat();
         expected.push((source, (cited, vec![CLIENT_PLANT.to_owned()])));
     }
     assert_eq!(found, expected);
@@ -5526,21 +5560,23 @@ fn a_module_name_outside_ascii_is_the_fault_of_each_rule() {
     assert!(found.iter().all(|(_, _, same, _)| *same), "{found:#?}");
 }
 
-/// An inline module that declares `mod r#mod;` loads that module from its directory's `mod.rs`,
-/// and the modules that file declares from the directory `mod` beside it. A keeper in the
-/// `mod.rs` keeps no test and is a problem; a file beside it that no `mod` item mounts is no
-/// problem; and a keeper the `mod.rs` declares keeps its own module's tests.
 #[test]
 fn a_keeper_in_the_mod_rs_of_an_inline_module_that_declares_mod_r_mod_is_a_problem() {
     const KEPT: &str = "net::client::inner::r#mod::kept::";
     let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let raw = "crates/kestrike/src/net/client.rs declares the keeper inner as the file of a mod r#mod that an inline module declares, a mount this check does not read";
+    let beside = unmounted_in(
+        "net",
+        "client/inner/kept.rs",
+        "client.rs holds no mod line of the keeper kept",
+    );
     let rows = [
-        ("client/inner/mod.rs", Some("inner"), false),
-        ("client/inner/kept.rs", None, false),
+        ("client/inner/mod.rs", Some(raw.to_owned()), false),
+        ("client/inner/kept.rs", Some(beside), false),
         ("client/inner/mod/kept.rs", None, true),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, refused, keeps) in rows {
+    for (file, problem, keeps) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         replace_in(&net.join("client.rs"), &kept, "");
@@ -5558,11 +5594,6 @@ fn a_keeper_in_the_mod_rs_of_an_inline_module_that_declares_mod_r_mod_is_a_probl
         add_plant(&scratch, "c-raw", &case);
         let loaded = scratch.loaded();
         found.push((file, net_rules(&loaded)));
-        let problem = refused.map(|name| {
-            format!(
-                "crates/kestrike/src/net/client.rs declares the keeper {name} as the file of a mod r#mod that an inline module declares, a mount this check does not read"
-            )
-        });
         let under: &[&str] = if keeps { &[KEPT] } else { &[] };
         let moved = moved(&loaded, &["net::client::"], under);
         let cited = [
@@ -6114,30 +6145,44 @@ fn a_file_under_another_suffix_that_names_a_unit_test_and_a_link_below_a_tree_ar
 }
 
 #[test]
-fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_unreached() {
+fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_a_problem() {
+    let unread = " under attributes outside the forms this check reads";
     let rows = [
-        ("fetch.rs", "", "fetch/close_tests/stale.rs"),
-        ("mod.rs", "#[cfg(test)]\nmod gone;\n", "gone/stale.rs"),
+        (
+            "fetch.rs",
+            "",
+            "fetch/close_tests/stale.rs",
+            format!("fetch.rs declares the keeper close_tests{unread}"),
+        ),
+        (
+            "mod.rs",
+            "#[cfg(test)]\nmod gone;\n",
+            "gone/stale.rs",
+            "mod.rs declares the keeper gone by a mod line whose file does not exist".to_owned(),
+        ),
         (
             "client.rs",
             "#[cfg(test)]\n#[path = \"moved\"]\nmod inner {\n    mod kept;\n}\n",
             "client/inner/kept.rs",
+            format!("client.rs declares the keeper inner{unread}"),
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (edited, text, keeper) in rows {
+    for (edited, text, keeper, link) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         append_to(&net.join(edited), text);
         let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
         found.push((keeper, net_rules(&scratch.loaded())));
-        expected.push((keeper, (missing, plant)));
+        let cited = [vec![unmounted_in("net", keeper, &link)], missing].concat();
+        expected.push((keeper, (cited, plant)));
     }
     assert_eq!(found, expected);
 }
 
 #[test]
 fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_problem() {
+    const UNDECLARED: &str = "client.rs holds no mod line of the keeper stale";
     let inner = "#[cfg(test)]\nmod inner {\n    mounts! {}\n}\n";
     let quiet = "labels! { A => \"a\", }\nmacro_rules! mounts { () => { mod stale; }; }\n";
     let holder = "#[cfg(test)]\nmod holder;\n";
@@ -6148,53 +6193,59 @@ fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_
             "mounts! {}\n",
             None,
             "client/stale.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
         (
             "client.rs",
             "crate::mounts!();\n",
             None,
             "client/deep/stale.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
         (
             "client.rs",
             "labels! { mod stale; }\n",
             None,
             "client/stale.rs",
-            Some("labels"),
+            Ok("labels"),
         ),
         (
             "client.rs",
             inner,
             None,
             "client/inner/stale.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
-        ("client.rs", inner, None, "client/stale.rs", None),
-        ("client.rs", quiet, None, "client/stale.rs", None),
+        ("client.rs", inner, None, "client/stale.rs", Err(UNDECLARED)),
+        ("client.rs", quiet, None, "client/stale.rs", Err(UNDECLARED)),
         (
             "fetch.rs",
             "mounts! {}\n",
             None,
             "client/stale.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
         (
             "client.rs",
             "mounts! {}\n",
             None,
             "stale_tests.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
         (
             "client.rs",
             holder,
             calling,
             "client/stale.rs",
-            Some("mounts"),
+            Ok("mounts"),
         ),
-        ("client.rs", holder, calling, "stale_tests.rs", None),
+        (
+            "client.rs",
+            holder,
+            calling,
+            "stale_tests.rs",
+            Err("mod.rs holds no mod line of the keeper stale_tests"),
+        ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (edited, text, written, keeper, called) in rows {
@@ -6214,12 +6265,13 @@ fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_
             .rsplit('/')
             .next()
             .expect("a name");
-        let problem = called.map(|called| {
-            format!(
+        let problem = match called {
+            Ok(called) => format!(
                 "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper {name}, whose expansion can declare a module this check does not read"
-            )
-        });
-        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+            ),
+            Err(link) => unmounted_in("net", keeper, link),
+        };
+        let cited = [vec![problem], missing].concat();
         expected.push(((text, written, keeper), (cited, plant)));
     }
     assert_eq!(found, expected);
@@ -6954,7 +7006,14 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
         }
         let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
         found.push(((text, written), net_rules(&scratch.loaded())));
-        let problem = called.map(|called| {
+        let undeclared = || {
+            unmounted_in(
+                "net",
+                keeper,
+                "client.rs holds no mod line of the keeper stale",
+            )
+        };
+        let problem = called.map_or_else(undeclared, |called| {
             let mut callers: Vec<String> = fs::read_dir(&net)
                 .expect("the directory lists")
                 .map(|entry| entry.expect("an entry").path())
@@ -6977,7 +7036,7 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
                 "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper stale, whose expansion can declare a module this check does not read"
             )
         });
-        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+        let cited = [vec![problem], missing].concat();
         expected.push(((text, written), (cited, plant)));
     }
     assert_eq!(found, expected);
@@ -8225,10 +8284,6 @@ fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_proble
             inline("cfg(test)"),
             " stands in another module than the one whose tests it keeps",
         ),
-        (
-            inline("cfg(all(test, loom))"),
-            " stands in another module than the one whose tests it keeps",
-        ),
     ];
     for (planted, words) in rows {
         let scratch = Top::new();
@@ -8243,6 +8298,160 @@ fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_proble
             "{planted}"
         );
     }
+}
+
+#[test]
+fn a_loom_guarded_unit_test_on_a_command_module_is_refused_for_its_build() {
+    const ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n}\n";
+    const GUARDED: &str = "#[cfg(all(test, loom))]\nmod inner {\n    macro_rules! unit_test {\n        ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n    }\n}\n";
+    for (tree, file) in [
+        ("batch", "judged.rs"),
+        ("cell", "commands.rs"),
+        ("gated", "commands.rs"),
+    ] {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        let path = trees.join(tree).join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let root = if source.contains(ROOT) {
+            ROOT
+        } else {
+            ROOT.strip_prefix("#[cfg(test)]\n").expect("the attribute")
+        };
+        replace_in(&path, root, GUARDED);
+        let shown = format!("the unit_test! of {SHOWN_TREES}/{tree}/{file}");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [
+                format!("{shown} stands in another module than the one whose tests it keeps"),
+                format!(
+                    "{shown} stands in a module of another build than the one that compiles its tests"
+                ),
+            ],
+            "{tree}/{file}"
+        );
+    }
+}
+
+#[test]
+fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let lists = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let roots = [BATCH_MODULE, CELL_MODULE, GATED_MODULE];
+    let trees: Vec<&str> = super::CELL_UNIT.iter().map(|tree| tree.module).collect();
+    assert_eq!(trees, roots);
+    for (tree, root) in super::CELL_UNIT.iter().zip(roots) {
+        let prefixes = tree.prefixes();
+        assert!(prefixes.names_tree(&Text::from(root)), "{root}");
+        assert!(!prefixes.builds(&Text::from(root)), "{root}");
+        let beside = format!("{root}_beside");
+        assert!(
+            !prefixes.names_tree(&Text::from(beside.as_str())),
+            "{beside}"
+        );
+        for (list, path) in lists {
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| push_name(inventory, path, root));
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                [format!(
+                    "{list} in scripts/test-inventory.json name {root}, which cell_unit builds"
+                )],
+                "{root}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_s_own_name_is_a_problem_in_the_library_s_tests_and_none_in_its_asan_tests() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let lists = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let commands = [
+        format!("{BATCH_MODULE}::judged::a_case_no_source_defines"),
+        format!("{CELL_MODULE}::commands::a_case_no_source_defines"),
+        format!("{GATED_MODULE}::commands::a_case_no_source_defines"),
+    ];
+    for command in &commands {
+        for (list, path) in lists {
+            let named = |test: &str| {
+                format!("{list} in scripts/test-inventory.json name {test}, which cell_unit builds")
+            };
+            let own = if path[0] == "asan" {
+                Vec::new()
+            } else {
+                vec![named(command)]
+            };
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| {
+                push_name(inventory, path, command);
+            });
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                own,
+                "{list}: {command}"
+            );
+            let nested = command.replace("::a_case", "::tests::a_case");
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| {
+                push_name(inventory, path, &nested);
+            });
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                [named(&nested)],
+                "{list}: {nested}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_s_asan_row_of_cell_unit_is_held_to_a_source_attribute_as_its_ordinary_row_is_not() {
+    let owner = format!("{CELL_MODULE}::commands::owner");
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        name_cell_unit(inventory, &[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
+    });
+    assert_eq!(rule(&scratch, super::registry_causes), [""; 0]);
+    let mut cause = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let twin = rows(registry)
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "ordinary"
+                    && field(row, "target") == "cell_unit"
+                    && field(row, "id") == owner
+            })
+            .expect("the command's row of cell_unit");
+        cause = field(twin, "cause").to_owned();
+        set(twin, "cfg", "asan");
+    });
+    let shown = Text::from(cause.as_str()).repr();
+    assert_eq!(
+        rule(&scratch, super::registry_causes),
+        [format!(
+            "ordinary: the registry's cause {shown} of owner repeats no source ignore attribute"
+        )]
+    );
 }
 
 #[test]
@@ -9081,6 +9290,9 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
     let command = format!(
         "the test {COMMAND} of {CELL_MODULE} that a lane runs in storage_unit by name builds in the library's target and cell_unit"
     );
+    let tree = format!(
+        "the test {CELL_MODULE} of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+    );
     let rows = [
         (
             format!("-p kestrike --lib --test storage_unit -- --exact {MOVED_CASE}"),
@@ -9136,6 +9348,54 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
         (
             format!("-p kestrike --test storage_unit -- --ignored --exact {COMMAND}"),
             vec![command],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}"),
+            vec![tree.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CELL_MODULE}"),
+            vec![tree],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::"),
+            vec![format!(
+                "the test {CELL_MODULE}:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::plan_tests::"),
+            vec![format!(
+                "the test {CELL_MODULE}::plan_tests:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {GATED_MODULE}::crash::"),
+            vec![format!(
+                "the test {GATED_MODULE}::crash:: of {GATED_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {BATCH_MODULE}::judged"),
+            vec![format!(
+                "the test {BATCH_MODULE}::judged of {BATCH_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}::plan_tests::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib --test cell_unit -- {GATED_MODULE}::crash::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored {COMMAND}"),
+            vec![],
         ),
     ];
     let found: Vec<_> = rows

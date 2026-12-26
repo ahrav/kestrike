@@ -1791,6 +1791,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("pub const W: u16 = r#type as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("pub const W: u16 = union as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("const W: u16 = r#fn as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("const W: u16 = union as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("static P: *const Vec<regex::Regex> = std::ptr::null();", "line 1 names regex"),
         ("let pair = (r#impl < regex, regex::Regex::new(\"a\"));", "line 1 names regex"),
     ]
     .into_iter()

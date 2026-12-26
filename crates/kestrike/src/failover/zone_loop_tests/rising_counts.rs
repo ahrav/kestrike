@@ -250,21 +250,29 @@ enum Fault {
     LostHostReportRead,
     VolumeListing,
     StatusOfOneVolume,
+    RowOfOneVolume,
     ReportsOfOneHost,
 }
 
 impl Zone {
     fn faulted(&mut self, fault: Fault, count: usize) {
         let gap = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+        let mut omitted = None;
         match fault {
             Fault::DirectoryRead => self.unlisted = true,
             Fault::LostHostReportRead => drop(self.fixture.world.faults.reports.insert(host(2))),
             Fault::VolumeListing => self.fixture.world.faults.volumes = true,
             Fault::StatusOfOneVolume => self.fixture.world.volume(volume(5), gap),
+            Fault::RowOfOneVolume => {
+                let listed = &mut self.fixture.world.volumes;
+                let at = listed.iter().position(|row| row.volume == volume(5));
+                omitted = at.map(|at| listed.remove(at));
+            }
             Fault::ReportsOfOneHost => self.ended.push(2),
         }
         self.ticks(count);
         self.unlisted = false;
+        self.fixture.world.volumes.extend(omitted);
         self.fixture.world.faults.reports.clear();
         self.fixture.world.faults.volumes = false;
         match fault {
@@ -278,8 +286,9 @@ impl Zone {
 #[test]
 fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
     for (alarm, fault, ticks, lowest, pages, pages_at_1) in [
-        (Alarm::Lost, Fault::DirectoryRead, 1, 0, 1, 1),
-        (Alarm::Lost, Fault::StatusOfOneVolume, 1, 1, 1, 0),
+        (Alarm::Lost, Fault::DirectoryRead, 1, 2, 0, 0),
+        (Alarm::Lost, Fault::StatusOfOneVolume, 1, 2, 0, 0),
+        (Alarm::Lost, Fault::RowOfOneVolume, 1, 1, 1, 0),
         (Alarm::Quorum, Fault::LostHostReportRead, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::VolumeListing, 1, 0, 1, 1),
         (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 0, 2, 1),
