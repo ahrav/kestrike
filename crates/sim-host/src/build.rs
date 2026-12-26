@@ -680,6 +680,8 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
 fn download(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Result<(), String> {
     let build = &commit.build;
     let final_path = dir(state, build);
+    let parent = builds(state);
+    file::private_dir(&parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     let (archive_head, binary_head) = need(bucket, state, build, reserve)?;
     let staging = builds(state).join(format!(".fetch-{build}"));
     file::remove_entry(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
@@ -1126,6 +1128,38 @@ mod tests {
         }
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).expect("the mode");
         assert_eq!(super::absent(&state, &commit), None);
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_removes_no_entry_through_a_linked_or_shared_builds_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("builds-linked");
+        let (build, commit) = build_on_disk(&state);
+        let builds = super::builds(&state);
+        let outside = state.join("outside");
+        fs::rename(&builds, &outside).expect("builds moves outside");
+        let staged = outside.join(format!(".fetch-{build}"));
+        fs::create_dir(&staged).expect("an entry under the name of the staging directory");
+        std::os::unix::fs::symlink(&outside, &builds).expect("a link at builds");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        let linked = super::fetch(&halted, &state, &commit, 0).expect_err("a linked builds");
+        assert!(
+            linked.starts_with(&format!("{}: ", builds.display()))
+                && linked.ends_with("is not a directory"),
+            "the fetch went on to its store calls and its removals: {linked}"
+        );
+        fs::remove_file(&builds).expect("the link leaves");
+        fs::rename(&outside, &builds).expect("builds returns");
+        fs::set_permissions(&builds, fs::Permissions::from_mode(0o770)).expect("the mode");
+        let shared = super::fetch(&halted, &state, &commit, 0).expect_err("a shared builds");
+        assert!(
+            shared.ends_with("is writable by its group or other users"),
+            "{shared}"
+        );
+        assert!(builds.join(format!(".fetch-{build}")).is_dir());
+        fs::set_permissions(&builds, fs::Permissions::from_mode(0o700)).expect("the mode");
         fs::remove_dir_all(&state).expect("cleanup");
     }
 

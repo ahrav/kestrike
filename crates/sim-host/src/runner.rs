@@ -1146,7 +1146,14 @@ impl Runner {
             }
         }
         let builds = build::builds(&self.options.state);
-        if self.latest.is_some() {
+        let held = match file::existing_private_dir(&builds) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                errors.push(format!("{}: {error}", builds.display()));
+                false
+            }
+            _ => true,
+        };
+        if held && self.latest.is_some() {
             let mut kept: BTreeSet<String> = self
                 .state
                 .roots
@@ -1198,11 +1205,11 @@ impl Runner {
                 }
             }
         }
-        for dir in [
-            builds,
+        let trash = [
             state::roots(&self.options.state),
             snapshot::uploads(&self.options.state),
-        ] {
+        ];
+        for dir in held.then_some(builds).into_iter().chain(trash) {
             if let Err(error) = file::sweep_trash(&dir) {
                 errors.push(format!("{}: {error}", dir.display()));
             }
@@ -2661,6 +2668,52 @@ mod tests {
         crate::file::private_dir(&copies).expect("the directory");
         runner.finish_deletions().expect("the pass ends");
         assert_eq!(runner.cleanup_error, None);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_linked_builds_directory_is_named_under_cleanup_error_and_keeps_its_entries() {
+        let dir = crate::file::scratch("builds-linked-cleanup");
+        let mut runner = runner(&dir);
+        runner.latest = Some((
+            document(vec!["a".into()]),
+            Commit {
+                format: 1,
+                commit: "a".repeat(40),
+                build: crate::file::sha256(b"the named build"),
+                campaign: crate::file::sha256(b"c"),
+            },
+        ));
+        let outside = dir.join("outside");
+        let entries = [
+            format!(".fetch-{}", crate::file::sha256(b"a fetch")),
+            crate::file::sha256(b"a build that no root names"),
+            ".trash-left".to_owned(),
+        ];
+        for entry in &entries {
+            crate::file::private_dir(&outside.join(entry)).expect("an entry outside");
+        }
+        let builds = build::builds(&dir);
+        std::os::unix::fs::symlink(&outside, &builds).expect("a link at builds");
+        runner.finish_deletions().expect("the pass ends");
+        let error = runner.cleanup_error.clone().unwrap_or_default();
+        assert!(
+            error.starts_with(&format!("{}: ", builds.display())),
+            "{error:?}"
+        );
+        for entry in &entries {
+            assert!(
+                outside.join(entry).is_dir(),
+                "the pass removed {entry} through the link"
+            );
+        }
+        std::fs::remove_file(&builds).expect("the link leaves");
+        std::fs::rename(&outside, &builds).expect("a directory at builds");
+        runner.finish_deletions().expect("the pass ends");
+        assert_eq!(runner.cleanup_error, None);
+        for entry in &entries {
+            assert!(!builds.join(entry).exists(), "{entry} stays");
+        }
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 

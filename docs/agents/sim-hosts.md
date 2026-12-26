@@ -728,7 +728,10 @@ its own thread beside the sweep, one at a time:
 
 Any failed step removes the staging directory, giving its directories
 owner access first when a read-only one blocks the removal, and names the
-cause under `fetch_error`. A step that fails before the replacement
+cause under `fetch_error`. Ahead of its first store call and of every
+removal, the fetch holds `builds/` to the private-directory check of
+the state directory and names a refusal by that path, a link in its
+place included. A step that fails before the replacement
 leaves an existing `builds/<build>/` as it was. The replacement removes
 the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
@@ -1179,6 +1182,9 @@ removed, which is then fetched again. It leaves an entry under `builds/` whose n
 SHA-256. A removal that fails, or a listing of `assignments/` or `builds/`
 that fails, is named under `cleanup_error` and tried again at the next
 pass; a failed listing removes nothing from that directory in that pass.
+A `builds/` that fails the private-directory check, a link in its
+place included, is named there the same way, and the pass removes
+nothing under it.
 The sweep continues. The bucket keeps every object.
 
 Leave the `builds/<build>/` directory of every root in `state.json` on
