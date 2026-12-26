@@ -623,7 +623,10 @@
   5. The client's own lines in the target's files: a `client.<n>` line of the target owner's configuration
      file with the client's principal and address, and the principal's key in the key file that
      configuration names. The target reads both at its start alone, so a line added later takes a restart of
-     the target. The read that shows them: `TBD - BLOCKS EXECUTION`.
+     the target. That start looks up a next hop for each client's address in the target's own `mappings`
+     file, as a client's start does for its peer, so a client address that the target's bind did not record
+     takes a bind of the target's host ([RB-bind-volume](RB-bind-volume.md)) beside the restart. The read
+     that shows them: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** each started client's endpoint row counts a new activating READY, whose shard is the
   record's and whose tenure is the target's, and a get of a stored key ends `Complete`. A unit over
   `kestrike-client` prints no endpoint row, and its `READY` line shows its dataplane alone: its word `get`
