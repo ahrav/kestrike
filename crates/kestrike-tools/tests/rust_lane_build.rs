@@ -73,15 +73,15 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         .parse()
         .expect("the bound is a count");
     assert!(
-        mib < 12 << 10,
-        "the bound stands under a build runner's memory maximum of 12 GiB"
+        mib < 16 << 10,
+        "the bound stands under the memory maximum of 16 GiB that a build runner of this lane gives its service"
     );
     let at = mib << 10;
     let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
     for named in [
-        "a module tree's unit tests",
-        "a test target",
-        "a build step of their own",
+        "the compile of Kestrike's whole module tree to shrink",
+        "test support",
+        "each target of the tree compiles again",
     ] {
         assert!(
             remedy_line[1].contains(named),

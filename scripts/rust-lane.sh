@@ -252,17 +252,15 @@ LIBRARY_TREE_PEAK_MIB=7168
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
 readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
-# The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
-# where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
-# compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
-# and a build runner's service ends the
-# step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
-# 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
-# 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
-# 1024 MiB under the maximum, so a step fails here, with its figure, while the compiler still fits a runner, and
-# the growth of a target that passes it asks for the move of another module's unit tests to a target of their own.
-COMPILER_PEAK_MIB=11264
-COMPILER_REMEDY="a target that passes the bound sheds a module tree's unit tests to a test target and a build step of their own"
+# The bound applies to the highest peak resident memory of any single process in a workspace-lane build step.
+# That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
+# This lane's runner service ends a step when its processes' combined memory use exceeds 16384 MiB.
+# On a 32-CPU aarch64 host, seven build steps recorded single-process peaks of 8189, 12851, 12577, 10960, 11168,
+# 13086 and 11788 MiB: the worker's target, `net_unit`, `failover_unit`, `storage_unit`, `cell_unit`, the
+# library's test target and the tools library's.
+# That run used two jobs, an empty target directory and a cgroup with a four-CPU quota and no swap.
+COMPILER_PEAK_MIB=15360
+COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
 # lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
