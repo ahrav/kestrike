@@ -141,7 +141,7 @@ establishes none of them, and a claim that relies on a trusted reading of the sh
 - **Who establishes it.** The party that the cited places name. Where they name none, the cell reads
   "not stated". The cells of DETACH-RELEASE, DETACHED-STATUS and FENCE-EXCLUSION are the exception. No cited
   place names a party for their premise, so each cell names the provider, whose behavior the premise is, and
-  says what the provider's pages, a reading or an exercise show of it and what they leave unshown. The cells of
+  says what the provider's pages, a reading or an exercise show of it and what they leave unshown. The cell of
   ROW-PER-CONTROLLER is an exception as well, since no cited place names a party for either of its two
   premises. The cells of STORE-CONTRACT and STOPPED-ENDS-LANDING name a party of this record for one clause
   each. The cell of SECTOR-ATOMIC names the deployment, as its guides do, whose operator chooses the device and
