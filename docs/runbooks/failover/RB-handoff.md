@@ -246,8 +246,7 @@
   Escalate to `{escalation_owner}` with the decision, the shard, its stored format and the standby's digest; a
   stored format of 5, 6 or 7 is the park over a wide shard record that [RB-wave](RB-wave.md) states (What the
   code does, and step 1). Where a report or a shard record of these reads cannot be read, the cause is not
-  shown: record that, leave the shard on its owner and escalate the same way. `Refused` with `halted`: a halt
-  is latched in the gate, which refuses every
+  shown: record that, leave the shard on its owner and escalate the same way. `Refused` with `authorization`: the gate's held wave names another zone than its view, and under that reading the gate admits no handoff and delivers no request ([RB-wave](RB-wave.md) step 4); send no copy and escalate to `{escalation_owner}`. `Refused` with `halted`: a halt is latched in the gate, which refuses every
   handoff under a new id while it stands (`Gate::handoff` in `failover/rollout/gate.rs`); follow
   [RB-wave](RB-wave.md) steps 5 to 7 and send again after the `Resume`. `Refused` with `host-move`: the
   standby the record names is under the controller's move outside the gate ([RB-wave](RB-wave.md) step 3;
