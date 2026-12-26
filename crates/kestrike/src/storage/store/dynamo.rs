@@ -37,11 +37,24 @@ pub enum Fault {
 /// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec. An item holds
 /// `pk`, `ver`, `val` (the record's encoded bytes) and `wid` (a 16-byte write ID per write request). An implementation
 /// writes [`Write::Create`] at `ver = 1` only when `pk` is absent, and [`Write::Exact`] at `ver = expect + 1` only when
-/// the item's `ver` is `expect`. An implementation sends at most one request per `get` or `write`.
+/// the item's `ver` is `expect`. An implementation sends at most one request per `get`, `write` or `ahead`.
 pub trait Exchange {
     /// `get` returns the item at `key` from a strongly consistent read, or `None` when the table holds no item at
-    /// `key`.
+    /// `key`. Where [`ahead`](Self::ahead) keeps an answer for `key`, `get` takes that answer, returns it and sends
+    /// nothing.
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault>;
+
+    /// Reads the items at `keys`, at most [`AHEAD_KEYS`] of them, in one request of strongly consistent reads, and
+    /// keeps each key's answer for the next `get` of that key: the item, `None` where the table holds none, or the
+    /// fault of a key the request left unread. It returns the items it read, in the order of `keys`, with `None`
+    /// for every other key. A `write` and [`forget`](Self::forget) drop every kept answer (READ-AHEAD in
+    /// [`super::contract`]). The default sends nothing and returns `None` for each key.
+    fn ahead(&mut self, keys: &[String]) -> Vec<Option<Item>> {
+        vec![None; keys.len()]
+    }
+
+    /// Drops every answer [`ahead`](Self::ahead) keeps.
+    fn forget(&mut self) {}
 
     /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
     /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
@@ -54,12 +67,26 @@ pub trait Exchange {
     fn namespace(&self) -> Namespace;
 }
 
-/// The production class over the exchange it holds.
+/// The most keys one [`Exchange::ahead`] call names: the most keys DynamoDB reads in one `BatchGetItem`.
+pub const AHEAD_KEYS: usize = 100;
+
+/// The production class over the exchange it holds. It reads ahead in runs of [`AHEAD_KEYS`] keys, one request
+/// of its exchange for each run, in the order of the keys.
 pub struct Dynamo<X>(pub X);
 
 impl<X: Exchange> Store for Dynamo<X> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.get(&text(key)).map_err(|_| Unavailable)
+    }
+
+    fn read_ahead(&mut self, keys: &[Key]) -> Vec<Option<Item>> {
+        let keys: Vec<String> = keys.iter().map(text).collect();
+        let runs = keys.chunks(AHEAD_KEYS);
+        runs.flat_map(|run| self.0.ahead(run)).collect()
+    }
+
+    fn forget_ahead(&mut self) {
+        self.0.forget();
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {

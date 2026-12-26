@@ -69,6 +69,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
+        ahead: Default::default(),
     }
 }
 
@@ -1879,6 +1880,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),
+            ahead: Default::default(),
         };
         (table, sends)
     };
@@ -2106,5 +2108,292 @@ fn a_create_behind_a_read_with_a_second_reply_reads_its_own_refusal() {
     assert_eq!(
         (server.served.connections(), server.served.requests()),
         (2, 2)
+    );
+}
+
+fn held(version: u64, value: &[u8]) -> Item {
+    Item {
+        version: Version::new(version).unwrap(),
+        value: value.to_vec(),
+    }
+}
+
+fn named(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_owned()).collect()
+}
+
+/// The bodies of the `BatchGetItem` requests `fake` received.
+fn batches(fake: &FakeTable) -> Vec<Value> {
+    let requests = fake.requests().into_iter();
+    let batches = requests.filter(|(action, _)| action == "BatchGetItem");
+    batches.map(|(_, body)| body).collect()
+}
+
+/// An `ahead` that sent a request for each key, kept no answer, or left an answer kept behind the `get` that
+/// took it fails here.
+#[test]
+fn a_read_ahead_sends_one_request_and_each_get_takes_its_key_s_answer_once() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    fake.seed("volume#vol-0a", 5, b"volume", [8; 16]);
+    let mut table = opened(&fake);
+    let read = table.ahead(&named(&["shard#7", "shard#8", "volume#vol-0a", "shard#7"]));
+    let (seven, volume) = (held(3, b"seven"), held(5, b"volume"));
+    let expected = [
+        Some(seven.clone()),
+        None,
+        Some(volume.clone()),
+        Some(seven.clone()),
+    ];
+    assert_eq!(read, expected, "the items in the keys' order");
+    let request = json!({ "RequestItems": { NAME: {
+        "Keys": [
+            { "pk": { "S": "shard#7" } },
+            { "pk": { "S": "shard#8" } },
+            { "pk": { "S": "volume#vol-0a" } },
+        ],
+        "ConsistentRead": true,
+    }}});
+    assert_eq!(
+        batches(&fake),
+        [request],
+        "each distinct key once, read strongly"
+    );
+    assert_eq!(table.get("volume#vol-0a"), Ok(Some(volume)));
+    assert_eq!(table.get("shard#8"), Ok(None));
+    assert_eq!(table.get("shard#7"), Ok(Some(seven)));
+    assert_eq!(
+        fake.requests().len(),
+        2,
+        "DescribeTable, then one BatchGetItem"
+    );
+    fake.seed("shard#7", 4, b"later", [9; 16]);
+    assert_eq!(table.get("shard#7"), Ok(Some(held(4, b"later"))));
+    assert_eq!(
+        fake.requests().len(),
+        3,
+        "a second get of the key is a request"
+    );
+    assert_eq!(table.ahead(&[]), [], "no key");
+    assert_eq!(fake.requests().len(), 3, "and no request");
+}
+
+#[test]
+fn a_later_read_ahead_replaces_the_answer_kept_for_a_key_it_names_again() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    let mut table = opened(&fake);
+    table.ahead(&named(&["shard#7", "shard#8"]));
+    fake.seed("shard#7", 4, b"later", [9; 16]);
+    fake.seed("shard#8", 1, b"eight", [9; 16]);
+    assert_eq!(table.ahead(&named(&["shard#7"])), [Some(held(4, b"later"))]);
+    assert_eq!(table.get("shard#7"), Ok(Some(held(4, b"later"))));
+    assert_eq!(table.get("shard#8"), Ok(None), "the first call's answer");
+    assert_eq!(
+        fake.requests().len(),
+        3,
+        "DescribeTable and two BatchGetItem"
+    );
+}
+
+#[test]
+fn a_read_ahead_whose_call_fails_keeps_its_fault_for_each_key_and_sends_no_second_request() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    let mut table = opened(&fake);
+    let faults = table.faults();
+    fake.plant(Plant::Lose { apply: true });
+    assert_eq!(table.ahead(&named(&["shard#7", "shard#8"])), [None, None]);
+    assert_eq!(
+        faults.take().map(|faults| faults.count),
+        Some(1),
+        "one call"
+    );
+    assert_eq!(table.get("shard#7"), Err(Fault::Transport));
+    assert_eq!(table.get("shard#8"), Err(Fault::Transport));
+    assert_eq!(
+        fake.requests().len(),
+        2,
+        "DescribeTable and the lost BatchGetItem"
+    );
+    assert_eq!(faults.take(), None, "a kept fault is no second call fault");
+    assert_eq!(table.get("shard#7"), Ok(Some(held(3, b"seven"))));
+    let throttled = "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException";
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 400,
+        body: json!({ "__type": throttled }).to_string(),
+    });
+    assert_eq!(table.ahead(&named(&["shard#7"])), [None]);
+    assert_eq!(
+        table.get("shard#7"),
+        Err(Fault::Error(throttled.to_owned()))
+    );
+}
+
+#[test]
+fn a_key_the_reply_leaves_unprocessed_keeps_that_code_beside_the_answers_of_the_keys_read() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    fake.seed("shard#9", 2, b"nine", [9; 16]);
+    let mut table = opened(&fake);
+    let body = json!({
+        "Responses": { NAME: [fake.item("shard#7").unwrap()] },
+        "UnprocessedKeys": { NAME: { "Keys": [{ "pk": { "S": "shard#9" } }], "ConsistentRead": true } },
+    });
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: body.to_string(),
+    });
+    let read = table.ahead(&named(&["shard#7", "shard#8", "shard#9"]));
+    assert_eq!(read, [Some(held(3, b"seven")), None, None]);
+    let unprocessed = Fault::Error("UnprocessedKeys".to_owned());
+    assert_eq!(table.get("shard#9"), Err(unprocessed));
+    assert_eq!(table.get("shard#8"), Ok(None));
+    assert_eq!(table.get("shard#7"), Ok(Some(held(3, b"seven"))));
+    assert_eq!(
+        fake.requests().len(),
+        2,
+        "no second request for the unread key"
+    );
+}
+
+#[test]
+fn a_batch_reply_that_is_no_whole_answer_to_its_keys_is_a_transport_fault_for_each_key() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    fake.seed("shard#9", 2, b"nine", [9; 16]);
+    let (seven, nine) = (fake.item("shard#7").unwrap(), fake.item("shard#9").unwrap());
+    let unread = |key: Value| json!({ NAME: { "Keys": [key] } });
+    let key = |pk: &str| json!({ "pk": { "S": pk } });
+    let mut unversioned = seven.clone();
+    unversioned["ver"] = json!({ "N": "0" });
+    let replies = [
+        json!({}),
+        json!({ "UnprocessedKeys": {} }),
+        json!({ "Responses": [] }),
+        json!({ "Responses": { NAME: {} } }),
+        json!({ "Responses": { "other": [] } }),
+        json!({ "Responses": { NAME: [seven], "other": [] } }),
+        json!({ "Responses": { NAME: [nine] } }),
+        json!({ "Responses": { NAME: [seven, seven] } }),
+        json!({ "Responses": { NAME: [unversioned] } }),
+        json!({ "Responses": { NAME: [seven] }, "UnprocessedKeys": unread(key("shard#7")) }),
+        json!({ "Responses": { NAME: [] }, "UnprocessedKeys": unread(key("shard#9")) }),
+        json!({ "Responses": { NAME: [] }, "UnprocessedKeys": unread(json!({ "pk": { "S": "shard#8" }, "sk": { "S": "x" } })) }),
+        json!({ "Responses": { NAME: [] }, "UnprocessedKeys": { NAME: {} } }),
+        json!({ "Responses": { NAME: [] }, "UnprocessedKeys": { "other": { "Keys": [] } } }),
+        json!({ "Responses": { NAME: [] }, "UnprocessedKeys": [] }),
+        json!({ "Responses": { NAME: [seven] }, "Item": seven }),
+    ];
+    for reply in replies {
+        let mut table = opened(&fake);
+        fake.plant(Plant::Reply {
+            apply: false,
+            status: 200,
+            body: reply.to_string(),
+        });
+        assert_eq!(
+            table.ahead(&named(&["shard#7", "shard#8"])),
+            [None, None],
+            "{reply}"
+        );
+        assert_eq!(table.get("shard#7"), Err(Fault::Transport), "{reply}");
+        assert_eq!(table.get("shard#8"), Err(Fault::Transport), "{reply}");
+    }
+    let mut table = opened(&fake);
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: json!({ "Responses": { NAME: [seven] } }).to_string(),
+    });
+    let read = table.ahead(&named(&["shard#7", "shard#8"]));
+    assert_eq!(
+        read,
+        [Some(held(3, b"seven")), None],
+        "a reply with no unprocessed member"
+    );
+}
+
+#[test]
+fn a_write_and_a_forget_each_drop_the_kept_answers() {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 3, b"seven", [9; 16]);
+    let mut table = opened(&fake);
+    table.ahead(&named(&["shard#7", "shard#8"]));
+    let exact = Write::Exact {
+        expect: Version::new(3).unwrap(),
+        value: b"next".to_vec(),
+    };
+    assert_eq!(table.write("shard#7", &exact), Ok(Version::new(4).unwrap()));
+    assert_eq!(
+        table.get("shard#7"),
+        Ok(Some(held(4, b"next"))),
+        "the commit"
+    );
+    assert_eq!(table.get("shard#8"), Ok(None));
+    assert_eq!(
+        fake.requests().len(),
+        5,
+        "both gets behind the write are requests"
+    );
+    table.ahead(&named(&["shard#7"]));
+    table.forget();
+    fake.seed("shard#7", 5, b"last", [9; 16]);
+    assert_eq!(table.get("shard#7"), Ok(Some(held(5, b"last"))));
+    assert_eq!(
+        fake.requests().len(),
+        7,
+        "the get behind the forget is a request"
+    );
+}
+
+#[test]
+fn the_class_reads_ahead_in_runs_of_a_hundred_keys_and_each_read_takes_its_answer() {
+    let fake = FakeTable::new();
+    let shards: Vec<Shard> = (1..=250).map(|at| Shard::new(at).unwrap()).collect();
+    let odd = |shard: &Shard| shard.get() % 2 == 1;
+    for shard in shards.iter().filter(|shard| odd(shard)) {
+        let key = format!("shard#{}", shard.get());
+        fake.seed(&key, u64::from(shard.get()), b"odd", [9; 16]);
+    }
+    let mut store = Dynamo(opened(&fake));
+    let keys: Vec<Key> = shards.iter().map(|shard| Key::Shard(*shard)).collect();
+    let expected: Vec<Option<Item>> = (shards.iter())
+        .map(|shard| odd(shard).then(|| held(u64::from(shard.get()), b"odd")))
+        .collect();
+    assert_eq!(store.read_ahead(&keys), expected);
+    let runs: Vec<Vec<Value>> = (batches(&fake).iter())
+        .map(|body| {
+            body["RequestItems"][NAME]["Keys"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    let sizes: Vec<usize> = runs.iter().map(Vec::len).collect();
+    assert_eq!(sizes, [100, 100, 50]);
+    let holds = |run: &[Value], shard: u32| {
+        run.contains(&json!({ "pk": { "S": format!("shard#{shard}") } }))
+    };
+    assert!(
+        holds(&runs[0], 1) && holds(&runs[0], 100) && holds(&runs[1], 101) && holds(&runs[2], 250)
+    );
+    for (key, expected) in keys.iter().zip(&expected) {
+        assert_eq!(store.read(key), Ok(expected.clone()));
+    }
+    assert_eq!(
+        fake.requests().len(),
+        4,
+        "DescribeTable and three BatchGetItem"
+    );
+    store.read_ahead(&keys[..1]);
+    store.forget_ahead();
+    assert_eq!(store.read(&keys[0]), Ok(expected[0].clone()));
+    assert_eq!(
+        fake.requests().len(),
+        6,
+        "the read behind the forget is a request"
     );
 }

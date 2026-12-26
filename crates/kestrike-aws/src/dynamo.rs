@@ -1,6 +1,6 @@
 //! `Table` is the store exchange over one DynamoDB table, the production
-//! `Exchange` under `Dynamo`. Each `get` and each `write` makes at most one
-//! `Client::send` call, under that call's single deadline.
+//! `Exchange` under `Dynamo`. Each `get`, each `write` and each `ahead`
+//! makes at most one `Client::send` call, under that call's single deadline.
 //!
 //! - An item holds `pk` (S, the record key `dynamo::text` builds), `ver`
 //!   (N, the record version), `val` (B, the record's encoded bytes) and
@@ -22,6 +22,21 @@
 //!   coded 5xx included, and a call fault at `Stage::Exchange` are
 //!   `Fault::Transport`, so a write whose reply was lost or unusable reads
 //!   as unknown.
+//! - `ahead` reads its keys with one `BatchGetItem` of strongly consistent
+//!   reads and keeps one answer for each key, which the next `get` of that
+//!   key takes in place of a request. Its HTTP 200 is a success when the
+//!   body's `Responses` is an object that holds at most the table's list,
+//!   each entry of that list is a stored item for one requested key that no
+//!   other entry holds, and `UnprocessedKeys` is absent or an object that
+//!   holds at most the table's `Keys`, each a requested key that no entry
+//!   holds. A key with an entry keeps its item, a key under
+//!   `UnprocessedKeys` keeps `Fault::Error("UnprocessedKeys")`, and every
+//!   other requested key keeps `None`, since DynamoDB leaves an item it does
+//!   not hold out of the list. After any other reply, and after a call that
+//!   ended before a complete reply, every requested key keeps that call's
+//!   fault. `ahead` makes no second request for an unread key. A `write`
+//!   drops every kept answer before it sends, so no `get` behind a commit of
+//!   this `Table` returns an answer read before that commit.
 //! - Before taking a write ID or sending a request, `write` rejects a write
 //!   whose next version overflows `u64` or whose item could exceed
 //!   DynamoDB's 400 KB item limit at some version, a key that alone leaves
@@ -47,6 +62,7 @@
 //!   restores the table under that name, an existing `Table` keeps the old
 //!   namespace, and a `Table` opened afterwards reads the new one.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -67,9 +83,14 @@ const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 /// The longest error code a reply's `__type` may carry.
 const CODE_MAX: usize = 256;
 
-/// The result members of the three actions: `Table` for `DescribeTable`,
-/// `Item` for `GetItem` and `Attributes` for `PutItem`.
-const RESULTS: [&str; 3] = ["Table", "Item", "Attributes"];
+/// The result members of the four actions: `Table` for `DescribeTable`,
+/// `Item` for `GetItem`, `Attributes` for `PutItem` and `Responses` for
+/// `BatchGetItem`.
+const RESULTS: [&str; 4] = ["Table", "Item", "Attributes", "Responses"];
+
+/// The code `ahead` keeps for a key that a `BatchGetItem` reply names under
+/// `UnprocessedKeys`: the service read no item at it in that request.
+const UNPROCESSED: &str = "UnprocessedKeys";
 
 /// The bytes of an item outside `pk`'s value and `val`'s bytes, by
 /// DynamoDB's item sizing: the attribute names `pk`, `ver`, `val` and `wid`
@@ -93,6 +114,8 @@ pub struct Table<W, C = SystemClock> {
     nonce: [u8; 8],
     writes: u64,
     faults: Faults,
+    /// The answers `ahead` keeps, each for the next `get` of its key.
+    ahead: BTreeMap<String, Result<Option<Item>, Fault>>,
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -265,6 +288,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             nonce,
             writes: 0,
             faults: Faults::default(),
+            ahead: BTreeMap::new(),
         })
     }
 
@@ -283,6 +307,9 @@ impl<W: Wire, C: Clock> Table<W, C> {
 
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        if let Some(kept) = self.ahead.remove(key) {
+            return kept;
+        }
         let request = json!({
             "TableName": self.name,
             "Key": { "pk": { "S": key } },
@@ -293,10 +320,48 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         member(&reply, "Item", key)
     }
 
+    /// A call with no key sends nothing. The request names each distinct key
+    /// once, since DynamoDB refuses a `BatchGetItem` that names one twice.
+    fn ahead(&mut self, keys: &[String]) -> Vec<Option<Item>> {
+        let named: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        if named.is_empty() {
+            return Vec::new();
+        }
+        let listed: Vec<Value> = (named.iter())
+            .map(|key| json!({ "pk": { "S": key } }))
+            .collect();
+        let mut tables = Map::new();
+        tables.insert(
+            self.name.clone(),
+            json!({ "Keys": listed, "ConsistentRead": true }),
+        );
+        let request = json!({ "RequestItems": tables });
+        let read = call(&mut self.client, "BatchGetItem", "Responses", &request)
+            .map_err(|failure| Fault::from(self.faults.counted(failure)))
+            .and_then(|reply| answers(&reply, &self.name, &named));
+        for key in named {
+            let answer = match &read {
+                Ok(answers) => answers.get(key).cloned().unwrap_or(Ok(None)),
+                Err(fault) => Err(fault.clone()),
+            };
+            self.ahead.insert(key.to_owned(), answer);
+        }
+        let kept = |key: &String| match self.ahead.get(key) {
+            Some(Ok(item)) => item.clone(),
+            _ => None,
+        };
+        keys.iter().map(kept).collect()
+    }
+
+    fn forget(&mut self) {
+        self.ahead.clear();
+    }
+
     /// A write whose next version overflows, whose value exceeds the key's
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        self.ahead.clear();
         let (value, version, condition, values) = match write {
             Write::Create(value) => (
                 value,
@@ -403,6 +468,70 @@ fn member(reply: &Map<String, Value>, name: &str, key: &str) -> Result<Option<It
         None if reply.is_empty() => Ok(None),
         None => Err(Fault::Transport),
     }
+}
+
+/// The member a `BatchGetItem` map by table name holds for `table`, `None`
+/// where it holds none. A value that is no object, or that holds another
+/// table's member, is `Fault::Transport`.
+fn of_table<'r>(tables: &'r Value, table: &str) -> Result<Option<&'r Value>, Fault> {
+    match tables.as_object() {
+        Some(tables) if tables.keys().all(|name| name == table) => Ok(tables.get(table)),
+        _ => Err(Fault::Transport),
+    }
+}
+
+/// The success rule of `ahead`: the answer of each key of `named` that the
+/// reply names, its item from the list of `table` under `Responses`, or the
+/// `UNPROCESSED` code from the `Keys` of `table` under `UnprocessedKeys`. A
+/// key the reply names nowhere has no entry. A reply without `Responses`,
+/// with another table's member, with an entry that is no stored item or no
+/// key of `named`, or with one key named twice is `Fault::Transport`.
+fn answers(
+    reply: &Map<String, Value>,
+    table: &str,
+    named: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Result<Option<Item>, Fault>>, Fault> {
+    fn list(member: Option<&Value>) -> Result<&[Value], Fault> {
+        match member {
+            None => Ok(&[]),
+            Some(list) => list.as_array().map(Vec::as_slice).ok_or(Fault::Transport),
+        }
+    }
+    let responses = reply.get("Responses").ok_or(Fault::Transport)?;
+    let items = list(of_table(responses, table)?)?;
+    let unread = match reply.get(UNPROCESSED) {
+        None => &[][..],
+        Some(tables) => match of_table(tables, table)? {
+            None => &[][..],
+            Some(request) => list(Some(request.get("Keys").ok_or(Fault::Transport)?))?,
+        },
+    };
+    let mut answers = BTreeMap::new();
+    let requested = |entry: &Value| {
+        attribute(entry, "pk", "S")
+            .filter(|key| named.contains(key))
+            .map(str::to_owned)
+            .ok_or(Fault::Transport)
+    };
+    for item in items {
+        let key = requested(item)?;
+        let read = stored(item, &key).ok_or(Fault::Transport)?;
+        if answers.insert(key, Ok(Some(read))).is_some() {
+            return Err(Fault::Transport);
+        }
+    }
+    for entry in unread {
+        let key = requested(entry)?;
+        let keyed = entry.as_object().is_some_and(|entry| entry.len() == 1);
+        if !keyed
+            || answers
+                .insert(key, Err(Fault::Error(UNPROCESSED.to_owned())))
+                .is_some()
+        {
+            return Err(Fault::Transport);
+        }
+    }
+    Ok(answers)
 }
 
 /// A code is well formed when it holds at most `CODE_MAX` visible ASCII

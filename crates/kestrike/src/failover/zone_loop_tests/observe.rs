@@ -8,7 +8,7 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
-use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, Layout, Namespace, ShardRecord, VolumeId};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
@@ -32,7 +32,7 @@ use crate::failover::zone_loop::observe::{
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable, VolumeSource};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::record;
 
 use super::config::{REPORT_PERIOD_US, bounds};
@@ -2148,4 +2148,217 @@ fn each_tick_starts_its_shard_reads_one_shard_on_and_a_short_store_leaves_anothe
         unread.push(failed);
     }
     assert_eq!(unread, [[1], [2], [3], [1]]);
+}
+
+/// The answers a [`Kept`] store keeps, held for a case to read.
+type Answers = Rc<RefCell<BTreeMap<Key, Result<Option<Item>, Unavailable>>>>;
+
+/// A store class that reads ahead (READ-AHEAD in `storage::store::contract`). A `read_ahead` reads each key from
+/// `inner` in the keys' order, so an inner store that logs its requests shows the order of the waves, and a `read`
+/// takes the answer kept for its key or else reads `inner`.
+struct Kept<S> {
+    inner: S,
+    answers: Answers,
+}
+
+impl<S: Store> Store for Kept<S> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let kept = self.answers.borrow_mut().remove(key);
+        kept.unwrap_or_else(|| self.inner.read(key))
+    }
+
+    fn read_ahead(&mut self, keys: &[Key]) -> Vec<Option<Item>> {
+        let mut read = Vec::with_capacity(keys.len());
+        for key in keys {
+            let answer = self.inner.read(key);
+            read.push(answer.clone().ok().flatten());
+            self.answers.borrow_mut().insert(*key, answer);
+        }
+        read
+    }
+
+    fn forget_ahead(&mut self) {
+        self.answers.borrow_mut().clear();
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.answers.borrow_mut().clear();
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+type Ahead = ZoneLoop<Kept<Recording<AsReconciler<Shared>>>, MemLog>;
+
+/// A loop over `fixture`'s store through a class that reads ahead, with the answers the class keeps. Each request
+/// that reaches the store is logged in the fixture's world.
+fn reading_ahead(fixture: &Fixture) -> (Ahead, Answers) {
+    let answers = Answers::default();
+    let store = Kept {
+        inner: Recording {
+            inner: AsReconciler(fixture.store.clone()),
+            log: fixture.world.log.clone(),
+        },
+        answers: Rc::clone(&answers),
+    };
+    let client = Client::open(store, MemLog::default()).unwrap();
+    (ZoneLoop::new(Reconciler::new(client), bounds()), answers)
+}
+
+/// The keys of the reads that reached the store since the log was cleared, in their order.
+fn reads(fixture: &Fixture) -> Vec<Key> {
+    let events = fixture.world.events().into_iter();
+    let keys = events.filter_map(|seen| match seen {
+        Event::Read(key) => Some(key),
+        _ => None,
+    });
+    keys.collect()
+}
+
+/// A loop that reads a shard's receipt ahead of its volumes, reads a record in a wave and again as a request of its
+/// own, or leaves an answer kept behind its shards fails here, and so does one whose view differs from the view the
+/// single reads give.
+#[test]
+fn a_tick_over_a_class_that_reads_ahead_reads_three_waves_and_observes_what_single_reads_observe() {
+    let mut fixture = Fixture::new(2, 3);
+    let spare = fixture.spare();
+    fixture.publish(1, &[]);
+    fixture.publish(2, &[]);
+    let single = fixture.observe(START);
+    let (mut ahead, answers) = reading_ahead(&fixture);
+    fixture.world.log.borrow_mut().clear();
+    let directory = fixture.directory();
+    let waved = ahead.observe(Ok(directory), &mut fixture.world, START);
+    let expected = [
+        Key::Standbys(ZONE),
+        Key::Shard(id(1)),
+        Key::Shard(id(2)),
+        Key::Shard(id(3)),
+        Key::Volume(volume(1)),
+        Key::Volume(volume(2)),
+        Key::Volume(spare),
+        Key::Volume(volume(3)),
+        Key::Replacement(id(1)),
+        Key::Replacement(id(2)),
+        Key::Replacement(id(3)),
+    ];
+    assert_eq!(reads(&fixture), expected);
+    assert!(answers.borrow().is_empty(), "each kept answer was taken");
+    assert_eq!(waved.complete, ALL);
+    assert_eq!(records(&waved, 1).spare.as_ref().unwrap().volume, spare);
+    assert_eq!(format!("{waved:?}"), format!("{single:?}"));
+}
+
+#[test]
+fn the_waves_name_the_shards_in_the_tick_s_read_order() {
+    let mut fixture = Fixture::new(2, 3);
+    let (mut ahead, _) = reading_ahead(&fixture);
+    let directory = fixture.directory();
+    ahead.observe(Ok(directory), &mut fixture.world, START);
+    fixture.world.log.borrow_mut().clear();
+    let directory = fixture.directory();
+    let observation = ahead.observe(Ok(directory), &mut fixture.world, START + 10 * S);
+    let expected = [
+        Key::Standbys(ZONE),
+        Key::Shard(id(2)),
+        Key::Shard(id(3)),
+        Key::Shard(id(1)),
+        Key::Volume(volume(2)),
+        Key::Volume(volume(3)),
+        Key::Volume(volume(1)),
+        Key::Replacement(id(2)),
+        Key::Replacement(id(3)),
+        Key::Replacement(id(1)),
+    ];
+    assert_eq!(reads(&fixture), expected);
+    let viewed: Vec<Shard> = (zone(&observation).shards.iter())
+        .map(|shard| shard.shard)
+        .collect();
+    assert_eq!(
+        viewed,
+        [id(1), id(2), id(3)],
+        "the view keeps the directory's order"
+    );
+}
+
+/// A shard whose record's read failed in the first wave is unobserved, as a failed single read leaves it, and no
+/// later wave names a key of it. A shard whose volume's read failed in the second wave is unobserved as well, and
+/// the receipt the third wave read for it is dropped behind the shards.
+#[test]
+fn a_read_that_fails_in_a_wave_fails_its_shard_alone_and_no_answer_outlives_the_shards() {
+    let unavailable = Source::Store(StoreError::Unavailable);
+    let waves = [
+        (
+            [Arm::Pass, Arm::Pass, Arm::Unavailable].as_slice(),
+            1,
+            vec![
+                Key::Standbys(ZONE),
+                Key::Shard(id(1)),
+                Key::Shard(id(2)),
+                Key::Volume(volume(1)),
+                Key::Replacement(id(1)),
+            ],
+        ),
+        (
+            [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable].as_slice(),
+            0,
+            vec![
+                Key::Standbys(ZONE),
+                Key::Shard(id(1)),
+                Key::Shard(id(2)),
+                Key::Volume(volume(1)),
+                Key::Volume(volume(2)),
+                Key::Replacement(id(1)),
+                Key::Replacement(id(2)),
+            ],
+        ),
+    ];
+    for (arms, failed, expected) in waves {
+        let mut fixture = Fixture::new(2, 2);
+        let (mut ahead, answers) = reading_ahead(&fixture);
+        for arm in arms {
+            fixture.store.schedule(*arm);
+        }
+        fixture.world.log.borrow_mut().clear();
+        let directory = fixture.directory();
+        let observation = ahead.observe(Ok(directory), &mut fixture.world, START);
+        let shards = &zone(&observation).shards;
+        assert_eq!(shards[failed].records.as_ref().err(), Some(&unavailable));
+        let sibling = shards[1 - failed].records.as_ref();
+        assert!(sibling.is_ok_and(Option::is_some));
+        assert!(!observation.complete.store);
+        assert_eq!(reads(&fixture), expected);
+        assert!(answers.borrow().is_empty(), "no answer behind the shards");
+    }
+}
+
+#[test]
+fn a_withdrawn_client_reads_nothing_ahead() {
+    let fixture = Fixture::new(2, 2);
+    let answers = Answers::default();
+    let store = Kept {
+        inner: Recording {
+            inner: AsReconciler(fixture.store.clone()),
+            log: fixture.world.log.clone(),
+        },
+        answers: Rc::clone(&answers),
+    };
+    let log = MemLog::default();
+    let mut client = Client::open(store, log.clone()).unwrap();
+    let keys = [Key::Shard(id(1)), Key::Shard(id(2))];
+    fixture.world.log.borrow_mut().clear();
+    assert!(client.read_ahead(&keys).iter().all(Option::is_some));
+    assert_eq!(reads(&fixture), keys);
+    client.forget_ahead();
+    assert!(answers.borrow().is_empty());
+    log.fail.set(true);
+    let failed = client.read::<ShardRecord>(keys[0]).err();
+    assert_eq!(failed, Some(StoreError::Log));
+    assert!(client.withdrawn());
+    fixture.world.log.borrow_mut().clear();
+    assert_eq!(client.read_ahead(&keys), [None, None]);
+    assert_eq!(reads(&fixture), []);
 }

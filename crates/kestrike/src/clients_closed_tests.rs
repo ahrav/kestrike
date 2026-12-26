@@ -138,7 +138,8 @@
 //!   counts 0 over three ticks; the directory-reread and store-regression
 //!   runs count 0 as well.
 //! - Configuration outside this repository: the deployed instance role
-//!   grants `dynamodb:DescribeTable` and `dynamodb:GetItem` on the store
+//!   grants `dynamodb:DescribeTable`, `dynamodb:GetItem` and
+//!   `dynamodb:BatchGetItem` on the store
 //!   table and `ec2:DescribeVolumes`, `ec2:DescribeVolumeStatus` and
 //!   `ec2:DescribeInstanceStatus`, as `docs/agents/reconciler.md` lists
 //!   them. The policy is deployed with the role; this repository holds no

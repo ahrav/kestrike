@@ -347,7 +347,7 @@ use crate::host::gate::LabQualification;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
-    Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, Version,
+    Alarm, Client, Flipped, Item, Key, Read, Refusal, Store, StoreError, Tally, Tracked, Version,
     WatermarkLog,
 };
 
@@ -1299,6 +1299,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     pub(crate) fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
         self.client.read(key)
+    }
+
+    /// [`Client::read_ahead`] of `keys`.
+    pub(crate) fn read_ahead(&mut self, keys: &[Key]) -> Vec<Option<Item>> {
+        self.client.read_ahead(keys)
+    }
+
+    /// [`Client::forget_ahead`].
+    pub(crate) fn forget_ahead(&mut self) {
+        self.client.forget_ahead();
     }
 
     /// The reconciler supplies its cached census to `Client::read_census` as the decoding memo and replaces the cache

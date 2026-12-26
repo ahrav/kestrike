@@ -899,6 +899,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
+    /// Has the store read `keys` ahead (READ-AHEAD in [`super::contract`]) and returns the records it read, in the
+    /// order of `keys`. A record returned here has passed none of a read's checks and raised no mark: a caller
+    /// reads it only to choose the keys of a later read ahead, and each kept answer passes every check in the
+    /// [`Client::read`] that takes it, where a failed one is tallied. A withdrawn client reads nothing ahead.
+    pub(crate) fn read_ahead(&mut self, keys: &[Key]) -> Vec<Option<Item>> {
+        if self.withdrawn() {
+            return vec![None; keys.len()];
+        }
+        self.store.read_ahead(keys)
+    }
+
+    /// Drops every answer the store keeps from [`Client::read_ahead`], so each later read is a request of its own.
+    pub(crate) fn forget_ahead(&mut self) {
+        self.store.forget_ahead();
+    }
+
     /// Reads `key` as [`Client::read`] does. The result carries `sent_at`, a serving-clock sample the caller took
     /// before the call. Only a read made here builds a [`Naming`].
     ///

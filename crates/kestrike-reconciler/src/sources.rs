@@ -139,7 +139,8 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
 
 /// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
 /// exchange's result, counts each failed read into the run's [`Failures`] under [`STORE`], and marks each
-/// answered or failed read.
+/// answered or failed read and each request that reads ahead. A read ahead that fails is counted where a `get`
+/// takes a key's kept fault, once for each such key.
 pub struct Noted<X, C> {
     exchange: X,
     failures: Failures,
@@ -182,6 +183,16 @@ impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
             self.failures.note(STORE, first, &fault);
         }
         item
+    }
+
+    fn ahead(&mut self, keys: &[String]) -> Vec<Option<Item>> {
+        let read = self.exchange.ahead(keys);
+        let _ = self.marks.mark();
+        read
+    }
+
+    fn forget(&mut self) {
+        self.exchange.forget();
     }
 
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
@@ -253,3 +264,7 @@ where
         self.marks.still_us() > self.late_us
     }
 }
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;

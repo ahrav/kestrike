@@ -1,12 +1,15 @@
 //! `FakeTable` is a test wire that answers as a DynamoDB table holding
 //! items keyed by the string attribute `pk`. It applies `GetItem`,
-//! `PutItem` conditioned on `attribute_not_exists(pk)` or `ver = :expect`,
-//! and `DescribeTable`; rejects an item over its size limit with
-//! `ValidationException`; logs every commit with its `ver` and `wid`; and
-//! lets a test plant, for the next request, a lost request, a lost reply,
-//! a second delivery, or a reply of its choice.
+//! `BatchGetItem`, `PutItem` conditioned on `attribute_not_exists(pk)` or
+//! `ver = :expect`, and `DescribeTable`; rejects an item over its size
+//! limit with `ValidationException`; logs every commit with its `ver` and
+//! `wid`; and lets a test plant, for the next request, a lost request, a
+//! lost reply, a second delivery, or a reply of its choice. It refuses a
+//! `BatchGetItem` with `ValidationException` for no key, more than 100
+//! keys or a key named twice, and answers any other with each item it
+//! holds at a named key and with no unprocessed key.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -19,6 +22,9 @@ use crate::{Lost, LostAt, Reply, Request, Wire};
 
 /// `ITEM_BYTES` is DynamoDB's per-item size limit.
 pub(crate) const ITEM_BYTES: usize = 400 * 1024;
+
+/// The most keys DynamoDB reads in one `BatchGetItem`.
+const BATCH_KEYS: usize = 100;
 
 pub(crate) const TABLE_ID: &str = "8c2b0d9e-6f1a-4c3e-9b7d-2a5e4f6c1d03";
 
@@ -141,6 +147,29 @@ impl FakeTable {
                     Some(item) => json!({ "Item": item }),
                     None => json!({}),
                 };
+                (200, reply.to_string())
+            }
+            "BatchGetItem" => {
+                let tables = body["RequestItems"].as_object().expect("a map by table");
+                let (name, request) = tables.iter().next().expect("a table");
+                assert_eq!(tables.len(), 1, "one table");
+                assert_eq!(request["ConsistentRead"], json!(true), "strong reads");
+                let keys: Vec<&str> = (request["Keys"].as_array().expect("a key list").iter())
+                    .map(|key| key["pk"]["S"].as_str().expect("a string pk"))
+                    .collect();
+                let distinct: BTreeSet<&str> = keys.iter().copied().collect();
+                if keys.is_empty() || keys.len() > BATCH_KEYS || distinct.len() != keys.len() {
+                    return error(
+                        "com.amazon.coral.validate#ValidationException",
+                        "The list of keys is empty, too long or names a key twice",
+                    );
+                }
+                let held: Vec<&Value> = (keys.iter())
+                    .filter_map(|key| state.items.get(*key))
+                    .collect();
+                let mut responses = serde_json::Map::new();
+                responses.insert(name.clone(), json!(held));
+                let reply = json!({ "Responses": responses, "UnprocessedKeys": {} });
                 (200, reply.to_string())
             }
             "PutItem" => state.put(body),

@@ -132,17 +132,37 @@ impl Instance {
     }
 }
 
-/// A store class. Each call issues at most one request and makes no retry, because a retry reports a condition failure
-/// when the first conditional write committed.
+/// A store class. A `read` and a `write` each issue at most one request and make no retry, because a retry
+/// reports a condition failure when the first conditional write committed. A `read_ahead` issues the requests its
+/// class states, each once.
 pub trait Store {
     /// A linearizable read: the record's value at one point between the call and its return, reflecting every
     /// commit acknowledged before the call, or `None` when the record is absent at that point. A write that overlaps
-    /// the call may be missing from the result.
+    /// the call may be missing from the result. Where [`read_ahead`](Self::read_ahead) keeps an answer for `key`,
+    /// the call returns that answer and makes no request: the point then lies in the `read_ahead` call that read
+    /// it.
     ///
     /// # Errors
     ///
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
+
+    /// READ-AHEAD: reads ahead of the reads a caller is about to make. A class that reads several records in one
+    /// request reads each key of `keys` now, each as [`read`](Self::read) reads one, and keeps each answer, a
+    /// failed one among them, for the next `read` of its key. That `read` returns the kept answer once and makes
+    /// no request. The call returns the records it read in the order of `keys`, with `None` for a key it read no
+    /// record at: the record is absent, its read failed, or the class reads nothing ahead. A later call replaces
+    /// the answer it kept for a key it names again. A `write` and [`forget_ahead`](Self::forget_ahead) drop every
+    /// kept answer, so no kept answer stands behind a commit of this store's holder. A caller that reads ahead
+    /// ends with `forget_ahead`, so no answer outlives the reads it was made for.
+    ///
+    /// The default reads nothing: it returns `None` for each key, and each later `read` is a request of its own.
+    fn read_ahead(&mut self, keys: &[Key]) -> Vec<Option<Item>> {
+        vec![None; keys.len()]
+    }
+
+    /// Drops every answer [`read_ahead`](Self::read_ahead) keeps.
+    fn forget_ahead(&mut self) {}
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
 

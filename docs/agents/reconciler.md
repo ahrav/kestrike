@@ -332,7 +332,9 @@ A tick makes its reads in series: the directory file, the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
-shards. Each added read has its condition (`shard_records`, `look_up`,
+shards. The census, the shard records, the volumes' records and the
+receipts are read ahead, in requests of up to 100 records
+([Store reads](#store-reads)). Each added read has its condition (`shard_records`, `look_up`,
 `count_unnamed` and `omitted` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`):
 
@@ -604,8 +606,25 @@ and the shard's replacement receipt: one read and three for each shard,
 record, and a receipt of a later generation that names another volume adds
 that volume's record. The restart read and the lookups of
 [Tick timing](#tick-timing) come on top. Every read is one strongly
-consistent `GetItem` with a deadline of 1 s
-(`crates/kestrike-aws/src/config.rs`), sent once.
+consistent read with a deadline of 1 s on its request
+(`crates/kestrike-aws/src/config.rs`), and every request is sent once.
+
+The tick reads ahead (READ-AHEAD in
+`crates/kestrike/src/failover/zone_loop/observe.rs`). Ahead of the census
+read it asks the store for the census and every listed shard's record,
+then for the active and the spare volume's record of each shard record
+that came back, then for those shards' receipts: three waves, each behind
+the one before it, each a run of `BatchGetItem` requests of up to 100
+records with strongly consistent reads. So a shard's record is read ahead
+of its volumes' records and those ahead of its receipt, as the reads above
+stand, and the tick's reads through each shard's receipt take the answers
+the waves kept and send nothing. For 1,000 shards with no spare the 3,001
+reads leave in 31 requests: 11 for the census and the shard records, 10
+for the volumes' records and 10 for the receipts. A record a wave could
+not read, in a request that failed or under `UnprocessedKeys` of its
+reply, fails its read with that request's fault, and no second request is
+sent for it. The record of a later-generation receipt's volume, the
+restart read and the lookups are each a `GetItem` of their own.
 
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
@@ -648,9 +667,11 @@ Two readings wait on a tick that leaves a shard unread:
   `crates/kestrike/src/failover/report/status/build.rs`).
 
 The share of ticks that leave a shard unread grows with the zone. As an
-example, where each read fails independently with one chance in 1,000 and a
-tick makes its 1 + 3 x shards reads, a zone of 100 shards reads every shard
-on three ticks in four, and a zone of 1,000 shards on one tick in twenty.
+example, where each request fails independently with one chance in 1,000
+and a tick sends its reads of 100 shards in 4 requests and of 1,000 shards
+in 31, a zone of 100 shards reads every shard on 996 ticks in 1,000 and a
+zone of 1,000 shards on 969. A failed request leaves up to 100 shards
+unread on its tick where a failed `GetItem` left one.
 Failures with one cause cluster, so the same rate can give another share.
 
 The store table has to give a tick's reads inside each tick period: for
@@ -696,7 +717,7 @@ so is a `null` in place of any field's value.
 | --- | --- |
 | `state` | The state directory, an absolute path. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
-| `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
+| `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each strongly consistent and read ahead in `BatchGetItem` requests of up to 100 records, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. |
 | `status_key` | The absolute path of the status key file. |
@@ -1533,7 +1554,9 @@ in it. A tick whose reads all answered prints no such line.
   the census, `shard#<n>`, `replacement#<n>`, `page#<n>#<page>` or
   `volume#<id>`) and the fault the store exchange returned. The fault is
   the error code of a 4xx reply without its `#` namespace, such as
-  `AccessDeniedException` for a role without `dynamodb:GetItem`,
+  `AccessDeniedException` for a role without `dynamodb:GetItem` or, for a
+  record a wave read ahead, without `dynamodb:BatchGetItem`,
+  `UnprocessedKeys` for a record that a wave's reply left unread,
   `ProvisionedThroughputExceededException` or `ThrottlingException` for a
   throttle, `ResourceNotFoundException` for a name under which the store
   found no table at that read and `ExpiredTokenException` for credentials
@@ -1925,11 +1948,16 @@ The service reads its AWS credentials from the instance role, through
 IMDSv2, and from no other source. Grant the role these actions and no
 other:
 
-- `dynamodb:DescribeTable` and `dynamodb:GetItem` on the store table;
+- `dynamodb:DescribeTable`, `dynamodb:GetItem` and `dynamodb:BatchGetItem`
+  on the store table;
 - `ec2:DescribeVolumes`, `ec2:DescribeVolumeStatus` and
   `ec2:DescribeInstanceStatus`.
 
-The run sends those five actions only. The loop calls `ZoneLoop::tick`,
+The run sends those six actions only. A role without
+`dynamodb:BatchGetItem` fails every wave of a tick with
+`AccessDeniedException`, and the tick then reads no shard
+([Store reads](#store-reads)): grant the action ahead of the executable
+that sends it. The loop calls `ZoneLoop::tick`,
 whose survey reads, `ZoneLoop::ended`, which records the loop time of the
 tick's end and sends nothing, and `ZoneLoop::deadline`, and its zone
 listings send the three describe actions. The reconciler's gated steps take a gate that
