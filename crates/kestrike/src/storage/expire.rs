@@ -70,20 +70,20 @@
 //! into its slot's zone, a restored install folds its least deadline into
 //! every zone, and the visit that passes a zone's last slot publishes the
 //! least deadline bound into the zone or visited in it since the cursor
-//! entered the zone at its first slot. The cursor only ever advances from a
-//! slot to the next, so every resident of the zone at that visit was
-//! visited by the pass or bound during it, and the published value is at or
-//! below every resident's deadline. At a zone's first slot the sweep reads
-//! the zone's bound: a sample whose whole seconds lie below it can reach no
-//! resident of the zone, so the cursor passes the zone whole for one visit
-//! and folds the zone's bound into the pass's running least in place of the
-//! deadlines it did not read. A sweep over a volume where few zones hold an
-//! expired resident is charged one visit for each zone it passes whole and
-//! one for each slot of the others. A removal never raises a zone's bound
-//! before the cursor next passes the zone's end, so a zone a removal emptied
-//! of expired residents is walked once more. A table of one zone is walked
-//! slot by slot, as a volume without zones would be: its zone's bound says
-//! nothing the volume's bound has not said.
+//! entered the zone at its first slot. The cursor walks a zone from its
+//! first slot to its last without a gap, so every resident of the zone at
+//! that visit was visited by the walk or bound during it, and the published
+//! value is at or below every resident's deadline. At a zone's first slot
+//! the sweep reads the zone's bound: a sample whose whole seconds lie below
+//! it can reach no resident of the zone, so the cursor passes the zone
+//! whole for one visit and folds the zone's bound into the pass's running
+//! least in place of the deadlines it did not read. A sweep over a volume
+//! where few zones hold an expired resident is charged one visit for each
+//! zone it passes whole and one for each slot of the others. A removal
+//! never raises a zone's bound before the cursor next passes the zone's
+//! end, so a zone a removal emptied of expired residents is walked once
+//! more. A table of one zone is walked slot by slot: its zone's bound is
+//! the volume's, which the step reads once, before its walk.
 
 use std::sync::atomic::Ordering;
 
