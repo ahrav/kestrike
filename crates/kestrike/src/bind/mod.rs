@@ -292,7 +292,7 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
