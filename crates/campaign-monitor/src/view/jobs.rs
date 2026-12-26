@@ -251,6 +251,14 @@ pub(super) fn jobs(
     );
 }
 
+/// The shard directory that holds job `id` under `jobs/` and under
+/// `attempts/` of a state directory: the first two characters of the id, or
+/// the whole of a shorter name. The supervisor places each path by this
+/// rule, `shard` of `crates/campaign-supervisor/src/layout.rs`.
+fn shard(id: &str) -> &str {
+    id.get(..2).unwrap_or(id)
+}
+
 /// The detail of `job` in `height` rows of `width` columns: its identity,
 /// as many of the `naming` signals and then of the attempts as fit, each
 /// list with a count of the rest. A held job shows its reason and record
@@ -266,7 +274,7 @@ pub(super) fn job_detail<'a>(
     if let Some(held) = &job.held {
         let lines = vec![
             Line::from(format!("held: {held}")).style(t.error),
-            Line::from(format!("jobs/{id}.json")).style(t.muted),
+            Line::from(format!("jobs/{}/{id}.json", shard(id))).style(t.muted),
             Line::from(format!("job {id}")).style(t.heading),
         ];
         return bound(lines, height, width, "enlarge the pane for the job id", t);
@@ -351,7 +359,8 @@ pub(super) fn job_detail<'a>(
         if let (Some(number), Some(attempt)) = (row.number, &row.attempt) {
             block.push(
                 Line::from(format!(
-                    "       attempts/{}/{number:04}/artifacts/{attempt}/run.stdout",
+                    "       attempts/{}/{}/{number:04}/artifacts/{attempt}/run.stdout",
+                    shard(&job.id),
                     job.id
                 ))
                 .style(t.muted),

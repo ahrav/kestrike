@@ -266,6 +266,31 @@ fn a_held_job_shows_only_its_identity_and_reason() {
     assert!(row.contains(" - "), "{row}");
 }
 
+/// The supervisor keeps a job's record in `jobs/<xx>/` and its attempts in
+/// `attempts/<xx>/<id>/<nnnn>/`, `<xx>` the first two characters of the id.
+/// A path with no shard directory, as `attempts/<id>/0001/artifacts/..` or
+/// `jobs/<id>.json`, names no file of a state directory.
+#[test]
+fn the_jobs_pane_names_a_job_s_paths_under_the_shard_of_its_id() {
+    let id = format!("ab{:062x}", 7);
+    let mut verified = job(0, "get", "violation");
+    verified["id"] = json!(id);
+    verified["attempts"][0]["attempt"] = json!(format!("{id}-0001"));
+    let held = json!({"id": id, "held": "job binding differs"});
+    for (row, path) in [
+        (
+            verified,
+            format!("attempts/ab/{id}/0001/artifacts/{id}-0001/run.stdout"),
+        ),
+        (held, format!("jobs/ab/{id}.json")),
+    ] {
+        let mut app = app(vec![row], json!({}));
+        app.tab = Tab::Jobs;
+        let shown = screen(&app, 200, 40);
+        assert!(shown.contains(&path), "{path}: {shown}");
+    }
+}
+
 #[test]
 fn the_profile_header_labels_each_tenth_run_with_its_tens_digit() {
     let jobs = (8..23).map(|n| job(n, "get", "pass")).collect();
