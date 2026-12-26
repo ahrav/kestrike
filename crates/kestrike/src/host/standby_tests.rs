@@ -344,6 +344,7 @@ fn stood(
             None,
             match ended.device {
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
                 Release::Driver(_) => "driver",
                 Release::Outstanding(table) => {
                     stop_table(table, &control);
@@ -1000,7 +1001,7 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
         );
         assert_eq!(stood.cause.as_ref(), Some(&cause), "{refused:?}");
         assert_eq!(cause.to_string(), text);
-        assert_eq!(stood.device, "unconnected", "{refused:?}");
+        assert_eq!(stood.device, "refused", "{refused:?}");
         assert!(commands(&registry).is_empty(), "{refused:?}");
         assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
     }

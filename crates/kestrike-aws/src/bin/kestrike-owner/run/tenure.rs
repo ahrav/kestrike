@@ -19,7 +19,9 @@
 //!   the run ends with the status of a host the records name standby. A stop request that lands in that
 //!   turn ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
-//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
+//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
+//!   that says the connect ran and refused names that same controller: the connect returns an attach error
+//!   only ahead of its take of the stage's handle, so the stage still holds what the connect kept. Behind
 //!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
 //!   (`hold`): no later command is issued, nothing is released and no park follows. A park therefore
 //!   follows two proven stops, and a parked process holds a stopped controller and a stopped port until
@@ -485,7 +487,12 @@ where
                 let (handed, transport) = match held {
                     Held::Driver { disk, transport } => (Some(LabHanded::Driver(disk)), transport),
                     Held::Table { table, transport } => (Some(LabHanded::Table(table)), transport),
-                    Held::Transport(transport) => (stage.take().map(LabHanded::Pending), transport),
+                    // Behind a connect that ran and refused, the controller the connect kept is the handle
+                    // the stage still holds, as where no connect ran: the connect returns an attach error
+                    // only ahead of its take of that handle, and a refused install hands its driver back.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (stage.take().map(LabHanded::Pending), transport)
+                    }
                     Held::Volume { .. } => hold("a volume that did not quiesce keeps its driver"),
                     Held::Owner(_) => hold("an owner that did not shut down keeps its driver"),
                     Held::Unwound(_) => hold("a release that unwound dropped its driver unstopped"),

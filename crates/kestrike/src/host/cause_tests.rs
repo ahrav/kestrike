@@ -135,7 +135,7 @@ fn a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause() {
 }
 
 /// What a recovery whose connect returned an attach error ended with: its exit, its cause, the class of its
-/// refusal and whether its fencer released unconnected.
+/// refusal and whether its fencer's release says that the connect ran and refused.
 type Refused = (Exit, Option<Cause>, Option<RecoveryRefusal>, bool);
 
 /// A recovery of `role`'s owner over `store` whose connect returns `refused` in place of a driver. With `ahead`
@@ -159,12 +159,12 @@ fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: boo
     let Recovery::Ended(ended) = traced_recovery(role, store, fencer, sources).0 else {
         panic!("the {role:?} sequence acquired a tenure or waits");
     };
-    let unconnected = matches!(ended.device, Release::Unconnected);
-    (ended.exit, ended.cause, ended.refusal, unconnected)
+    let said = matches!(ended.device, Release::Refused);
+    (ended.exit, ended.cause, ended.refusal, said)
 }
 
 /// [`refused_over`] the warm volume for a restart and a record at `E = 0` for a fresh role, with the connect run
-/// by the sequence: its exit, its cause and whether its fencer released unconnected.
+/// by the sequence: its exit, its cause and whether its fencer's release says that the connect ran and refused.
 fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option<Cause>, bool) {
     let store = match role {
         Role::Fresh => {
@@ -172,8 +172,8 @@ fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option
         }
         _ => warm_volume_with(false).0,
     };
-    let (exit, cause, _, unconnected) = refused_over(role, &store, refused, false);
-    (exit, cause, unconnected)
+    let (exit, cause, _, said) = refused_over(role, &store, refused, false);
+    (exit, cause, said)
 }
 
 /// A check that never reached the device stands over an attach error the fencer kept from an earlier start. The
@@ -183,11 +183,11 @@ fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option
 #[test]
 fn a_check_ahead_of_the_device_stands_over_an_attach_error_the_fencer_kept() {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-    let (_, cause, refusal, unconnected) =
+    let (_, cause, refusal, said) =
         refused_over(Role::Restart, &store, SpdkAttachError::Connect, true);
     assert_eq!(cause, Some(Cause::Restart(restart::Check::Fresh)));
     assert!(refusal.is_some());
-    assert!(unconnected, "the connect left nothing to stop");
+    assert!(said, "the release says that the connect ran and refused");
 }
 
 /// An end with no refusal carries no cause, whatever its fencer kept: a retired role runs no sequence, and the
@@ -195,11 +195,11 @@ fn a_check_ahead_of_the_device_stands_over_an_attach_error_the_fencer_kept() {
 #[test]
 fn an_end_with_no_refusal_carries_no_cause_over_a_fencer_that_kept_an_attach_error() {
     let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-    let (exit, cause, refusal, unconnected) =
+    let (exit, cause, refusal, said) =
         refused_over(Role::Retired, &store, SpdkAttachError::Connect, true);
     assert_eq!(exit, Exit::Retired);
     assert_eq!((cause, refusal), (None, None));
-    assert!(unconnected);
+    assert!(said, "the release says that the connect ran and refused");
 }
 
 /// CAUSE-KEPT: an attach error that names no driver condition is the cause of the restart it holds, with its exact
@@ -207,8 +207,7 @@ fn an_end_with_no_refusal_carries_no_cause_over_a_fencer_that_kept_an_attach_err
 /// the restart's check, which names it.
 #[test]
 fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it_holds() {
-    let (exit, cause, unconnected) =
-        refused_at_the_connect(Role::Restart, SpdkAttachError::Connect);
+    let (exit, cause, said) = refused_at_the_connect(Role::Restart, SpdkAttachError::Connect);
     assert!(
         matches!(exit, Exit::Held { recovery } if recovery.attempts == 4),
         "{exit:?}"
@@ -219,7 +218,7 @@ fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it
         Cause::Open(OpenReason::Driver(SpdkAttachError::Connect))
     );
     assert_eq!(cause.to_string(), "SpdkAttachError::Connect");
-    assert!(unconnected, "the connect left nothing to stop");
+    assert!(said, "the release says that the connect ran and refused");
 
     let (_, cause, _) = refused_at_the_connect(Role::Restart, SpdkAttachError::KernelBinding);
     let cause = cause.expect("a refused sequence names its cause");
@@ -247,7 +246,7 @@ fn an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_f
         SpdkAttachError::KernelBinding,
         locked,
     ] {
-        let (exit, cause, unconnected) = refused_at_the_connect(Role::Fresh, refused.clone());
+        let (exit, cause, said) = refused_at_the_connect(Role::Fresh, refused.clone());
         assert!(
             matches!(exit, Exit::Retire(target) if target.attempts == 1),
             "{refused:?}: {exit:?}"
@@ -257,7 +256,7 @@ fn an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_f
             Some(Cause::Open(OpenReason::Driver(refused.clone()))),
             "{refused:?}"
         );
-        assert!(unconnected, "{refused:?}");
+        assert!(said, "{refused:?}");
     }
 }
 

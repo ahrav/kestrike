@@ -71,14 +71,22 @@
 //!   refused capture policy ends the tenure before it serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
 //!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
-//!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
-//!   park, since a parked process holds no device. Where the caller's stage attached its controller ahead of the
+//!   incarnation whose connect never ran took no custody of a disk, and where it parks it hands its transport
+//!   alone to the stop ahead of its park ([`Held::Transport`]), since a parked process holds no device. Where
+//!   the caller's stage attached its controller ahead of the
 //!   records and no connect took it, the caller's stop quiesces that controller to its proven stop as well: that
 //!   withheld attach is the one device work ahead of the records (the WITHHELD invariant of
 //!   `storage::device::spdk::withheld`), which resets and connects this host's own
-//!   controller, with no host identifier, no reservation command and no read or write. A park follows only a
-//!   stop that returned `Ok`. An
-//!   incarnation that took no custody and does not park, and an unnamed role, which waits, return the transport
+//!   controller, with no host identifier, no reservation command and no read or write. An incarnation whose
+//!   connect ran and returned an attach error took no disk either, and its connect closure retains any
+//!   controller that its partial attach left attached ([`Connected`](super::fencer::Connected)): it hands the
+//!   stop its transport in the custody that says so ([`Held::Refused`]), once, on an exit that parks and on one
+//!   that does not, and the stop settles or proves that controller. A park follows only a
+//!   stop that returned `Ok`, and that `Ok` covers every device of the custody the stop was handed: the
+//!   transport's, the disk side's, the controller of the caller's stage that no connect took, and behind a
+//!   refused connect any controller the connect closure retained. An
+//!   incarnation whose connect never ran and that does not park, and an unnamed role, which waits, return the
+//!   transport
 //!   in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
 //!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
@@ -314,7 +322,8 @@ pub struct Unbegun<'a, D: Disk> {
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]).
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released. A standby's wait that started no takeover, or whose takeover ended
-    /// ahead of its connect, released [`Release::Unconnected`].
+    /// ahead of its connect, released [`Release::Unconnected`]; a sequence or a takeover whose connect returned
+    /// an attach error released [`Release::Refused`].
     pub device: Release<'a, D>,
     /// The role the records named for the host, `None` where the incarnation ended ahead of its role read, on an
     /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
@@ -772,13 +781,22 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     },
     /// An owner that refused to shut down, with its blockers. The owner holds the transport.
     Owner(Box<(Owner<'s, 'a, 'm, P, D, T>, Blockers)>),
-    /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
+    /// The transport alone, of an incarnation whose connect never ran and whose exit parks. A fencer that
     /// released no disk says nothing of the device behind the transport its caller built, and a parked process
     /// holds no device, so the caller's stop takes the transport ahead of the park, and stops with it a
     /// controller that the caller's stage attached ahead of the records and no connect took: the withheld
     /// attach reset and connected that controller (WITHHELD of `storage::device::spdk::withheld`), and the
-    /// stop disables it again.
+    /// stop disables it again. The stop's `Ok` covers the transport's device and that controller of the stage;
+    /// no connect ran, so none kept another.
     Transport(T),
+    /// The transport alone, of an incarnation whose connect ran and returned an attach error
+    /// ([`Release::Refused`]), on an exit that parks and on one that does not. The fencer released no disk,
+    /// and the connect closure retains custody of any controller that its partial attach left attached
+    /// ([`Connected`](super::fencer::Connected)): the caller's stop settles or proves that controller, and its
+    /// `Ok` covers it beside the transport's device. Where the caller's stage attached its controller ahead of
+    /// the records and the connect refused ahead of its take of it, that controller is still the stage's: the
+    /// stop stops it as under [`Held::Transport`], and its `Ok` covers it too.
+    Refused(T),
     /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
     /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
     /// the owner in its frame, the driver with it. The transport is here where a volume's release unwound, and
@@ -1340,7 +1358,9 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation took no custody and its exit does not park, so no stop ran and its transport returns.
+    /// The incarnation's connect never ran, so it took no custody, and its exit does not park: no stop ran and
+    /// its transport returns. An end whose connect ran and returned an attach error reads
+    /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`].
     Nothing(T),
 }
 
@@ -1444,11 +1464,14 @@ pub enum Incarnated<S, L, Z, T> {
 /// cell refused on that turn comes back unpublished where its hand-over fails too, and a request set behind
 /// that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
-/// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
-/// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
-/// alone ([`Held::Transport`]), which is a custody like every other.
+/// once on each path that took a custody, whose connect ran and refused, or that parks, ahead of the lane's end
+/// and of a park, and on no path whose connect never ran and that does not park. A path that parks with its
+/// connect never run hands the stop its transport alone ([`Held::Transport`]), and a path whose connect ran and
+/// returned an attach error hands it its transport in the custody that says so ([`Held::Refused`]), on an exit
+/// that parks and on one that does not; each is a custody like every other.
 /// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
-/// side: the driver parks on that word and checks no device itself.
+/// side, and behind a refused connect any controller the connect closure retained: the driver parks on that
+/// word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
 /// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
 /// which waits for the whole job the lane runs, of whichever kind the duties submitted: each store call of it
@@ -1491,7 +1514,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// through [`bring_up`], the duties and [`serve`], and its open is warm or cold. A wait that ends ahead of a
 /// tenure is a refused open with the cause [`begin`] returned. No exit of the wait parks, so its end follows
 /// STOP-BEFORE-WAIT as every end ahead of a tenure does: a driver or a table its fencer released goes to the
-/// caller's stop with the transport, and an end that connected no disk took no custody and returns its
+/// caller's stop with the transport, an end whose takeover's connect returned an attach error hands the stop
+/// the custody that says so, and an end whose connect never ran took no custody and returns its
 /// transport with no stop.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
@@ -1717,6 +1741,9 @@ where
                 let held = match device {
                     Release::Driver(disk) => Ok(Held::Driver { disk, transport }),
                     Release::Outstanding(table) => Ok(Held::Table { table, transport }),
+                    // A connect that ran and refused may have kept a controller, which the stop alone can
+                    // settle or prove: the end hands the stop the custody that says so, on every exit.
+                    Release::Refused => Ok(Held::Refused(transport)),
                     Release::Unconnected => Err(transport),
                 };
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
@@ -1977,8 +2004,9 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
-        // An end that took no custody of a disk and parks hands its transport alone to the caller's stop, ahead
-        // of the park's status, wait and role reads; where that stop errs, no park follows.
+        // An end whose connect never ran took no custody of a disk. Where it parks, it hands its transport
+        // alone to the caller's stop, ahead of the park's status, wait and role reads; where that stop errs, no
+        // park follows.
         Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };

@@ -2353,7 +2353,7 @@ fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_
         })
     );
     assert_eq!(connects.get(), 1, "one connect");
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 

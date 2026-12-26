@@ -724,7 +724,7 @@ fn failed_native_connect() {
     assert!(reservation_calls().is_empty());
     assert!(SCRIPT.with_borrow(|script| script.connected.is_some()));
     assert!(!super::disk::attached().contains(bdf));
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
 }
 
 /// A stop whose detach SPDK refuses returns its error after the proven disable and the unregistration, with the

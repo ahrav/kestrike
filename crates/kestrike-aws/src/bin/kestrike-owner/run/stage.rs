@@ -16,7 +16,8 @@
 //!
 //! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
-//! withheld attach where it is handed the transport alone, as ahead of an exit's park, and leaves the
+//! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
+//! of a connect that ran and refused, and leaves the
 //! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
 //! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or a standby's run that returned its transport, the handle is still the

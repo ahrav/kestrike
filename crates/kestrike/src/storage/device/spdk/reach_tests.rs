@@ -1028,7 +1028,7 @@ fn restart_over_native<'l>(
         .map_err(|refused| refused.check);
     let disk = match fencer.release() {
         Release::Driver(disk) => Some(disk),
-        Release::Unconnected => None,
+        Release::Unconnected | Release::Refused => None,
         Release::Outstanding(_) => panic!("the single-reach fencer submits no command"),
     };
     (run, disk)
@@ -2325,9 +2325,13 @@ fn fresh_over_native(
         .map(drop)
         .err()
         .map(|refused| refused.check);
+    let released = fencer.release();
     assert!(
-        matches!(fencer.release(), Release::Unconnected),
-        "{rewrite:?}: no driver attached"
+        match connected.get() {
+            true => matches!(released, Release::Refused),
+            false => matches!(released, Release::Unconnected),
+        },
+        "{rewrite:?}: no driver attached, and the release says whether the connect ran"
     );
     drop(held);
     FreshRun {

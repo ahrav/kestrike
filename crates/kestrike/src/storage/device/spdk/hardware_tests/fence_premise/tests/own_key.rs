@@ -329,7 +329,9 @@ fn handed<D: Disk>(released: &Release<'_, D>) -> Handed {
                 closed: owned.admission == Admission::Closed,
             }
         }
-        Release::Unconnected => panic!("a trial hands back its driver or its table"),
+        Release::Unconnected | Release::Refused => {
+            panic!("a trial hands back its driver or its table")
+        }
     }
 }
 

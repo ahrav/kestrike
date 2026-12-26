@@ -243,6 +243,7 @@ fn paced(
             left.parking = ended.parking;
             left.device = Some(match ended.device {
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
                 Release::Driver(_) => "driver",
                 Release::Outstanding(table) => {
                     stop_table(table, &control);
@@ -1050,8 +1051,9 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
 }
 
 /// A takeover that ends behind its acknowledged write with no tenure leaves what its fencer released, and the
-/// driver hands the caller's stop exactly that. A connect that returns an attach error attached nothing: the
-/// end is a refused open whose cause is that error, with nothing to stop and the transport returned. A first
+/// driver hands the caller's stop exactly that. A connect that returns an attach error handed back no driver
+/// and may have kept a controller: the end is a refused open whose cause is that error, and the caller's stop
+/// runs once with the custody that says the connect ran and refused. A first
 /// Report that is accepted and never completes stays the fencer's: its table goes to the caller's stop once,
 /// with the transport. Each ends `Rerun(Takeover)` with no park and no status to hand over, and the record
 /// names C owner under both.
@@ -1102,8 +1104,11 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         }
         let attach = Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
         assert_eq!(ending.open, Opening::Refused(attach));
-        assert_eq!(ran.events, ["park", "told"], "nothing to stop");
-        assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+        assert_eq!(ran.events, ["park", "told", "stop"], "one stop, no park");
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Refused))
+        );
         assert!(commands(&world.registry).is_empty());
     }
 }

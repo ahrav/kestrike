@@ -257,7 +257,9 @@ pub(super) fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issue
             let held = table.report();
             (Some(held.pending), held.admission == Admission::Closed)
         }
-        Release::Unconnected => panic!("a trial gives back its driver or its table"),
+        Release::Unconnected | Release::Refused => {
+            panic!("a trial gives back its driver or its table")
+        }
     };
     let at = rig.pace.now();
     issuing.record.trial(&trial);

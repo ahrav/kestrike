@@ -1791,7 +1791,7 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
         let disk = match fencer.release() {
             Release::Driver(disk) => disk,
             Release::Outstanding(table) => stop(table, &control),
-            Release::Unconnected => panic!("the {sequence} connected"),
+            Release::Unconnected | Release::Refused => panic!("the {sequence} connected"),
         };
         registry.borrow_mut().budget = None;
         let next = reserving_arena();
@@ -1888,7 +1888,7 @@ fn connect_and_submit_failures_hold() {
         assert!(commands(&registry).is_empty(), "{case}");
         let released = fencer.release();
         assert_eq!(matches!(released, Release::Driver(_)), driver, "{case}");
-        assert!(driver || matches!(released, Release::Unconnected), "{case}");
+        assert!(driver || matches!(released, Release::Refused), "{case}");
     }
 
     let store = records(shard_record(4), with_c());
@@ -2333,7 +2333,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
                 if row == "host id" {
                     assert!(matches!(released, Release::Driver(_)), "{row}");
                 } else {
-                    assert!(matches!(released, Release::Unconnected), "{row}");
+                    assert!(matches!(released, Release::Refused), "{row}");
                 }
             }
             "alias" => {

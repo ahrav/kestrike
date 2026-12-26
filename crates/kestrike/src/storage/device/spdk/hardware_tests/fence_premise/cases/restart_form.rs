@@ -326,7 +326,8 @@ pub(in super::super) fn restart() {
 /// does not reach, this parks at its entry with both still held. Either ends through the shared proven stop.
 /// The proof of the stop's disable, and ahead of it the quiesce of a table that still owns a command, take
 /// [`STOP`] as polling patience and park where they stay unproven; behind the proof the stop arms its
-/// teardown watchdog and returns it armed. Over this form's connect a fencer released unconnected holds no
+/// teardown watchdog and returns it armed. Over this form's connect a fencer that released neither a driver
+/// nor a table, unconnected or with the word that its connect refused, holds no
 /// lease of a device: its connect never ran, or its refused attach gave back any lease it took, and an attach
 /// that kept its controller parks in the connect. So its registration ends with no stop to prove, under a
 /// teardown watchdog of its own. With neither, where the last trial ended behind its earlier incarnation's own
@@ -349,7 +350,7 @@ pub(in super::super) fn last_stop<N: Native>(
     let stopped =
         successor.map(|(disk, registration)| connect::stop(disk, registration, STOP).unwrap());
     let released = failed.map(|(released, registration)| match released {
-        Release::Unconnected => {
+        Release::Unconnected | Release::Refused => {
             let unregistered = connect::unregistered(registration, connect::teardown_watchdog);
             unregistered.unwrap().0
         }

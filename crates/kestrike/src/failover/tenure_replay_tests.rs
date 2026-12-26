@@ -740,6 +740,7 @@ fn attempt(
             Release::Driver(_) => "driver",
             Release::Outstanding(_) => "outstanding",
             Release::Unconnected => "unconnected",
+            Release::Refused => unreachable!("the attempt's connect returns no attach error"),
         };
         let _ = proxy.device(asked(call, &table, connected.get(), pairs));
         result

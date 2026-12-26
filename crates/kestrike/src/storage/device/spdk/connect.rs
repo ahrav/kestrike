@@ -62,7 +62,10 @@ pub enum ConnectError<D> {
 ///
 /// On [`ConnectError::Attach`] the connect keeps what its partial attach acquired: it ends those resources, and a
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
-/// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
+/// connectors park the thread in that case. A fencer whose connect returned that error holds no driver and says
+/// so in its release, and the incarnation hands its caller's stop a custody that says the connect ran and refused
+/// (`host::incarnation::Held::Refused`), on every exit: that stop settles or proves the controller the connect
+/// kept, and a park follows only its `Ok`. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
 pub struct Compared(());

@@ -2,7 +2,10 @@
 //! returns one [`Exit`]; a waiting standby may run one takeover per accepted nomination, and each that stops before
 //! any device command returns it to its wait. [`Exit::parks`] splits the kinds: a parked process keeps running with no device and
 //! rereads its role, and every other kind ends the process, whose next incarnation derives its role again from the
-//! records. HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,
+//! records. A process parks only behind a stop whose `Ok` covers every device of the custody it was handed, and
+//! behind a connect that returned an attach error that custody names any controller the connect closure retained
+//! (`incarnation::Held::Refused`), so the stop's proof is what holds a parked process to no device.
+//! HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,
 //! which no automatic step serves, and each parked kind keeps the volume, its generation and its records. The exit of
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
@@ -64,7 +67,9 @@ impl Exit {
     /// read unwinds, and with [`Exit::Stopped`] on its stop request.
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
-    /// its result says whether a park ran (`incarnation::Ending::left`).
+    /// its result says whether a park ran (`incarnation::Ending::left`). The proof is the `Ok` of the caller's
+    /// stop, which covers every device of the custody the stop was handed: behind a connect that returned an
+    /// attach error that includes any controller the connect closure retained.
     /// After a park takes a parked status for another shard's name, `Err(VolumeMismatch::ForeignShard)` keeps it parked, and any other `volume_state(record, volume)` result on a successful role read ends it with [`Rerun::RoleChanged`].
     pub fn parks(&self) -> bool {
         match self {

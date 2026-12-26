@@ -20,7 +20,9 @@
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness
-//!   step hands its driver back, and `release` returns it.
+//!   step hands its driver back, and `release` returns it. A closure that returned an attach error handed no
+//!   driver back: `release` answers [`Release::Refused`], and a controller the closure kept is its caller's
+//!   stop to settle.
 //! - The fencer builds the table only when the driver reports the validated limits the fencer was given.
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
@@ -206,9 +208,14 @@ pub enum Release<'a, D: Disk> {
     /// The fencer's table, closed to admission, which still owns a pending or abandoned command; the caller ends it
     /// through a proven stop.
     Outstanding(CommandTable<'a, D>),
-    /// Before the connect, or after a connect closure that returned an attach error, whose effects [`Connected`]
-    /// states; the connect closure retains custody of any controller that still requires cleanup.
+    /// Before the connect: the connect closure was never called, or its call unwound and returned nothing. The
+    /// fencer took no controller and holds none.
     Unconnected,
+    /// After a connect closure that returned an attach error, whose effects [`Connected`] states. The fencer
+    /// holds no driver, and the connect closure retains custody of any controller that still requires cleanup:
+    /// the incarnation hands its caller's stop the custody that says so (`incarnation::Held::Refused`), and that
+    /// stop settles or proves the controller.
+    Refused,
 }
 
 /// One command the fencer runs through its table.
@@ -357,7 +364,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
         match self.state {
-            State::Unconnected(_) | State::Refused(_) => Release::Unconnected,
+            State::Unconnected(_) => Release::Unconnected,
+            State::Refused(_) => Release::Refused,
             State::Unready(disk) | State::Connected { disk, .. } | State::Stated { disk, .. } => {
                 Release::Driver(disk)
             }
