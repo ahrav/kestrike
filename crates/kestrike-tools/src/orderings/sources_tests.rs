@@ -10340,6 +10340,15 @@ fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification()
     );
 }
 
+/// One root: its label, the files written into the program's tree without its root, the stop's
+/// place under the crate's source directory and the construct the stop names.
+type Rooted = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    &'static str,
+    &'static str,
+);
+
 /// Each row writes one root into the program's tree without its own, and the stop that names
 /// the root today stands: the same declaration outside `bin` or in a directory below it, a
 /// second declaration, a bare one, a gate or a second attribute on it, a visibility, a
@@ -10355,7 +10364,7 @@ fn a_binary_root_of_another_shape_keeps_its_stop() {
         changes.push((file, String::new()));
         changes
     };
-    let rows: Vec<(&str, Vec<(&str, String)>, &str, &str)> = vec![
+    let rows: Vec<Rooted> = vec![
         (
             "the root's text in a source outside `bin`",
             vec![(
