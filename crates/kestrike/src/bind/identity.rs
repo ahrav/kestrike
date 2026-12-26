@@ -2592,33 +2592,44 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    /// Opens `entry`, an evidence file below [`proc`](Self::proc), and
-    /// keeps it. A caller keeps the file ahead of the read of the mount
-    /// table it is judged by, so what the name leads to behind the open
-    /// changes nothing of what [`kept_shown`](Self::kept_shown) reads.
+    /// Opens `entry`, an evidence file below [`proc`](Self::proc) or below
+    /// [`sys`](Self::sys), and keeps it. A caller keeps the file ahead of
+    /// the read of the mount table it is judged by, so what the name leads
+    /// to behind the open changes nothing of what
+    /// [`kept_shown`](Self::kept_shown) reads.
     ///
-    /// The open takes two steps through [`opened`]. It opens `proc` as
-    /// spelled and follows there no link of `proc` that leads to a held
-    /// place and not along a path, a descriptor link or a task's `root`
-    /// among them. It then opens the entry below that directory and follows
-    /// no link at all and no step above it. The kept file is therefore the
-    /// file at the entry's own names below `proc`: a link that a mount
-    /// supplies under one of those names while the entry is opened does not
-    /// lead the open to another file of the mount the rule accepts.
+    /// The open takes two steps through [`opened`]. It opens the base the
+    /// entry lies under as spelled and follows there no link of `proc` that
+    /// leads to a held place and not along a path, a descriptor link or a
+    /// task's `root` among them. It then opens the entry below that
+    /// directory and follows no link at all and no step above it. The kept
+    /// file is therefore the file at the entry's own names below its base:
+    /// a link that a mount supplies under one of those names while the
+    /// entry is opened does not lead the open to another file of the mount
+    /// the rule accepts.
+    ///
+    /// The entry is opened for reading ahead of its verdict, and its type
+    /// is judged on the descriptor. The open therefore runs on whatever
+    /// the name leads to: it does not block on a FIFO and makes no
+    /// terminal the process's controlling one.
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for an entry that is not below `proc` and for a file
+    /// `InvalidInput` for an entry below neither base and for a file
     /// that is not regular; otherwise the error of an open, `ELOOP` for a
     /// link it does not follow. Both opens need `openat2`, Linux 5.6: on a
     /// host whose kernel or system call policy refuses the call the entry
     /// is not kept, and its read gives nothing.
     pub(super) fn keep<'a>(&self, entry: &'a Path) -> io::Result<Kept<'a>> {
         let unkept = || io::Error::from(io::ErrorKind::InvalidInput);
-        let below = entry.strip_prefix(&self.proc).map_err(|_| unkept())?;
+        let under = match entry.starts_with(&self.proc) {
+            true => &self.proc,
+            false => &self.sys,
+        };
+        let below = entry.strip_prefix(under).map_err(|_| unkept())?;
         let directory = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
-        let base = opened(None, &self.proc, directory, libc::RESOLVE_NO_MAGICLINKS)?;
-        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let base = opened(None, under, directory, libc::RESOLVE_NO_MAGICLINKS)?;
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
         let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
         let file = opened(Some(&base), below, flags, resolve)?;
         if file.metadata()?.is_file() {
@@ -2635,7 +2646,9 @@ impl Host {
     /// by the entry's name. A file opened under a mount that was gone when
     /// the table was read stands on that mount and not on the accepted one,
     /// and is refused. `what` labels the entry as [`judged`](Self::judged)
-    /// does.
+    /// does. An entry below `proc` is judged by the rule for that base and
+    /// an entry below `sys` by the rule for `sysfs`, under which a debug
+    /// file system mounted below `sys` covers what lies below it.
     ///
     /// # Errors
     ///
@@ -2650,10 +2663,10 @@ impl Host {
     ) -> io::Result<File> {
         let entry = kept.entry;
         (mounts.judged.borrow_mut()).push((entry.to_owned(), what));
-        let answer = if entry.starts_with(&self.sys) {
-            Answer::Covered
-        } else {
-            self.procfs_answer(mounts, entry)
+        let answer = match (entry.starts_with(&self.proc), entry.starts_with(&self.sys)) {
+            (true, false) => self.procfs_answer(mounts, entry),
+            (false, true) => self.answer(mounts, &self.sys, "sysfs", entry),
+            _ => Answer::Covered,
         };
         if self.kept_on(&kept, answer) {
             #[cfg(test)]
@@ -2691,9 +2704,10 @@ impl Host {
             .is_some_and(|found| found.stx_mnt_id == id)
     }
 
-    /// The file of the evidence `entry` below [`proc`](Self::proc), the
-    /// kernel's own by the mount table read now: [`keep`](Self::keep) ahead
-    /// of the table's read, then [`kept_shown`](Self::kept_shown).
+    /// The file of the evidence `entry` below [`proc`](Self::proc) or
+    /// [`sys`](Self::sys), the kernel's own by the mount table read now:
+    /// [`keep`](Self::keep) ahead of the table's read, then
+    /// [`kept_shown`](Self::kept_shown).
     ///
     /// # Errors
     ///

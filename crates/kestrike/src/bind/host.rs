@@ -885,19 +885,15 @@ impl Host {
     /// kernel's text only where no mount covers it, by the calling thread's
     /// mount table. `None` where either file cannot be read, exceeds
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read. The boot ID, below `proc`, is read through a file
+    /// cannot be read. Each ID is read through a file
     /// [kept](Self::evidence) ahead of the table's read, so a mount placed
-    /// behind its verdict changes nothing of what is read. The instance ID,
-    /// below `sys`, is read through the descriptor that
-    /// [`shown_text`](Self::shown_text) pins ahead of the table's read.
+    /// behind its verdict changes nothing of what is read. Both reads need
+    /// `openat2`: on a host whose kernel or system call policy refuses the
+    /// call there is no pair.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| {
-            if entry.starts_with(&self.proc) {
-                let file = self.evidence(entry).ok()?;
-                Some(Self::bounded(file, ID_BYTES)?.trim().to_owned())
-            } else {
-                self.shown_text(entry, ID_BYTES)
-            }
+            let file = self.evidence(entry).ok()?;
+            Some(Self::bounded(file, ID_BYTES)?.trim().to_owned())
         })
     }
 
