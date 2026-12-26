@@ -1449,25 +1449,31 @@ fn a_shard_write_paused_behind_its_volume_fence_is_refused_once_the_volume_retir
 
 #[test]
 fn a_sweep_on_a_shard_read_ahead_of_the_shard_write_is_refused_at_its_write_back() {
+    let gate = StandbyGate::qualified();
     let told = told(Story::Abandon, Reach::Instance);
     let one = told.disks[0];
+    let at = Key::Shard(shard());
+    let armed = told.store.clone();
+    let hook = hooked(&told.store, at, Point::BeforeWrite, move || {
+        armed.schedule(Arm::Hold)
+    });
+    let sent = over(hook).supersede(&gate, shard());
+    assert_eq!(sent, Err(StoreError::Unknown.into()));
+    let fenced = version_of(&told.store, Key::Volume(one.volume));
     let store = told.store.clone();
-    let hook = hooked(
-        &told.store,
-        Key::Shard(shard()),
-        Point::AfterRead,
-        move || {
-            let gate = StandbyGate::qualified();
-            reconciler(&store).supersede(&gate, shard()).unwrap();
-            started(&store, b"incarn-8");
-            let ended = lost(&shard_at(&store, shard()));
-            let claimed = reconciler(&store).claim(&gate, shard(), &ended);
-            assert!(matches!(claimed, Ok(Some(_))), "{claimed:?}");
-        },
-    );
-    let mut sweep = Reconciler::new(Client::open(hook, MemLog::default()).unwrap());
-    assert_eq!(sweep.retire(shard(), one.volume), condition());
+    let hook = hooked(&told.store, at, Point::AfterRead, move || {
+        let landed = store.release();
+        assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+        started(&store, b"incarn-8");
+        let ended = lost(&shard_at(&store, shard()));
+        let gate = StandbyGate::qualified();
+        let claimed = reconciler(&store).claim(&gate, shard(), &ended);
+        assert!(matches!(claimed, Ok(Some(_))), "{claimed:?}");
+    });
+    assert_eq!(over(hook).retire(shard(), one.volume), condition());
     assert_eq!(stored(&told.store).1.active, one.volume);
+    let stands = version_of(&told.store, Key::Volume(one.volume));
+    assert_eq!(stands, fenced, "premise: no write moved the volume record");
     sound(
         &told.store,
         shard(),
