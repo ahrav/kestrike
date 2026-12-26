@@ -75,11 +75,11 @@ thread_local! {
     /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
     /// calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
-    /// A simulated attempt returns `EINTR` before the `openat` system call.
+    /// On the calling thread, the next `INTERRUPTED` calls of `attempt` return `EINTR` ahead of the `openat`
+    /// system call.
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
-    pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// `CALLS` counts the `openat` system calls that `attempt` makes on the calling thread.
+    pub(crate) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// A case scripts the errno of the calling thread's next [`HeldDirectory::exchange`]: the exchange fails with
     /// it ahead of its `renameat2` call, as on a file system that refuses `RENAME_EXCHANGE`.
     pub(crate) static EXCHANGE_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
@@ -90,6 +90,8 @@ thread_local! {
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
     pub(crate) static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `UNCOMPARED` to `Some(errno)` makes the next comparison of a reopened file with its pin on this thread fail with that errno.
+    pub(crate) static UNCOMPARED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -161,7 +163,7 @@ impl HeldDirectory {
     ///
     /// `open` propagates the open error, including `ENOTDIR` when `path` resolves to a non-directory.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        path_descriptor(path, libc::O_DIRECTORY).map(Self)
+        opened_path(path, libc::O_PATH | libc::O_DIRECTORY, 0).map(Self)
     }
 
     /// `containing` holds the directory of `path`'s last component and returns that component. A bare file name
@@ -195,6 +197,11 @@ impl HeldDirectory {
 
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.0.metadata()
+    }
+
+    /// `try_clone` returns a second descriptor of the held directory, which keeps the directory open after `self` closes.
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
     }
 
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
@@ -232,6 +239,14 @@ impl HeldDirectory {
         Ok(())
     }
 
+    pub(crate) fn alias(&self, other: &File) -> io::Result<Alias> {
+        alias(&self.0, other)
+    }
+
+    pub(crate) fn alias_of(&self, other: &Self) -> io::Result<Alias> {
+        alias(&self.0, &other.0)
+    }
+
     pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
         let own = self.metadata()?;
         Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
@@ -248,7 +263,7 @@ impl HeldDirectory {
         reopened_regular(name, &self.pinned(name)?, write)
     }
 
-    fn pinned(&self, name: &OsStr) -> io::Result<File> {
+    pub(crate) fn pinned(&self, name: &OsStr) -> io::Result<File> {
         pin(Some(self.0.as_fd()), &component(name)?)
     }
 
@@ -259,9 +274,7 @@ impl HeldDirectory {
     /// `regular_at` propagates errors from pinning `path`, including `NotFound` for a missing entry, and from
     /// [`reopened_regular`].
     pub(crate) fn regular_at(path: &Path, write: bool) -> io::Result<File> {
-        let named = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let pinned = pin(None, &named)?;
+        let pinned = pin(None, &named(path)?)?;
         reopened_regular(path.as_os_str(), &pinned, write)
     }
 
@@ -682,7 +695,12 @@ fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
     let reopen = past_pin("reopen of a pinned entry through /proc/thread-self/fd");
     let file = opened_at(None, &named, flags, 0).map_err(reopen)?;
-    let same = same_place(&file, pinned).and_then(|same| match same {
+    #[cfg(test)]
+    let failed = UNCOMPARED.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let compared = failed.map_or_else(|| same_place(&file, pinned), Err);
+    let same = compared.and_then(|same| match same {
         true => Ok(()),
         false => Err(io::Error::other(
             "the reopen through /proc/thread-self/fd reached another file than the pinned entry",
@@ -697,18 +715,31 @@ fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<
     }
 }
 
-fn same_place(one: &File, other: &File) -> io::Result<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alias {
+    Other,
+    Same,
+    Mounts(u64, u64),
+}
+
+pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
     let (first, second) = (one.metadata()?, other.metadata()?);
     if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
-        return Ok(false);
+        return Ok(Alias::Other);
     }
     match (Place::of(one), Place::of(other)) {
-        (Ok(first), Ok(second)) => Ok(first.mount == second.mount),
+        (Ok(first), Ok(second)) if first.mount != second.mount => {
+            Ok(Alias::Mounts(first.mount, second.mount))
+        }
         (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
             Err(error)
         }
-        _ => Ok(true),
+        _ => Ok(Alias::Same),
     }
+}
+
+fn same_place(one: &File, other: &File) -> io::Result<bool> {
+    Ok(alias(one, other)? == Alias::Same)
 }
 
 pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
@@ -735,9 +766,55 @@ pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
 /// `InvalidInput` for a path that holds a NUL byte; the open's error; and `Interrupted` when `EINTR` ends the
 /// first open attempt and each of its [`OPEN_RETRIES`] retries.
 pub(crate) fn opened_path(path: &Path, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
-    let named = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    opened_at(None, &named, flags, mode)
+    opened_at(None, &named(path)?, flags, mode)
+}
+
+/// The bytes of `path` as the C string an open takes.
+///
+/// # Errors
+///
+/// `InvalidInput` for a path that holds a NUL byte.
+fn named(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+/// `entry_of` resolves `name` relative to the directory pinned by `above`, even if that directory moves.
+pub(crate) fn entry_of(above: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
+    opened_at(Some(above.as_fd()), &component(name)?, flags, 0)
+}
+
+pub(crate) fn parent_of(below: &File) -> io::Result<File> {
+    opened_at(
+        Some(below.as_fd()),
+        c"..",
+        libc::O_PATH | libc::O_DIRECTORY,
+        0,
+    )
+}
+
+/// `link_target` reads the target of the symbolic link `link` pins, through that `O_PATH | O_NOFOLLOW` descriptor.
+///
+/// # Errors
+///
+/// `link_target` propagates `readlinkat` errors and returns `InvalidData` for targets of 4096 bytes or more.
+pub(crate) fn link_target(link: &File) -> io::Result<std::path::PathBuf> {
+    let mut target = vec![0_u8; 4096];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of `link` keeps its descriptor open through
+    // the call, and `target` is writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= target.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    target.truncate(read);
+    Ok(OsString::from_vec(target).into())
 }
 
 fn pin(directory: Option<BorrowedFd<'_>>, name: &CStr) -> io::Result<File> {
@@ -749,31 +826,15 @@ fn pin(directory: Option<BorrowedFd<'_>>, name: &CStr) -> io::Result<File> {
     Ok(pinned)
 }
 
-/// `path_descriptor` uses `openat` to preserve `O_PATH` on musl, where `O_ACCMODE` includes the `O_PATH` bit.
-///
-/// # Errors
-///
-/// `path_descriptor` returns `InvalidInput` for a path that holds a NUL byte and `Interrupted` when `EINTR` ends
-/// the first open attempt and each of its [`OPEN_RETRIES`] retries. It propagates all other open errors.
-pub(crate) fn path_descriptor(path: &Path, flags: libc::c_int) -> io::Result<File> {
-    let named = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    retried(|| opened(None, &named, libc::O_PATH | flags, 0))
-}
-
 fn opened_at(
     directory: Option<BorrowedFd<'_>>,
     name: &CStr,
     flags: libc::c_int,
     mode: libc::mode_t,
 ) -> io::Result<File> {
-    retried(|| attempt(directory, name, flags, mode))
-}
-
-fn retried(mut open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
     let mut retries = OPEN_RETRIES;
     loop {
-        match open() {
+        match attempt(directory, name, flags, mode) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
                 retries -= 1;
             }
@@ -795,15 +856,6 @@ fn attempt(
     }
     #[cfg(test)]
     CALLS.set(CALLS.get() + 1);
-    opened(directory, name, flags, mode)
-}
-
-fn opened(
-    directory: Option<BorrowedFd<'_>>,
-    name: &CStr,
-    flags: libc::c_int,
-    mode: libc::mode_t,
-) -> io::Result<File> {
     let above = directory.map_or(libc::AT_FDCWD, |directory| directory.as_raw_fd());
     // SAFETY: `name` is NUL-terminated and outlives the `openat` call. `openat` reads its variadic `mode`
     // argument only when `flags` include `O_CREAT` or `O_TMPFILE`; the caller always supplies `mode`.

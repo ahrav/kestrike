@@ -52,7 +52,7 @@ use super::behind_open::Opened;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -317,9 +317,7 @@ fn removed_staging(
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let pinned = directory
-        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
-        .map_err(Keeping::Unopened)?;
+    let pinned = directory.placed(name).map_err(Keeping::Unopened)?;
     let meta = pinned.metadata().map_err(Keeping::Unexamined)?;
     let kind = meta.file_type();
     if kind.is_symlink() {
@@ -1806,7 +1804,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
