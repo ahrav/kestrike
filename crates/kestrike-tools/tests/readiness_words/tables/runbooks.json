@@ -4098,5 +4098,15 @@
    "in": ["`run.invocation` is the value of `INVOCATION_ID` in the process's environment where that value is 32 lowercase hexadecimal digits, and `null` otherwise.",
           "A match shows that much and no more",
           "The tick takes `observed_at_us` ahead of its read of the directory file",
-          "A document carries `run` and `directory_read` from format 7 on"]}
+          "A document carries `run` and `directory_read` from format 7 on"]},
+  {"case": "the_committed_runbooks_read_the_run_and_the_directory_read_of_a_status_document",
+   "document": "docs/runbooks/failover/RB-zone-hold.md",
+   "region": [{"flat": true}],
+   "in": ["a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop refused the file, or could not read it, and the two take different acts"],
+   "out": ["the file was refused; "]},
+  {"case": "the_committed_runbooks_read_the_run_and_the_directory_read_of_a_status_document",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"flat": true}],
+   "in": ["a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop refused the file, or could not read it, and the two take different acts"],
+   "out": ["the file was refused; "]}
 ]}
