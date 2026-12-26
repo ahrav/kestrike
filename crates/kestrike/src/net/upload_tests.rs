@@ -6297,6 +6297,62 @@ fn a_give_up_whose_cancel_the_transport_never_takes_ends_unknown_at_its_cutoff()
     assert_eq!(after, vec![(vec![], Some(UploadOutcome::Unknown)); 2]);
 }
 
+/// The CANCEL of a give-up keeps its count and its spacing whatever reply of the owner crosses it. With no resend allowed, the one PUT CANCEL leaves at the give-up, and a reply that is no terminal arrives half an interval later: an AUTHORITY for an upload whose BEGIN went unanswered, or a READY for a prepared upload of two fragments whose PREPARE went unanswered. The core takes the reply and the CANCEL is not due again: one CANCEL leaves in all, and the upload ends `Unknown` one interval behind the give-up, under a deadline far behind it.
+#[test]
+fn a_reply_that_crosses_a_give_up_s_cancel_sends_no_second_cancel() {
+    for crossing in [Kind::PutAuthority, Kind::PutReady] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut budget = EngineBudget::new(1 << 20);
+        let mut requests =
+            ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+        let mut core = limited_core(&mut requests, 1_000, 0);
+        let id = core
+            .put(&mut requests, SESSION, key(6), CacheVersion(0), 0, u64::MAX)
+            .unwrap();
+        let wire = requests.upload(id).unwrap().wire();
+        assert_eq!(sent(&mut core, &mut requests, 0), [Kind::PutBegin]);
+        core.handed(&mut requests, (PeerId(0), wire), true, true);
+        let mut give_up_us = 1_000;
+        if crossing == Kind::PutReady {
+            let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
+            assert!(core.receive(&mut requests, SESSION, &authority, 10));
+            assert_eq!(core.prepare(&mut requests, id, 0, 8192, TTL_MS), Ok(()));
+            assert_eq!(sent(&mut core, &mut requests, 10), [Kind::PutPrepare]);
+            give_up_us = 1_010;
+        }
+        let late = reply(id, &requests, crossing, |reply| {
+            if crossing == Kind::PutReady {
+                reply.grant = 64;
+            }
+        });
+        let mut seen = Vec::new();
+        for behind in [0, 500, 999, 1_000] {
+            let now = give_up_us + behind;
+            core.tick(&mut requests, now);
+            if behind == 500 {
+                assert!(
+                    core.receive(&mut requests, SESSION, &late, now),
+                    "{crossing:?}: the core takes the reply"
+                );
+            }
+            seen.push((
+                sent(&mut core, &mut requests, now),
+                core.outcome(&requests, id),
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                (vec![Kind::PutCancel], None),
+                (vec![], None),
+                (vec![], None),
+                (vec![], Some(UploadOutcome::Unknown)),
+            ],
+            "{crossing:?}"
+        );
+    }
+}
+
 /// `attempts` bounds a silent owner's PUT CANCEL resends whatever the caller does after the cancel: a second `cancel` of the cancelled upload after its second CANCEL leaves the resend count as it was, so the upload ends `Unknown` after the first CANCEL and `attempts` resends.
 #[test]
 fn a_repeated_cancel_leaves_the_cancel_resend_count() {

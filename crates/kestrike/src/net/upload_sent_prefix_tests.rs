@@ -216,6 +216,28 @@ fn an_upload_one_fragment_short_of_its_count_asks_with_a_cancel_and_gives_back_i
     });
 }
 
+/// A receipt that crosses a give-up's CANCEL leaves the CANCEL's ladder as it stood. Fragment 0 of two is sent and no reply comes, so the retry behind the last resend sends PUT CANCEL; the owner's receipt of fragment 0 arrives half an interval later and is taken. The CANCEL leaves again at each of the three intervals behind the give-up, where a receipt that moved the CANCEL's retry time would shift them by half an interval, and the upload ends `Unknown` one ladder behind the give-up.
+#[test]
+fn a_receipt_that_crosses_a_give_up_s_cancel_leaves_its_ladder() {
+    run(8, 2, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "fragment 0 is sent");
+        for retry in 0..=ATTEMPTS {
+            run.retry(retry);
+        }
+        let give_up = ATTEMPTS + 1;
+        assert_eq!(run.retry(give_up), (vec![Kind::PutCancel], None, 0));
+        let crossing_us = RETRY_AT_US + give_up * RETRY_US + RETRY_US / 2;
+        assert!(run.takes_receipt(1, crossing_us), "fragment 0 was sent");
+        let ladder: Vec<_> = (1..=ATTEMPTS + 1)
+            .map(|behind| run.retry(give_up + behind))
+            .collect();
+        let mut expected = vec![(vec![Kind::PutCancel], None, 0); ATTEMPTS as usize];
+        expected.push((vec![], Some(UploadOutcome::Unknown), 0));
+        assert_eq!(ladder, expected);
+    });
+}
+
 /// An upload that waits has no fragment due. Each retry of the one-fragment upload marks its PREPARE and its fragment due, and the case's polls take the PREPARE alone, as a send batch with room for one frame does, so the fragment is still due at the retry that finds the resends spent. There the upload waits: the core names no frame due and its deadline as its next time, a send with room for DATA takes nothing, and the fragment's slot stays held.
 #[test]
 fn an_upload_that_waits_has_no_fragment_due() {
