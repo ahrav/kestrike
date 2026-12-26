@@ -1601,7 +1601,11 @@ as `\ `. `Built::read` of `crates/kestrike-tools/src/kani/built.rs` requires tha
 a record above 16 MiB, a text of several lines or of none, a first word that is no path and a colon,
 an empty name, a relative path, a path with a NUL and a path that stands twice. Cargo escapes a
 space and no backslash, so a backslash, a space and a slash in a row spell one name with a space
-and two names alike; the reader refuses a rule that holds them. The record states the lane's top:
+and two names alike; the reader refuses a rule that holds them. That check reads absolute paths,
+and Cargo writes the record's paths relative to a directory that `CARGO_BUILD_DEP_INFO_BASEDIR`
+or `build.dep-info-basedir` of a configuration file names: the lane clears the variable, and the
+shaping rule of `crates/kestrike-tools/src/genmc/configuration.rs` names the key, so `kani`
+refuses a configuration that sets it through `judge-genmc config`. The record states the lane's top:
 the directory above the one path that ends in `crates/kestrike/src/lib.rs`, so a judgment on
 another host reads the same names. The judge takes each path below that top, with its `.` and `..`
 steps folded, and refuses one that reaches its place through a symbolic link of the checkout or

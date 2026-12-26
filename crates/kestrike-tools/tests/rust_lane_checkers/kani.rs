@@ -196,6 +196,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
         ("RUSTC_WRAPPER", "sccache"),
         ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
         ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "--cfg x"),
+        ("CARGO_BUILD_DEP_INFO_BASEDIR", "/elsewhere"),
     ];
     let mut env = borrowed(&env);
     env.extend(
@@ -933,10 +934,18 @@ fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
 /// report and receipt. With an empty configuration the lane starts `cargo kani list`.
 #[test]
 fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_the_listing() {
-    for (config, listed) in [
-        (r#"{"build":{"rustflags":["--cfg","x"]}}"#, false),
-        ("{}", true),
+    for (config, entry) in [
+        (
+            r#"{"build":{"rustflags":["--cfg","x"]}}"#,
+            Some("build.rustflags"),
+        ),
+        (
+            r#"{"build":{"dep-info-basedir":"/elsewhere"}}"#,
+            Some("build.dep-info-basedir"),
+        ),
+        ("{}", None),
     ] {
+        let listed = entry.is_none();
         let lane = Lane::new();
         let toolchain = kani_toolchain(&lane);
         let run = run_file(&lane, "listed\n");
@@ -962,18 +971,18 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
             "{config}: {started}"
         );
         let failure = lane.read("evidence/failure.txt");
-        if listed {
+        let Some(entry) = entry else {
             assert_eq!(failure, "cargo kani --lib list wrote no kani-list.json\n");
             assert_eq!(lane.read("evidence/config.txt"), "", "{config}");
             continue;
-        }
+        };
         assert!(
             failure.starts_with("the Kani judgment refused: "),
             "{config}: {failure}"
         );
         assert!(
             lane.read("evidence/config.txt")
-                .contains("the cargo configuration sets build.rustflags"),
+                .contains(&format!("the cargo configuration sets {entry}")),
             "{config}"
         );
         for record in ["report.json", "receipt.json"] {

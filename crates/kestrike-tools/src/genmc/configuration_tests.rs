@@ -124,12 +124,13 @@ fn shaping_names_the_same_entries_for_a_configuration_and_its_projection() {
             &["env.CARGO__A", "env.CARGO_\\udc80"],
         ),
         (
-            r#"{"build":{"target-dir":"x","rustc":"r","build-dir":"b","target":"t"}}"#,
+            r#"{"build":{"target-dir":"x","rustc":"r","dep-info-basedir":"d","build-dir":"b","target":"t"}}"#,
             &[
                 "build.rustc",
                 "build.target",
                 "build.target-dir",
                 "build.build-dir",
+                "build.dep-info-basedir",
             ],
         ),
         (
@@ -263,6 +264,7 @@ fn the_variable_of_each_shaping_entry_is_matched_and_every_other_name_passes() {
         "CARGO_BUILD_TARGET",
         "CARGO_BUILD_TARGET_DIR",
         "CARGO_BUILD_BUILD_DIR",
+        "CARGO_BUILD_DEP_INFO_BASEDIR",
         "CARGO_BUILD_RUSTFLAGS",
         "CARGO_BUILD_RUSTDOCFLAGS",
         "CARGO_PROFILE_DEV_OPT_LEVEL",
