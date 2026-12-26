@@ -127,9 +127,10 @@ the cache's own owner.
   `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
   seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
   and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
-  refused. The seeding tenure is refused `sizing-carried` as well, ahead of every write of its sequence, where
-  the volume record it reads behind its seed holds another layout than the one it sized, a larger prefix
-  included: it built its storage and checked its pool for the sized layout alone.
+  refused. The seeding tenure is refused `sizing-carried` as well, ahead of every write of the cache's fresh
+  sequence, where another writer replaced the volume record behind its seed with another layout than the one it
+  sized, a larger prefix included: it built its storage and checked its pool for the sized layout alone. The
+  records it seeded stay for the next start.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a

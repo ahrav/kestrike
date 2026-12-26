@@ -935,7 +935,8 @@ struct Prepared<S, L> {
     named: bool,
     seeded: Vec<String>,
     storage: Result<Storage<TestPlatform>, Ending>,
-    /// The shard record and the volume's layout the owner-only sizing checks read.
+    /// The shard record and the volume's layout the owner-only sizing checks read. For a role that owns, the
+    /// storage is built and pool-checked for that layout.
     sized_on: (ShardRecord, Layout),
 }
 
@@ -1056,15 +1057,15 @@ fn prepared(
     if ours {
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
-        // The seeded arm built its storage and checked its pool for the sized layout ahead of this read. A
-        // record that reads another layout here was replaced behind the seed's write; the check above passes
-        // one with a larger prefix, for the arm that builds its storage from the record. This tenure holds no
-        // storage built or pool-checked for that layout, so it ends under the layout check's code, ahead of
+        // The seeded arm built its storage and checked its pool for the sized layout ahead of the survey's read.
+        // A record that reads another layout there was replaced behind the seed's write; the check above passes
+        // one that differs by a larger prefix alone, for the arm that builds its storage from the record. This
+        // tenure's storage carries the sized layout alone, so it ends under the layout check's code, ahead of
         // every write of its sequence.
         if built.is_some() && recorded.layout != sized.layout {
             let why = format!(
-                "pattern: the volume record's layout {:?} is not the layout {:?} that this tenure seeded and \
-                 built its storage for",
+                "pattern: the volume record's layout {:?} differs from the layout {:?} that this tenure seeded \
+                 and built its storage for",
                 recorded.layout, sized.layout
             );
             return Err(Ending::named("sizing-carried")(why));

@@ -149,17 +149,15 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
 /// The preparation holds the volume record it surveys to the layout its seeded arm built the storage for. On an
 /// empty store the tenure builds its storage for the sized layout, checks the pool on it and seeds the records;
 /// the start record's publish that names the seeded records stands between the seed's write and the survey's read.
-/// Inside that publish a second client of the store replaces the volume record with the layout of a longer
-/// pattern: the same slots, slot size and entry cap and a larger prefix, which the layout check accepts. The
-/// store's replace refuses a successor of another layout, so that client writes by the store's exact-version
-/// write with no successor rule. The tenure ends refused `sizing-carried`, with both layouts in its reason, ahead
-/// of every write of the fresh sequence: the shard record holds no attempt and the volume record no pair, no
-/// driver started, and the host-local record's file stands as it stood.
+/// Inside that publish a second client replaces the volume record with the layout of a larger pattern, which the
+/// layout check accepts. `Client::replace` refuses a successor of another layout, so that client writes by
+/// `replace_without_successor_rule`. The tenure ends refused `sizing-carried` ahead of every write of the fresh
+/// sequence.
 ///
-/// The tenure runs under a stop request that stands from its start, which the preparation does not read. A
-/// preparation that passes the replaced record leaves a tenure whose open is never accepted and that turns until
-/// a stop: under the request such a tenure ends at once, and the assertions below judge its code and what its
-/// sequence wrote.
+/// The tenure runs under a stop request that stands from its start; the preparation runs the same under it. The
+/// request withdraws the bring-up of a tenure that went on over the replaced record, behind its sequence's
+/// writes, so the assertions below judge its code and what it wrote. With the request clear, its duties stop its
+/// open and it turns until its stop is raised.
 ///
 /// The refusal is the seeding tenure's alone. The next start over the store that tenure left reads the shard
 /// record, seeds nothing and builds its storage from the volume record, whose larger prefix the layout check
@@ -171,11 +169,11 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     let built = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS)
         .unwrap()
         .layout;
-    let longer = Pattern {
+    let larger = Pattern {
         fills: 100 - PATTERN.invalidations,
         ..PATTERN
     };
-    let relaid = sizing::sized(&widened(&shape()), longer, &BOUNDS)
+    let relaid = sizing::sized(&widened(&shape()), larger, &BOUNDS)
         .unwrap()
         .layout;
     assert!(
@@ -232,25 +230,27 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     assert_eq!(
         (tenured.open, tenured.code.as_str(), wrote),
         (Opened::Refused, "sizing-carried", (0, 0, (0, 0, 0), false)),
-        "the refusal's code, and of the fresh sequence the shard record's attempts, the volume record's pairs, \
-         the driver's starts, stops and containments, and a host-local record's file installed anew: \
-         {tenured:?}"
+        "the open and its code, then the fresh sequence's writes: the shard record's attempts, the volume \
+         record's pairs, the driver's starts, stops and containments, and the host-local record's file installed \
+         anew: {tenured:?}"
     );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let reason = tenured.reason.as_deref().unwrap_or_default();
     assert!(
-        reason.contains(&format!("{relaid:?}")) && reason.contains(&format!("{built:?}")),
-        "the reason names the recorded layout and the built one: {tenured:?}"
+        reason.contains("seeded")
+            && reason.contains(&format!("{relaid:?}"))
+            && reason.contains(&format!("{built:?}")),
+        "the refusal's own reason names the recorded layout and the built one: {tenured:?}"
     );
     assert_eq!(
         recorded.value().layout,
         relaid,
-        "premise: the next start reads the larger prefix in the volume record"
+        "premise: the refused tenure left the larger prefix in the volume record"
     );
     let next = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(2));
     assert_eq!(
         (next.open, next.code.as_str(), &next.stopped),
         (Opened::Cold, "opened fresh", &Stopped::Clean),
-        "the start that builds its storage from the record: {next:?}"
+        "the next start builds its storage from the record and opens fresh: {next:?}"
     );
 }
