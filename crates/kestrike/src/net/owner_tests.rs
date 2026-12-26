@@ -2206,14 +2206,15 @@ fn a_burst_of_unparseable_gets_prepares_no_lookup() {
         (5, 0, 0),
         "every datagram is dropped, and an unparseable GET adds no hint"
     );
+    // Read where the two links have handed back different numbers: the peer's three GETs more than the stranger's.
+    let handed = |net: &Rc<RefCell<Net<'_>>>| net.borrow().report(1).delivered;
+    let drawn = handed(&peer_net) + handed(&stranger_net);
+    assert_eq!(owner.transport().rx_drawn(), drawn, "both links' draws");
     assert_eq!(
         turn(&mut owner, 3, &stranger_net),
         (5, 0, 0),
         "every datagram is dropped, and the GETs of a source outside the peer list add no hint"
     );
-    let handed = |net: &Rc<RefCell<Net<'_>>>| net.borrow().report(1).delivered;
-    let drawn = handed(&peer_net) + handed(&stranger_net);
-    assert_eq!(owner.transport().rx_drawn(), drawn, "both links' draws");
 }
 
 /// A turn's frames reach the transport as one batch: serving a 40,000-byte GET over a clean link, whose 16 KiB buffers yield two whole fragments per turn, the owner hands batches of two datagrams to `send`, and the client receives the exact bytes.
