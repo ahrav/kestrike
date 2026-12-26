@@ -429,9 +429,16 @@ enum Other {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Roots {
+    OtherLayout,
+    LaterSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum History {
     Gate { steps: usize },
     Recovery,
+    Refused(Roots),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,6 +478,24 @@ fn appear(registry: &crate::storage::gate_fixture::Control, other: Other) {
     }
 }
 
+fn place(media: &crate::storage::device::sim::Media, roots: Roots) {
+    use crate::storage::volume_fixture::root_of_unit;
+    use crate::storage::{FormatId, IO_UNIT, Slot};
+    match roots {
+        Roots::OtherLayout => {
+            let block = root_of_unit(IO_UNIT as u32, FormatId([0x43; 16]), 1, Slot::A);
+            media.borrow_mut()[..IO_UNIT].copy_from_slice(&block);
+        }
+        Roots::LaterSession => {
+            let (storage, _) = fixture();
+            let arena = crate::storage::gate_fixture::arena_with(16, 8);
+            let (_later, control, _) = serving(&storage, &arena, CONFIG, Vec::new());
+            let written = control.shared_media();
+            media.borrow_mut()[..2 * IO_UNIT].copy_from_slice(&written.borrow()[..2 * IO_UNIT]);
+        }
+    }
+}
+
 fn unserved(history: History, other: Other, answers: Option<usize>, stop: Stop) -> Unserved {
     use crate::failover::serving::State;
     use crate::storage::gate_fixture::{Ticking, arena_with, attach_reserving};
@@ -478,6 +503,9 @@ fn unserved(history: History, other: Other, answers: Option<usize>, stop: Stop) 
     let arena = arena_with(16, 8);
     let authority = crate::storage::ServingAuthority::fixture();
     let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    if let History::Refused(roots) = history {
+        place(&control.shared_media(), roots);
+    }
     volume.set_serving_clock(Box::new(Ticking::default()));
     let reader = storage.register().unwrap();
     let tape = Tape::default();
@@ -487,6 +515,7 @@ fn unserved(history: History, other: Other, answers: Option<usize>, stop: Stop) 
     let (appears, steps) = match history {
         History::Gate { steps } => (0, steps),
         History::Recovery => (20, 600),
+        History::Refused(_) => (usize::MAX, 600),
     };
     let (mut held, mut recovering) = (false, false);
     for step in 0..steps {
@@ -512,6 +541,21 @@ fn unserved(history: History, other: Other, answers: Option<usize>, stop: Stop) 
         history == History::Recovery,
         "premise: the first root read is out"
     );
+    if let History::Refused(_) = history {
+        appear(&registry, other);
+        registry.borrow_mut().budget = answers;
+        let asked = registry.borrow().reports();
+        for _ in 0..4096 {
+            if registry.borrow().reports() > asked {
+                break;
+            }
+            soak.poll();
+        }
+        assert!(
+            registry.borrow().reports() > asked,
+            "premise: a Report went out behind the refused roots"
+        );
+    }
     match stop {
         Stop::Time => {}
         Stop::Sigterm => soak.interrupt(),
@@ -692,6 +736,59 @@ fn a_run_whose_time_ends_while_the_gate_s_report_is_out_beside_another_registran
         (Some(SoakFailure::NeverServing), None)
     );
     runs_again(alone.failure);
+}
+
+fn refused_roots_beside_another_holder(roots: Roots, outcome: MetadataOutcome, step: &str) {
+    let refused = SoakFailure::Metadata { outcome };
+    let history = History::Refused(roots);
+    let seen = unserved(history, Other::Holder, Some(0), Stop::Time);
+    assert_eq!(
+        (seen.served, seen.at_loop, seen.outcome),
+        (false, Some(refused), outcome),
+        "premise: the gate passed and the bootstrap refused the roots in the loop"
+    );
+    assert_eq!(
+        (seen.withdrawn_at_loop, seen.withdrawn),
+        (None, Some(another_holder())),
+        "premise: the close collected the Report that shows the other holder"
+    );
+    let withdrawn = withdrawn();
+    assert_eq!(
+        (seen.failure, seen.replaced),
+        (Some(withdrawn), Some(refused))
+    );
+    keeps_the_volume(seen.failure);
+    names(&seen.line, withdrawn, Some(refused));
+
+    let alone = unserved(history, Other::Nobody, Some(0), Stop::Time);
+    assert_eq!(
+        (alone.served, alone.at_loop, alone.withdrawn),
+        (false, Some(refused), None),
+        "premise: the same refusal and the same Report with no other host"
+    );
+    assert_eq!((alone.failure, alone.replaced), (Some(refused), None));
+    let act = refused.remedy(Reach::Shared);
+    assert!(!refused.reruns() && act.contains(step), "{act}");
+    names(&alone.line, refused, None);
+}
+
+#[test]
+fn another_host_that_takes_the_reservation_behind_roots_of_another_layout_ends_the_run_withdrawn() {
+    refused_roots_beside_another_holder(
+        Roots::OtherLayout,
+        MetadataOutcome::FormatMismatch,
+        "Zeroing the root area",
+    );
+}
+
+#[test]
+fn another_host_that_takes_the_reservation_behind_roots_of_a_later_session_ends_the_run_withdrawn()
+{
+    refused_roots_beside_another_holder(
+        Roots::LaterSession,
+        MetadataOutcome::StaleSession,
+        "Restore the soak-store of the state directory that last attached the volume",
+    );
 }
 
 fn keyless(failure: Option<SoakFailure>) -> Option<SoakFailure> {

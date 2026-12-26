@@ -272,10 +272,13 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ahead of the three lines of such a failure or of an error, says that the
   run's last receipt line or an earlier one did not reach the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
   with the withdrawal's cause.
-- A second failure inside the close: the first failure a run records is the run's, with one rule for its
+- A second failure inside the close: the first failure a run records is the run's, with two rules for its
   close. Where the recorded failure's act is a rerun (`Interrupted`, `Inconclusive`, or a failed receipt line
   with no withdrawal beside it) and the close then meets a failure whose act names a step or keeps the volume,
-  the later failure is the run's, and its act is the one to follow. The lifecycle line names the earlier one
+  the later failure is the run's, and its act is the one to follow. Where the recorded failure is a format
+  mismatch or a stale session (`Metadata` with `FormatMismatch` or `StaleSession`), whose act names a step,
+  and the run's authority withdrew by the end of the volume's close, the run fails `Withdrawn`, and its act,
+  which keeps the volume, is the one to follow. The lifecycle line names the earlier one
   under `replaced`, and a fourth line, `kestrike-soak: replaced:`, names it with its cause ahead of the three
   lines of the failure. A failure that a volume that never served explains replaces nothing, and as the
   recorded failure it gives way as a rerun does. Ahead of the
@@ -290,7 +293,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   that span or behind it, and of its speed only that each fill the run published took at most 30 seconds and
   that each read had ended by the first poll behind its 30 seconds. A run whose authority withdrew
   by the end of the volume's close fails `Withdrawn`, whether it served or not, where it recorded no other
-  failure, one whose act is a rerun, or one that a volume that never served explains, and whether the
+  failure, one whose act is a rerun, one that a volume that never served explains, or a format mismatch or
+  a stale session, and whether the
   withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the

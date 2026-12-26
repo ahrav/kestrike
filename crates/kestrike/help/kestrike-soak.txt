@@ -346,21 +346,25 @@ does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails the
 run `Withdrawn`, whether it served or not, where it recorded no other
-failure, one whose act is a rerun, or one that a volume that never served
-explains. Beside a failed
+failure, one whose act is a rerun, one that a volume that never served
+explains, or the bootstrap's refusal of the volume's roots as
+`FormatMismatch` or `StaleSession`. Beside a failed
 receipt line the withdrawal joins that failure, and the run's act then
 keeps the volume. A run has served once its authority reads Serving at a
 poll ahead of its close; a run that first serves inside its close has
 admitted no fill and no read, and it fails.
 
-The first failure a run records is the run's, with one rule for its close.
+The first failure a run records is the run's, with two rules for its close.
 Where the recorded failure's act is a rerun (`Interrupted`,
 `Inconclusive`, or a failed receipt line with no withdrawal beside it) and
 the close then meets a failure whose act names a step or keeps the volume,
 the later failure is the run's: wrong bytes of a read that was still out,
 a read still out at its deadline, a withdrawal, a refusal at the volume's
 gate, a record window that reads closed at the close's start, or lease
-credits the ledger does not hold. The lifecycle line then
+credits the ledger does not hold. Where the recorded failure is `Metadata`
+with `FormatMismatch` or `StaleSession`, whose act names a step, and the
+close then records a withdrawal, the withdrawal is the run's, and its act
+keeps the volume. The lifecycle line then
 names the later failure under `failure` and the earlier one under
 `replaced`, and one line `kestrike-soak: replaced:` on standard error
 names the earlier one with its cause, ahead of the three lines of the
