@@ -1878,3 +1878,86 @@ fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_ente
         assert_eq!(again.drivers, 0, "{what}");
     }
 }
+
+#[test]
+fn probe_the_successor_refills_behind_its_own_invalidations() {
+    for (idle_ms, pace_us) in [
+        (0, 5_000),
+        (2_000, 5_000),
+        (2_000, 5_000),
+        (2_000, 5_000),
+        (10_000, 5_000),
+        (30_000, 5_000),
+        (2_000, 0),
+        (2_000, 0),
+        (0, 0),
+        (10_000, 2_000),
+        (30_000, 2_000),
+    ] {
+        eprintln!(
+            "PROBE idle {idle_ms} ms, pace {pace_us} us: {}",
+            probed(idle_ms, pace_us)
+        );
+    }
+}
+
+fn probed(idle_ms: u64, pace_us: u64) -> String {
+    use super::super::cell::channel::Call as _;
+    let mut doubled = Doubled::new();
+    let former = former(&mut doubled, false);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let taking = taking(Some(words(former.session)));
+    let pair = successor::pair();
+    let mut setup = owner_setup();
+    let record = laid(&mut setup, pair);
+    carried(&former.setup, &setup);
+    let (mut rig, _): (Sim<'_>, _) = rig(&arena);
+    rig.media = Rc::clone(&former.media);
+    started(&setup, 1, BOOTS[0]);
+    entered(&setup, 1);
+    super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
+    let requested = AtomicBool::new(false);
+    let dir = setup.state.clone();
+    let out = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let mut remote = remote(&dir)?;
+            let acts = acts();
+            let mut lines = Vec::new();
+            std::thread::sleep(std::time::Duration::from_millis(idle_ms));
+            let began = std::time::Instant::now();
+            for round in 1..=12_u64 {
+                for act in acts.steps() {
+                    let mut request = super::commands_tests::asked(&acts, act);
+                    request.version += 2 * round;
+                    std::thread::sleep(std::time::Duration::from_micros(pace_us));
+                    let reply = remote.call(request)?;
+                    let as_said = format!("{:?}", remote.refused_as());
+                    let acked = reply.replied == super::super::cell::channel::Replied::Acked;
+                    let at = began.elapsed();
+                    lines.push(format!(
+                        "{} {round} {at:?} {request:?} -> {reply:?} {as_said}",
+                        lines.len()
+                    ));
+                    if !acked {
+                        return Ok(lines);
+                    }
+                }
+            }
+            Ok::<_, String>(lines)
+        });
+        let run = Run {
+            pair,
+            pattern: super::commands::counted(&acts()),
+            local: Some(local(&setup, &record)),
+            successor: Some(&taking),
+            requested: Some(&requested),
+            stops_at_open: false,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        (tenured, client.join().unwrap())
+    });
+    let lines = out.1.unwrap_or_else(|said| vec![said]);
+    format!("{} acts, the last: {}", lines.len(), lines.last().unwrap())
+}
