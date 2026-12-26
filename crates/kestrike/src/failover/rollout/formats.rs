@@ -273,15 +273,7 @@ impl FormatSet {
             Family::RecoveryBlock => {
                 let atomic = version(crate::storage::RECOVERY_BLOCK_VERSION);
                 let sealed = version(crate::storage::RECOVERY_SEALED_VERSION);
-                let written = if cfg!(feature = "measure") {
-                    sealed
-                } else {
-                    atomic
-                };
-                Versions {
-                    reads: (atomic, sealed),
-                    writes: (atomic, written),
-                }
+                Versions::both(atomic, sealed)
             }
             Family::CheckpointUnit => Versions {
                 reads: CHECKPOINT_READS,

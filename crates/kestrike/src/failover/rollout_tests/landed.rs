@@ -26,14 +26,14 @@ const LANDED: &[Row] = &[
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
-    ("RecoveryBlock", (32772, 32773), (32772, 32772)),
+    ("RecoveryBlock", (32772, 32773), (32772, 32773)),
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (6, 6), (6, 6)),
+    ("Link", (7, 7), (7, 7)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
@@ -54,14 +54,14 @@ const TABLE: &[Row] = &[
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
-    ("RecoveryBlock", (32772, 32773), (32772, 32772)),
+    ("RecoveryBlock", (32772, 32773), (32772, 32773)),
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (6, 6), (6, 6)),
+    ("Link", (7, 7), (7, 7)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 15] = [
+const BREAKS: [Break; 16] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -233,6 +233,15 @@ const BREAKS: [Break; 15] = [
         migration: Migration::Owed {
             before: Versions::one(5),
             after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "held-refusal-final-status",
+        migration: Migration::Owed {
+            before: Versions::one(6),
+            after: Versions::one(7),
             work: "format-step-migrations",
         },
     },
@@ -372,6 +381,22 @@ fn with_row(name: &'static str, version: u32) -> Vec<Row> {
 fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks() {
     assert_eq!(unrecorded(LANDED, &BREAKS), Vec::<String>::new());
     assert!(named("Status").is_none());
+}
+
+#[test]
+fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
+    let current = FormatSet::current();
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Link.position()] = Versions::one(6);
+    let before = FormatSet::new(rows).expect("the set of a build at link version 6");
+    assert!(
+        compatible(&before, &current).is_err(),
+        "a version 6 agent beside this build's owner"
+    );
+    assert!(
+        compatible(&current, &before).is_err(),
+        "this build's agent beside a version 6 owner"
+    );
 }
 
 #[test]
