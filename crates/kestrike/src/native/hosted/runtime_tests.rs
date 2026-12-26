@@ -35,6 +35,7 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::link::rx_drawn_stands;
 use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
@@ -258,6 +259,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
 
     fn rx_ring(&self) -> u32 {
         self.end.rx_ring()
+    }
+
+    /// The end's draws, the frames the gate cut among them.
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
     }
 
     /// The whole reclaim, as the burst's: the service, then the cleanup. The loan calls the two halves apart and never this.
@@ -793,6 +799,18 @@ fn link_start(
                 let refused = StartError::stage(stage, cause, release, Vec::new());
                 tell.send(Err(refused));
             }
+            // Behind the body's run the body's own cutting transport gives its end's draws, the frames its gate cut among them. A second one over the end, under a gate of its own so that no counter of the case's gate moves, and a loan over it hold that count through calls that draw none.
+            assert_eq!(cutting.rx_drawn(), cutting.end.rx_drawn());
+            let (drawn, quiet) = (end.rx_drawn(), Gate::default());
+            let mut cutting = Cutting {
+                end: &mut end,
+                gate: &quiet,
+                poisoned: false,
+                due: None,
+                spent: false,
+            };
+            rx_drawn_stands(&mut cutting, view, drawn);
+            rx_drawn_stands(&mut &OnLoan::new(&mut cutting), view, drawn);
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
         });
@@ -4140,6 +4158,10 @@ impl<'a> Datagrams<'a> for Counting<'_> {
     }
 
     fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
         0
     }
 
