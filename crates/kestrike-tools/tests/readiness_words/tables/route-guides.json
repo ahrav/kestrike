@@ -180,7 +180,7 @@
   {"case": "the_committed_recovery_guide_names_the_open_of_a_cold_tenure_among_the_causes_of_an_owed_publication",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 2}],
-   "equals": "The tenure owes a checkpoint publication on six reports in a row: its suffix asks for one, its suffix reservation was refused and its log stays closed until one commits, or it opened cold, over a record that names no checkpoint, and its first Publish has not settled."},
+   "equals": "The tenure owes a checkpoint publication on six reports in a row: its suffix asks for one, its suffix reservation was refused and its log stays closed until one commits, its warm load lost a data unit that the device could not read and its restored entries answer `Contended` until the Publish that names another slot commits ([RB-blocker](RB-blocker.md#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)), or it opened cold, over a record that names no checkpoint, and its first Publish has not settled."},
   {"case": "the_committed_recovery_guide_names_the_open_of_a_cold_tenure_among_the_causes_of_an_owed_publication",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 4}, {"before": "`entries.roll_active` true:"}],
