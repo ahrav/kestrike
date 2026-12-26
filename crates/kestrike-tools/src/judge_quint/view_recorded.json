@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+          "0b6868716e6f43813f4eb2590c4875b102bedf1b131f7c4bbcb430c35f6d92e6"
         ],
         [
           "case.qnt",
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+      "sha256": "0b6868716e6f43813f4eb2590c4875b102bedf1b131f7c4bbcb430c35f6d92e6"
     },
     "visit.qnt": {
       "properties": [
@@ -895,11 +895,11 @@
     "again": [
       {
         "blobs": {
-          "quint/tenure.qnt": "22364a6381e77180f0a5bac23c86220d9b411ae3"
+          "quint/tenure.qnt": "a2215ca8940e47b2d72ee857507244dbe6b9f6a2"
         },
         "changed": [],
         "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it",
-        "commit": "1fb2a94f27125c41d79a75892418531df90b9741",
+        "commit": "3fcb2b16d85b55110ee8f4df9b2ee50019c121c7",
         "paths": [
           "crates/kestrike/src/failover/tenure_replay_fixtures",
           "quint/tenure.qnt"

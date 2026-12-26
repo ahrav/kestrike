@@ -22,6 +22,8 @@ mod reclaim_tables_tests;
 #[cfg(test)]
 mod reclaim_tests;
 #[cfg(test)]
+mod resume_tests;
+#[cfg(test)]
 mod runs_tests;
 #[cfg(test)]
 mod tenure_tests;

@@ -18,6 +18,19 @@
 {"family": "watermark", "name": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "after": "watermark-mutant-drop-clears-an-unactivated-capture", "outcome": "violation DropClearsActivated", "shard": 1},
 {"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "outcome": "violation DropClearsActivated", "shard": 0},
 {"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor", "outcome": "violation runSafety", "shard": 0},
-{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1}
+{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1},
+{"family": "tenure", "name": "tenure-restart-FreshIsEmpty", "after": "tenure-replay", "outcome": "ok FreshIsEmpty", "shard": 0},
+{"family": "tenure", "name": "tenure-reach-witnessResumeFb", "after": "tenure-restart-FreshIsEmpty", "outcome": "violation unreached", "shard": 0},
+{"family": "tenure", "name": "tenure-reach-witnessResumeWrite", "after": "tenure-reach-witnessResumeFb", "outcome": "violation unreached", "shard": 0},
+{"family": "tenure", "name": "tenure-reach-witnessResumeRefusedFenced", "after": "tenure-reach-witnessResumeWrite", "outcome": "violation unreached", "shard": 0},
+{"family": "tenure", "name": "tenure-mutant-resume-ignores-page-fence", "after": "tenure-reach-witnessResumeRefusedFenced", "outcome": "violation NoPredecessorEffectAfterFB", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeReachesFb", "after": "tenure-mutant-resume-ignores-page-fence", "outcome": "ok runSafety", "shard": 1},
+{"family": "tenure", "name": "tenure-run-resumeRerunIssuesNoRegister", "after": "tenure-run-resumeReachesFb", "outcome": "ok runSafety", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence", "after": "tenure-run-resumeRerunIssuesNoRegister", "outcome": "ok runSafety", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach", "after": "tenure-run-resumeRereadRefusesBehindFence", "outcome": "ok runSafety", "shard": 1},
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder", "after": "tenure-run-resumeRefusesBehindSecondAttach", "outcome": "ok runSafety", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence-skips-reread", "after": "tenure-run-resumeAcquireRefusesBehindHolder", "outcome": "violation EndedGrantsNothing", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach-ignores-listing", "after": "tenure-run-resumeRereadRefusesBehindFence-skips-reread", "outcome": "violation FreshIsEmpty", "shard": 1},
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRefusesBehindSecondAttach-ignores-listing", "outcome": "violation acquireEnd", "shard": 1}
 ]
 }
