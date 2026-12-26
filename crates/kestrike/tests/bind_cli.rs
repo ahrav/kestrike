@@ -1396,8 +1396,12 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
     let dir = scratch("unit-answers");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
-    for answer in ["--help", "-h", "--version", "-V"] {
-        let words: Vec<&OsStr> = vec![
+    let behind = [None, Some("--allow-no-iommu")];
+    for (answer, behind) in ["--help", "-h", "--version", "-V"]
+        .into_iter()
+        .flat_map(|answer| behind.map(|behind| (answer, behind)))
+    {
+        let mut words: Vec<&OsStr> = vec![
             "--earlier-boot".as_ref(),
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
@@ -1409,9 +1413,14 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "ebs".as_ref(),
             answer.as_ref(),
         ];
+        words.extend(behind.map(OsStr::new));
         let output = bind(&words);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{answer}: {stderr}");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{answer} ahead of {behind:?}: {stderr}"
+        );
         assert!(output.stdout.is_empty(), "{answer} printed an answer");
         assert!(
             stderr.starts_with(
@@ -1420,8 +1429,7 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "{answer}: {stderr}"
         );
         assert!(!state.exists(), "{answer} created the state directory");
-        let behind: Vec<&OsStr> = words[1..].to_vec();
-        let answered = bind(&behind);
+        let answered = bind(&words[1..]);
         assert!(
             !answered.stdout.is_empty(),
             "{answer}: premise: the same words with no leading --earlier-boot answer"

@@ -1040,8 +1040,9 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             ),
             format!(
                 "where this command gave another --volume, --kind, --serial or --eni than the \
-                 binding of this directory by mistake, or left that binding's --serial out, give \
-                 that binding's; otherwise escalate \
+                 binding of this directory by mistake, left that binding's --serial out, or gave \
+                 a --serial where that binding gave none, give that binding's options and no \
+                 --serial it did not give; otherwise escalate \
                  with this output to the owner of the host's bindings, and leave the record \
                  {record} in place"
             ),
@@ -2297,7 +2298,14 @@ mod tests {
                 "the record /run/kb/mappings holds the boot ID that /proc/sys/kernel/random/boot_id reads",
                 "--earlier-boot binds only over the record of an earlier boot of this instance",
             ],
-            &[kept, "run no bind and no release on this refusal"],
+            &[
+                kept,
+                "run no bind and no release on this refusal",
+                "the bind of this boot stands, and nothing is due, only where no bind of this boot \
+                 over this directory was killed, ended with no line of its own, or printed \
+                 Unrestored or mappings failed, and the read of the record and its devices that \
+                 RB-bind-volume gives shows each device on vfio-pci; otherwise escalate",
+            ],
         );
         let devices = BindError::EarlierRecord(EarlierRecord::Devices);
         assert_slip(
@@ -2305,9 +2313,27 @@ mod tests {
             "kestrike-bind: EarlierRecord(Devices)",
             &[
                 "the record /run/kb/mappings is of an earlier boot and names other devices than this command",
+                "another serial than the one this bind looks up, which is the --serial or, with \
+                 none, the volume ID's vol form, a controller whose serial comes from the other \
+                 of those two sources, another ENI",
             ],
-            &[kept, "escalate with this output"],
+            &[
+                kept,
+                "escalate with this output",
+                "left that binding's --serial out, or gave a --serial where that binding gave none, \
+                 give that binding's options and no --serial it did not give",
+            ],
         );
+        let help = words(HELP);
+        for stated in [
+            "with the serial the bind looks up, which is the `--serial` or, where the command \
+             gives none, the volume ID's `vol` form",
+            "The recorded controller takes its serial from the command's source as well: a record \
+             of a controller whose serial is stated admits a command with `--serial` alone, and \
+             a record of one that reports the volume ID a command with none",
+        ] {
+            assert!(help.contains(stated), "the help lacks: {stated}");
+        }
     }
 
     #[test]
