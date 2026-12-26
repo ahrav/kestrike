@@ -26,6 +26,7 @@ use crate::storage::{Disk, ReservationLimits};
 struct Doubled {
     control: Control,
     pair: Pair,
+    limits: ReservationLimits,
     /// Whether the double takes its rig for the records' volume. The simulated medium has none of its own.
     bound: bool,
 }
@@ -34,6 +35,7 @@ fn doubled() -> Doubled {
     Doubled {
         control: registry(),
         pair: own(),
+        limits: limits(),
         bound: true,
     }
 }
@@ -53,7 +55,7 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
     type Disk = Capped<Reserving>;
 
     fn limits(&self) -> ReservationLimits {
-        limits()
+        self.limits
     }
 
     fn pair(&self) -> Pair {
@@ -72,7 +74,7 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
     fn wrap(&self, disk: Capped<SimDisk>) -> Capped<Reserving> {
         let bytes = disk.geometry().capacity;
         let doubled = reserving_as(disk.into_inner(), &self.control, self.pair, 1);
-        capped(doubled.with_limits(limits()), bytes)
+        capped(doubled.with_limits(self.limits), bytes)
     }
 
     fn unwrap(&self, disk: Capped<Reserving>) -> Capped<SimDisk> {
@@ -190,20 +192,35 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// What each check of the tenure refuses is refused ahead of the first write and of the driver: another pair in the
-/// adapter, a rig of another volume, a plan of 64 MiB over a cap of 32 MiB, and an earlier driver left with the rig,
-/// whose cut alone reads unproven. None of them makes a store. A store that stands refuses the tenure too, also one that
-/// holds its watermark log alone, as the open of its client leaves it.
+/// Each thing that the tenure asks of its rig, its adapter and its state directory is asked ahead of the first write and
+/// of the driver, so each refusal leaves no store and has started no driver:
+///
+/// - another pair in the adapter, and a rig of another volume;
+/// - a cap of 32 MiB under a plan of 64 MiB;
+/// - a command table of 7, which 4 reads, 1 metadata command and 2 reservation commands fill;
+/// - an arena of 12 response buffers, which the cell gives 8 reads, under the plan's 16 reads and 20 buffers;
+/// - a preempt timeout past the authority's window;
+/// - a retirement marker that is no marker;
+/// - an earlier driver left with the rig, the one refusal that reads unproven.
+///
+/// A store that stands refuses the tenure too and keeps its bytes, also where it holds its watermark log and no record,
+/// as the open of its client leaves it.
 #[test]
 fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let setup = owner_setup();
+    let state = setup.lock.state_dir();
+    let (store, marker) = (
+        state.join(STORE_DIR),
+        state.join(format!("{STORE_DIR}.retiring")),
+    );
     let shape = shape();
     let plan = Plan::new(&shape, 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
     let stop = AtomicBool::new(true);
-    let mut refused = |doubled: Doubled, (cap, contained): (u64, u32), named: &str| {
-        (rig.cap, rig.contained) = (Some(cap), contained);
+    let refused = |doubled: Doubled, arena, change: fn(&mut Sim<'_>), named: &str| {
+        let mut rig = Sim::shaped(arena, &shape);
+        change(&mut rig);
+        let contained = rig.contained;
         let records = owner_records(&setup);
         let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, |_| {});
         let cut = ended.expect_err(named);
@@ -212,21 +229,46 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         let left = (rig.stops, rig.contained, rig.attached());
         assert_eq!(left, (0, contained, false), "{cut:?}");
     };
-    let (store, whole) = (setup.lock.state_dir().join(STORE_DIR), (64 << 20, 0));
     let paired = Doubled {
         pair: foreign(),
         ..doubled()
     };
+    refused(paired, &arena, |_| {}, "the local record: ");
     let unbound = Doubled {
         bound: false,
         ..doubled()
     };
-    refused(paired, whole, "the local record: ");
-    refused(unbound, whole, "another volume");
-    refused(doubled(), (32 << 20, 0), "bytes: ");
-    refused(doubled(), (64 << 20, 1), "the rig holds an earlier driver");
+    refused(unbound, &arena, |_| {}, "another volume");
+    let late = Doubled {
+        limits: ReservationLimits::new(8, 2, 1_000_000, WINDOW_US + 1).unwrap(),
+        ..doubled()
+    };
+    refused(late, &arena, |_| {}, "limits: a preempt timeout");
+    refused(doubled(), &arena, |rig| rig.cap = Some(32 << 20), "bytes: ");
+    refused(doubled(), &arena, |rig| rig.depth = 7, "table depth: 7 ");
+    let thin = Shape {
+        record: None,
+        ..shape.clone()
+    };
+    let thin = thin.arena(TestPlatform::heap(4096));
+    refused(doubled(), &thin, |_| {}, "arena: ");
+    let held = "the rig holds an earlier driver";
+    refused(doubled(), &arena, |rig| rig.contained = 1, held);
+    std::fs::write(&marker, "no marker").unwrap();
+    refused(doubled(), &arena, |_| {}, "the retirement marker");
+    std::fs::remove_file(&marker).unwrap();
     assert!(!store.exists(), "a refused tenure made a store");
+
     drop(crate::soak::gated_client(&setup.lock).unwrap());
-    assert!(store.exists());
-    refused(doubled(), whole, "store: ");
+    let bytes = || {
+        let entries = std::fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap());
+        let named = entries.map(|entry| (entry.file_name(), std::fs::read(entry.path()).ok()));
+        named.collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let stood = bytes();
+    assert!(!stood.is_empty(), "the store's open leaves a log");
+    refused(doubled(), &arena, |_| {}, "store: ");
+    assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
 }

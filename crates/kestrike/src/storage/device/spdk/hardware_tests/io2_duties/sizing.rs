@@ -9,12 +9,12 @@
 //!   pass, and the removals of a pass cannot end it at the side list's bound.
 //! - MAINTAINED: the volume carries watermarks, since the owner's maintenance, which frees the fill record of each
 //!   ended PUT, does nothing over a volume with none.
-//! - RESIDENT: the payload holds the whole population beside the low watermark, so no eviction makes room for a key of
-//!   the plan.
+//! - RESIDENT: the payload holds the population beside the low watermark, counted at the classes' equal weights. A
+//!   population that leans to the larger classes takes more than the plan counts.
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
-use super::super::cell::shape::Record;
+use super::super::cell::shape::{Planner, Record};
 use super::super::gated::owner::BOUNDS;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
@@ -22,8 +22,9 @@ use crate::net::{BUFFERS_PER_READ, MAX_REQUEST_SLOTS, OwnerConfig};
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    CaptureConfig, CapturePolicy, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, PlacementConfig,
-    RecordConfig, Storage, StorageConfig, VolumeWatermarks,
+    CaptureConfig, CapturePolicy, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, PlacementConfig, PoolKind,
+    RecordConfig, ReservationLimits, Storage, StorageConfig, ValidatedBufferConfig,
+    VolumeWatermarks,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
@@ -158,9 +159,52 @@ impl Plan {
         })
     }
 
-    /// The bytes of the volume that the plan lays out.
-    pub(super) fn bytes(&self) -> u64 {
-        self.shape.bytes
+    /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
+    /// `planner`, and the `pools` of its arena. The volume's attach and the owner's start refuse a rig short of these as
+    /// well, but behind the store's first records and the driver.
+    ///
+    /// # Errors
+    ///
+    /// The text names the part of the rig that falls short, with both figures.
+    pub(super) fn carried(
+        &self,
+        (cap, planner): (u64, &Planner),
+        pools: &ValidatedBufferConfig,
+        limits: ReservationLimits,
+    ) -> Result<(), String> {
+        let bytes = self.shape.bytes;
+        if bytes > cap {
+            return Err(format!(
+                "bytes: the plan's {bytes} pass the rig's cap of {cap}"
+            ));
+        }
+        let (values, reserving) = (self.shape.values(), limits.commands());
+        let depth = u64::from(planner.table_depth);
+        let burst = u64::from(planner.tick.submit_burst.max(planner.tick.terminal_burst));
+        // A write needs a slot beside every read, metadata and reservation command.
+        let shares = [values.read_commands, values.metadata_commands, reserving];
+        let shares: u64 = shares.into_iter().map(u64::from).sum();
+        if shares >= depth || burst > depth {
+            return Err(format!(
+                "table depth: {depth} for {shares} commands beside a write and a burst of {burst}"
+            ));
+        }
+        let asked = self.shape.pools()?;
+        for kind in PoolKind::STORAGE {
+            let (asked, held) = (asked.pool(kind), pools.pool(kind));
+            if held.count < asked.count || held.buffer_len < asked.buffer_len {
+                return Err(format!(
+                    "arena: the plan asks {asked:?}, and the rig holds {held:?}"
+                ));
+            }
+        }
+        let (report, held) = (limits.report_bytes(), pools.pool(PoolKind::Reservation));
+        if held.count < reserving || held.buffer_len < report {
+            return Err(format!(
+                "arena: {reserving} commands and a Report of {report} bytes, and the rig holds {held:?}"
+            ));
+        }
+        Ok(())
     }
 
     /// The storage of one tenure. Its watermarks keep the free units that the owner's start asks for the PUTs in flight

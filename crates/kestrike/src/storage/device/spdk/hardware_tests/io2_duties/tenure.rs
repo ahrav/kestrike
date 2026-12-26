@@ -12,7 +12,8 @@
 //!   timed on this tenure carries that wait, which a shipped build does not have.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
-//!   adapter's pair in the host-local record, a cap that takes the plan, and a state directory with no store in it.
+//!   adapter's pair in the host-local record, a cap, a command table and an arena that carry the plan, and a state
+//!   directory with no store in it.
 //! - SEED-ONCE: the tenure makes the store's directory, its watermark log, its shard and its volume record. A state
 //!   directory that holds a store refuses it, whatever that store holds, so every tenure starts fresh and opens cold.
 //!   The file store's own locks keep other clients out. A process that takes neither of them can put a log into the new
@@ -241,12 +242,9 @@ where
     if held != Ok(adapter.pair()) {
         return Err(Cut::new(format!("the local record: {held:?}")));
     }
-    let (bytes, cap) = (plan.bytes(), rig.cap());
-    if bytes > cap {
-        return Err(Cut::new(format!(
-            "bytes: the plan's {bytes} pass the rig's cap of {cap}"
-        )));
-    }
+    let (pools, limits) = (rig.arena().config(), adapter.limits());
+    plan.carried((rig.cap(), &rig.planner()), pools, limits)
+        .map_err(Cut::new)?;
     let state = local.lock.directory().anchored();
     if condemned_at_draw(&state)? {
         return Err(Cut::new(MARKED));
@@ -544,7 +542,10 @@ where
         };
         match contain(|| drop(duties.map(Duties::end))) {
             Ok(()) => ended,
-            Err(_) => Err(Cut::new("the lane's end unwound").behind(ended.map(drop))),
+            Err(_) => {
+                let what = format!("the lane's end unwound behind {:?}", ended.as_ref().ok());
+                Err(Cut::new(what).behind(ended.map(drop)))
+            }
         }
     })
 }
