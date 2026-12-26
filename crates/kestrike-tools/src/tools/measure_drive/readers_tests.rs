@@ -208,12 +208,15 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
     let spare = Workload::read(spare.as_bytes()).expect("the workload reads");
     let digest = PLAN.trim_end().rsplit(' ').next().expect("a digest");
     let spare_plan = Plan::read(&PLAN.replacen(digest, spare.sha256(), 1)).expect("a plan");
+    let longer = tape_of(&spare);
+    let kept = Tape::read(&longer, spare_plan.clone()).expect("the longer tape reads");
+    assert_eq!(kept.steady(), read.steady(), "the first open rows are kept");
     let seen = Cell::new(0);
     let behind = |key: u64, class: u64| {
         seen.set(seen.get() + 1);
         other_class(key, class).filter(|_| seen.get() > STEADY)
     };
-    let later = edited(&tape_of(&spare), "open", behind);
+    let later = edited(&longer, "open", behind);
     let refused = Tape::read(&later, spare_plan).expect_err("a later GET");
     assert!(refused.starts_with("line "), "{refused}");
     assert!(refused.ends_with(two_classes), "{refused}");
