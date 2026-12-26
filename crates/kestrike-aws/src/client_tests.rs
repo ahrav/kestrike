@@ -397,6 +397,34 @@ fn a_fault_displays_its_action_stage_and_kind() {
 }
 
 #[test]
+fn a_fault_displays_its_step_behind_the_stage_where_it_holds_one() {
+    let fault = |step| super::Fault {
+        action: "DescribeInstanceStatus",
+        stage: Stage::Connect,
+        step,
+        kind: ErrorKind::TimedOut,
+        elapsed: Duration::from_millis(12),
+    };
+    for (step, word) in [
+        (Step::Lookup, "lookup"),
+        (Step::Connect, "connect"),
+        (Step::Handshake, "handshake"),
+        (Step::UnknownIssuer, "unknown-issuer"),
+    ] {
+        assert_eq!(
+            fault(Some(step)).to_string(),
+            format!(
+                "DescribeInstanceStatus failed at Connect (step: {word}) after 12ms: timed out"
+            )
+        );
+    }
+    assert_eq!(
+        fault(None).to_string(),
+        "DescribeInstanceStatus failed at Connect after 12ms: timed out"
+    );
+}
+
+#[test]
 fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
     let fault = |stage, step| super::Fault {
         action: "DescribeTable",
@@ -410,6 +438,11 @@ fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
         (Step::Connect, "connect"),
         (Step::Handshake, "handshake"),
         (Step::UnknownIssuer, "unknown-issuer"),
+        (Step::Expired, "expired"),
+        (Step::NotValidYet, "not-valid-yet"),
+        (Step::NotValidForName, "not-valid-for-name"),
+        (Step::BadCertificate, "bad-certificate"),
+        (Step::Alert(40), "alert-40"),
     ] {
         assert_eq!(
             format!("{:?}", fault(Stage::Connect, Some(step))),

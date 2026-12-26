@@ -57,8 +57,8 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 6;
-const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 6);
+pub const VERSION: u16 = 7;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 7);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -216,13 +216,22 @@ pub struct Status {
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
     pub read_age_us: Option<u64>,
-    /// `io` counts the completed device commands of the tenure's attach.
+    /// `io` counts the payload and metadata commands that the volume's report counts as ended in the tenure's
+    /// attach, done or failed: its reads and writes and its metadata commands. No reservation command (the serving
+    /// machine's Report, the reclaim's preempt, the gate's Register and Acquire) moves it, at its end or at any
+    /// other time: a tenure on a volume with reservation support submits a Report each period whatever it serves,
+    /// so a Report counted at its end would read as progress for an owner that serves nothing.
     pub io: u64,
     /// `completions` counts the requests the owner answered in the tenure, each once at its answer, which a
     /// heartbeat header carries as its completions.
     pub completions: u64,
-    /// `pending` counts the device commands the owner's table holds pending or abandoned and the owner's live
-    /// requests, which a heartbeat header carries as its pending count.
+    /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
+    /// the owner's live GETs and PUTs, which a heartbeat header carries as its pending count. A reservation
+    /// command counts in it in one state alone: a Report that the serving machine timed out at its deadline and
+    /// that the table still holds, from the deadline pass that timed it out until its late terminal or until the
+    /// stopped drain delivers it. So an owner with no payload or metadata command, no live request and no such
+    /// Report reads `pending` at 0 under its attached Report, and an idle owner whose device answers no Report
+    /// carries work pending beside counts that stand still.
     pub pending: u64,
     pub entry: Option<VolumeEntry>,
     pub sampled_us: Option<u64>,

@@ -24,8 +24,9 @@
 //! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
 //! ends the cycle of an owner whose store ties a value to no cycle.
 //! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
-//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory
-//! and the wire's addressing.
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory,
+//! the wire's addressing and the serving values of the start's incarnation, with the capture policy's
+//! configuration and the roll cap.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -167,11 +168,13 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
-mod exit_tests;
+pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

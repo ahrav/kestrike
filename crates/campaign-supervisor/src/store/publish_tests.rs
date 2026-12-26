@@ -1388,7 +1388,7 @@ fn a_tree_removal_fails_where_the_status_of_a_name_it_opened_reads_as_absent() {
 /// in a user and mount namespace of its own. Every other process starts
 /// that child, requires its one case to pass and returns `false`, and so
 /// does a host on which `unshare` makes no such namespace.
-fn in_a_mount_namespace(id: &str) -> bool {
+pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     use std::process::{Command, Stdio};
     const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
     let unshared = ["--user", "--map-root-user", "--mount"];

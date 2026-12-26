@@ -700,13 +700,70 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 /// A caller whose `park` answers at once that its period passed holds no process parked, and such a `park`
 /// paces no role read of a standby's wait. Where it stores the stop flag at every call, the wait ends
 /// `Exit::Stopped` at its first view period: the store took the role read of `begin` alone, and the end is a
-/// refused open with the transport returned and no stop.
+/// refused open with the transport returned and no stop. The wait did nothing of its own ahead of that end.
+///
+/// Over D, a named standby whose live attach holds no enrolled pair, which a wait that ran its period would
+/// enroll: the store took the role read of `begin` and no other request, so no write, the step that
+/// persists the local record was not asked, the connect was not called, and the volume record holds no
+/// pair of D. Over C, the enrolled standby: the link's cell holds the incarnation's `Starting` status and
+/// no status of the wait, the witness clock was never read, the nomination of the record's target that
+/// stood in the inbox from ahead of the incarnation stands there unread, so no takeover began, and the
+/// connect was never called.
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
+    let world = World {
+        unenrolled: true,
+        ..World::standby()
+    };
+    fence_page_zero(&world.store);
+    record_d(&world.store);
+    designate(&world.store, Some(d_host()));
+    let asked = Rc::new(Cell::new(0_u32));
+    let asking = Rc::clone(&asked);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
+    let drive = Drive {
+        holder: Holder {
+            host: d_host(),
+            instance: instance_of(d_host()),
+            ..*inputs().holder()
+        },
+        halts_in_park: true,
+        persist: Box::new(move |_| {
+            asking.set(asking.get() + 1);
+            Ok(d_record())
+        }),
+        connecting: Box::new(move || connecting.set(true)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let requests = keyed(&ran.recorder);
+    assert_eq!(one_view_period(&requests), Ok(()), "{requests:?}");
+    let writes = requests.iter().filter(|(write, _)| *write).count();
+    let did = (writes, asked.get(), connected.get());
+    assert_eq!(did, (0, 0, false), "no enrollment and no connect");
+    assert_eq!(volume_now(&world.store).enrolled(d_host()), None);
+    let ending = ran.ending.expect("a standby's wait ends");
+    assert_eq!(
+        (ending.exit, ran.events),
+        (Exit::Stopped, vec!["park", "told"])
+    );
+
     let (world, link) = (World::standby(), Link::default());
+    let nominated = Inbound::Nominate(witness_of(&world.store));
+    assert!(link.inbox.deliver(nominated));
+    let readings = Rc::new(Cell::new(0_u32));
+    let read = Rc::clone(&readings);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
     let drive = Drive {
         holder: c_holder(),
         halts_in_park: true,
+        witness_us: Box::new(move || {
+            read.set(read.get() + 1);
+            999
+        }),
+        connecting: Box::new(move || connecting.set(true)),
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
@@ -716,6 +773,11 @@ fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_fir
     assert_eq!(ending.exit, Exit::Stopped);
     assert_eq!(ran.events, ["park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    let published = standing_on(&link).map(|(phase, _)| phase);
+    assert_eq!(published, Some(Phase::Starting), "no status of the wait");
+    assert_eq!(readings.get(), 0, "no reading of the witness clock");
+    assert_eq!(link.inbox.hold().len(), 1, "the nomination stays unread");
+    assert!(!connected.get(), "the connect is uncalled");
 }
 
 /// The control of [`one_view_period`]. Behind a `park` that answers at once and stores no stop at its first
@@ -854,6 +916,17 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     );
 }
 
+#[test]
+fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_s_keep_theirs() {
+    use super::super::handed_label;
+    let target = Target::of(&shard_now(&World::fenced().store));
+    let held = Some(Label::Held);
+    assert_eq!(handed_label(Role::Standby { target }, held), None);
+    assert_eq!(handed_label(Role::Restart, held), held);
+    assert_eq!(handed_label(Role::Fresh, held), held);
+    assert_eq!(handed_label(Role::Restart, None), None);
+}
+
 /// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose
 /// suffix block fails its check ends its bring-up held on the refused warm load, as a restart's does, and the
 /// driver hands its one fallback the checkpoint the takeover's warm source named: the one clear commits behind
@@ -914,6 +987,100 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
         "a committed clear releases no status, to the caller or to the cell: {:?}",
         ran.events
     );
+}
+
+#[test]
+fn a_read_that_fails_or_lies_once_in_a_takeover_s_own_load_holds_it_named_and_c_s_restart_opens_warm()
+ {
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::sim::{Captured, Fault};
+    use crate::storage::device::{DeviceStatus, Operation};
+    let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
+    for (fault, issues) in [
+        (Fault::Status(DeviceStatus::Kernel(-5)), 1),
+        (Fault::CorruptSuccess, 2),
+    ] {
+        let what = format!("{fault:?}");
+        let world = World::fenced();
+        let link = Link::default();
+        let seeded = shard_now(&world.store);
+        assert!(seeded.checkpoint.is_some(), "premise: a named checkpoint");
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        // `faulted` tracks the faulted read's starting offset and the number of reads submitted at that offset,
+        // including the faulted read.
+        let faulted = Rc::new(Cell::new((None, 0)));
+        let seen = Rc::clone(&faulted);
+        let faulting = move |_, control: &SimControl, _: &AtomicBool| {
+            let (mut hit, mut reads) = (seen.get().0, 0);
+            for event in control.capture().events {
+                let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                let start = device.start();
+                if hit.is_none() && start >= slot_from && control.try_fault(token, fault).is_ok() {
+                    hit = Some(start);
+                }
+                reads += usize::from(hit == Some(start));
+            }
+            seen.set((hit, reads));
+        };
+        let drive = Drive {
+            reading: Box::new(faulting),
+            ..nominated(&mut deliver)
+        };
+        let ran = incarnation(&world, &link, drive);
+        let (hit, reads) = faulted.get();
+        assert!(hit.is_some(), "{what}: a read of the load takes the fault");
+        assert_eq!(reads, issues, "{what}: the issues of the faulted read");
+        let lines = open_lines(&ran);
+        assert!(
+            lines.len() == 1 && lines[0].contains("refused LoadRefusal::Unreadable"),
+            "{what}: {lines:?}"
+        );
+        let ending = ran.ending.expect("a takeover's tenure ends at the stop");
+        assert!(
+            matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5),
+            "{what}: {:?}",
+            ending.exit
+        );
+        assert!(
+            matches!(
+                ending.fallback,
+                Some(Fell::Back(Fallback::Held(
+                    crate::host::fallback::Held::Cause
+                )))
+            ),
+            "{what}: {:?}",
+            ending.fallback
+        );
+        let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
+        assert_eq!(
+            (commits, shard_now(&world.store)),
+            (3, taken(&seeded, c_host())),
+            "{what}: the seed, the fence's write-back and the takeover's write, which keeps the checkpoint named"
+        );
+        let restart = Drive {
+            holder: c_holder(),
+            run: run(3),
+            ..Drive::plain()
+        };
+        let again = incarnation(&world, &Link::default(), restart);
+        let ending = again.ending.expect("C's restart ends at the stop");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{what}: C's restart opens {:?}",
+            ending.open
+        );
+    }
 }
 
 /// The driver lends the wait the caller's witness clock. The nomination of the case above, read at its expiry

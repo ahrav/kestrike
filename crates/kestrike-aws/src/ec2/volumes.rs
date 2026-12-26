@@ -24,17 +24,25 @@
 //!   `Unlisted` keeps, for `VolumeSource::sighted`, the attachment entries of
 //!   each row whose volume ID and attachment set it read ahead of its
 //!   refusal, an `in-use` row with no attachment record as one empty entry.
-//!   The view holds every row the replies hold, whatever zone a row names,
-//!   and refuses none for its zone. The listing reads no zone from a row, and
-//!   the zone loop selects rows by the volume ID a record of its zone names.
-//!   So a row of another zone whose volume ID no record of the zone names can
-//!   add a hold, as one more listed volume that reads impaired, and never an
-//!   act, and a row that carries a recorded volume's ID counts as that
-//!   volume's evidence whatever zone it names. That claim is about a row a
-//!   reply holds.
-//!   A refusal on a row of another
-//!   zone would make the view `Unlisted` and take the whole listing from the
-//!   zone for as long as the reply holds the row. The zone filter
+//!   A row that names another availability zone makes the view `Unlisted`:
+//!   a volume row or a status row that holds an `availabilityZone` field
+//!   whose text is not exactly the listing's name
+//!   (`ZoneListing::check_row`). The check stands behind the row's
+//!   sighting, as each check that can refuse the listing does, and the
+//!   adapter holds the row as `Refusal::Row`, with its action and its
+//!   place in reply order, as it holds any row it refuses. Each request
+//!   is filtered by the zone's name, so such a row is the one sign a reply
+//!   gives that it is not the zone's listing. The zone loop reads a
+//!   volume's attachment as absent from a whole listing that omits the
+//!   volume (`zone_loop::plan`), and a reply that holds another zone's rows
+//!   where the zone's own should stand would read as such a listing; as
+//!   `Unlisted` it is no answer, and the loop takes no absence from it. A
+//!   row with no `availabilityZone` field lists: an omitted field shows
+//!   nothing against the filter. For as long as a reply holds a row that
+//!   names another zone the zone has no listing, as when the control plane
+//!   is unavailable. The check reads the rows a reply holds: a reply that
+//!   omits a volume and holds no row of another zone lists whole.
+//!   The zone filter
 //!   selects the account's volumes of every workload, so the page bound
 //!   covers all of them. The loop judges the volumes its records name. On an
 //!   observation call that can reach a loss decision it also reads the store
@@ -224,6 +232,7 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
                     }
                     _ => {}
                 }
+                self.listing.check_row(item)?;
                 let row = Row {
                     state: state.ok_or(Unlisted)?,
                     attachments: entries?,
@@ -245,6 +254,7 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
         self.listing
             .read(&mut self.client, &ZONE_STATUSES, deadline, |item| {
                 let volume = volume_id(item)?;
+                self.listing.check_row(item)?;
                 let reported = item
                     .child("volumeStatus")
                     .and_then(|info| info.text_of("status"));

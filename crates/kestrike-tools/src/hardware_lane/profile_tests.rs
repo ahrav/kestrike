@@ -588,6 +588,39 @@ fn a_role_with_evidence_defects_names_the_first() {
     );
 }
 
+/// A role whose receipt holds `device_stop` in a case's entry is not credited. The set credits as
+/// recorded; with the member alone added to one case, the role is turned down by its evidence.
+/// Behind a `stop`, the stopped case's sentence is the role's one reason, as it was.
+///
+/// The case rejects a judge that credits a receipt whose close recorded an unproven device stop.
+#[test]
+fn a_role_whose_case_records_an_unproven_device_stop_is_not_credited() {
+    let set = Text::from("two roles");
+    let judged = |edits: &str| {
+        let Value::Array(edits) = value(edits) else {
+            panic!("the edits are an array");
+        };
+        let reasons = judged_given(&arguments(&set, &edits)).expect("the set is judged");
+        reasons.iter().map(Text::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(judged("[]"), Vec::<String>::new());
+    assert_eq!(
+        judged(r#"[[["receipts", 0, "hardware", "cases", 0, "device_stop"], "unproven"]]"#),
+        [
+            "role a uncredited by its evidence: t::a records an unproven stop of its device functions"
+        ]
+    );
+    assert_eq!(
+        judged(
+            r#"[[["receipts", 0, "hardware", "cases", 0, "stop"], "lane signal 15"],
+                [["receipts", 0, "hardware", "cases", 0, "device_stop"], "unproven"]]"#
+        ),
+        [
+            "role a uncredited by its evidence: t::a stopped by lane signal 15; its output is cut off"
+        ]
+    );
+}
+
 #[test]
 fn roles_without_one_evidence_digest_are_named() {
     let sentence = "the roles do not share one KESTRIKE_EVIDENCE evidence file";

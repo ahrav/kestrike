@@ -153,7 +153,11 @@ pub(super) struct Fixture {
     live: Option<Live>,
 }
 
-/// Fixtures and lock-holding tests alive now. A child process shares the
+/// Fixtures alive now, and tests that hold a descriptor whose copy in a
+/// child would change what they observe: a lock's file, a listening socket,
+/// a stream's end. Only a start behind this count's guard, which
+/// [`spawn_quiet`] gives, waits for them; a child started any other way
+/// does not. A child process shares the
 /// parent's open file descriptions until it executes, so a lock file a test
 /// opened stays locked by that child and the test's next lock of the file
 /// would refuse; a test spawns a child only through [`spawn_quiet`], which
@@ -197,8 +201,8 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     assert_eq!(shared(), before, "the caller's working directory");
 }
 
-/// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
-/// value's drop ends a membership that `enter` began.
+/// The membership in [`LIVE`] of a fixture, or of a test that holds a lock's file, a listening socket or a stream's
+/// end. [`Live::enter`] is its one constructor, so each value's drop ends a membership that `enter` began.
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
 pub(crate) struct Live(());
@@ -553,6 +557,26 @@ pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
 pub(crate) fn euid() -> u32 {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_exited_children_wait() {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
+    // one in `current`.
+    let current = unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
+            0
+        );
+        current
+    };
+    let ignored = current.sa_sigaction == libc::SIG_IGN;
+    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
+    assert!(
+        !ignored && !unwaited,
+        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
+    );
 }
 
 /// The first call selects the fixture root; later calls reuse that path.
@@ -1208,8 +1232,7 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 }
 
 /// `data_opened` returns `true` if an inotify watch on `path` receives `IN_OPEN` while `act` runs. The kernel
-/// queues `IN_OPEN` for data opens of the watched inode, for reading or writing; an `O_PATH` pin only takes a
-/// reference to the inode.
+/// queues `IN_OPEN` when a process opens the watched inode for reading or writing.
 ///
 /// # Panics
 ///
@@ -1217,22 +1240,64 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 /// read returns an error other than `WouldBlock`.
 #[cfg(test)]
 pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    // SAFETY: `inotify_init1` takes flags alone.
-    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    assert!(watch >= 0, "{}", io::Error::last_os_error());
-    // SAFETY: a nonnegative result is a descriptor this call now owns.
-    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
-    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
-    assert!(added >= 0, "{}", io::Error::last_os_error());
+    let watch = OpenWatch::on(path);
     act();
-    let mut buffer = [0u8; 4096];
-    match io::Read::read(&mut File::from(watch), &mut buffer) {
-        Ok(read) => read > 0,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-        Err(error) => panic!("the watch's read: {error}"),
+    watch.opened()
+}
+
+#[cfg(test)]
+pub(crate) struct OpenWatch(File);
+
+#[cfg(test)]
+impl OpenWatch {
+    pub(crate) fn on(path: &Path) -> Self {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        // SAFETY: `inotify_init1` takes flags alone.
+        let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(watch >= 0, "{}", io::Error::last_os_error());
+        // SAFETY: a nonnegative result is a descriptor this call now owns.
+        let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call, and `watch` is an open inotify descriptor.
+        let added =
+            unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(added >= 0, "{}", io::Error::last_os_error());
+        Self(File::from(watch))
+    }
+
+    /// `opened` reads the watch's queue until it is empty and returns whether a record carried `IN_OPEN`.
+    /// The kernel coalesces successive identical unread events, so one `IN_OPEN` record can represent multiple opens.
+    ///
+    /// # Panics
+    ///
+    /// `opened` panics if a record carries `IN_Q_OVERFLOW` or a read returns an error other than `WouldBlock`.
+    pub(crate) fn opened(&self) -> bool {
+        let mut opened = false;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = match io::Read::read(&mut &self.0, &mut buffer) {
+                Ok(0) => return opened,
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return opened,
+                Err(error) => panic!("the watch's read: {error}"),
+            };
+            let mut at = 0;
+            // Each inotify event starts with a 16-byte header: the mask stands at bytes 4 to 8, and the final
+            // four bytes encode the padded byte length of the name field.
+            while let Some(header) = buffer[..read].get(at..at + 16) {
+                let word = |from: usize| {
+                    let bytes = header[from..from + 4].try_into();
+                    u32::from_ne_bytes(bytes.expect("a slice of four bytes"))
+                };
+                assert_eq!(
+                    word(4) & libc::IN_Q_OVERFLOW,
+                    0,
+                    "the watch's queue overflowed"
+                );
+                opened |= word(4) & libc::IN_OPEN != 0;
+                at += 16 + word(12) as usize;
+            }
+        }
     }
 }
 
@@ -1391,6 +1456,10 @@ pub(super) const ROUTE_READ: [&str; 3] = [
 #[cfg(test)]
 pub(super) const ENS6_LOCAL: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
+#[cfg(test)]
+pub(super) const LOOPBACK_LOCAL: &str =
+    "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 \n";
 
 /// The local-table entry the kernel derives from the loopback's IPv6
 /// address, as the complete listing of the host's IPv6 routes prints it.

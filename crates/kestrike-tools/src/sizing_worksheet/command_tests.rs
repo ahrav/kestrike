@@ -12,7 +12,7 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::heap::limited;
-use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated};
 use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -25,7 +25,7 @@ use crate::measurement_frame::{Sources, load};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::check_support::command_support::{
-    OneTree, input, made, one_tree, recorded,
+    OneTree, below, input, made, one_tree, recorded,
 };
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
@@ -138,6 +138,9 @@ impl Inputs {
             added(&path, text.as_bytes());
         }
         let evidence = members(recorded("evidence"));
+        for (name, _) in evidence.iter() {
+            below(&name.to_string());
+        }
         let recorded_receipt = word(evidence.get("f3").expect("the evidence holds the receipt"));
         let judge = about("measurement_frame_sha256");
         assert_eq!(recorded_receipt.matches(&judge).count(), 1);
@@ -164,6 +167,7 @@ impl Inputs {
             added(&scratch.0.join(&name), text.as_bytes());
         }
         if let Some(link) = row.get("linked") {
+            below(word(link));
             std::os::unix::fs::symlink("records", scratch.0.join(word(link)))
                 .expect("the link is made");
         }
@@ -541,6 +545,33 @@ fn the_head_pins_the_bytes_of_the_recorded_receipt() {
     assert_eq!(about("receipt_sha256"), hexdigest(receipt.as_bytes()));
 }
 
+/// `f18`, the inputs file of the two rows whose value is off its kind, names `f17` as its receipt.
+/// The command refuses both rows that take `f18` before it checks the receipt.
+/// If `f18` holds a stale digest for `f17`, every replay passes and the `sha256` assertion fails.
+#[test]
+fn the_second_inputs_file_names_the_bytes_of_the_second_receipt() {
+    let evidence = members(recorded("evidence"));
+    let held = |name: &str| {
+        word(
+            evidence
+                .get(name)
+                .unwrap_or_else(|| panic!("the evidence holds {name}")),
+        )
+    };
+    let inputs = json::parse_unique(held("f18")).expect("the second inputs file is JSON");
+    let receipt = members(
+        members(&inputs)
+            .get("receipt")
+            .expect("the second inputs file names its receipt"),
+    );
+    assert_eq!(receipt.get("path").map(word), Some("{dir}/f17"));
+    assert_eq!(
+        receipt.get("sha256").map(word),
+        Some(hexdigest(held("f17").as_bytes()).as_str()),
+        "the digest in f18 follows a change of the bytes of f17"
+    );
+}
+
 #[test]
 fn a_receipt_of_the_frame_script_s_digest_is_not_admitted_beside_the_frame_s_own() {
     let tree = one_tree();
@@ -852,6 +883,33 @@ fn the_write_s_refusals_and_faults_come_through_the_refusal_line_and_leave_no_fi
         }
     );
     assert!(!inputs.scratch.0.join("absent").exists());
+}
+
+/// `Inputs::of` holds a row's `linked` name to [`below`] before it makes the link, as it holds the
+/// evidence keys. The row `an output in a linked directory` with a name that climbs out of its
+/// scratch directory into a second one is refused, and the second directory stays empty. An
+/// `Inputs::of` that joins the name as recorded makes the link in the second directory and
+/// returns.
+#[test]
+fn a_linked_name_that_leaves_the_scratch_directory_is_refused_and_no_link_is_made() {
+    let outside = Scratch::new("sizing-command-outside");
+    let name = outside.0.file_name().and_then(|name| name.to_str());
+    let linked = format!("../{}/escaped", name.expect("a scratch name is UTF-8"));
+    let mut row = row("an output in a linked directory").clone();
+    row.insert("linked", Value::String(Text::from(linked.as_str())));
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Inputs::of(&row, Receipt::Admitted);
+    }));
+    let entries = std::fs::read_dir(&outside.0)
+        .expect("the second directory reads")
+        .count();
+    assert_eq!(entries, 0, "a link stands outside the inputs' directory");
+    let message = found
+        .expect_err("the inputs refuse the linked name")
+        .downcast::<String>()
+        .map(|message| *message)
+        .expect("the refusal's message is a text");
+    assert_eq!(message, format!("{linked:?} names a file below the tree"));
 }
 
 fn listing(inputs: &Inputs) -> Vec<String> {
@@ -1195,6 +1253,57 @@ fn unfit() -> Ran {
 }
 
 #[test]
+fn an_inputs_file_or_a_worksheet_that_repeats_a_key_is_refused_by_the_key_s_name_with_no_output() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    for (file, what) in [
+        ("f14", "inputs file"),
+        ("worksheet.json", "sizing worksheet"),
+    ] {
+        let path = inputs.scratch.0.join(file);
+        let sound = std::fs::read_to_string(&path).expect("the sound file reads");
+        let parsed = json::parse_unique(&sound).expect("the sound file holds each key once");
+        for (text, key) in repeated(&parsed) {
+            replaced(&path, text.as_bytes());
+            let refusal =
+                format!("sizing-worksheet: refused: {what} repeats the object key {key}\n");
+            assert_eq!(
+                evaluated(&inputs, &mut sources, usize::MAX),
+                Ran {
+                    exit: 2,
+                    out: String::new(),
+                    err: refusal.clone(),
+                    written: None,
+                },
+                "{file}: {text}"
+            );
+            if file == "worksheet.json" {
+                let args = recorded_args(row("check"), &inputs);
+                let checked = ran(&args, &mut sources, &inputs);
+                assert_eq!(
+                    (checked.exit, checked.out.as_str(), checked.err),
+                    (2, "", refusal),
+                    "check: {text}"
+                );
+            }
+        }
+        replaced(&path, sound.as_bytes());
+    }
+    let found = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (0, "", "")
+    );
+    let written =
+        json::parse_unique(&found.written.expect("the output stands")).expect("the output is JSON");
+    assert_eq!(
+        members(&written).get("inputs_sha256").map(word),
+        Some(hexdigest(inputs.inputs.as_bytes()).as_str())
+    );
+}
+
+#[test]
 fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_stays() {
     let tree = one_tree();
     let mut sources = tree.sources();
@@ -1215,16 +1324,14 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_st
     let before = names(&inputs.scratch.0);
     assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
     assert_eq!(names(&inputs.scratch.0), before);
-    let passed = evaluated(&inputs, &mut sources, usize::MAX);
     assert_eq!(
-        (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (0, "", "")
-    );
-    let written = json::parse_unique(&passed.written.expect("the output stands"))
-        .expect("the output is JSON");
-    assert_eq!(
-        members(&written).get("inputs_sha256").map(word),
-        Some(hexdigest(padded.as_bytes()).as_str())
+        evaluated(&inputs, &mut sources, usize::MAX),
+        Ran {
+            err: "sizing-worksheet: refused: inputs file repeats the object key 'values'\n"
+                .to_owned(),
+            ..unfit()
+        },
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
     );
     assert_eq!(names(&inputs.scratch.0), before);
 }

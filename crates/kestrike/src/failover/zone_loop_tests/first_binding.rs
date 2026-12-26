@@ -8,7 +8,7 @@ use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck}
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 
-use super::actuate::{Cell, census_of, plant_volume, shard, take_over};
+use super::actuate::{Cell, census_of, plant_volume, shard, status_round, take_over};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::volume;
@@ -68,7 +68,7 @@ pub(super) fn holder_poll(
     let registrants = [entry(1, own, true)];
     let verdict = poll::poll(
         &holder,
-        Target::of(&record),
+        (record.shard, Target::of(&record)),
         own,
         attachment_seq(own.key),
         Ok(&report(&registrants)),
@@ -478,4 +478,45 @@ fn a_first_record_binds_an_unbound_owner_beside_a_terminated_unbound_enrolled_ho
     assert_eq!(of, Some(instance(lost.get())));
     assert_eq!(detaches(&cell), []);
     cell.clean();
+}
+
+#[test]
+fn a_first_record_waits_unlisted_while_each_listing_comes_late_and_the_enrollment_s_bound_tickets_it()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::{STANDBYS, Standby};
+    let mut cell = Cell::new(6, 1);
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let before = cell.volume(1);
+    let reads = |state: Standby| STANDBYS.iter().position(|of| *of == state).unwrap();
+    let (mut seen, mut parts, mut since) = (Vec::new(), Vec::new(), None);
+    let mut counted = None;
+    while counted.is_none() {
+        cell.fixture.world.faults.late.1 = true;
+        let at = cell.now_us;
+        let (part, outcomes) = status_round(&mut cell);
+        seen.extend(records_of(&outcomes, 1));
+        assert_eq!(part.standby[reads(Standby::Past)], 0, "at {at}");
+        if part.standby[reads(Standby::Enrolling)] > 0 {
+            since.get_or_insert(at);
+        }
+        counted = (part.enrolling_past > 0).then_some(at);
+        parts.push(part);
+        assert!(at < 3 * stuck_us, "no count within three stuck bounds");
+    }
+    let waits = |verdict: &Verdict| *verdict == Verdict::Wait(Reason::Unlisted);
+    assert!(!seen.is_empty() && seen.iter().all(waits), "{seen:?}");
+    assert_eq!(cell.volume(1), before);
+    let (since, counted) = (since.unwrap(), counted.unwrap());
+    let tick_us = cell.bounds.config().tick_us;
+    assert!(counted > since + stuck_us && counted <= since + stuck_us + 2 * tick_us);
+    let fired = |parts: &[_]| fired_on_parts("enrolling-past-stuck-bound", parts);
+    assert_eq!(fired(&parts[..parts.len() - 1]), 0);
+    assert_eq!(fired(&parts), 1);
+    cell.fixture.world.faults.late.1 = false;
+    let recorded = (0..40).any(|_| {
+        let (_, outcomes) = cell.tick();
+        records_of(&outcomes, 1).contains(&Verdict::Advance)
+    });
+    assert!(recorded, "no record behind a listing that comes in time");
 }

@@ -2,13 +2,13 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
+//! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, each endpoint's row, the port's last read and its recoveries under the lock of the turn's report, and the note a call of the counters leaves; the starter alone shares the start's one word with it; and nothing else is shared.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
 //! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
-//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
-//! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
+//! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section, where the lock's word tells it of work in the table, and for its last, where it has a report to publish, and calls the driver between them; the stop ends the requests behind the thread's join.
+//! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them and, where it could have changed one, each endpoint's row, in one report, before it publishes what the driver decided; a turn that could have changed no row keeps the rows the report holds, which are then its own. So a caller that holds a completion the driver decided reads counters and rows that hold its turn, and never those of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
 //! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
@@ -54,8 +54,8 @@ use super::config::{Charged, Config, ConfigError, Valid};
 use super::handle::LeftBehind;
 use super::handle::{Handle, PortRead, Recoveries, Shell};
 use super::lock::{Ending, Report, Tell};
-use super::trust::{client_inventory, outside_proc, owned, private, trust};
-use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
+use super::trust::{client_inventory, elsewhere, outside_proc, owned, pinned, private, trust};
+use crate::bind::{Host, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
@@ -252,7 +252,7 @@ impl Drop for Runtime {
 }
 
 /// Whether `release` shows the port's stop proven: the port existed, its stop cleared the function's bus mastering and read the clear back, and the registration accepted that stop's proof. A release that ran to its end through the port's stop shows that. A held release shows it where its stages hold the port's stop and, behind it, the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse, and the undo alone shows nothing of a port: the release of a start whose port never attached runs the undo with no port to stop. The stop's report and the reading of a start's network function, [`in_reach`], both ask this, so the reading has one copy.
-fn proven(release: &Release<Infallible>) -> bool {
+fn proven<E>(release: &Release<E>) -> bool {
     let stopped = |stages: &[ReleaseStage]| stages.contains(&ReleaseStage::PortStop);
     match release {
         Ok(report) => stopped(&report.stages),
@@ -261,7 +261,7 @@ fn proven(release: &Release<Infallible>) -> bool {
 }
 
 /// Whether a start that ended with the bring-up's error `refused` may have entered its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it. Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here. A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage. A refusal of the environment's stage came ahead of that call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Each later stage stands behind an initialization that returned.
-fn probed(refused: &bringup::StartError<Infallible>) -> bool {
+pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
     use bringup::StartError as Refused;
     match refused {
         Refused::Inventory(_)
@@ -291,9 +291,9 @@ fn probed(refused: &bringup::StartError<Infallible>) -> bool {
 /// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`probed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
 ///
 /// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
-fn in_reach(
+pub(crate) fn in_reach<E>(
     probed: bool,
-    release: &Release<Infallible>,
+    release: &Release<E>,
     stop: impl FnOnce() -> std::io::Result<()>,
 ) -> bool {
     probed && !proven(release) && stop().is_err()
@@ -437,7 +437,7 @@ impl Observer for () {}
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the directory's path leads to another directory once the lock is held, where the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, or where the file cannot be read under it, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -453,16 +453,28 @@ where
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
     let host = Host::system();
     let trusted = trust().map_err(refused)?;
-    let parent = private(&host, directory, trusted)
+    let admitted = private(&host, directory, trusted)
         .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
-    outside_proc(&host, &parent.join(MAPPINGS_NAME)).map_err(refused)?;
-    let guard = OwnerLock::acquire(directory)
-        .map_err(|error| refused(format!("the lock of {directory:?}: {error}")))?;
+    let entry = admitted.path.join(MAPPINGS_NAME);
+    outside_proc(&host, &entry).map_err(refused)?;
+    let guard = admitted
+        .held
+        .and_then(|held| OwnerLock::acquire_held(&held, directory));
+    let guard = guard.map_err(|error| {
+        refused(match OtherDirectory::of(&error) {
+            Some(other) => format!("the mappings' directory: {}", elsewhere(directory, other)),
+            None => format!("the lock of {directory:?}: {error}"),
+        })
+    })?;
+    let pin = pinned(&guard, &entry).map_err(refused)?;
     let mut ruled = true;
-    let mappings = guard.mappings_where(|entry| {
+    let admit = |entry: &std::fs::Metadata| {
         ruled = owned(entry, trusted);
         ruled
-    });
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";
@@ -542,8 +554,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// use kestrike::native::DmaPolicy;
 /// use kestrike::native::hosted::{
-///     Config, ConfigError, Dataplane, Failure, Outcome, PrincipalKey, Runtime, Slot, Stage,
-///     StartError, StopReport, Taken, start,
+///     Config, ConfigError, Dataplane, Failure, KeyFunction, Outcome, PrincipalKey, Runtime, Slot,
+///     Stage, StartError, StopReport, Taken, start,
 /// };
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 /// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
@@ -606,6 +618,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     // One slot that holds endpoint 0 alone, the one client's index in `clients`. A service takes
 ///     // the shard number, from 1, from its deployment: the shard of the owner at the one peer.
 ///     slots: vec![Slot { shard: 1, endpoints: vec![0] }],
+///     // The closed set's one member. Every client of a service is given the same one.
+///     key_function: KeyFunction::KeyNumber,
 ///     // At least the client's request slots.
 ///     entries: 64,
 ///     metadata_cap: 1_024,
@@ -758,7 +772,8 @@ where
 {
     let HeldStart { valid, reservation } = held;
     let (table, charged) = valid.table();
-    let shell = Shell::new(table);
+    // NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints are reserved here with the table, one row a client, ahead of the thread's spawn and of every stage.
+    let shell = Shell::new(table, charged.config.clients.len());
     spawn(shell, move |shell, tell| {
         polling(&charged, reservation, shell, tell, rig)
     })
@@ -1071,7 +1086,7 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// A turn's pickup of the note. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: a turn that takes a note reads the clock behind taking it, so the reading is at or past every instant a caller read ahead of the call that left the note, and that one reading both judges the note and dates the read it asks: the turn asks a read where the board holds no read's instant or the interval lies between that instant and the reading, and a note that asks none is dropped here. A pickup that finds no note makes no clock read of its own; the turn's readings at its drain, at its publication and at its idle comparison are made all the same.
+    /// A turn's pickup of the note. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: a turn that takes a note reads the clock behind taking it, so the reading is at or past every instant a caller read ahead of the call that left the note, and that one reading both judges the note and dates the read it asks: the turn asks a read where the board holds no read's instant or the interval lies between that instant and the reading, and a note that asks none is dropped here. A pickup that finds no note makes no clock read of its own; the turn's readings at its drain and at its idle comparison are made all the same, and the one at its publication where the turn has a report.
     fn begin(&self) {
         if self.shell.take_note() {
             let now_us = self.shell.lock.now_us();
@@ -1156,11 +1171,6 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         let held = (self.set_aside)(&transport) && taken < batch.len();
         Ok(taken + usize::from(held))
     }
-}
-
-/// The key function of a runtime with one slot: every key is the one owner's.
-fn one_slot(_: &[u8; 32], _: u32) -> u32 {
-    0
 }
 
 /// A transport no datagram crosses, in the place of a port: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline. It reports the receive ring of the port it stands in for, so the engine's client holds the control reserve to that ring, as it does over the port itself: a start over the silent transport takes no reserve that a start over the port refuses. It is compiled for the cases alone.
@@ -1344,7 +1354,8 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             limits: config.limits(),
             // THE SLOT'S SHARD IS DECLARED: the list is the configuration's, under its declared number.
             slots: &slots,
-            key_function: one_slot,
+            // The configuration's member of the closed set, read here once. Over the one slot it places every key in that slot.
+            key_function: config.key_function.function(),
             // The session policy is the configuration's own two values, which its checks judged ahead of every stage.
             policy: config.policy(),
         },
@@ -1424,6 +1435,8 @@ pub(crate) enum Plant {
     OtherBuffer,
     /// The body returns without running its driver's destructor.
     DriverKept,
+    /// The polling side reports each endpoint's row with no active session.
+    RowsIdle,
     /// The look at the port hands its recoveries to the shell only where it writes the port's seven members.
     TwoWithTheSevenAlone,
 }
@@ -1438,6 +1451,15 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.get() == Some(plant)
+}
+
+/// `row` as the driver gives it, or, under the planted defect, with no active session.
+#[cfg(test)]
+fn observed(mut row: driver::PeerRow) -> driver::PeerRow {
+    if planted(Plant::RowsIdle) {
+        row.session.active = None;
+    }
+    row
 }
 
 /// `terminal` as the driver decided it, or, under the planted defect, stamped with its request's deadline.
@@ -1574,7 +1596,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them and, where the turn could have changed one, each endpoint's row, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -1722,8 +1744,15 @@ impl Polling {
         self.outstanding.truncate(kept);
         #[cfg(test)]
         shell.visited(visited);
-        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
-        shell.report(driver.counters(), unreturned);
+        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters and each endpoint's row as this turn left them are recorded first, in one report, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters and rows that hold the turn.
+        // THE ROWS ARE READ WHERE A TURN COULD HAVE CHANGED ONE: the driver's word is asked once a turn, and a turn under a false word hands the report no rows, so the report keeps the rows it holds, which are the driver's.
+        let changed = driver.peers_changed();
+        let rows = driver.peers();
+        #[cfg(test)]
+        let rows = rows.map(observed);
+        let mut rows = changed.then_some(rows);
+        let rows = (rows.as_mut()).map(|rows| rows as &mut dyn Iterator<Item = driver::PeerRow>);
+        shell.report(driver.counters(), rows, unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.

@@ -1200,7 +1200,7 @@ fn a_confirm_the_store_refused_or_the_log_left_unrecorded_requests_nothing_keeps
                 panic!("{name}: {:?}", first.end);
             };
             assert_eq!(
-                refused.retirement(holder().volume),
+                refused.retirement(shard(), holder().volume),
                 None,
                 "{name}: no retirement is requested"
             );
@@ -1944,7 +1944,9 @@ fn a_failed_retention_of_a_named_refusal_outside_the_layout_is_followed_by_a_par
         (Some(Ok(local_record())), None),
         "(the local record, the marker): the marker's create and the local record's unlink failed"
     );
-    let request = refused.retirement(holder().volume).expect("the request");
+    let request = refused
+        .retirement(shard(), holder().volume)
+        .expect("the request");
     let second = world.start(Start::default());
     let End::Restart(parked) = &second.end else {
         panic!("{:?}", second.end);

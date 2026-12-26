@@ -2568,3 +2568,25 @@ fn a_remeasurement_refreshes_the_functions_of_a_kept_reason_and_keeps_its_senten
     let functions: Vec<&str> = reason.functions.iter().map(|(_, f)| f.as_str()).collect();
     assert_eq!(functions, ["f", "g"]);
 }
+
+#[test]
+fn a_raw_path_attribute_names_its_module_s_file_and_a_raw_cfg_attr_path_is_refused() {
+    let source = parsed(&tree(&[
+        (
+            "storage/mod.rs",
+            "#[r#path = \"disk_impl.rs\"] pub mod disk;\n",
+        ),
+        ("storage/disk_impl.rs", ENUM),
+    ]));
+    assert_eq!(paths(&source), ["storage::disk::DiskError"]);
+    for attribute in [
+        "#[cfg_attr(unix, r#path = \"other.rs\")]",
+        "#[r#cfg_attr(unix, path = \"other.rs\")]",
+    ] {
+        let files = tree(&[
+            ("storage/mod.rs", &format!("{attribute}\npub mod disk;\n")),
+            ("storage/other.rs", "pub enum OtherError { A }\n"),
+        ]);
+        assert!(refused(&files).contains("cfg_attr"), "{attribute}");
+    }
+}

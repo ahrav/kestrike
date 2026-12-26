@@ -361,7 +361,9 @@ fn scratch_git(lane: &Lane, mut command: Command) -> Command {
 
 fn git(lane: &Lane, root: &Path, words: &[&str]) {
     let mut command = scratch_git(lane, lane.command(which("git")));
-    command.args(words).current_dir(root);
+    crate::git_support::unmaintained(&mut command)
+        .args(words)
+        .current_dir(root);
     let made = lane.run(command);
     assert_eq!(made.code, Some(0), "{words:?}: {}", made.stderr);
 }

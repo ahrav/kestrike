@@ -52,7 +52,7 @@ pub(crate) fn state_file_cause(error: AdmissionError) -> String {
             "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
         }
         AdmissionError::Unattached => {
-            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach"
+            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach, or a device of single reach, for which this build writes no authority"
         }
         AdmissionError::Retained => {
             "an authority-refused record of this attachment and key incarnation stands in the state directory"
@@ -156,7 +156,9 @@ pub(super) fn host_id_draw(
 pub(crate) const REFUSAL_PREFIX: &str = "authority-refused-";
 
 fn attached(mapped: &NvmeBinding) -> Result<(), AdmissionError> {
-    if crate::storage::device::attaches_binding(mapped) {
+    if crate::storage::device::serves_kind(mapped.kind, mapped.pci)
+        && crate::storage::device::attaches_binding(mapped)
+    {
         Ok(())
     } else {
         Err(AdmissionError::Unattached)

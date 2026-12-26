@@ -14,7 +14,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -359,6 +359,36 @@ fn a_listing_that_counts_another_number_than_the_declared_one_fails_the_case_uns
     each(&["listing-ignored-none", "listing-fails", "listing-twice"]);
 }
 
+/// The stand-in prints a listing of the case's line and one line of filler behind it. At exactly
+/// the lane's bound on a listing the lane counts the case's line and runs the case. One byte past
+/// the bound the lane refuses the listing: the role's first failure names the listing's file and
+/// the bound, whose digits stand here as a literal, and the case's entry records neither count
+/// and no command. A lane that reads a listing to its end runs both cases.
+#[test]
+fn a_listing_one_byte_past_the_lane_s_bound_fails_the_case_unstarted_and_names_its_file() {
+    let listed = |length: usize| {
+        let line = "the::case: test\n";
+        format!("{line}{}\n", "x".repeat(length - line.len() - 1))
+    };
+    let at = went("listing-at-bound", plain(), &[], |bench| {
+        bench.set("listed", &listed(super::LISTING_BYTES));
+    });
+    assert_eq!((at.halt, at.failure.as_deref()), (None, None));
+    assert_eq!(at.get("listed"), integer(1));
+    assert_eq!(at.get("exit"), integer(0));
+    let past = went("listing-past-bound", plain(), &[], |bench| {
+        bench.set("listed", &listed(super::LISTING_BYTES + 1));
+    });
+    past.failed(
+        "the::case has a listing at '{root}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.listed' \
+         that is longer than 1048576 bytes",
+    );
+    assert_eq!(
+        past.names(),
+        ["expected", "id", "registry_cause", "restoration"]
+    );
+}
+
 #[test]
 fn an_input_the_environment_lacks_fails_the_case_unstarted() {
     each(&["inputs-lacking", "inputs-given"]);
@@ -387,6 +417,88 @@ fn a_regular_evidence_file_that_does_not_open_ends_the_role_as_a_fault() {
     assert!(failure.starts_with(&cannot), "{failure}");
 }
 
+const STREAMED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_CASE_STREAMED";
+const LONG_EVIDENCE: &str =
+    "the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fixed_memory";
+
+/// The length of the hole in the long evidence file: 64 times the block of 1 MiB that the digest
+/// reads through.
+const HOLE: u64 = 64 << 20;
+
+/// The SHA-256 of the long evidence file's 67,108,893 bytes: the line `sha256sum` printed for a
+/// file made of the line `the owner died`, the hole that `truncate -s 67108879` left behind it,
+/// which is [`HOLE`] bytes long, and the line `its last line` appended.
+const LONG_SHA256: &str = "0d29a0f0479367118c49bb9dee5dd9b3bc0e16b310deab10f29a8c38f523f718";
+
+/// The peak resident memory of this process in bytes, `VmHWM` of `/proc/self/status`.
+fn peak() -> u64 {
+    let status = fs::read_to_string("/proc/self/status").expect("the process's status reads");
+    let kilobytes: u64 = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|count| count.parse().ok())
+        .expect("the status names VmHWM");
+    kilobytes * 1024
+}
+
+/// The evidence file is a first line, a hole of [`HOLE`] bytes that reads as zeros and costs no
+/// disk, and a last line. The entry's `evidence` holds the digest of every byte, [`LONG_SHA256`],
+/// which another program printed for the same bytes, so a lane that digests the first block it
+/// reads records another digest. The case runs in a process of its own, first over a file with
+/// no hole, so that the process's peak resident memory, `VmHWM`, holds what a case's run takes of
+/// itself, and then over the long file. Over that second run the peak grows by less than a quarter
+/// of the hole; a second reading below the first counts as no growth. A lane that reads the file
+/// whole holds the hole at once.
+#[test]
+fn the_digest_of_a_long_evidence_file_is_of_its_every_byte_and_is_taken_in_a_fixed_memory() {
+    if started_again(STREAMED).is_none() {
+        let executable = std::env::current_exe().expect("the test executable is named");
+        rerun(
+            Command::new(executable),
+            module_path!(),
+            LONG_EVIDENCE,
+            STREAMED,
+        );
+        return;
+    }
+    let (first, last) = ("the owner died\n", "its last line\n");
+    let mut gated = plain();
+    gated.insert("evidence", text("KESTRIKE_ABRUPT_DEATH_EVIDENCE"));
+    let named = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "{root}/evidence")];
+    let over = |label: &str, hole: u64| {
+        let mut before = 0;
+        let ran = went(label, gated.clone(), &named, |bench| {
+            let evidence = File::create(bench.at("evidence")).expect("the evidence file is made");
+            let behind = u64::try_from(first.len()).expect("a length fits 64 bits") + hole;
+            let length = behind + u64::try_from(last.len()).expect("a length fits 64 bits");
+            crate::hit_gate::test_support::sparse(&evidence, length);
+            let written = evidence
+                .write_all_at(first.as_bytes(), 0)
+                .and_then(|()| evidence.write_all_at(last.as_bytes(), behind));
+            assert!(written.is_ok(), "{written:?}");
+            before = peak();
+        });
+        assert_eq!((ran.halt, ran.failure.as_deref()), (None, None), "{label}");
+        (ran, before)
+    };
+    over("evidence-short", 0);
+    let (ran, before) = over("evidence-long", HOLE);
+    let grown = peak().saturating_sub(before);
+    let Value::Object(evidence) = ran.get("evidence") else {
+        panic!("the entry records its evidence: {:?}", ran.entry)
+    };
+    assert_eq!(
+        evidence.get("path"),
+        Some(&text(&format!("{}/evidence", ran.root)))
+    );
+    assert_eq!(evidence.get("sha256"), Some(&text(LONG_SHA256)));
+    assert!(
+        grown < HOLE / 4,
+        "the lane's peak resident memory grew by {grown} bytes"
+    );
+}
+
 #[test]
 fn a_channel_case_with_no_controller_is_unrun() {
     each(&["channel-no-controller", "channel-empty-controller"]);
@@ -411,6 +523,72 @@ fn a_mappings_file_that_is_absent_or_of_another_format_fails_the_case_unstarted(
 #[test]
 fn a_mappings_file_runs_its_case_only_where_it_binds_functions_of_the_platform_row() {
     each(&["mappings-unbound", "mappings-outside", "mappings-bound"]);
+}
+
+/// [`went`] for a role whose `env` pins `KESTRIKE_MAPPINGS` at `value`, with no path input declared
+/// by its case and the same value in the lane's environment; each `{root}` of `value` reads as the
+/// scratch directory's path. `mappings` is the text of the file `mappings` under that directory,
+/// where one is written.
+fn pinned(label: &str, value: &str, mappings: Option<&str>) -> Ran {
+    let mut bench = Bench::new(label, plain());
+    let value = value.replace("{root}", bench.root());
+    let mut env = Object::new();
+    env.insert("KESTRIKE_MAPPINGS", text(&value));
+    let mut role = Object::new();
+    role.insert("env", Value::Object(env));
+    let Some(Value::Object(profiles)) = bench.manifest.get_mut("profiles") else {
+        panic!("the bench's manifest holds its profiles")
+    };
+    profiles.insert(
+        "host-pair",
+        Value::Object(profile(&json::text(&Value::Object(role)), "{}")),
+    );
+    if let Some(mappings) = mappings {
+        bench.set("mappings", mappings);
+    }
+    let host = bench.host();
+    let mut execution =
+        bench.execution(&host, &[("KESTRIKE_MAPPINGS", &value)], Path::new("/proc"));
+    run(&mut execution, &bench)
+}
+
+/// The lane gives a case the names of its role's `env` beside its own inputs and reads the case's
+/// mappings file from them, so a path input that the role alone names comes under the lane's path
+/// checks as a declared one does: a relative path, a file that does not read and a file that binds
+/// a function outside the platform row each fail the case unstarted with the sentence a declared
+/// input gets, and a file of the row's function runs the case, with its digest recorded ahead of
+/// the case and behind it. A lane that reads the case's inputs alone starts all four cases.
+#[test]
+fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_checks() {
+    pinned("pinned-relative", "relative/mappings", None).failed(
+        "the::case names a relative KESTRIKE_MAPPINGS 'relative/mappings'; the lane takes an \
+         absolute path",
+    );
+    pinned("pinned-absent", "{root}/mappings", None)
+        .failed("the::case names no readable mappings file of format 4 at '{root}/mappings'");
+    pinned(
+        "pinned-outside",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1f.0\n"),
+    )
+    .failed(
+        "the::case binds PCI functions ['0000:00:1f.0'] outside platform row row's envelope \
+         devices ['0000:00:1e.0']",
+    );
+    let ran = pinned(
+        "pinned-bound",
+        "{root}/mappings",
+        Some("format=4\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\n"),
+    );
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    // The SHA-256 of the file's 49 bytes, which `sha256sum` gives for them and the recorded row
+    // `mappings-bound` holds.
+    let digest = text("e3212a87731d8fd2a080644d617e39e9210c1a9124170ec47dca21a042c309d4");
+    let Value::Object(mappings) = ran.get("mappings") else {
+        panic!("the entry records its mappings file: {:?}", ran.entry)
+    };
+    assert_eq!(mappings.get("sha256"), Some(&digest));
+    assert_eq!(ran.get("mappings_after"), digest);
 }
 
 #[test]

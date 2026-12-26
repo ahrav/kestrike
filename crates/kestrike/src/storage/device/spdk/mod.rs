@@ -29,7 +29,8 @@
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. A pick polls only the I/O qpair. A service call on a running
+//!   observed. A pick polls only the I/O qpair. Every
+//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
@@ -95,6 +96,8 @@ mod connect_tests;
 mod ctratt_attach_tests;
 #[cfg(test)]
 mod deposition_tests;
+#[cfg(test)]
+mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
@@ -112,6 +115,8 @@ mod native;
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
+#[cfg(test)]
+mod quiet;
 #[cfg(test)]
 mod reach_tests;
 #[cfg(test)]

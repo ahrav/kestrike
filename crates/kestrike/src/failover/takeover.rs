@@ -9,6 +9,9 @@
 //!    own entry (an ended or gone one refuses `Local(Ended)`), a pair recorded for the predecessor, and the zone
 //!    loop's fence mark behind that pair's entry (`VolumeRecord::deposed`): the predecessor host's latest event is a
 //!    detach with no instance, behind its ended entry, which binds an instance and keeps the pair (TAKEOVER-FENCE).
+//!    Ahead of the mark the step makes the two checks of a record the sequence could not complete on
+//!    (`completable`): the volume's layout holds the checkpoint the shard record names (`restart::layout_holds`),
+//!    and the record's page cap holds an empty coverage page (`Fencing::page_bytes`).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
@@ -34,7 +37,8 @@
 //! 8. Report #2, judged against a volume record read after it that repeats the volume and own-enrollment checks: the
 //!    own pair as the one holder, with one own record and every other registrant a pair of
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
-//!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure.
+//!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure, and
+//!    the two checks of `completable` judge its record again (LAST-READ-JUDGED).
 //! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
 //!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
@@ -129,6 +133,17 @@
 //!   keeps the volume.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
+//! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
+//!   returned, so the two checks step 1 makes of the named checkpoint and of the page cap (`completable`) judge that
+//!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
+//!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
+//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source; a record
+//!   with both defects refuses by the checkpoint's check, which stands first. The same-host restart that follows,
+//!   where it passes its step 1 and the local record's step, refuses such a record at its step 2, ahead of its
+//!   device and its bump. Neither the refusal nor that restart issues a further device command, so neither
+//!   releases the reservation Report #2 showed this host's pair holding, and the refusal recurs on each such
+//!   restart as `restart::Check::Named` and `restart::Check::Coverage` state for its step 2. The sequence drops the
+//!   record that the shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -145,7 +160,7 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{PastLimit, ShardRecord, VolumeRecord};
+use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
     layout_holds, parse,
@@ -254,15 +269,16 @@ pub enum Check {
     Superseded,
     /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`); the takeover
     /// refuses before its compare-and-swap with no recovery tenure and the record unchanged, so the standby goes
-    /// on waiting and each nomination of the record refuses the same way. Step 9: the coverage pages could not be
-    /// fenced under the new session.
+    /// on waiting and each nomination of the record refuses the same way. The final shard read: its record holds
+    /// such a `C_page` (LAST-READ-JUDGED). Step 9: the coverage pages could not be fenced under the new session.
     Coverage(FenceRefused),
     /// Step 1: the shard record names suffixes and no checkpoint, which the warm read cannot replay; the takeover
     /// refuses before its compare-and-swap with the record unchanged.
     SuffixOnly,
     /// Step 1: the shard record names a checkpoint the volume's layout cannot hold (`restart::layout_holds`), which
     /// the warm load would refuse behind a takeover that deposed its predecessor; the takeover refuses before its
-    /// compare-and-swap with no recovery tenure and the record unchanged.
+    /// compare-and-swap with no recovery tenure and the record unchanged. The final shard read: its record names
+    /// such a checkpoint, and the takeover refuses ahead of step 9 with the own tenure (LAST-READ-JUDGED).
     Named,
 }
 
@@ -446,6 +462,8 @@ impl<'a> Takeover<'a> {
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
         let current = self.current(client, &session).map_err(refuse)?;
+        // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source.
+        completable(current.value(), &volume.value().layout).map_err(refuse)?;
         Restarted::complete(
             client,
             (&current, volume.value()),
@@ -523,11 +541,7 @@ impl<'a> Takeover<'a> {
         if !volume.value().records_pair_of(self.target.owner) {
             return Err(Check::Predecessor);
         }
-        if !layout_holds(record, &volume.value().layout) {
-            return Err(Check::Named);
-        }
-        Fencing::page_bytes(record)
-            .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))?;
+        completable(record, &volume.value().layout)?;
         let mark = self.fenced(volume.value());
         #[cfg(test)]
         let mark = mark.or_else(tests::unfenced);
@@ -585,6 +599,19 @@ impl<'a> Takeover<'a> {
         enrolled(&self.restart.holder, volume.value(), own).map_err(Check::Local)?;
         Ok(volume)
     }
+}
+
+/// The two checks of a record the takeover could not complete on, which `step_one` makes ahead of the
+/// compare-and-swap and the final shard read repeats (LAST-READ-JUDGED): `layout` must hold the checkpoint `record`
+/// names (`restart::layout_holds`), and the record's page cap must hold an empty coverage page
+/// (`Fencing::page_bytes`, the judgment step 9's fencing makes).
+fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    if !layout_holds(record, layout) {
+        return Err(Check::Named);
+    }
+    Fencing::page_bytes(record)
+        .map(drop)
+        .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))
 }
 
 #[cfg(test)]

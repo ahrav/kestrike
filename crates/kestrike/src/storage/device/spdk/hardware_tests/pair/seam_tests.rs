@@ -89,6 +89,34 @@ fn a_tally_is_judged_against_the_exact_calls_of_its_run() {
     assert_eq!(seam::tally().refused, 0);
 }
 
+#[test]
+fn the_seam_passes_the_removal_flag_and_the_one_controller_rule_of_the_layer_below() {
+    const DEVICE: usize = 0x4000;
+    for answer in [true, false] {
+        SCRIPT.take();
+        SCRIPT.with_borrow_mut(|script| {
+            script.requested = answer;
+            script.one_controller = answer;
+        });
+        seam::open(Counts::default());
+        // SAFETY: the scripted layer treats the device pointer as an opaque handle.
+        let requested = unsafe {
+            Seam::<Scripted>::release_requested(std::ptr::without_provenance_mut(DEVICE))
+        };
+        assert_eq!(
+            (requested, Seam::<Scripted>::one_controller()),
+            (answer, answer)
+        );
+        let named = SCRIPT.with_borrow(|script| script.handles.clone());
+        assert_eq!((calls(), named), (vec![Call::Requested], vec![DEVICE]));
+        let tally = seam::tally();
+        assert_eq!(
+            (tally.calls, tally.refused, tally.asked),
+            (1, 0, Counts::default())
+        );
+    }
+}
+
 /// The seam keeps the last register read with the count of reads, and the controller ID of the Identify data a
 /// driver read through it, and passes each answer on unchanged.
 #[test]

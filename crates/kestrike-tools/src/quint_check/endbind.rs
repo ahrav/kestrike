@@ -189,19 +189,18 @@ static RUNS: LazyLock<Runs> = LazyLock::new(|| {
 
 const FIRST: &str = "es[e].inst == 0 and live(es, es[e].host) == e";
 const FREE: (&str, &str) = ("(first(es, e) and not(taken(es, inst)))", "first(es, e)");
-const BINDS: &str =
-    "    else {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: p.lookup}\n";
+const BINDS: &str = "    else {...seen, seq: last, kind: \"ended\", inst: p.lookup}\n";
 const NO_ROW: (&str, &str) = (
-    "    else if (p.lookup == 0) ended(p, \"norow\")\n",
-    "    else if (p.lookup == 0) {...p, pc: 2, ver: s.ver, seq: last, kind: \"ended\", inst: 0}\n",
+    "    else if (p.lookup == 0) {...seen, res: \"norow\"}\n",
+    "    else if (p.lookup == 0) {...seen, seq: last, kind: \"ended\", inst: 0}\n",
 );
 const FORWARD: &str = r#"was == kind or (was == "attach" and kind == "ended") or (was == "ended" and kind == "gone")"#;
 const FOUND: (&str, &str) = (
-    "    else if (es[last].kind == \"ended\") {...p, pc: 3}\n",
-    "    else if (es[last].kind == \"ended\") ended(p, \"found\")\n",
+    "    else if (p.kind == \"\") {...read, pc: 3}\n",
+    "    else if (p.kind == \"\") ended(read, \"found\")\n",
 );
 const TAKEN: (&str, &str) = (
-    "    else if (taken(es, p.lookup)) ended(p, \"taken\")\n",
+    "    else if (taken(es, p.lookup)) {...seen, res: \"taken\"}\n",
     "",
 );
 
@@ -226,8 +225,8 @@ static MUTANTS: LazyLock<MutantRows> = LazyLock::new(|| {
          [end(0, 3, 2, 2), steps(&[r#"unknown(0, "hold")"#, r#"bind(2, "attach", 2)"#, "deliver"])].concat(),
          mutation(("st' = {...(if (lands(st, st.held)) committed(st, st.held) else st), was:",
                    "st' = {...committed(st, st.held), was:"))),
-        ("end-without-a-row", "stuck", "NoRowRefuses", end(0, 3, 0, 2), mutation(NO_ROW)),
-        ("end-binds-a-taken-instance", "stuck", "TakenRefuses", end(0, 3, 2, 2), mutation(TAKEN)),
+        ("end-without-a-row", "stuck", "NoRowRefuses", end(0, 3, 0, 1), mutation(NO_ROW)),
+        ("end-binds-a-taken-instance", "stuck", "TakenRefuses", end(0, 3, 2, 1), mutation(TAKEN)),
         ("rule-binds-an-ended-entry", "stored", "EndedTakesNone", steps(&[r#"bind(1, "ended", 2)"#]),
          mutation((FIRST, "es[e].inst == 0 and latest(es, es[e].host) == e"))),
         ("rule-binds-a-hidden-attach", "stored", "NoLiveAttachTakesNone", steps(&[r#"bind(2, "attach", 3)"#]),
@@ -248,6 +247,9 @@ static MUTANTS: LazyLock<MutantRows> = LazyLock::new(|| {
         ("end-returns-over-a-refused-write-back", "stuck", "EndReturnsBehindItsWriteBack",
          [end(0, 2, 0, 3), steps(&["touch", "request(0)"])].concat(), mutation((r#""conflict""#, r#""ended""#))),
         ("found-end-skips-the-write-back", "ended", "EndReturnsBehindItsWriteBack", end(0, 2, 0, 2), mutation(FOUND)),
+        ("end-drops-its-refusal", "stuck", "RefusedWritesNothing", end(0, 3, 0, 2),
+         mutation(("    else if (p.res != \"\") ended(read, p.res)\n",
+                   "    else if (p.res != \"\") {...read, res: \"\", pc: 3}\n"))),
         ("witness-without-an-instance", "stored", "GoneNamesItsInstance", gone(0, 2, 3),
          mutation(("    else if (es[last].kind != \"ended\" or es[last].inst == 0) -1\n",
                    "    else if (es[last].kind != \"ended\") -1\n    else if (es[last].inst == 0) last\n"))),

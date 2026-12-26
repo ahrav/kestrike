@@ -64,7 +64,6 @@ use super::IO_UNIT;
 use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
-use super::recovery::CaptureEntry;
 use super::recovery::LoadLimits;
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
@@ -75,6 +74,7 @@ use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
+use super::recovery::{CaptureEntry, CaptureError};
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
 pub use super::volume::PlacementRefusal;
@@ -1066,6 +1066,7 @@ impl SuffixBounds {
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
 /// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
 /// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
+/// The placement and the write of the log behind the committed reservation are each one try of the capture mutex. A try that finds the mutex held is counted in `lost`, under `placement` or `open`, and the open goes on as it does for a log not placed or not opened: it takes no second try and leaves the log as it was, and a repeat makes each try again.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// `open_suffix` returns its result beside its decision that the record leaves no LSN for a suffix of the tenure.
 /// On success, the result holds the last committed read and a flag that is `true` exactly when this call opened the log.
@@ -1089,6 +1090,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     (read, own): (Read<ShardRecord>, Target),
     (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
     bounds: SuffixBounds,
+    lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
     let Some(named) = read.value().checkpoint else {
         return (Ok((read, false)), false);
@@ -1130,19 +1132,22 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         (read, own),
         (storage, ends),
         (bounds, spent),
+        lost,
     );
     (opened, spent)
 }
 
 /// The opening behind [`open_suffix`]'s ownership, layout and manifest checks, under its decision `spent`: certifies
 /// `ends`, then refuses `Spent` under that decision, and otherwise places the log, reserves the tenure's suffix and
-/// opens the log.
+/// opens the log. The placement and the write of the log are its two tries of the capture mutex, and it counts each
+/// that finds the mutex held in `lost`.
 fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
     (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
     (bounds, spent): (SuffixBounds, bool),
+    lost: &mut LostTries,
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     let (shard, session) = possible.tenure;
     // Certify predecessor ends before returning `WriteRefused::Spent` because replay treats a hole below a certified
@@ -1154,7 +1159,9 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     if own_last(read.value(), session).is_none() {
         let start = suffix_start(read.value());
         // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
-        if storage.with_suffix(|log| log.place(start)) != Ok(true) {
+        let placed = storage.with_suffix(|log| log.place(start));
+        count_lost(&mut lost.placement, &placed);
+        if placed != Ok(true) {
             return Ok((read, false));
         }
         let suffix = Suffix {
@@ -1185,6 +1192,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
                 log.inherits(inherited);
                 Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
             });
+            count_lost(&mut lost.open, &opened);
             opened.unwrap_or(Ok(false))?
         }
         _ => false,
@@ -1200,6 +1208,50 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
 pub struct SuffixDue {
     pub handoff: bool,
     pub publication: bool,
+}
+
+/// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
+/// found the mutex held by another taker; a call that found the mutex poisoned or the storage in finalization
+/// counts in no member. The first four members are a step's tries, of which one step makes the sample and then
+/// either the continuation or, each where it is due, the certification and the extension, and the last two an
+/// open's; a job makes each of its tries at most once. [`suffix_step`] and [`open_suffix`] raise the member of each
+/// try they lose by one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(test, serde(deny_unknown_fields))]
+pub struct LostTries {
+    /// The step's sample of the log, ahead of every store request of the step.
+    pub sample: u64,
+    /// The step's apply of a continuation's two ends, behind the store's commit of the continuation.
+    pub continuation: u64,
+    /// The step's apply of a certified end, behind the store's commit of it.
+    pub certification: u64,
+    /// The step's apply of a reserved end, behind the store's commit of it.
+    pub extension: u64,
+    /// The open's placement of the log, ahead of the reservation's request.
+    pub placement: u64,
+    /// The open's write of the log, behind the store's commit of the reservation.
+    pub open: u64,
+}
+
+impl LostTries {
+    /// Adds each count of `more` to this value's, saturating.
+    pub fn add(&mut self, more: Self) {
+        self.sample = self.sample.saturating_add(more.sample);
+        self.continuation = self.continuation.saturating_add(more.continuation);
+        self.certification = self.certification.saturating_add(more.certification);
+        self.extension = self.extension.saturating_add(more.extension);
+        self.placement = self.placement.saturating_add(more.placement);
+        self.open = self.open.saturating_add(more.open);
+    }
+}
+
+/// Raises `count` by one where `tried`, the result of one call of the storage's suffix entry, shows that the call's
+/// one try of the capture mutex found it held. Every other result leaves `count` as it is.
+fn count_lost<T>(count: &mut u64, tried: &Result<T, CaptureError>) {
+    if matches!(tried, Err(CaptureError::Unavailable)) {
+        *count = count.saturating_add(1);
+    }
 }
 
 struct Sampled {
@@ -1220,13 +1272,24 @@ struct Sampled {
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
 /// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
-/// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
-/// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
+/// `own`, and `None` for them otherwise. A step whose sample finds the storage in finalization, or fails its one try
+/// of the capture mutex on a held or poisoned mutex, samples nothing: it writes nothing and returns `read` with
+/// `None` for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
 /// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
 /// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
 /// only behind that test of the pair.
+///
+/// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
+/// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
+/// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
+/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
+/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
+/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
+/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
+/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
+/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
+/// holds until the cut's blocks are written. No time bounds the wait, since each later try is again one try.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
@@ -1235,12 +1298,14 @@ struct Sampled {
 /// the step asks the store to record by the delta region of the layout it opened over, so a step samples the log,
 /// certifies and reserves only where the attach, the set and an opened log name one layout. A log that never opened
 /// holds no layout and passes under a set the attached volume admits.
+/// An attach publishes its tenure pair and layout together. The step holds the capture mutex across the tenure match and layout admission check so both use the same attachment.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
+    lost: &mut LostTries,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
@@ -1251,8 +1316,6 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
-    let admitted =
-        storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
     let state = storage.with_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
@@ -1260,6 +1323,9 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         if log.of_another(tenure) || attached != Some(tenure) {
             return None;
         }
+        // The capture mutex keeps the matched pair and this admission check tied to the same attachment.
+        let admitted =
+            storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
         // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
         // attached volume does not admit, and an opened log that maps its blocks by another layout than the set's.
         if !admitted
@@ -1290,6 +1356,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
             bound: log.bound(),
         }))
     });
+    count_lost(&mut lost.sample, &state);
     let Sampled {
         suffix,
         extension,
@@ -1322,20 +1389,23 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
                 ..suffix
             };
             let read = reserve_suffix(client, possible, (&read, own), continued)?;
-            let _ = storage.with_suffix(|log| {
+            let applied = storage.with_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
             });
+            count_lost(&mut lost.continuation, &applied);
             return Ok(read);
         }
         if durable > suffix.certified {
             read = certify(client, possible, (&read, own), (suffix.session, durable))?;
-            let _ = storage.with_suffix(|log| log.certified(durable));
+            let applied = storage.with_suffix(|log| log.certified(durable));
+            count_lost(&mut lost.certification, &applied);
         }
         if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
             read = reserve_suffix(client, possible, (&read, own), extended)?;
-            let _ = storage.with_suffix(|log| log.extend(end));
+            let applied = storage.with_suffix(|log| log.extend(end));
+            count_lost(&mut lost.extension, &applied);
         }
         Ok(read)
     };

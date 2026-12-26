@@ -591,7 +591,8 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     let marks = reloaded.iter().flat_map(|mark| mark.marks.values());
     let kept = marks.filter(|mark| mark.seen.0.is_some()).count();
     assert_eq!(kept, 0, "the reload keeps no presence of a format 3 file");
-    // The handle opened ahead of the reload still holds the format 3 file, which the record's rename left with
+    // The handle opened ahead of the reload still holds the format 3 file, which the record's publication left
+    // with
     // no name: the reload wrote nothing into it.
     let held = file.metadata().unwrap();
     let untouched = (held.modified().unwrap() == past, held.len());
@@ -635,7 +636,8 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
 
 /// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
 /// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
-/// Each record's staging file reads that mode where the record's rename finds it, so a stop behind the rename
+/// Each record's staging file reads that mode where the record's rename step finds it, so a stop behind the
+/// publication
 /// leaves a file at the path that the next load admits.
 /// The case runs in a child of its own, since a umask is the whole process's.
 #[test]
@@ -755,7 +757,8 @@ fn a_converting_reload_whose_record_s_change_of_mode_does_not_take_is_refused_wi
 
 /// A record and a converting reload read the file their writer returns once, ahead of keeping it: its mode and
 /// its own link count, behind its publication. A staged file that gains a second name, and one whose mode
-/// changes, between the writer's link of the staging name and its rename is published by the rename, and the
+/// changes, between the writer's link of the staging name and its publication is published as the change left
+/// it, and the
 /// call returns `PermissionDenied` with no cause of the writer's. The new file stands at the path as the change
 /// left it, a file the log's own reload refuses. The next record replaces it and succeeds. The count read is
 /// the new file's: a record over a file that has a second name succeeds and leaves that name its file.
@@ -839,6 +842,61 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
     let other = std::fs::metadata(&aside).unwrap();
     let kept = (std::fs::read(&aside).unwrap() == V3, other.nlink());
     assert_eq!(kept, (true, 1), "the replaced file under its second name");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The look behind a whole record holds the new file to the user the log runs as. Handed an owner that is not
+/// the new file's, `written` refuses `PermissionDenied` with no cause of the writer's, for a record and for the
+/// record of a converting reload: the new file stands at the path with the format 2 bytes, one name, mode 0600
+/// and the user that wrote it, and nothing stands at the staging name or at the displaced name. Handed the
+/// file's own owner, the same call returns its table and leaves the same file.
+#[test]
+fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_with_the_new_file_in_place()
+ {
+    use std::io::ErrorKind::PermissionDenied;
+
+    use crate::bind::Unconfirmed;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-owned", 0o700);
+    let [path, staged, displaced] =
+        ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let (marks, _, slots, _) = Watermark::decode_slots(V3).unwrap();
+    for call in ["record", "reload"] {
+        for own in [false, true] {
+            put(&path, V3);
+            let read = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let user = read.metadata().unwrap().uid();
+            let owner = if own { user } else { user.wrapping_add(1) };
+            let file = (call == "reload").then_some(&read);
+            let recorded = crate::bind::HeldDirectory::containing(&path)
+                .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, file, owner))
+                .map(drop)
+                .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+            let refusal = (!own).then_some((PermissionDenied, None));
+            assert_eq!(
+                recorded.err(),
+                refusal,
+                "{call}, the file's own owner {own}: the refusal"
+            );
+            let meta = std::fs::metadata(&path).unwrap();
+            let left = (
+                std::fs::read(&path).unwrap() == V2,
+                (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user),
+                staged.exists(),
+                displaced.exists(),
+            );
+            assert_eq!(
+                left,
+                (true, (1, 0o600, true), false, false),
+                "{call}, the file's own owner {own}: the new file at the path"
+            );
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -962,6 +1020,715 @@ fn a_converting_reload_displaced_behind_a_failed_cleanup_names_it_and_the_opener
         }
         for name in [&path, &aside, &other, &staged] {
             std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// What a name of a log's directory holds: one of the two committed files, another log's file `theirs`, other
+/// bytes, or nothing.
+fn held(path: &Path, theirs: &[u8]) -> &'static str {
+    match std::fs::read(path) {
+        Err(_) => "nothing",
+        Ok(bytes) if bytes == V3 => "format 3",
+        Ok(bytes) if bytes == V2 => "format 2",
+        Ok(bytes) if bytes == theirs => "theirs",
+        Ok(_) => "other bytes",
+    }
+}
+
+/// Another log's marks, which no committed file holds, and their format 2 file.
+fn another_log() -> (Watermark, Vec<u8>) {
+    let mut theirs = Watermark::default();
+    let page = Key::Page(shard(9), 0);
+    assert_eq!(
+        theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let bytes = theirs.encode().unwrap();
+    (theirs, bytes)
+}
+
+/// A file that another party publishes at the log's path while the converting reload's record is at its
+/// publication is never replaced. Published ahead of the record's move of its staged file, and ahead of its
+/// exchange, the file is displaced by the exchange and swapped back: the reload refuses `NotFound` with the
+/// writer's `Displaced`. Published behind the exchange, ahead of the writer's look at the entry it displaced
+/// and ahead of its unlink of that entry, the file stands over the written one: the writer unlinks the
+/// displaced entry, which is the file the reload read, its look behind that finds the path naming another
+/// file than the one it wrote, and the reload refuses `NotFound` with `Installed`. In each row the path links
+/// the other party's file, by its inode, with its bytes; nothing stands at the staging name or at the
+/// displaced name; and the reload returns no marks, so a load of the path reads the other file's.
+#[test]
+fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is_never_replaced() {
+    use std::io::ErrorKind::NotFound;
+
+    use crate::bind::Unconfirmed;
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-exchange", 0o700);
+    let [path, other, staged, displaced] =
+        ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let (theirs, bytes) = another_log();
+    for (at, cause) in [
+        (RecordStep::Rename, Unconfirmed::Displaced),
+        (RecordStep::Exchange, Unconfirmed::Displaced),
+        (RecordStep::Probe, Unconfirmed::Installed),
+        (RecordStep::Unlink, Unconfirmed::Installed),
+    ] {
+        put(&path, V3);
+        FileLog::new(other.clone())
+            .unwrap()
+            .record(&theirs)
+            .unwrap();
+        let stood = inode(&other);
+        let (from, to, mut done) = (other.clone(), path.clone(), false);
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == at && !done {
+                    std::fs::rename(&from, &to).unwrap();
+                    done = true;
+                }
+            }),
+        }));
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let refused = log.reload();
+        SCRIPT.set(None);
+        assert!(!other.exists(), "{at:?}: the other party's rename ran");
+        let refused = refused
+            .map(drop)
+            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        assert_eq!(refused, Err((NotFound, Some(cause))), "{at:?}");
+        let left = (
+            inode(&path) == stood,
+            held(&path, &bytes),
+            staged.exists(),
+            displaced.exists(),
+        );
+        assert_eq!(
+            left,
+            (true, "theirs", false, false),
+            "{at:?}: the path's inode and bytes, the staging name, the displaced name"
+        );
+        let loaded = log.load().map_err(|error| error.kind());
+        assert_eq!(loaded.as_ref(), Ok(&theirs), "{at:?}: a load of the path");
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Two files that two parties publish at the log's path inside one converting reload: the first ahead of the
+/// record's exchange, which displaces it, and the second ahead of the swap back, which displaces that one in
+/// its turn and puts the first party's file back at the path. The path then names another file than the one
+/// the reload read, a state of the log: the reload refuses `NotFound`, with the writer's text that names
+/// where the second entry stands. The first party's file stands at the path and the second party's at the
+/// displaced name, each by its inode with its bytes, nothing stands at the staging name, the reload returns
+/// no marks, and a load of the path reads the first party's.
+#[test]
+fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not_found_and_both_stand()
+ {
+    use std::io::ErrorKind::NotFound;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-second", 0o700);
+    let [path, first, second, staged, displaced] =
+        ["mark", "first", "second", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let (theirs, bytes) = another_log();
+    let later = Watermark::default().encode().unwrap();
+    put(&path, V3);
+    FileLog::new(first.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    put(&second, &later);
+    let stood = [inode(&first), inode(&second)];
+    // The record makes two exchanges, the publication's and the swap back: ahead of each, the next party's
+    // file is renamed over the path.
+    let (mut published, to) = ([first.clone(), second.clone()].into_iter(), path.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange
+                && let Some(from) = published.next()
+            {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        }),
+    }));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let refused = log.reload();
+    SCRIPT.set(None);
+    let renamed = [first.exists(), second.exists()];
+    assert_eq!(renamed, [false, false], "both parties' renames ran");
+    let refused = refused.map(drop).map_err(|error| {
+        let text = error.to_string();
+        let named = text.contains("a second entry took the record's name behind the exchange")
+            && text.contains("it stands at the displaced name \"mark.displaced\"");
+        (error.kind(), named)
+    });
+    assert_eq!(
+        refused,
+        Err((NotFound, true)),
+        "the reload's kind, and whether its text names the second entry"
+    );
+    let left = (
+        (inode(&path) == stood[0], held(&path, &bytes)),
+        (
+            inode(&displaced) == stood[1],
+            std::fs::read(&displaced).unwrap() == later,
+        ),
+        staged.exists(),
+    );
+    assert_eq!(
+        left,
+        ((true, "theirs"), (true, true), false),
+        "the first party's file at the path, the second party's at the displaced name, the staging name"
+    );
+    let loaded = log.load().map_err(|error| error.kind());
+    assert_eq!(loaded.as_ref(), Ok(&theirs), "a load of the path");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The converting reload behind a publication its record refuses, with the format 3 file in place. On a file
+/// system that refuses the exchange, made by the seam at the held directory's call, the reload returns the
+/// exchange's error with the writer's text and no cause of a displaced record: the path links the file the
+/// reload read, by its inode, nothing stands at the staging name or at the displaced name, and the record's
+/// steps end at the refused exchange, with no rename behind it; the next reload, with the seam taken,
+/// converts the file. A path that links nothing at the exchange refuses `NotFound` with `Displaced` and
+/// stays absent, with nothing of the record left. A swap back that fails returns its error with the writer's
+/// text, the written file at the path and the other party's file at the displaced name.
+#[test]
+fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_back_to_no_rename()
+{
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::bind::{EXCHANGE_ERRNO, Unconfirmed};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-refused", 0o700);
+    let [path, other, staged, displaced] =
+        ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let expected = watermark(&committed());
+    let (theirs, bytes) = another_log();
+    let kind = |errno| std::io::Error::from_raw_os_error(errno).kind();
+    let behind_the_link = |reached: &[(RecordStep, Option<Scripted>)]| -> Vec<RecordStep> {
+        let steps = reached.iter().map(|(step, _)| *step);
+        steps
+            .skip_while(|step| *step != RecordStep::Link)
+            .skip(1)
+            .collect()
+    };
+
+    put(&path, V3);
+    let read = inode(&path);
+    EXCHANGE_ERRNO.set(Some(libc::EINVAL));
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let refused = log.reload();
+    let reached = SCRIPT.take().unwrap().reached;
+    assert_eq!(
+        EXCHANGE_ERRNO.take(),
+        None,
+        "the record reached its exchange"
+    );
+    let refused = refused.map(drop).map_err(|error| {
+        let named = error.to_string().contains("RENAME_EXCHANGE");
+        (error.kind(), Unconfirmed::of(&error), named)
+    });
+    assert_eq!(refused, Err((kind(libc::EINVAL), None, true)));
+    let left = (
+        inode(&path) == read,
+        held(&path, &bytes),
+        staged.exists(),
+        displaced.exists(),
+    );
+    assert_eq!(left, (true, "format 3", false, false), "no exchange");
+    assert_eq!(
+        behind_the_link(&reached),
+        [RecordStep::Rename, RecordStep::Exchange],
+        "the move of the staged file, the refused exchange, and no rename behind it"
+    );
+    let next = log.reload().map_err(|error| error.kind());
+    assert_eq!(next.as_ref(), Ok(&expected), "the next reload");
+    assert_eq!(held(&path, &bytes), "format 2", "the converted file");
+    std::fs::remove_file(&path).unwrap();
+
+    put(&path, V3);
+    let (gone, mut done) = (path.clone(), false);
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange && !done {
+                std::fs::remove_file(&gone).unwrap();
+                done = true;
+            }
+        }),
+    }));
+    let absent = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    let absent = absent
+        .map(drop)
+        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let displaced_cause = Some(Unconfirmed::Displaced);
+    assert_eq!(absent, Err((std::io::ErrorKind::NotFound, displaced_cause)));
+    let entries = std::fs::read_dir(&directory).unwrap().count();
+    assert_eq!(entries, 0, "the path stays absent and nothing is left");
+
+    put(&path, V3);
+    FileLog::new(other.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    let (from, to, mut done) = (other.clone(), path.clone(), false);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::Exchange, Scripted::Pass),
+            (RecordStep::Exchange, Scripted::Errno(libc::EIO)),
+        ],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange && !done {
+                std::fs::rename(&from, &to).unwrap();
+                done = true;
+            }
+        }),
+    }));
+    let unrestored = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    let unrestored = unrestored.map(drop).map_err(|error| {
+        let named = error
+            .to_string()
+            .contains("the swap back of the record's name");
+        (error.kind(), Unconfirmed::of(&error), named)
+    });
+    assert_eq!(unrestored, Err((kind(libc::EIO), None, true)));
+    let left = (
+        held(&path, &bytes),
+        staged.exists(),
+        held(&displaced, &bytes),
+    );
+    assert_eq!(left, ("format 2", false, "theirs"), "a failed swap back");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The image a crash leaves at each step of the converting reload's record, as the writer's text lists them:
+/// what the log's path, its staging name and its displaced name hold when each step is reached, read in the
+/// running process ahead of the step's call. The first run publishes: the staged file is linked, moved to the
+/// displaced name, exchanged with the path, and the file the reload read is unlinked at the displaced name.
+/// The second run meets another party's file at the path at its exchange and swaps it back, with the unlink
+/// of its own file failing, so the names stand as a crash between the swap back and that unlink leaves them.
+///
+/// Each image is then laid out anew and opened as an owner opens the log, by its sweep and its reload. The
+/// sweep reports nothing in any image and removes a whole staged file alone. An entry at the displaced name
+/// stands behind every open, under its inode, and behind a record of the log, which takes no file read. A
+/// format 3 file at the path beside an entry at the displaced name is the one image the open refuses: its
+/// conversion finds the displaced name taken, names it, and changes nothing. Behind a crash between the
+/// exchange and the swap back, the path holds the converted file, whose marks the open loads, and the other
+/// party's file stands at the displaced name.
+#[test]
+fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_names_and_the_next_open_takes_it()
+ {
+    use std::cell::RefCell;
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    use std::os::fd::AsFd;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    use crate::bind::{CLEANUP_UNLINK_ERRNO, Unconfirmed};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-images", 0o700);
+    let names = ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let [path, _, displaced] = names.clone();
+    let other = directory.join("other");
+    let expected = watermark(&committed());
+    let (theirs, bytes) = another_log();
+    let image = {
+        let (names, bytes) = (names.clone(), bytes.clone());
+        move || names.each_ref().map(|name| held(name, &bytes))
+    };
+    let (v3, v2, none) = ("format 3", "format 2", "nothing");
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (images, read) = (Rc::clone(&seen), image.clone());
+    put(&path, V3);
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            let staged = matches!(
+                step,
+                RecordStep::Create | RecordStep::Write | RecordStep::FileSync
+            );
+            if !staged {
+                images.borrow_mut().push((step, read()));
+            }
+        }),
+    }));
+    let reloaded = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    let reloaded = reloaded.map_err(|error| error.kind());
+    assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (RecordStep::Link, [v3, none, none]),
+            (RecordStep::Rename, [v3, v2, none]),
+            (RecordStep::Exchange, [v3, none, v2]),
+            (RecordStep::Probe, [v2, none, v3]),
+            (RecordStep::Unlink, [v2, none, v3]),
+            (RecordStep::DirectoryOpen, [v2, none, none]),
+            (RecordStep::DirectorySync, [v2, none, none]),
+        ],
+        "a record that publishes: the path, the staging name and the displaced name ahead of each step"
+    );
+    assert_eq!(image(), [v2, none, none], "behind the directory sync");
+    std::fs::remove_file(&path).unwrap();
+
+    put(&path, V3);
+    FileLog::new(other.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    seen.borrow_mut().clear();
+    let (images, read) = (Rc::clone(&seen), image.clone());
+    let (from, to, mut done) = (other.clone(), path.clone(), false);
+    CLEANUP_UNLINK_ERRNO.set(Some(libc::EROFS));
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange && !done {
+                std::fs::rename(&from, &to).unwrap();
+                done = true;
+            }
+            if matches!(step, RecordStep::Exchange | RecordStep::Probe) {
+                images.borrow_mut().push((step, read()));
+            }
+        }),
+    }));
+    let refused = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    assert_eq!(
+        CLEANUP_UNLINK_ERRNO.take(),
+        None,
+        "the cleanup reached its unlink"
+    );
+    let refused = refused
+        .map(drop)
+        .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+    let failed = std::io::Error::from_raw_os_error(libc::EROFS).kind();
+    let uncleared = Some(Unconfirmed::DisplacedUncleared(failed));
+    assert_eq!(refused, Err((NotFound, uncleared)), "the displaced record");
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (RecordStep::Exchange, ["theirs", none, v2]),
+            (RecordStep::Probe, [v2, none, "theirs"]),
+            (RecordStep::Exchange, [v2, none, "theirs"]),
+        ],
+        "a record that displaces another party's file: the three names ahead of each step"
+    );
+    let swapped = ["theirs", none, v2];
+    assert_eq!(
+        image(),
+        swapped,
+        "behind the swap back, ahead of the record's own unlink"
+    );
+    for name in &names {
+        std::fs::remove_file(name).ok();
+    }
+
+    // Each image with the bytes it lays under the three names, the answer of the next open's reload, and what
+    // the names hold behind that open. The last but one is the image behind the swap back where the other
+    // party's file is of format 3, which the open converts.
+    type Laid<'a> = [Option<&'a [u8]>; 3];
+    type Answer<'a> = Result<&'a Watermark, &'a std::io::ErrorKind>;
+    let foreign = encoded3(&[numbered(7)], 64);
+    let rows: [(&str, Laid<'_>, Answer<'_>, [&str; 3]); 8] = [
+        (
+            "ahead of the link",
+            [Some(V3), None, None],
+            Ok(&expected),
+            [v2, none, none],
+        ),
+        (
+            "behind the link, ahead of the move",
+            [Some(V3), Some(V2), None],
+            Ok(&expected),
+            [v2, none, none],
+        ),
+        (
+            "behind the move, ahead of the exchange",
+            [Some(V3), None, Some(V2)],
+            Err(&AlreadyExists),
+            [v3, none, v2],
+        ),
+        (
+            "behind the exchange, ahead of the unlink",
+            [Some(V2), None, Some(V3)],
+            Ok(&expected),
+            [v2, none, v3],
+        ),
+        (
+            "behind the look at another file, ahead of the swap back",
+            [Some(V2), None, Some(&bytes)],
+            Ok(&expected),
+            [v2, none, "theirs"],
+        ),
+        (
+            "behind the swap back, ahead of the record's own unlink",
+            [Some(&bytes), None, Some(V2)],
+            Ok(&theirs),
+            ["theirs", none, v2],
+        ),
+        (
+            "behind the swap back, over a format 3 file",
+            [Some(&foreign), None, Some(V2)],
+            Err(&AlreadyExists),
+            ["other bytes", none, v2],
+        ),
+        (
+            "behind the unlink",
+            [Some(V2), None, None],
+            Ok(&expected),
+            [v2, none, none],
+        ),
+    ];
+    for (what, files, answer, left) in rows {
+        for (name, file) in names.iter().zip(files) {
+            if let Some(file) = file {
+                put(name, file);
+            }
+        }
+        let stood = files[2].map(|_| inode(&displaced));
+        let opened = std::fs::File::open(&directory).unwrap();
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let kept = log.swept(opened.as_fd()).len();
+        assert_eq!(kept, 0, "{what}: the entries the sweep kept");
+        let reloaded = log.reload();
+        let named = reloaded.as_ref().err().map(|error| {
+            let text = error.to_string();
+            text.contains("\"mark.displaced\" holds an entry, and this write changed nothing")
+        });
+        assert_eq!(
+            named,
+            answer.err().map(|_| true),
+            "{what}: the refusal's text"
+        );
+        let reloaded = reloaded.map_err(|error| error.kind());
+        assert_eq!(reloaded.as_ref(), answer, "{what}: the next open's reload");
+        assert_eq!(image(), left, "{what}: the names behind the next open");
+        if answer.is_err() {
+            // A refused open changes nothing: the path's file holds the bytes laid there, whatever log's.
+            let kept = std::fs::read(&path).ok();
+            assert!(
+                kept.as_deref() == files[0],
+                "{what}: the path's file behind the refused open, byte for byte"
+            );
+        }
+        if reloaded.is_ok() {
+            // A record of the log takes no file read: it replaces the path's file beside the displaced name.
+            log.record(&expected).unwrap();
+            assert_eq!(image(), [v2, none, left[2]], "{what}: behind a record");
+        }
+        let stands = files[2].map(|_| inode(&displaced));
+        assert_eq!(stands, stood, "{what}: the displaced name's file");
+        for name in &names {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A log whose name is unlinked behind its record's publication is told as a lost log. With the path removed
+/// behind the writer's exchange, ahead of its look at the name it published at, the converting reload returns
+/// `NotFound` with the writer's `Absent`, and the path stays absent. The controls stand in the same table.
+/// Another log's file renamed over the path at that point refuses `NotFound` with `Installed`, the refusal
+/// of a mismatch. A staging entry removed behind the writer's link returns kind `Other` with no cause of the
+/// writer's, and a directory open that finds no entry returns kind `Other` with the unconfirmed sync as its
+/// cause: each states nothing of the log, and a file stands at the path. A directory sync that fails behind
+/// the removal of the path returns the sync's error, ahead of the lost log's cause.
+#[test]
+fn a_path_unlinked_behind_the_record_s_publication_is_a_lost_log_and_a_failed_sync_comes_first() {
+    use std::io::ErrorKind::{NotFound, Other};
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    use crate::bind::{LINKED, Unconfirmed, Unsynced};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Unlinked,
+        Replaced,
+        Kept,
+    }
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-absent", 0o700);
+    let [path, staged, displaced, other] =
+        ["mark", "mark.tmp", "mark.displaced", "other"].map(|name| directory.join(name));
+    let (theirs, bytes) = another_log();
+    let failed = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    // Each row: what another party does to the path behind the exchange; the step that fails, with its
+    // errno; whether the staging entry is removed behind its link; the reload's kind, its cause of the
+    // writer's and whether it carries an unconfirmed sync; and what the path holds behind it.
+    let rows = [
+        (
+            "the path unlinked",
+            Act::Unlinked,
+            None,
+            false,
+            (NotFound, Some(Unconfirmed::Absent), false),
+            "nothing",
+        ),
+        (
+            "the path replaced",
+            Act::Replaced,
+            None,
+            false,
+            (NotFound, Some(Unconfirmed::Installed), false),
+            "theirs",
+        ),
+        (
+            "the staging entry removed",
+            Act::Kept,
+            None,
+            true,
+            (Other, None, false),
+            "format 3",
+        ),
+        (
+            "the directory's open finds no entry",
+            Act::Kept,
+            Some((RecordStep::DirectoryOpen, libc::ENOENT)),
+            false,
+            (Other, None, true),
+            "format 2",
+        ),
+        (
+            "the path unlinked and the directory's sync fails",
+            Act::Unlinked,
+            Some((RecordStep::DirectorySync, libc::EIO)),
+            false,
+            (failed, None, true),
+            "nothing",
+        ),
+    ];
+    for (row, act, fails, unstaged, answer, left) in rows {
+        put(&path, V3);
+        FileLog::new(other.clone())
+            .unwrap()
+            .record(&theirs)
+            .unwrap();
+        if unstaged {
+            let sibling = staged.clone();
+            LINKED.set(Some(Box::new(move || {
+                std::fs::remove_file(&sibling).unwrap()
+            })));
+        }
+        let (at, from, mut done) = (path.clone(), other.clone(), false);
+        SCRIPT.set(Some(Script {
+            outcomes: (fails.iter())
+                .map(|(step, errno)| (*step, Scripted::Errno(*errno)))
+                .collect(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Unlink && !done {
+                    match act {
+                        Act::Unlinked => std::fs::remove_file(&at).unwrap(),
+                        Act::Replaced => std::fs::rename(&from, &at).unwrap(),
+                        Act::Kept => {}
+                    }
+                    done = true;
+                }
+            }),
+        }));
+        let refused = FileLog::new(path.clone()).unwrap().reload();
+        let unreached = SCRIPT.take().unwrap().outcomes.len();
+        assert_eq!(unreached, 0, "{row}: the record reached the failing step");
+        assert!(LINKED.take().is_none(), "{row}: the record linked its file");
+        let refused = refused.map(drop).map_err(|error| {
+            let unsynced = Unsynced::of(&error);
+            (error.kind(), Unconfirmed::of(&error), unsynced)
+        });
+        assert_eq!(refused, Err(answer), "{row}");
+        let names = (held(&path, &bytes), staged.exists(), displaced.exists());
+        assert_eq!(
+            names,
+            (left, false, false),
+            "{row}: the path, the staging name, the displaced name"
+        );
+        for name in [&path, &other] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The sweep of a log's open leaves the log's displaced name alone. Beside a format 2 log that loads, a whole
+/// watermark file of the log's user with mode 0600 and one link stands under `mark.displaced` behind
+/// [`FileLog::swept`]: its bytes and its inode are as they were, and the sweep reports no entry as kept. Three
+/// files stand there in turn. One holds marks in the format this build writes and one holds none: the same
+/// bytes under `mark.tmp` are removed by that sweep. The third is a file of format 3, the file a converting
+/// reload displaces, which a crash between the reload's exchange and its cleanup leaves under this name.
+/// Nothing stands under `mark.tmp` beside it, though the sweep removes a whole staged file of that format
+/// beside a log that loads. In each row the sweep reaches the steps of the staged file's removal and no other,
+/// and beside the third file none: no write, sync or unlink answers an entry at the displaced name. A sweep
+/// that held that entry to a staged file's proof would write the log back and sync it for the entry.
+#[test]
+fn the_sweep_of_a_log_s_open_leaves_a_whole_file_at_the_log_s_displaced_name_and_reports_nothing() {
+    use std::os::fd::AsFd;
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-displaced", 0o700);
+    let [path, staged, displaced] =
+        ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let empty = Watermark::default().encode().unwrap();
+    let unlinked = [
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    let written_back = [
+        RecordStep::Write,
+        RecordStep::FileSync,
+        RecordStep::Unlink,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    // Each row: the bytes under the displaced name, whether the same bytes stand under the staging name, and
+    // the steps of that staged file's removal, behind the log's write-back and sync where it holds marks.
+    for (what, bytes, stage, steps) in [
+        ("a file that holds marks", V2, true, &written_back[..]),
+        ("a file that holds none", &empty[..], true, &unlinked[..]),
+        ("a file of the older format", V3, false, &[][..]),
+    ] {
+        put(&path, V2);
+        if stage {
+            put(&staged, bytes);
+        }
+        put(&displaced, bytes);
+        let stood = inode(&displaced);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path.clone()).unwrap();
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(kept, Vec::<String>::new(), "{what}: the sweep's report");
+        assert_eq!(reached, steps, "{what}: the steps the sweep reached");
+        assert!(!staged.exists(), "{what}: the staging name links nothing");
+        let left = (
+            std::fs::read(&displaced).unwrap() == bytes,
+            inode(&displaced) == stood,
+        );
+        assert_eq!(left, (true, true), "{what}: the displaced name's file");
+        assert!(std::fs::read(&path).unwrap() == V2, "{what}: the log");
+        for name in [&path, &displaced] {
+            std::fs::remove_file(name).unwrap();
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
@@ -1196,23 +1963,34 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     }
 }
 
-/// A crash inside the reload's record leaves one whole file under the path: before the writer's rename the
-/// format 3 file the reload read, with the staged format 2 file beside it, and behind the rename the format 2
-/// file. Each loads the marks, and behind the sweep of an open a reload over each leaves the format 2 file and no
+/// A crash inside the reload's record leaves one whole file under the path: ahead of the writer's publication
+/// the format 3 file the reload read, and behind the publication the format 2 file. This case holds the two
+/// images that stand under the path and its staging name alone: the format 3 file with the staged format 2
+/// file beside it, at the record's move of the staged file, and the format 2 file behind the publication, at
+/// the directory's open. The images between that move and the unlink of the file read hold an entry at the
+/// displaced name; the case of a crash at each step of the converting record holds those, and a reload over
+/// the one ahead of the exchange is refused. Each of the two images here loads the marks, and behind the sweep
+/// of an open a reload over each leaves the format 2 file and no
 /// staged sibling. Beside a staged file that is empty, that holds no mark or that holds another log's mark, the
 /// sweep of an open takes the staged
 /// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
 /// not decode, the sweep keeps it, the reload is refused `AlreadyExists` with both files as they stand, and the
 /// format 3 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
 /// directory's, sweep ahead of any reload and refuse the open on an entry the sweep keeps, so neither reaches
-/// that refused reload. A record that fails at a step ahead of its rename returns that step's error with the
-/// format 3 file in place; one whose directory sync fails behind the rename returns the unconfirmed sync with
-/// the format 2 file in place, and the next reload returns the marks.
+/// that refused reload. A record that fails at a step ahead of the end of its publication returns that step's
+/// error with the
+/// format 3 file in place; one whose directory sync fails behind the publication returns the unconfirmed sync
+/// with
+/// the format 2 file in place, and the next reload returns the marks. A record whose unlink of the file read
+/// fails behind its publication returns the unlink's error with the writer's text: the format 2 file stands at
+/// the path and the file read at the displaced name, and the next reload returns the marks beside it.
 ///
-/// The images are what a running process reads under the two names at the record's rename and at its directory
+/// The images are what a running process reads under the two names at the record's rename step, which moves
+/// the staged file ahead of the exchange, and at its directory
 /// open, and each failure is an error given to a step ahead of its call: the case kills no process, cuts no
 /// power and replays no block. Until the directory sync returns, a power loss can still leave the first image,
-/// the format 3 file with a staged sibling, which the case loads as well; and both images hold the marks the
+/// the format 3 file with a staged sibling, which the case loads as well, or an image with an entry at the
+/// displaced name, which that other case holds; and both images here hold the marks the
 /// reload read only where the format 3 file was durable ahead of the reload.
 #[test]
 fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_loads_the_marks() {
@@ -1334,13 +2112,17 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         std::fs::remove_file(&staged).unwrap();
     }
 
-    // Each step with whether the record's rename ran ahead of it.
+    // Each step with whether the record's publication ran ahead of it. A record that fails at its exchange, or
+    // at its look at the entry the exchange displaced, leaves the format 3 file at the path, with nothing at
+    // the staging name or at the displaced name.
     let steps = [
         (RecordStep::Create, false),
         (RecordStep::Write, false),
         (RecordStep::FileSync, false),
         (RecordStep::Link, false),
         (RecordStep::Rename, false),
+        (RecordStep::Exchange, false),
+        (RecordStep::Probe, false),
         (RecordStep::DirectoryOpen, true),
         (RecordStep::DirectorySync, true),
     ];
@@ -1354,7 +2136,8 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         }));
         let failed = FileLog::new(path.clone()).unwrap().reload();
         SCRIPT.set(None);
-        // A step ahead of the rename fails with its own error, and the directory's with the unconfirmed sync.
+        // A step ahead of the publication's end fails with its own error, and the directory's with the
+        // unconfirmed sync.
         let failed = failed.map_err(|error| {
             let unsynced = crate::bind::Unsynced::of(&error);
             (unsynced, error.raw_os_error())
@@ -1362,11 +2145,60 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let error = (renamed, (!renamed).then_some(libc::EIO));
         assert_eq!(failed, Err(error), "{step:?}");
         let file = if renamed { V2 } else { V3 };
-        let left = (std::fs::read(&path).unwrap() == file, staged.exists());
-        assert_eq!(left, (true, false), "{step:?}: one whole file stands");
+        let left = (
+            std::fs::read(&path).unwrap() == file,
+            staged.exists(),
+            directory.join("mark.displaced").exists(),
+        );
+        assert_eq!(
+            left,
+            (true, false, false),
+            "{step:?}: one whole file stands"
+        );
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
         assert_eq!(next.as_ref(), Ok(&expected), "{step:?}: the next reload");
     }
+
+    // The one step the rule of the table does not hold for: the unlink of the file read, behind a publication
+    // that took effect. The reload returns the unlink's error with the writer's text; the format 2 file stands
+    // at the path and the file read at the displaced name, and the next reload returns the marks beside it.
+    std::fs::remove_file(&path).unwrap();
+    put(&path, V3);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))],
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let failed = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    let failed = failed.map(drop).map_err(|error| {
+        let text = error.to_string();
+        let named =
+            text.contains("stands at the displaced name \"mark.displaced\": its unlink failed");
+        (error.kind(), crate::bind::Unsynced::of(&error), named)
+    });
+    let unlink = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(failed, Err((unlink, false, true)), "Unlink");
+    let displaced = directory.join("mark.displaced");
+    let stands = || {
+        (
+            std::fs::read(&path).unwrap() == V2,
+            staged.exists(),
+            std::fs::read(&displaced).ok().as_deref() == Some(V3),
+        )
+    };
+    assert_eq!(
+        stands(),
+        (true, false, true),
+        "Unlink: the format 2 file at the path, nothing staged, the file read at the displaced name"
+    );
+    let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(next.as_ref(), Ok(&expected), "Unlink: the next reload");
+    assert_eq!(
+        stands(),
+        (true, false, true),
+        "Unlink: the three names behind the next reload"
+    );
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -1375,8 +2207,10 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 /// writer's look at that name, the record makes no rename: the reload returns an error of kind `Other` that
 /// keeps the writer's cause, or, where the writer attached none, the operating system's error of the refused
 /// call as its cause; the format 3 file stands, and behind the opener's sweep of the staging name the next
-/// reload returns the marks. A file that takes the staging name between the writer's look at it and the rename
-/// is installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`,
+/// reload returns the marks. A file that takes the staging name between the writer's look at it and the
+/// record's move of the staged file is moved to the displaced name and exchanged into the path; the writer
+/// finds the entry it displaced to be the file the reload read and unlinks it, its look behind the publication
+/// finds the path naming another file than the one it wrote, and the reload returns `NotFound`,
 /// as it does where its own look at the path finds another file.
 #[test]
 fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusal_of_the_log() {
@@ -1492,6 +2326,110 @@ fn a_log_file_of_another_user_is_not_private() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// Each row of the log's mode table, on the rule itself. A file of the log's user is private at mode 0600 and
+/// at no other: not with a bit of the group or of others, not with an owner's bit more or less, and not with
+/// a set-user-ID, a set-group-ID or a sticky bit beside mode 0600. Each mode is set on the opened file and
+/// read back there.
+#[test]
+fn the_log_s_rule_of_owner_and_mode_admits_mode_0600_and_no_special_bit() {
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-mode", 0o700);
+    let path = directory.join("mark");
+    put(&path, V3);
+    let file = std::fs::File::open(&path).unwrap();
+    let modes = [
+        0o600, 0o640, 0o604, 0o660, 0o606, 0o700, 0o400, 0o200, 0o1600, 0o2600, 0o4600,
+    ];
+    let seen = modes.map(|mode| {
+        file.set_permissions(PermissionsExt::from_mode(mode))
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        (
+            mode,
+            meta.mode() & 0o7777,
+            super::private(&meta, meta.uid()),
+        )
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    let expected = modes.map(|mode| (mode, mode, mode == 0o600));
+    assert_eq!(
+        seen, expected,
+        "(the mode set, the mode read back, whether the file is private)"
+    );
+}
+
+/// A log file with a special bit is refused at each reader of the log's admission. Over a format 3 file of
+/// the log's user with mode 0600 and a sticky, a set-group-ID or a set-user-ID bit, a load and a reload
+/// refuse `InvalidData` and leave the file's bytes, inode and mode. The sweep of the log's open, which
+/// reads the log beside a staged file that holds marks, takes it for no log that loads: it keeps that stage
+/// and names it. With the bit cleared the load returns the marks, and the sweep removes the stage.
+#[test]
+fn a_log_file_with_a_special_bit_is_refused_by_the_load_the_reload_and_the_sweep_s_read_of_the_log()
+{
+    use std::io::ErrorKind::InvalidData;
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-special", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let expected = watermark(&committed());
+    let kind = |error: std::io::Error| error.kind();
+    for bit in [0o1000, 0o2000, 0o4000] {
+        put(&path, V3);
+        put(&staged, V2);
+        let set = |mode: u32| {
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+            std::fs::metadata(&path).unwrap().mode() & 0o7777
+        };
+        assert_eq!(
+            set(0o600 | bit),
+            0o600 | bit,
+            "premise: the bit {bit:o} is set"
+        );
+        let stood = inode(&path);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let held = std::fs::File::open(&directory).unwrap();
+        let refused = [log.load().map_err(kind), log.reload().map_err(kind)];
+        assert_eq!(refused, [Err(InvalidData), Err(InvalidData)], "{bit:o}");
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            matches!(&kept[..], [line] if line.starts_with("kept the staging entry \"mark.tmp\": ")
+                && line.contains("does not load")),
+            "{bit:o}: {kept:?}"
+        );
+        let meta = std::fs::metadata(&path).unwrap();
+        let left = (
+            std::fs::read(&path).unwrap() == V3,
+            meta.ino() == stood,
+            meta.mode() & 0o7777,
+            std::fs::read(&staged).unwrap() == V2,
+        );
+        assert_eq!(
+            left,
+            (true, true, 0o600 | bit, true),
+            "{bit:o}: the log and the stage"
+        );
+
+        assert_eq!(set(0o600), 0o600);
+        let loaded = log.load().map_err(kind);
+        assert_eq!(
+            loaded.as_ref(),
+            Ok(&expected),
+            "{bit:o}: a load at mode 0600"
+        );
+        let kept = log.swept(held.as_fd()).len();
+        assert_eq!(
+            (kept, staged.exists()),
+            (0, false),
+            "{bit:o}: the sweep at mode 0600"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A load and a reload look up the user the log runs as ahead of the log's open. A lookup that fails with `ENOENT`
 /// over an intact format 3 file returns as kind `Other` with the lookup's error as its cause; the file keeps its
 /// bytes and its inode, and loads its marks once the lookup passes. A load of a path that names no file returns
@@ -1530,6 +2468,57 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
     let lost = FileLog::new(path).unwrap().load();
     let lost = lost.map_err(|error| error.kind());
     assert_eq!(lost, Err(std::io::ErrorKind::NotFound), "a lost log");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A record looks up the user the log runs as ahead of its write, for the look behind the write, which holds
+/// the new file's owner to that user. A lookup that fails refuses a record, and a raise that falls to a
+/// record, with the lookup's error, kind `Other` over its `ENOENT`: the writer reaches no step, nothing is
+/// staged, and the log's file stands with its bytes and its inode. With the lookup passing, the same call
+/// replaces the file.
+#[test]
+fn a_record_whose_lookup_of_the_log_s_user_fails_is_refused_ahead_of_its_write_with_nothing_staged()
+{
+    use crate::bind::record_step::{SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-record-lookup", 0o700);
+    let path = directory.join("mark");
+    let (theirs, bytes) = another_log();
+    let page = Key::Page(shard(9), 0);
+    for call in ["record", "raise"] {
+        put(&path, V2);
+        let stood = inode(&path);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let write = |log: &mut FileLog| match call {
+            "record" => log.record(&theirs),
+            _ => log.raise(&theirs, &[page]),
+        };
+        super::OWNER_ERRNO.set(Some(libc::ENOENT));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| ()),
+        }));
+        let refused = write(&mut log);
+        let reached = SCRIPT.take().unwrap().reached.len();
+        assert_eq!(super::OWNER_ERRNO.take(), None, "{call}: the lookup ran");
+        let refused = refused.map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            (error.kind(), system.and_then(std::io::Error::raw_os_error))
+        });
+        let lookup = Err((std::io::ErrorKind::Other, Some(libc::ENOENT)));
+        assert_eq!(refused, lookup, "{call}");
+        assert_eq!(reached, 0, "{call}: the steps of the writer");
+        let entries = std::fs::read_dir(&directory).unwrap().count();
+        let left = (held(&path, &bytes), inode(&path) == stood, entries);
+        assert_eq!(left, ("format 2", true, 1), "{call}: the log as it stood");
+
+        assert_eq!(write(&mut log).map_err(|error| error.kind()), Ok(()));
+        let left = (held(&path, &bytes), inode(&path) == stood);
+        assert_eq!(left, ("theirs", false), "{call}: with the lookup passing");
+        std::fs::remove_file(&path).unwrap();
+    }
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -1660,7 +2649,7 @@ fn a_record_replaces_whatever_file_its_path_names_at_its_rename() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
-/// The record of a converting reload renames, in the directory the writer opens, only where the record's name
+/// The record of a converting reload publishes, in the directory the writer opens, only where the record's name
 /// there links the file the reload read. With the log's directory replaced behind the reload's read by one that
 /// holds another log's file under the name, or none, the record is refused `NotFound`: the other directory keeps
 /// its file, bytes and inode, and gains no entry, and the file read stands where its directory went. With the
@@ -1699,8 +2688,9 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
             std::fs::rename(&theirs, &held).unwrap();
         }
         let stood = named.then(|| inode(&path));
+        let owner = read.metadata().unwrap().uid();
         let recorded = crate::bind::HeldDirectory::containing(&path)
-            .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, Some(&read)))
+            .and_then(|(dir, name)| super::written(&dir, name, &marks, slots, Some(&read), owner))
             .map(drop)
             .map_err(super::unconverted)
             .map_err(|error| error.kind());
@@ -1747,15 +2737,15 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// converted, and behind another writer's file renamed over the path. In the two rows of a file renamed over
 /// the path ahead of the record's rename, the path names the other writer's file, by its inode and by its
 /// contents. A file renamed over the path behind the
-/// writer's look at the name it renamed onto
+/// writer's look at the name it published at
 /// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
 /// and leaves the format 2 file.
 ///
-/// One row holds the conversion's stated limit. The writer's look at the record's name and its rename are two
-/// calls: another log's file renamed over the path between them is replaced by the rename, the reload returns
-/// `Ok` with the marks it read, the format 2 file stands at the path and the other file is gone. A writer that
-/// exchanges the staging name with the record's name and looks at the displaced entry refuses there and keeps
-/// the other file; this writer renames.
+/// One row holds the window between the writer's look at the record's name and its publication. Another
+/// log's file renamed over the path there, at the writer's rename step, is not replaced: the writer exchanges
+/// its file with the entry at the path, finds the entry it displaced to be another file than the one the
+/// reload read, and swaps the two names back. The reload refuses `NotFound`, the other file stands at the path
+/// and nothing is staged.
 #[test]
 fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     use std::os::unix::ffi::OsStrExt;
@@ -1832,8 +2822,8 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             | "renamed over" => {
                 // The rename each case makes and the record's step it makes it at. The record's create stands
                 // ahead of its look at the name it renames onto, and so does its file sync, behind the staged
-                // file's write; its rename step stands between that look and the rename itself, and its
-                // directory open behind its look at the name it renamed onto.
+                // file's write; its rename step stands between that look and its exchange with that name, and
+                // its directory open behind its look at the name it published at.
                 let (from, to, at) = match case {
                     "aside ahead" => (&path, &aside, RecordStep::Create),
                     "replaced ahead" => (&other, &path, RecordStep::Create),
@@ -1942,7 +2932,13 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 false,
                 "theirs"
             ),
-            ("replaced at the rename", Ok(true), true, false, "format 2"),
+            (
+                "replaced at the rename",
+                refused(NotFound),
+                true,
+                false,
+                "theirs"
+            ),
             ("renamed over", refused(NotFound), true, false, "theirs"),
             ("control", Ok(true), true, false, "format 2"),
         ],

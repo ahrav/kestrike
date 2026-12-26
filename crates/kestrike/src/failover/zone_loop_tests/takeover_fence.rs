@@ -1,3 +1,4 @@
+use crate::failover::reconcile::Readiness;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -7,7 +8,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::config::FENCE_PERIODS;
+use crate::failover::zone_loop::config::{FENCE_PERIODS, ZoneBounds};
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
@@ -27,7 +28,11 @@ fn enrolled(cell: &Cell) -> bool {
 }
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
-    let mut cell = Cell::new(6, 1);
+    fenced_under(super::config::bounds())
+}
+
+pub(super) fn fenced_under(bounds: ZoneBounds) -> (Cell, Host) {
+    let mut cell = Cell::with(6, 1, true, bounds);
     cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
@@ -507,13 +512,16 @@ pub(super) fn plans_end(survey: &Survey, owner: Host) -> bool {
 #[test]
 fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() {
     use crate::failover::serving::State as ServingState;
+    let standing = Some(OwnerPhase::Standby);
     let shapes = [
-        (Some(OwnerPhase::Serving), None),
-        (None, None),
-        (Some(OwnerPhase::Standby), Some(ServingState::Serving)),
-        (Some(OwnerPhase::Standby), None),
+        (Some(OwnerPhase::Serving), None, Some(true)),
+        (None, None, Some(true)),
+        (standing, Some(ServingState::Serving), Some(true)),
+        (standing, None, Some(false)),
+        (standing, None, None),
+        (standing, None, Some(true)),
     ];
-    for (phase, serving) in shapes {
+    for (phase, serving, named) in shapes {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let mut outcomes = Vec::new();
@@ -521,6 +529,7 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             let entry = VolumeEntry {
                 phase,
                 serving,
+                named,
                 ..nomination(&cell, FRESH_US)
             };
             let survey = cell.survey_of(|number| match number == standby.get() {
@@ -530,9 +539,10 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             outcomes.extend(cell.actuate(&survey));
             cell.after_actuate();
         }
-        let fences = phase == Some(OwnerPhase::Standby) && serving.is_none();
+        let fences = (phase, serving, named) == (standing, None, Some(true));
         let ended = outcomes.iter().any(advanced_end(owner));
-        assert_eq!(ended, fences, "{phase:?} {serving:?}: {outcomes:?}");
+        let shape = format!("{phase:?} {serving:?} {named:?}");
+        assert_eq!(ended, fences, "{shape}: {outcomes:?}");
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
         }
@@ -600,6 +610,48 @@ fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live()
             assert_eq!(detach_calls(&cell, owner), 0);
         }
         cell.clean();
+    }
+}
+
+#[test]
+fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_keeps_the_owner_live()
+{
+    let silent_us = super::config::bounds().silent_us();
+    let tick_us = super::config::bounds().config().tick_us;
+    for (past_us, wanted) in [
+        (0, None),
+        (1, Some(Reason::Moved)),
+        (tick_us, Some(Reason::Overrun)),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let seq = cell.volume(1).live(owner).unwrap();
+        let age_us = silent_us - tick_us / 2;
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(plans_end(&survey, owner), "{past_us}");
+        let budget_us = silent_us - held_of(&survey, standby) - age_us;
+        assert!(budget_us + 1 < tick_us, "{budget_us}");
+        cell.stall_us = Some(match past_us {
+            past_us if past_us < tick_us => budget_us + past_us,
+            past_us => past_us,
+        });
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert_eq!(ended, wanted.is_none(), "{past_us}: {outcomes:?}");
+        if let Some(reason) = wanted {
+            let waits = |outcome: &Outcome| {
+                matches!(outcome.step, Step::End { host, .. } if host == owner)
+                    && outcome.verdict == Verdict::Wait(reason)
+            };
+            assert!(outcomes.iter().any(waits), "{past_us}: {outcomes:?}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq), "{past_us}");
+            assert_eq!(detach_calls(&cell, owner), 0, "{past_us}");
+        }
     }
 }
 
@@ -1249,23 +1301,17 @@ fn nominated_part(
 fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_their_twins() {
     use crate::failover::report::alarm_tests::{controls, fired_on_parts};
     use crate::failover::report::status::{ALARMS, Alarmed};
-    let run = |alarm: Alarmed, faulted: bool| {
+    let run = |reason: Reason, faulted: bool| {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         if faulted {
-            match alarm {
-                Alarmed::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
-                Alarmed::Fence => {
-                    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64])
-                }
+            match reason {
+                Reason::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
+                _ => (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64]),
             }
         }
         cell.lose(owner.get());
         reach_verdict(&mut cell, owner, HostEvidence::Lost);
-        let reason = match alarm {
-            Alarmed::Foreign => Reason::Foreign,
-            Alarmed::Fence => Reason::Fence,
-        };
         let (mut parts, mut first) = (Vec::new(), None);
         for _ in 0..TICKS {
             let (part, outcomes) = nominated_part(&mut cell, standby);
@@ -1284,21 +1330,23 @@ fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_thei
         (first, parts)
     };
     let slot = |alarm| controls::slot(ALARMS, alarm);
-    for (alarm, row, control) in [
-        (Alarmed::Foreign, "fence-foreign", controls::fence_foreign()),
-        (Alarmed::Fence, "fence-overdue", controls::fence_overdue()),
+    let foreign = (Alarmed::Foreign, Reason::Foreign);
+    let fence = (Alarmed::Fence, Reason::Fence);
+    for ((alarm, reason), row, control) in [
+        (foreign, "fence-foreign", controls::fence_foreign()),
+        (fence, "fence-overdue", controls::fence_overdue()),
     ] {
-        let (first, faulted) = run(alarm, true);
+        let (first, faulted) = run(reason, true);
         let at = first.expect("the faulted fence alarms");
         let fault = [
-            faulted[at].events.alarms[slot(alarm)],
-            faulted[at + 1].events.alarms[slot(alarm)],
+            faulted[at].events.begun[slot(alarm)],
+            faulted[at + 1].events.begun[slot(alarm)],
         ];
-        let (none, clean_parts) = run(alarm, false);
+        let (none, clean_parts) = run(reason, false);
         assert_eq!(none, None, "{row}: the clean fence raises no alarm");
-        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.alarms[slot(alarm)]);
+        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.begun[slot(alarm)]);
         assert_eq!(controls::Twin { fault, clean }, control, "{row}");
-        assert!(fired_on_parts(row, &faulted) >= 1, "{row}");
+        assert_eq!(fired_on_parts(row, &faulted), 1, "{row}");
         assert_eq!(fired_on_parts(row, &clean_parts), 0, "{row}");
     }
 }
@@ -1476,6 +1524,13 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
             .filter(|outcome| matches!(outcome.verdict, Verdict::Alarm(_)))
             .collect();
         assert!(alarms.is_empty(), "cycle {cycle}: {alarms:?}");
+        let mark = (seen.iter().flat_map(|(_, outcomes)| outcomes)).find(|outcome| {
+            let release = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+            release && outcome.verdict == Verdict::Advance
+        });
+        let removed = mark.map(|mark| mark.reclaim == Some(Reclaim::Removed));
+        let at_cap = before.events.len() == MAX_EVENTS;
+        assert_eq!(removed, Some(at_cap), "cycle {cycle}: {mark:?}");
         let held = cell.volume(1);
         let fenced = Some((seq, instance(owner.get())));
         assert_eq!(held.deposed(owner), fenced, "cycle {cycle}: {held:?}");
@@ -1540,7 +1595,10 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let written = commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
@@ -1812,7 +1870,10 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     let (shard, active) = (cell.shard(1).shard, cell.shard(1).active);
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let mut record = |listing: &[String]| {
         let binding = Binding {
             instance: instance(third.get()),
@@ -2208,6 +2269,7 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     });
     plant_volume(&cell, 1, |held| {
         plant_gone(held, third, bound);
+        plant_gone(held, third, bound);
         let seq = held.push(EventKind::Attach, third, ERA);
         let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
         entry.unwrap().instance = Some(bound);
@@ -2247,6 +2309,65 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     assert!(
         mark <= removed + 2 * settle + 3 * tick,
         "the mark at {mark}, the shed's instance gone from the listing at {removed}"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_kept_listing_that_shows_an_instance_inside_the_leading_run_keeps_the_run_s_entries_from_it_on()
+{
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let third = bystander(&cell);
+    let bound = instance(third.get());
+    let front = [
+        (EventKind::Gone, 41, true),
+        (EventKind::Gone, third.get(), true),
+    ];
+    plant_front(&mut cell, &front, &[]);
+    plant_volume(&cell, 1, |held| held.events.truncate(MAX_EVENTS - 1));
+    cell.drops = false;
+    cell.lose(owner.get());
+    let detached = |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner);
+    run(&mut cell, standby, TICKS, detached);
+    assert!(
+        cell.zone.clean.is_empty(),
+        "a listing kept ahead of the plant"
+    );
+    plant_volume(&cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA);
+        let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
+        entry.unwrap().instance = Some(bound);
+    });
+    attachments(&mut cell).push(bound.as_str().to_owned());
+    cell.enroll_listed();
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let inside = cell.volume(1).events[1];
+    assert_eq!(
+        (inside.kind, inside.instance),
+        (EventKind::Gone, Some(bound))
+    );
+    run(&mut cell, standby, TICKS, |cell| {
+        !cell.zone.clean.is_empty()
+    });
+    assert!(listed(&cell, third), "the kept listing shows the instance");
+    cell.fixture.world.faults.detach.clear();
+    attachments(&mut cell).retain(|id| id != bound.as_str());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let held = cell.volume(1);
+    assert!(marked(&held, owner), "no mark within {TICKS} ticks");
+    assert_eq!(
+        (held.events[0], held.events.len()),
+        (inside, MAX_EVENTS),
+        "the mark removes the one entry ahead of the instance its kept listing shows: {held:?}"
     );
     cell.clean();
 }
@@ -2977,6 +3098,53 @@ fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
 }
 
 #[test]
+fn a_host_with_two_marks_in_the_record_alarms_fence_once_on_a_tick_that_lists_it() {
+    use crate::failover::records::{ERA, attachment_key};
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{ALARMS, Alarmed};
+    let (mut cell, deposed) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(deposed.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), deposed)
+    });
+    assert!(marked(&cell.volume(1), deposed));
+    cell.drops = false;
+    take_over(&cell, 1);
+    plant_volume(&cell, 1, |held| {
+        let (first, _) = held.latest_entry(deposed).unwrap();
+        let second = held.push(EventKind::Attach, deposed, ERA).unwrap();
+        for entry in &mut held.events {
+            if entry.seq == first {
+                entry.kind = EventKind::Gone;
+            } else if entry.seq == second {
+                entry.kind = EventKind::Ended;
+                entry.instance = Some(instance(deposed.get()));
+            }
+        }
+        held.push(EventKind::Detach, deposed, ERA).unwrap();
+        let pair = held.pairs.iter_mut().find(|pair| pair.host == deposed);
+        let pair = pair.unwrap();
+        pair.attach = second;
+        pair.pair.key = attachment_key(second).unwrap();
+    });
+    let held = cell.volume(1);
+    let mark = |kind: EventKind, bound: bool| kind == EventKind::Detach && !bound;
+    let marks = held.events.iter().filter(|entry| entry.host == deposed);
+    let marks = marks.filter(|entry| mark(entry.kind, entry.instance.is_some()));
+    assert_eq!(marks.count(), 2);
+    assert!(marked(&held, deposed));
+    attachments(&mut cell).push(instance(deposed.get()).as_str().to_owned());
+    let counted = |cell: &Cell| cell.zone.telemetry.events.alarms[slot(ALARMS, Alarmed::Fence)];
+    let before = counted(&cell);
+    let (_, outcomes) = cell.tick();
+    let alarms = (outcomes.iter()).filter(|outcome| alarmed(deposed, Reason::Fence)(outcome));
+    assert_eq!(alarms.count(), 1, "{outcomes:?}");
+    assert_eq!(counted(&cell), before + 1);
+    cell.clean();
+}
+
+#[test]
 fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     use crate::net::takeover_history_tests::fleet::degraded::{Kind, Logged};
     let behind = |survey: &Survey, outcomes: &[Outcome]| -> Vec<(Kind, u32)> {
@@ -3132,12 +3300,16 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
 
 /// The helper writes the modified shard 1 record directly to the store.
 pub(super) fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
-    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
-    let key = Key::Shard(super::actuate::shard(1));
-    let mut store = cell.store().clone();
-    let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted = cell.shard(1);
     change(&mut planted);
+    plant_shard_of(cell.store(), planted);
+}
+
+pub(super) fn plant_shard_of(store: &crate::storage::store::sim::Shared, planted: ShardRecord) {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Shard(super::actuate::shard(1));
+    let mut store = store.clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
         expect: item.version,
         value: planted.encoded(&key).unwrap(),
@@ -3387,7 +3559,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
     use super::replace::{flipped, lost_zone, named};
     use super::turns::replace_of;
     use crate::failover::zone_loop::actuate::{Reason, Verdict};
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let (mut cell, lost) = lost_zone();
     let owner = cell.shard(1).owner;
     named(&mut cell);
@@ -3402,7 +3574,7 @@ fn a_held_mark_writer_keeps_the_owner_s_end_deferred_past_the_loss_fence_s_bound
         let fenced = replace_of(&outcomes, 1).map(|step| step.verdict);
         alarms += usize::from(fenced == Some(Verdict::Alarm(Reason::Fence)));
     }
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
     assert!(
         !ended,
         "the writer-held build plans the owner's End behind the bound"
@@ -3623,6 +3795,7 @@ struct Held {
     standby: Host,
     is: Owner,
     parts: Vec<crate::failover::report::status::ZonePart>,
+    pages: usize,
     warming: bool,
 }
 
@@ -3641,6 +3814,7 @@ impl Held {
             standby,
             is,
             parts: Vec::new(),
+            pages: 0,
             warming: false,
         }
     }
@@ -3674,6 +3848,8 @@ impl Held {
         cell.after_actuate();
         self.parts.drain(..self.parts.len().saturating_sub(1));
         self.parts.push(tick.part);
+        self.pages +=
+            crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts);
         (at, nominated, outcomes)
     }
 
@@ -3689,9 +3865,6 @@ impl Held {
             let (at, nominated, outcomes) = self.tick(true);
             let pages = usize::from(fence);
             assert_eq!(self.paged(), pages, "{row}: fence-overdue at {at}");
-            if from.is_none() && !nominated {
-                continue;
-            }
             let first = if self.warming { at + tick_us } else { at };
             let from = *from.get_or_insert(first);
             assert!(nominated, "{row}: the nomination stands at {at}");
@@ -3709,7 +3882,7 @@ impl Held {
     }
 
     fn paged(&self) -> usize {
-        crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts)
+        self.pages
     }
 }
 

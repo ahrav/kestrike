@@ -55,6 +55,15 @@ pub(crate) fn made(directory: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
 }
 
+/// `below` panics unless `path` is nonempty, relative and free of `..` components. A planter calls
+/// `below` on each recorded path before writing, so each path resolves beneath its fresh directory.
+pub(crate) fn below(path: &str) {
+    assert!(
+        !path.is_empty() && plain(Path::new(path)).is_ok(),
+        "{path:?} names a file below the tree"
+    );
+}
+
 fn declared_as(symbol: &str) -> &'static str {
     if VARIANT.fullmatch(&Text::from(symbol)) {
         "variant"
@@ -141,7 +150,8 @@ pub(crate) fn one_tree() -> OneTree {
 /// path the recorded files hold, it appends the anchor's missing symbols to that file's recorded
 /// reply. It writes each recorded reply and refusal to a file named by its key beside the
 /// replaying lister, and reads the two members through [`replies`], which holds each key to a
-/// SHA-256 digest.
+/// SHA-256 digest. `one_tree_under` calls [`below`] on each anchor path and each recorded file path
+/// before it creates the scratch directory.
 pub(crate) fn one_tree_under(frame: &Value) -> OneTree {
     one_tree_of(frame, None)
 }
@@ -303,10 +313,7 @@ fn one_tree_of(frame: &Value, worksheet: Option<&Value>) -> OneTree {
     }
     let mut manifests = Vec::new();
     for (path, symbols) in anchors(frame) {
-        assert!(
-            !path.is_empty() && plain(Path::new(&path)).is_ok(),
-            "{path:?} names a file below the tree"
-        );
+        below(&path);
         if let Some((_, text)) = files
             .iter()
             .find(|(known, _)| Path::new(known) == Path::new(&path))
@@ -352,6 +359,9 @@ fn one_tree_of(frame: &Value, worksheet: Option<&Value>) -> OneTree {
             }
         }
         files.push((path, content));
+    }
+    for (path, _) in &files {
+        below(path);
     }
     let scratch = Scratch::new("worksheet-command");
     let root = scratch.0.join("tree");

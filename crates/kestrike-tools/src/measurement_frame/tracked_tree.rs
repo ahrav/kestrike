@@ -140,7 +140,10 @@ pub(crate) struct StandIns {
 }
 
 /// On each invocation, `cargo` emits one `compiler-artifact` record for `source-anchors` with `lister` as
-/// the executable, and `lister` prints a production item row for each input line `pub <keyword> <name>`.
+/// the executable, and `lister` prints a production item row for each input line `pub <keyword> <name>`
+/// whose `<name>`, the longest run of ASCII letters, digits and underscores, ends the line or
+/// precedes an ASCII byte. It runs `sed` under the C locale with `POSIXLY_CORRECT` unset, so
+/// `\x80-\xff` is the byte range 0x80 through 0xff.
 /// Both append their own name as one line to `log` as they start.
 pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     let cargo = directory.join("cargo");
@@ -160,7 +163,7 @@ pub(crate) fn stand_ins(directory: &Path) -> StandIns {
     script(
         &lister,
         &format!(
-            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\n/usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+            "#!/bin/sh\necho lister >> {}\n/usr/bin/pwd -P >> {}\n/usr/bin/cat /proc/$$/environ > {}\nunset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n 's/^\\(pub [a-z]* [A-Za-z0-9_]*\\)\\([^A-Za-z0-9_\\x80-\\xff].*\\)\\?$/production\\titem\\t\\1/p'\n",
             shell_word(&log),
             shell_word(&places),
             shell_word(&lister_environ)

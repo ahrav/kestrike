@@ -7,15 +7,24 @@
 //! individual defect messages with single edits, and cover inputs that yield an empty defect list, the
 //! order of reported defects, and each fault site.
 //!
+//! The recording's script read no `mappings_after`, and its bases hold none. The replay gives each
+//! recorded case of a base that holds `mappings` that member, equal to the case's `mappings.sha256`,
+//! ahead of a row's edits, so the library's result is compared with a row's recorded outcome on the
+//! row's recorded inputs and that one member more. The recorded rows therefore do not decide the
+//! rule on a case's end digest: on the bases as recorded, a row whose case comes to that rule would
+//! hold its defect. The cases of this file that edit `mappings_after` decide it.
+//!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
-use super::POLL;
+use super::{POLL, RELEASED_RECORDS};
 use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{OBSERVER_SECONDS, passing_summary, recorded_defects};
 use crate::json::{self, Object, Value};
+use crate::rust_text::code_text;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -85,6 +94,7 @@ fn edited(base: &str, edits: &[Value]) -> Value {
         panic!("the recorded file holds its bases");
     };
     let mut arguments = bases.get(base).expect("the base stands").clone();
+    ended(&mut arguments);
     for edit in edits {
         let Value::Array(edit) = edit else {
             panic!("an edit is an array, not {edit:?}");
@@ -92,6 +102,28 @@ fn edited(base: &str, edits: &[Value]) -> Value {
         apply(&mut arguments, edit);
     }
     arguments
+}
+
+/// The lane records behind each case the digest its mappings file then has, as `mappings_after`.
+/// The recording's script read no such member, so its bases hold none: `ended` gives each recorded
+/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits.
+fn ended(arguments: &mut Value) {
+    let section = object(object(arguments).get("section").expect("a base's section"));
+    let Some(Value::Array(cases)) = section.get("cases") else {
+        panic!("a base's section holds its cases");
+    };
+    let digests: Vec<(usize, Value)> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(at, case)| match object(case).get("mappings") {
+            Some(Value::Object(mappings)) => Some((at, mappings.get("sha256")?.clone())),
+            _ => None,
+        })
+        .collect();
+    for (at, digest) in digests {
+        let path = value(&format!(r#"["section", "cases", {at}, "mappings_after"]"#));
+        apply(arguments, &[path, digest]);
+    }
 }
 
 fn judged(arguments: &Value) -> Result<Vec<Text>, Text> {
@@ -479,6 +511,205 @@ fn a_path_input_without_a_mappings_identity_is_the_defect() {
     assert_eq!(defects("pair", edits), Vec::<String>::new());
 }
 
+const ENDED: &str =
+    "names a mappings file that has another digest at the case's end than before it, or none";
+
+/// The lane reads a case's mappings file by its path ahead of the case and again behind it. A
+/// second read that finds another digest, or none, leaves open which file the case ran on, so a
+/// case that names `KESTRIKE_MAPPINGS` earns credit only where the second read finds the digest of
+/// the first: another digest, a null and an absent member are each the one defect. A rule that
+/// reads no `mappings_after` passes all three, and one that compares only where the member is a
+/// string passes the null and the absent member.
+#[test]
+fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
+    let other = "cd".repeat(32);
+    for edit in [
+        format!(r#"[["section", "cases", 0, "mappings_after"], "{other}"]"#),
+        r#"[["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        r#"[["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
+        assert_eq!(
+            alone("pair", &format!("[{edit}]")),
+            format!("{A} {ENDED}"),
+            "{edit}"
+        );
+    }
+}
+
+/// A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS` releases its binding,
+/// and a release that succeeds has unlinked the mappings file, so the lane reads no digest behind
+/// the case. The null `mappings_after` is no defect only with the case's own evidence of that
+/// release: one `observed` event named `mappings-selected` and one named `mappings-released`, each
+/// of the case and each with the recorded `mappings.sha256` as its detail. With a released record
+/// of another digest, a selected record of another digest, no event, a second event of one name or
+/// events of another case, the same null is the defect: the case ran on, or released, another
+/// record than the lane read, or the receipt does not show which. Another end digest is the defect
+/// whatever the events, and so is an absent member, which is no read of the lane's at all. A rule
+/// that takes the null alone credits a release of a record the receipt never names, and a rule that
+/// refuses every null takes the credit of a run that released.
+///
+/// Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect with the events too. The
+/// manifest's check refuses a case of both names ahead of any judgment, so that row holds the rule's
+/// own reading and no state a checked manifest reaches.
+#[test]
+fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
+    let directory = r#""KESTRIKE_RELEASE_STATE_DIR": "/var/lib/kestrike""#;
+    let file = r#""KESTRIKE_MAPPINGS": "/var/lib/kestrike/mappings""#;
+    let named = |declared: &str, recorded: &str, after: &str| {
+        format!(
+            r#"[[["role", "cases", 0, "inputs"], [{declared}]],
+                [["section", "cases", 0, "inputs"], {{{recorded}}}]{after}]"#
+        )
+    };
+    let alone_named = |after: &str| named(r#""KESTRIKE_RELEASE_STATE_DIR""#, directory, after);
+    // The digest the base records for its mappings file, and another.
+    let (read, other) = ("ab".repeat(32), "cd".repeat(32));
+    let event = |name: &str, digest: &str, case: &str| {
+        format!(r#"{{"name": "mappings-{name}", "detail": "{digest}", "case": "{case}"}}"#)
+    };
+    let ending = |after: &str, events: &[String]| {
+        format!(
+            r#", [["section", "cases", 0, "mappings_after"], {after}],
+                [["section", "cases", 0, "observed"], [{}]]"#,
+            events.join(", ")
+        )
+    };
+    let released = [event("selected", &read, A), event("released", &read, A)];
+    for after in [String::new(), ending("null", &released)] {
+        assert_eq!(
+            defects("pair", &alone_named(&after)),
+            Vec::<String>::new(),
+            "{after}"
+        );
+    }
+    let another = format!(r#""{other}""#);
+    for after in [
+        ending(
+            "null",
+            &[event("selected", &read, A), event("released", &other, A)],
+        ),
+        ending(
+            "null",
+            &[event("selected", &other, A), event("released", &read, A)],
+        ),
+        ending("null", &[]),
+        ending("null", &[event("selected", &read, A)]),
+        ending(
+            "null",
+            &[
+                event("selected", &read, A),
+                event("released", &read, A),
+                event("released", &read, A),
+            ],
+        ),
+        ending(
+            "null",
+            &[event("selected", &read, B), event("released", &read, B)],
+        ),
+        r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        ending(&another, &released),
+        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
+        assert_eq!(
+            alone("pair", &alone_named(&after)),
+            format!("{A} {ENDED}"),
+            "{after}"
+        );
+    }
+    let both = named(
+        r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
+        &format!("{file}, {directory}"),
+        &ending("null", &released),
+    );
+    assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+}
+
+/// The file of the hardware release case, whose two `observe: ` lines the lane relays as the events
+/// the judge reads.
+const RELEASE_CASE: &str = include_str!("../../../kestrike/src/bind/group_hardware_tests.rs");
+
+/// The judge reads a release from two events, which the hardware release case prints: for each
+/// name of [`RELEASED_RECORDS`] the case's file holds, outside its comments, exactly one line that
+/// prints `observe: `, that name and one value behind it. A name changed in the case's file or in
+/// the judge's list alone, and a line printed twice, each fail here.
+#[test]
+fn the_release_case_prints_one_line_for_each_name_the_judge_reads() {
+    let path = "crates/kestrike/src/bind/group_hardware_tests.rs";
+    let code = code_text(RELEASE_CASE, Path::new(path)).expect("each comment of the file closes");
+    for name in RELEASED_RECORDS {
+        let opening = format!(r#"!("observe: {name} {{"#);
+        assert_eq!(
+            code.lines().filter(|line| line.contains(&opening)).count(),
+            1,
+            "{path} prints `observe: {name}` and a value on one line"
+        );
+    }
+}
+
+/// The lane gives a case the names of its role's `env` beside its own inputs, so a mappings file
+/// that the role's `env` alone pins selects the case's file as a declared input does, and the case
+/// comes under the end rule: with no path input declared by the case, the equal end digest is no
+/// defect, and another digest, a null and an absent member are each the one defect. Every recorded
+/// case of the role holds the pinned value and its identity, so no other defect stands beside it. A
+/// rule that reads the case's declared inputs alone passes all three.
+#[test]
+fn a_mappings_file_that_the_role_s_env_alone_pins_comes_under_the_end_rule() {
+    let file = "/var/lib/kestrike/mappings";
+    let read = "ab".repeat(32);
+    let pinned = |after: &str| {
+        format!(
+            r#"[[["role", "env"], {{"KESTRIKE_MAPPINGS": "{file}"}}],
+                [["role", "cases", 0, "inputs"], []],
+                [["section", "cases", 1, "inputs"], {{"KESTRIKE_MAPPINGS": "{file}"}}],
+                [["section", "cases", 1, "mappings"],
+                 {{"path": "{file}", "sha256": "{read}", "format": "4",
+                   "functions": ["0000:00:1f.0"]}}],
+                [["section", "cases", 1, "mappings_after"], "{read}"]{after}]"#
+        )
+    };
+    assert_eq!(defects("pair", &pinned("")), Vec::<String>::new());
+    for after in [
+        format!(
+            r#", [["section", "cases", 0, "mappings_after"], "{}"]"#,
+            "cd".repeat(32)
+        ),
+        r#", [["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        r#", [["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
+        assert_eq!(
+            alone("pair", &pinned(&after)),
+            format!("{A} {ENDED}"),
+            "{after}"
+        );
+    }
+}
+
+/// The judge prints a role's first defect, so a defect's place among a case's defects decides the
+/// sentence an operator reads. The end digest's defect stands behind the defects of the case's
+/// inputs and ahead of the function gap: a case that ran with an undeclared input, ended on another
+/// digest and bound a function outside its row's envelope holds the three in that order. A rule
+/// that tests the end digest behind the function gap gives the gap second.
+#[test]
+fn an_end_digest_s_defect_stands_behind_the_inputs_and_ahead_of_the_function_gap() {
+    let edits = format!(
+        r#"[[["section", "cases", 0, "inputs", "KESTRIKE_EXTRA"], "1"],
+            [["section", "cases", 0, "mappings_after"], "{}"],
+            [["section", "cases", 0, "mappings", "functions"], ["0000:00:02.0"]]]"#,
+        "cd".repeat(32)
+    );
+    assert_eq!(
+        defects("pair", &edits),
+        [
+            format!("{A} ran with inputs ['KESTRIKE_EXTRA'] the manifest does not declare for it"),
+            format!("{A} {ENDED}"),
+            format!(
+                "{A} binds PCI functions ['0000:00:02.0'] outside platform row r's envelope \
+                 devices ['0000:00:1f.0']"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn a_function_outside_the_envelope_is_the_defect() {
     assert_eq!(
@@ -521,6 +752,40 @@ fn a_stopped_case_is_the_defect() {
     assert_eq!(
         alone("pair", r#"[[["section", "cases", 0, "stop"], null]]"#),
         format!("{A} stopped by None; its output is cut off")
+    );
+}
+
+/// The lane's close writes `device_stop` where a ready case outlived its grace behind SIGTERM: the
+/// stop of the case's device functions is unproven. A case whose entry holds the member is no pass,
+/// by the member's presence and whatever its value, and the same receipt without it has no defect.
+/// Behind a `stop`, which the close leaves beside the member, the stopped case's sentence stays
+/// first.
+///
+/// The case rejects a judge that reads no `device_stop`, which credits a receipt whose other
+/// members pass, and one that puts the member's sentence ahead of the stop's.
+#[test]
+fn a_case_that_records_an_unproven_device_stop_is_the_defect() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; no mappings file names its port";
+    assert_eq!(defects("pair", "[]"), Vec::<String>::new());
+    for value in [format!("{unproven:?}"), "null".to_owned()] {
+        let edits = format!(r#"[[["section", "cases", 0, "device_stop"], {value}]]"#);
+        assert_eq!(
+            alone("pair", &edits),
+            format!("{A} records an unproven stop of its device functions"),
+            "{value}"
+        );
+    }
+    let stopped = format!(
+        r#"[[["section", "cases", 0, "stop"], "lane signal 15"],
+            [["section", "cases", 0, "device_stop"], {unproven:?}]]"#
+    );
+    assert_eq!(
+        defects("pair", &stopped),
+        [
+            format!("{A} stopped by lane signal 15; its output is cut off"),
+            format!("{A} records an unproven stop of its device functions"),
+        ]
     );
 }
 

@@ -29,15 +29,17 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use super::changes::{Changes, Pass};
-use super::held_directory::Place;
+use super::held_directory::{Place, reopened_regular};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
 use super::tool::{Word, raw};
-use super::walk::{Directory, Node, RECORDS, Unanswered, traces_every_process};
+use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -178,6 +180,24 @@ const BACKSTORE_PASSES: u32 = 8;
 /// uevent counter moved across. A host that sends uevents faster than the
 /// passes complete is refused.
 const UEVENT_PASSES: u32 = 8;
+
+/// `UNUSED_TRIES` limits the total attempts per unused-device check.
+pub(super) const UNUSED_TRIES: u32 = 4;
+
+/// The check pauses for `LISTING_PAUSE` before a retry that follows
+/// [`Try::Listing`].
+pub(super) const LISTING_PAUSE: Duration = Duration::from_secs(10);
+
+pub(super) enum Try {
+    /// The exclusive claim and the path of the node it was opened at.
+    Granted(File, Box<Path>),
+    /// No reading found a use, and the two loop readings read different
+    /// uevent counts.
+    Moved,
+    /// A process reading returned [`Unanswered::Listing`] and no reading
+    /// found a use. [`Try::Listing`] carries the first such reading's label.
+    Listing(&'static str),
+}
 
 /// Passes over the USB gadget LUNs one reading makes before it refuses: one,
 /// and one more for each pass a gadget changed under. A host whose gadgets
@@ -398,6 +418,27 @@ pub(super) const fn ring_label(cause: Unanswered) -> &'static str {
         | Unanswered::Capability
         | Unanswered::Walker
         | Unanswered::Unread => "rings-unread",
+    }
+}
+
+/// For [`Unanswered::Listing`], `listed` returns an empty list and stores
+/// the label in `unsettled` unless `unsettled` holds one.
+///
+/// # Errors
+///
+/// `listed` maps each other cause to `IdentityError::Unverifiable` with
+/// that cause's label.
+pub(super) fn listed<T>(
+    read: Result<Vec<T>, Unanswered>,
+    label: fn(Unanswered) -> &'static str,
+    unsettled: &Cell<Option<&'static str>>,
+) -> Result<Vec<T>, IdentityError> {
+    match read {
+        Err(Unanswered::Listing) => {
+            unsettled.set(unsettled.get().or(Some(label(Unanswered::Listing))));
+            Ok(Vec::new())
+        }
+        read => read.map_err(|cause| IdentityError::Unverifiable(label(cause))),
     }
 }
 
@@ -655,6 +696,17 @@ impl Host {
     /// one `sys/class/block/<namespace>/dev` names, whatever file the node
     /// path names after the check resolved it.
     ///
+    /// The check makes at most [`UNUSED_TRIES`] tries and retries only
+    /// after [`unused_try`](Self::unused_try) returns [`Try::Moved`] or
+    /// [`Try::Listing`]. Each try starts at the mount table, takes fresh
+    /// readings, and creates fresh watches. A grant requires, in one try,
+    /// matching uevent counts from both loop readings and an answer from
+    /// each process reading. When the last try returns [`Try::Moved`] or
+    /// [`Try::Listing`], the check returns `Unverifiable` with that try's
+    /// label. Before a retry that follows [`Try::Listing`], `check_unused`
+    /// sleeps [`LISTING_PAUSE`] through `walk::slept` and continues when
+    /// the host refuses the sleep.
+    ///
     /// # Errors
     ///
     /// `Unverifiable("mounts")` when the mount table, read first, is
@@ -762,8 +814,9 @@ impl Host {
     /// path ends with ` (deleted)` or
     /// resolves to no node or to one that cannot back a loop device, or the
     /// host's uevent counter is unreadable, moves across every pass over
-    /// the loop devices or differs between the two readings of them and no
-    /// device is in use, or a mount covers (`Host::shown`) the
+    /// the loop devices or differs between the two readings of them in each
+    /// of [`UNUSED_TRIES`] tries that found no device in use, or a mount
+    /// covers (`Host::shown`) the
     /// backing file entry of a loop device that reports an absent backing
     /// file (`"loops"`), or when a file
     /// backstore's path or an enabled NVMe target namespace's device path
@@ -788,7 +841,10 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
-        self.check_unused_through(namespace, true)
+        let pause = |span| {
+            let _slept = slept(span);
+        };
+        self.check_unused_through(namespace, true, &RefCell::default(), &pause)
             .map(|(claim, _)| claim)
     }
 
@@ -803,6 +859,10 @@ impl Host {
     /// caller that opens the node again names it without building the path
     /// a second time.
     ///
+    /// The check pushes the cause of each retry to `asked` and calls
+    /// `pause` with [`LISTING_PAUSE`] before a retry that follows
+    /// [`Try::Listing`].
+    ///
     /// # Errors
     ///
     /// As [`check_unused`](Self::check_unused).
@@ -814,7 +874,50 @@ impl Host {
         &self,
         namespace: &str,
         closing: bool,
+        asked: &RefCell<Vec<&'static str>>,
+        pause: &dyn Fn(Duration),
     ) -> Result<(File, Box<Path>), IdentityError> {
+        let mut tries = 1;
+        loop {
+            let (cause, listing) = match self.unused_try(namespace, closing)? {
+                Try::Granted(claim, node) => return Ok((claim, node)),
+                Try::Moved => ("loops", false),
+                Try::Listing(label) => (label, true),
+            };
+            if tries == UNUSED_TRIES {
+                return Err(IdentityError::Unverifiable(cause));
+            }
+            tries += 1;
+            asked.borrow_mut().push(cause);
+            if listing {
+                pause(LISTING_PAUSE);
+            }
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("unusedAgain");
+        }
+    }
+
+    /// `unused_try` checks for namespace use in one pass, from the mount
+    /// table to the claim.
+    ///
+    /// It returns [`Try::Moved`] when no reading found a use and the two
+    /// loop readings read different uevent counts. If a reading detects
+    /// use, `unused_try` returns `InUse` regardless of the counter values.
+    ///
+    /// A process reading that returns [`Unanswered::Listing`] contributes
+    /// an empty list. The try completes the remaining readings and returns
+    /// [`Try::Listing`] if its use judgment finds no use and that reading
+    /// matched no name and no node of the namespace. A match returns
+    /// `InUse`. [`Try::Listing`] takes precedence over [`Try::Moved`].
+    ///
+    /// # Errors
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    ///
+    /// # Panics
+    ///
+    /// As [`check_unused`](Self::check_unused).
+    pub(super) fn unused_try(&self, namespace: &str, closing: bool) -> Result<Try, IdentityError> {
         let block = self.sys.join("block").join(namespace);
         let unreadable = |_| IdentityError::Unverifiable("mounts");
         let text = self.mount_table().map_err(unreadable)?;
@@ -863,7 +966,7 @@ impl Host {
             uncovered()?;
             image.begin();
         }
-        let checked = (|| -> Result<(File, Box<Path>), IdentityError> {
+        let checked = (|| -> Result<Try, IdentityError> {
             // A gadget LUN, an RNBD export, a heartbeat region, a Xen backend
             // and an NVMe target namespace or passthrough each hold the device
             // inside the kernel with no descriptor and no exclusive claim. A use
@@ -970,25 +1073,36 @@ impl Host {
             // the second, one a ring held until a descriptor was installed on it
             // is in the first.
             let characters_named = character_names(namespace);
+            let unsettled = Cell::new(None);
+            // A reading that ends on a listing returns none of its matches,
+            // so each match is kept here as well.
+            let matched = AtomicBool::new(false);
+            let kept = |found: bool| {
+                if found {
+                    matched.store(true, Ordering::Relaxed);
+                }
+                found
+            };
             let rings = || {
-                self.registered_through(
+                let read = self.registered_through(
                     |name| {
-                        devices.iter().any(|device| device == name)
-                            || (characters_named.as_ref()).is_some_and(|(controller, generic)| {
-                                controller == name || generic == name
-                            })
+                        kept(
+                            devices.iter().any(|device| device == name)
+                                || (characters_named.as_ref()).is_some_and(
+                                    |(controller, generic)| controller == name || generic == name,
+                                ),
+                        )
                     },
                     closing,
-                )
-                .map_err(|cause| IdentityError::Unverifiable(ring_label(cause)))
+                );
+                listed(read, ring_label, &unsettled)
             };
             let mut registered = rings()?;
-            let open = self
-                .opened_through(
-                    |node| nodes.contains(&node) || characters.contains(&node),
-                    closing,
-                )
-                .map_err(|cause| IdentityError::Unverifiable(walk_label(cause)))?;
+            let open = self.opened_through(
+                |node| kept(nodes.contains(&node) || characters.contains(&node)),
+                closing,
+            );
+            let open = listed(open, walk_label, &unsettled)?;
             registered.extend(rings()?);
             image.settle()?;
             if !self.layout_module_idle(&mounts)? {
@@ -1009,6 +1123,8 @@ impl Host {
             // reading, so the uevent counter spans them all: a module that
             // registered a configfs listing and was unloaded again between
             // a use's two readings sent its uevents inside the span.
+            #[cfg(test)]
+            super::replay_control::act_ahead_of("secondLoops");
             let (later, resettled) = self.loop_backing_files(&mounts)?;
             backing.extend(later);
             let held_after = holders()?;
@@ -1063,9 +1179,6 @@ impl Host {
             if luns.iter().any(|node| !nodes.contains(node)) {
                 return Err(IdentityError::Unverifiable("gadgets"));
             }
-            if resettled != settled {
-                return Err(IdentityError::Unverifiable("loops"));
-            }
             if passed_through {
                 return Err(IdentityError::InUse(namespace.to_owned()));
             }
@@ -1077,6 +1190,21 @@ impl Host {
             });
             if ringed || characters.iter().any(|node| open.contains(node)) {
                 return Err(IdentityError::InUse(namespace.to_owned()));
+            }
+            if let Some(label) = unsettled.get() {
+                // The next try can miss this use: a ring that its process
+                // closes and keeps registered or mapped has no entry under
+                // `proc`.
+                if matched.load(Ordering::Relaxed) {
+                    return Err(IdentityError::InUse(namespace.to_owned()));
+                }
+                return Ok(Try::Listing(label));
+            }
+            // A uevent between the two loop readings can report a loop
+            // device configured after the first and detached before the
+            // second.
+            if resettled != settled {
+                return Ok(Try::Moved);
             }
             // A change a first reading's watch reports was made after that
             // reading and before the second one of the same use returned,
@@ -1137,7 +1265,7 @@ impl Host {
             if !claimed {
                 return Err(IdentityError::Substituted(namespace.to_owned()));
             }
-            Ok((claim, node.into_boxed_path()))
+            Ok(Try::Granted(claim, node.into_boxed_path()))
         })();
         // A step between the two layout readings that refused did so after
         // the first reading, so the first reading's refusal comes first.
@@ -2400,6 +2528,38 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> Option<String> {
+        let (resolved, pin) = super::binder::pinned(entry)?;
+        let table = self.mount_table().ok()?;
+        let mounts = Mounts::of(&table, self).ok()?;
+        self.shown(&mounts, entry).ok()?;
+        if !self.stands(&mounts, entry, &resolved, &pin) {
+            return None;
+        }
+        #[cfg(test)]
+        JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+        let file = reopened_regular(entry.as_os_str(), &pin, false).ok()?;
+        Some(Self::bounded(file, limit)?.trim().to_owned())
+    }
+
+    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return true;
+        }
+        let (base, own) = match entry.starts_with(&self.proc) {
+            true => (&self.proc, "proc"),
+            false => (&self.sys, "sysfs"),
+        };
+        let Some((root, _)) = self.placed(mounts, base) else {
+            return false;
+        };
+        let (Ok(place), Ok(below)) = (Place::of(pin), resolved.strip_prefix(root)) else {
+            return false;
+        };
+        mounts.lists(place.mount, own, below)
+    }
+
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
     /// that order, each the kernel's own as [`shown`](Self::shown) judges
     /// it under one read of the calling thread's mount table. The native
@@ -3562,6 +3722,14 @@ fn walk_names(
     Some(true)
 }
 
+#[cfg(test)]
+type Judged = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+}
+
 /// `Mount` borrows fields from one `mountinfo` record, preserving any
 /// kernel octal escapes.
 #[derive(Clone, Copy)]
@@ -3859,6 +4027,17 @@ impl<'a> Mounts<'a> {
             .collect::<Vec<_>>();
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+
+    pub(super) fn lists(&self, id: u64, own: &str, entry: &Path) -> bool {
+        let above = |mount: &Mount<'_>| {
+            let point = mount.point();
+            entry.starts_with(point.strip_prefix("/").unwrap_or(&point))
+        };
+        let table = self.table.iter().enumerate();
+        table
+            .filter(|(_, mount)| mount.id == id && mount.kind == own && above(mount))
+            .any(|(index, _)| self.reachable(index))
     }
 
     /// Whether the one mount an entry's lookup reaches below a base is the
