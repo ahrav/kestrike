@@ -29,6 +29,8 @@ use crate::storage::store::{Store, WatermarkLog};
 use crate::storage::{Disk, Platform};
 
 pub const STATUS_US: u64 = 1_000_000;
+/// `PROGRESS_US` equals ten times `RESTART_GRACE_US`.
+pub const PROGRESS_US: u64 = 600_000_000;
 
 /// The link an owner process publishes its status to and drains its inbox from.
 pub struct Linked<'l> {

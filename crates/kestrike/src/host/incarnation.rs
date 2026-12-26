@@ -1744,6 +1744,7 @@ where
             holder,
             shard,
             run,
+            ended: announce.ended,
             status: cell,
             recovery: *recovery,
             tries,
