@@ -2936,9 +2936,14 @@ fn a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1() {
         let case = |_, _: Option<&[&str]>| String::new();
         Ok(vec![Trace::new("job".into(), 0, None, 0, case, Vec::new())])
     };
-    let answers = answering(libc::SYS_linkat, |_| {
-        // SAFETY: `raise` takes one integer and touches no memory of the caller.
-        unsafe { libc::raise(libc::SIGTERM) };
+    let handled = crate::process::handled_set();
+    crate::process::mask(libc::SIG_BLOCK, &handled).expect("the case's thread blocks the signals");
+    let answers = answering(libc::SYS_linkat, move |_| {
+        let unblocked = crate::process::mask(libc::SIG_UNBLOCK, &handled);
+        if unblocked.is_ok() {
+            // SAFETY: `raise` takes one integer and touches no memory of the caller.
+            unsafe { libc::raise(libc::SIGTERM) };
+        }
         failure(libc::EIO)
     });
     let code = write_pooled(&pool, &directory, &args, traces, accept);
