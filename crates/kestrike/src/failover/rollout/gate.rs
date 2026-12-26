@@ -1249,6 +1249,8 @@ impl Admitted {
 struct Started {
     release: Release,
     authorization: Authorization,
+    /// `rollback` is true when a `Rollback` installed the wave.
+    rollback: bool,
     /// `Gate::parted` sets `lapsed`, and `Gate::start` clears it at the next install. While it is set,
     /// `authorization.until_us` and `highest_us` are times of the predecessor's clock.
     lapsed: bool,
@@ -3011,7 +3013,7 @@ impl Gate {
                     return Some(Reason::Withdrawal);
                 }
             }
-            if let Err(reason) = passed.check(&started.release, &digest) {
+            if let Err(reason) = passed.check(&started.release, &digest, started.rollback) {
                 return Some(reason);
             }
         }
@@ -3487,10 +3489,11 @@ impl Gate {
             let Some(digest) = report.and_then(|report| report.host.build.digest) else {
                 continue;
             };
-            if let Err(reason) = passed.check(&release, &digest) {
+            if let Err(reason) = passed.check(&release, &digest, rollback) {
                 return Decision::Refused(reason);
             }
-            if !requests_read(&release, &digest, &own) {
+            let stalled = rollback && stalls(&release, &digest, observation.owned(fact.host));
+            if stalled || !requests_read(&release, &digest, &own) {
                 return Decision::Refused(Reason::Incompatible);
             }
         }
@@ -3568,6 +3571,7 @@ impl Gate {
         self.wave = Some(Started {
             release,
             authorization,
+            rollback,
             lapsed: false,
             highest_us,
             done,
@@ -4803,15 +4807,28 @@ fn requests_read(release: &Release, digest: &[u8; 32], own: &FormatSet) -> bool 
     (release.formats(digest)).is_none_or(|listed| listed.reads(own, Family::Request))
 }
 
-/// Whether the build of `digest` and the release's target each read every format version the other writes.
-fn formats(release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+fn formats(release: &Release, digest: &[u8; 32], rollback: bool) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::ColdOnMismatch) {
         return Ok(());
     }
     let target = release.formats(&release.target).ok_or(Reason::Digest)?;
     let present = release.formats(digest).ok_or(Reason::Digest)?;
-    compatible(present, target).map_err(|_| Reason::Incompatible)
+    compatible(present, target, rollback).map_err(|_| Reason::Incompatible)
+}
+
+/// `stalls` returns true when the build of `digest` writes a [`Family::Link`] version outside the target's
+/// readable set and `owned` yields at least two records.
+fn stalls<'a>(
+    release: &Release,
+    digest: &[u8; 32],
+    mut owned: impl Iterator<Item = &'a ShardRecord>,
+) -> bool {
+    let sets = release
+        .formats(&release.target)
+        .zip(release.formats(digest));
+    sets.is_some_and(|(target, present)| !target.reads(present, Family::Link))
+        && owned.nth(1).is_some()
 }
 
 /// `format_fault` returns the first format fault for `Start` or `Rollback`.
@@ -4820,6 +4837,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
     let (Command::Start { release, .. } | Command::Rollback { release, .. }) = command else {
         return None;
     };
+    let rollback = matches!(command, Command::Rollback { .. });
     let Some(target) = release.formats(&release.target) else {
         let digest = release.target;
         return Some(Detail::Digest { host: None, digest });
@@ -4837,10 +4855,19 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
             let read = requests_read(release, &digest, &own);
             (!read).then_some(Detail::OwnWrites { family, digest })
         };
+        let stalled = || {
+            let stalled = rollback && stalls(release, &digest, observation.owned(host));
+            let refusal = compatible(release.formats(&digest)?, target, false).err()?;
+            stalled.then_some(Detail::Incompatible {
+                host,
+                digest,
+                refusal,
+            })
+        };
         let mut listed = || {
-            passed.check(release, &digest).err()?;
-            let refusal =
-                (release.formats(&digest)).and_then(|present| compatible(present, target).err());
+            passed.check(release, &digest, rollback).err()?;
+            let refusal = (release.formats(&digest))
+                .and_then(|present| compatible(present, target, rollback).err());
             Some(match refusal {
                 Some(refusal) => Detail::Incompatible {
                     host,
@@ -4853,7 +4880,7 @@ fn format_fault(command: &Command, observation: &Observation<'_>) -> Option<Deta
                 },
             })
         };
-        listed().or_else(unread)
+        listed().or_else(stalled).or_else(unread)
     })
 }
 
@@ -4866,11 +4893,16 @@ struct Passed([Option<[u8; 32]>; 2]);
 
 impl Passed {
     /// The answer of [`formats`] for `digest`, read from the pass where the digest already passed.
-    fn check(&mut self, release: &Release, digest: &[u8; 32]) -> Result<(), Reason> {
+    fn check(
+        &mut self,
+        release: &Release,
+        digest: &[u8; 32],
+        rollback: bool,
+    ) -> Result<(), Reason> {
         if self.0.contains(&Some(*digest)) {
             return Ok(());
         }
-        formats(release, digest)?;
+        formats(release, digest, rollback)?;
         self.0 = [Some(*digest), self.0[0]];
         Ok(())
     }
