@@ -1791,7 +1791,7 @@ fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_lea
                     );
 
                     let tenure = (owner.tenure().shard(), owner.tenure().get());
-                    let none = LoadedEnds::assumed(tenure, viewed.active, &[]);
+                    let none = LoadedEnds::assumed(tenure, closed.active, &[]);
                     let ends = duties.ends.replace(none);
                     duties.open_again = true;
                     roll.viewed = Some(closed);
