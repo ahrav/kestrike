@@ -1150,6 +1150,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Codec`] when `next` does not encode. After
     /// the request: [`StoreError::Refused`] when the store refused the write, [`StoreError::Unknown`] when its outcome
     /// is unknown, and [`StoreError::Regression`] or [`StoreError::Log`] after the store committed it.
+    /// If [`Tracked::admits`] rejects `next`, `replace` returns [`StoreError::Successor`] before its request.
     pub fn replace<R: Tracked>(&mut self, read: &Read<R>, next: R) -> Result<Read<R>, StoreError> {
         let written = self.replace_one(read, next);
         self.settle_one(written)

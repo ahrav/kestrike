@@ -379,11 +379,23 @@ pub struct ListedLayout {
 pub(crate) const RECEIPT_VERSION: u16 = 1;
 /// The format of a receipt that carries a [`FenceMark`].
 pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
-/// Outside tests, fence-mark writes require `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`.
+/// Outside tests, a write may introduce a [`FenceMark`] only where `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`
+/// ([`marks_written`]).
 pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
+/// The format of a receipt that carries a [`JudgedTenure`].
 pub(crate) const RECEIPT_JUDGED_VERSION: u16 = 3;
-/// Outside tests, judged-tenure writes require `RECEIPT_JUDGED_WRITE_MAX >= RECEIPT_JUDGED_VERSION`.
+/// Outside tests, a write may introduce a [`JudgedTenure`] only where
+/// `RECEIPT_JUDGED_WRITE_MAX >= RECEIPT_JUDGED_VERSION` ([`judged_written`]).
 pub(crate) const RECEIPT_JUDGED_WRITE_MAX: u16 = RECEIPT_VERSION;
+
+const _: () = assert!(
+    matches!(RECEIPT_WRITE_MAX, RECEIPT_VERSION | RECEIPT_FENCE_VERSION)
+        && matches!(
+            RECEIPT_JUDGED_WRITE_MAX,
+            RECEIPT_VERSION | RECEIPT_JUDGED_VERSION
+        ),
+    "a receipt ceiling is format 1 or its own mark's format"
+);
 
 #[cfg(test)]
 thread_local! {
@@ -405,7 +417,7 @@ impl WriterHeld {
     }
 
     fn hold(writer: &'static std::thread::LocalKey<core::cell::Cell<bool>>) -> Self {
-        writer.set(false);
+        assert!(writer.replace(false), "one guard holds a mark's writer");
         Self(writer)
     }
 }
@@ -509,7 +521,7 @@ pub struct FenceMark {
     pub origin_us: u64,
 }
 
-/// Identifies the tenure whose device the loss judgement concerns.
+/// The tenure of the lost volume, whose generation is one below [`Request::generation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JudgedTenure {
     pub owner: Host,
