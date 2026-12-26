@@ -30,7 +30,7 @@ use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::observe::{Observation, ShardRecords};
 use crate::failover::zone_loop::plan::refuses;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -158,16 +158,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
             }
-            let tenure = held_tenure(Target::of(&records.record));
-            let serves = records.entries.iter().any(|(host, entry)| {
-                *host == holder
-                    && entry.volume == volume
-                    && entry.phase == Some(Phase::Serving)
-                    && tenure.is_some()
-                    && entry.tenure == tenure
-                    && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
-            });
-            let owner = owner_of(holder, serves);
+            let owner = owner_of(holder, owner_serves(records));
             let orphaned = lost(holder) && live(standby);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
@@ -218,4 +209,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let names = |run: &Run| run.owner == host || run.standby == host;
         self.survey.named.retain(|_, run| !names(run));
     }
+}
+
+pub(super) fn owner_serves(records: &ShardRecords) -> bool {
+    let (holder, volume) = (records.record.owner, records.record.active);
+    let tenure = held_tenure(Target::of(&records.record));
+    records.entries.iter().any(|(host, entry)| {
+        *host == holder
+            && entry.volume == volume
+            && entry.phase == Some(Phase::Serving)
+            && tenure.is_some()
+            && entry.tenure == tenure
+            && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+    })
 }
