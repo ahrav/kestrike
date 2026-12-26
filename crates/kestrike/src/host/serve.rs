@@ -508,6 +508,14 @@ impl Progress {
         }
     }
 
+    /// The metadata commands the device answered: those that completed, and the warm reads that ended in the NVMe status Unrecovered Read Error.
+    fn answered<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> u64 {
+        let report = owner.volume_report();
+        report.metadata_done + report.metadata_unreadable
+    }
+
     fn due<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -515,7 +523,7 @@ impl Progress {
     ) -> bool {
         let renews = self.until_us.is_some_and(|until| at_us <= until);
         let loading = renews && at_us >= self.due_us && owner.readiness().initializing();
-        loading && owner.volume_report().metadata_done > self.done
+        loading && Self::answered(owner) > self.done
     }
 
     fn published<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
@@ -523,7 +531,7 @@ impl Progress {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         at_us: u64,
     ) {
-        self.done = owner.volume_report().metadata_done;
+        self.done = Self::answered(owner);
         self.due_us = at_us.saturating_add(STATUS_US);
     }
 }

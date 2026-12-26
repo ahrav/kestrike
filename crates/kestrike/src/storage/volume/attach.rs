@@ -197,6 +197,8 @@ pub struct VolumeReport {
     pub metadata_done: u64,
     /// Metadata terminals that reported `Failed`, `Quiesced` or `Abandoned`, a retried `Failed` terminal included.
     pub metadata_failed: u64,
+    /// Warm reads of named-slot units or suffix blocks whose terminal reported the NVMe status Unrecovered Read Error; each also counts in `metadata_failed`.
+    pub metadata_unreadable: u64,
     /// Following reads the table accepted.
     pub following_sent: u64,
     /// Following reads whose terminal reported `Failed`.

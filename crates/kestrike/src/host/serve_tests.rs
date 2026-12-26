@@ -80,7 +80,19 @@ pub(crate) fn warm_volume_holding(
     } else {
         suffix_block
     };
-    warm_volume_encoded(region(), (certified, end), records, &[encode])
+    warm_volume_encoded(4, region(), (certified, end), records, &[encode])
+}
+
+/// [`warm_volume`] whose named checkpoint covers objects `1..=48`.
+pub(crate) fn warm_volume_wide() -> (Shared, Media) {
+    let (store, media, _) = warm_volume_encoded(
+        48,
+        region(),
+        (1, 1),
+        |replace, _| vec![replace],
+        &[suffix_block],
+    );
+    (store, media)
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
@@ -94,6 +106,7 @@ pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Sha
     );
     assert!(certified <= end, "the certified end lies within the suffix");
     warm_volume_encoded(
+        4,
         region(),
         (certified, end),
         |replace, _| vec![replace],
@@ -132,10 +145,11 @@ pub(crate) fn warm_volume_at(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    warm_volume_encoded(start, (certified, end), records, &[suffix_block])
+    warm_volume_encoded(4, start, (certified, end), records, &[suffix_block])
 }
 
 fn warm_volume_encoded(
+    count: u8,
     start: u64,
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
@@ -143,8 +157,12 @@ fn warm_volume_encoded(
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let (a, replace) = tenure_replacing(
+        capturing,
+        count,
+        |n| content(n, n),
+        Some((2, content(2, 0xee))),
+    );
     let replace = replace.expect("the replacement's record");
     let new_unit = replacement_unit(&replace);
     let recorded = [Suffix {

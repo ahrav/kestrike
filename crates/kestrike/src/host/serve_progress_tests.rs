@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::tests::{Wire, attachment, endpoint, inline, warm_volume_with};
+use super::tests::{Wire, attachment, endpoint, inline, warm_volume_wide, warm_volume_with};
 use super::{Handover, Unbrought, bring_up};
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
@@ -20,20 +20,25 @@ use crate::host::recover::Role;
 use crate::host::recover_tests::{own_holds, recovered_on, role_pair, tenure};
 use crate::host::serve::tests::host_over;
 use crate::host::{Exit, HostGate};
-use crate::storage::device::sim::SimControl;
+use crate::storage::device::DeviceStatus;
+use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::gate_fixture::{Ticking, arena_with};
+use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::shard;
-use crate::storage::warm_sim::storage;
-use crate::storage::{EngineBudget, Operation, ServingClock};
+use crate::storage::warm_sim::{layout, storage};
+use crate::storage::{EngineBudget, IO_UNIT, Operation, ServingClock};
 
 const STEP_US: u64 = 5_000_000;
 const WINDOW_US: u64 = 1_000_000;
+/// The NVMe status Unrecovered Read Error: status code type 2, status code 0x81.
+const UNREADABLE: DeviceStatus = DeviceStatus::Nvme((2 << 9) | (0x81 << 1));
 
 struct Turn {
     at: u64,
     taken: Option<Status>,
     healthy: bool,
     reads: usize,
+    unreadable: usize,
     cell: Option<Phase>,
     reports: usize,
 }
@@ -112,10 +117,32 @@ fn risen(
 fn risen_in(
     clocked: Turns,
     (label, damaged, taking): (Option<Ended>, bool, bool),
-    mut device: impl FnMut(u64, &SimControl),
+    device: impl FnMut(u64, &SimControl),
     stop_at: Option<u64>,
 ) -> Risen {
     let (store, media, _) = warm_volume_with(damaged);
+    risen_over(
+        (store, media, false),
+        clocked,
+        (label, taking),
+        device,
+        stop_at,
+    )
+}
+
+fn ended_unreadable(control: &SimControl) -> usize {
+    let events = control.capture().events;
+    let unreadable = |event: &&Captured| matches!(event, Captured::Delivered { status, .. } if *status == UNREADABLE);
+    events.iter().filter(unreadable).count()
+}
+
+fn risen_over(
+    (store, media, captures): (Shared, Media, bool),
+    clocked: Turns,
+    (label, taking): (Option<Ended>, bool),
+    mut device: impl FnMut(u64, &SimControl),
+    stop_at: Option<u64>,
+) -> Risen {
     let registry = own_holds();
     let placement = [
         (a_host(), Partition(1)),
@@ -149,6 +176,7 @@ fn risen_in(
             taken,
             healthy: agent.healthy(now),
             reads: control.map_or(0, |control| control.delivered(Operation::Read)),
+            unreadable: control.map_or(0, ended_unreadable),
             cell: link.status.hold().map(|status| status.phase),
             reports: reports.iter().filter(|name| **name == "report").count(),
         });
@@ -166,7 +194,7 @@ fn risen_in(
     let served = Rc::new(Cell::new(0_u64));
     let serving = Box::new(Following(Rc::clone(&served)));
     let marks = (&mut attempts, 0);
-    let acquired = tenure(recovered_on(
+    let mut acquired = tenure(recovered_on(
         Role::Restart,
         &store,
         disk,
@@ -175,6 +203,7 @@ fn risen_in(
         serving,
         marks,
     ));
+    acquired.capturing(captures);
     turned(WINDOW_US, true, Some(&control));
     time.set(WINDOW_US + clocked.behind);
     let volume_storage = storage(1);
@@ -331,6 +360,55 @@ fn a_device_that_stops_in_the_middle_of_a_load_reads_unhealthy_one_grace_behind_
             && unhealthy <= last_status + RESTART_GRACE_US + STEP_US,
         "the last status at {last_status} and the bit false at {unhealthy}"
     );
+}
+
+#[test]
+fn a_lost_unit_whose_reads_together_pass_the_restart_grace_keeps_its_host_healthy() {
+    let (store, media) = warm_volume_wide();
+    let named = shard_now(&store).checkpoint.expect("a named checkpoint");
+    let second = layout().prefix_unit(named.slot, 2);
+    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    let alone = Cell::new(true);
+    let mut paced = pace(5);
+    let unreadable = |turn: u64, control: &SimControl| {
+        for event in &control.capture().events {
+            if let Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } = *event
+                && (device.start()..device.start() + u64::from(device.byte_len())).contains(&unit)
+            {
+                alone.set(alone.get() && device.byte_len() as usize == IO_UNIT);
+                let _ = control.try_fault(token, Fault::Status(UNREADABLE));
+            }
+        }
+        paced(turn, control);
+    };
+    let volume = (store, media, true);
+    let risen = risen_over(volume, PLAIN, (None, true), unreadable, None);
+    assert!(risen.live, "{:?}", risen.exit);
+    let returned = |turn: &Turn| turn.reads - turn.unreadable;
+    let (mut longest, mut from) = ((0, 0), &risen.turns[0]);
+    for turn in &risen.turns {
+        if returned(turn) > returned(from) {
+            from = turn;
+        }
+        longest = longest.max((turn.at - from.at, turn.unreadable - from.unreadable));
+    }
+    let last = risen.turns.last().expect("the last turn");
+    assert_eq!(
+        (last.unreadable, longest.1, alone.get()),
+        (3, 3, true),
+        "premise: three reads of the unit alone, one and the fixture's two retries, ended unreadable in a row"
+    );
+    assert!(
+        longest.0 > RESTART_GRACE_US + STEP_US,
+        "premise: the device returned no read for {} us",
+        longest.0
+    );
+    assert_eq!(first_unhealthy(&risen), None);
 }
 
 #[test]

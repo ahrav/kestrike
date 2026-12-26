@@ -1184,6 +1184,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         if status.unrecovered_read()
                 );
                 drop(ended);
+                self.report.metadata_unreadable += u64::from(unreadable);
                 let end = match unreadable {
                     true => super::warm::SlotEnd::Unreadable,
                     false => super::warm::SlotEnd::Failed,
