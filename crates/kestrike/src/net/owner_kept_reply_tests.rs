@@ -2,7 +2,7 @@
 //!
 //! An owner takes an authenticated HELLO in every authority state and sends a bootstrap reply only while it serves, so the CHALLENGE to a HELLO it took while recovering waits in the peer's reply slot. The cases turn one owner and one client over one link, or two clients over two, on turn times each case passes in, and read the slot, the waiting count and the link at the owner's observation of each change of its authority:
 //!
-//! - The kept edge: the last observed pair is `Recovering` with a token and the new pair is `Serving` with that token equal in every field. A slot that holds the CHALLENGE of its peer's pending handshake stays, each peer's slot judged against that peer's handshake. On a link that takes every frame, under an open window and with a control credit free, it leaves at the first serving poll. The reply round visits a waiting reply only while a control credit is left, of which a turn has half the owner's batch less its ownership replies, so a spent control budget leaves it in its slot for a later poll. Under a closed window, or behind a send of which the link takes no frame, it waits in its slot. A slot whose handshake ended or names other values, and a READY in a slot, are retired there with nothing sent.
+//! - The kept edge: the last observed pair is `Recovering` with a token and the new pair is `Serving` with that token equal in every field. A slot that holds the CHALLENGE of its peer's pending handshake stays, each peer's slot judged against that peer's handshake. On a link that takes every frame, under an open window and with a control credit free, it leaves at the first serving poll. The reply round visits a waiting reply only while a control credit is left, of which a turn has half the owner's batch less its ownership replies, so a spent control budget leaves it in its slot for a later poll. Under a closed window, or behind a send of which the link takes no frame, it waits in its slot; a send that the link ends with an error frees the slot unsent. A slot whose handshake ended or names other values, and a READY in a slot, are retired there with nothing sent.
 //! - Every other change retires the slot and lowers the count: another token at the step to serving, a token that differs only in a field the tenure's projection drops, no token ahead of the fencing boundary, the step into `Recovering` under the token a machine held ahead of the boundary, `Serving` observed straight behind `PreBoundary` under that one token, and a step to `Closed` or `Withdrawn` under the unchanged token.
 //! - Under the request driver's session policy the kept CHALLENGE reaches a client whose record reads down behind its failed opening, and the handshake it resumes is the one activation of both ends.
 
@@ -1111,7 +1111,7 @@ fn a_closed_window_leaves_the_kept_challenge_waiting_in_its_slot() {
     });
 }
 
-/// Behind a link that takes no frame of a send the kept CHALLENGE waits in its slot through each serving poll, and it leaves at the first poll whose send the link takes. Each of the eight polls offers the frame once: the link's count of sends of which it took no frame rises by one at each, where the slot and the empty link alone would pass an owner that left a poll out. The link's fault is the one that takes no frame; a send the link ends with an error is a failed send, which frees the slot of any waiting reply unsent, and no case of this file runs it. The client, whose opening failed while the owner recovered, is then active under that handshake with no further HELLO.
+/// Behind a link that takes no frame of a send the kept CHALLENGE waits in its slot through each serving poll, and it leaves at the first poll whose send the link takes. Each of the eight polls offers the frame once: the link's count of sends of which it took no frame rises by one at each, where the slot and the empty link alone would pass an owner that left a poll out. The link's fault is the one that takes no frame; a send the link ends with an error is a failed send, which frees the slot of any waiting reply unsent, and the case below runs it. The client, whose opening failed while the owner recovered, is then active under that handshake with no further HELLO.
 #[test]
 fn a_link_that_takes_no_frame_leaves_the_kept_challenge_waiting_until_it_takes_one() {
     recovering(|mut scene| {
@@ -1156,6 +1156,41 @@ fn a_link_that_takes_no_frame_leaves_the_kept_challenge_waiting_until_it_takes_o
         }
         assert_eq!(scene.client.state(), SessionState::Active);
         scene.one_session_of(last);
+    });
+}
+
+/// A send that the link ends with an error is a failed send, which frees the kept CHALLENGE's slot unsent, as for any waiting reply. The step keeps the reply; the first serving poll offers it, the link ends that send with an error, and the owner counts one failed send and none sent, with the slot free and the waiting count lowered by one. The next poll, on a link that takes every frame again, sends nothing for the peer.
+#[test]
+fn a_send_the_link_ends_with_an_error_frees_the_kept_challenge_s_slot_unsent() {
+    recovering(|mut scene| {
+        scene.client.session(0);
+        scene.client.session(0);
+        scene.recover_until_the_opening_fails();
+        let waiting = scene.owner.replies[0].expect("a reply waits");
+        // The slot, the waiting count, the owner's sent and failed sends, and the link toward the client.
+        let read = |scene: &Scene<'_, '_>| {
+            let sends = (scene.owner.report.sent, scene.owner.report.failed);
+            let slot = (scene.owner.replies[0], scene.owner.waiting);
+            (slot, sends, scene.toward_client())
+        };
+        let (errs, takes) = (
+            Faults {
+                error: 100,
+                ..Faults::default()
+            },
+            Faults::default(),
+        );
+        scene.net.borrow_mut().set_faults(TOWARD_CLIENT, errs);
+        scene.serve();
+        scene.observe();
+        let kept = ((Some(waiting), 1), (0, 0), Vec::new());
+        assert_eq!(read(&scene), kept, "premise: the step keeps the reply");
+        scene.owner_turn();
+        let freed = ((None, 0), (0, 1), Vec::new());
+        assert_eq!(read(&scene), freed, "a failed send: the slot and the count");
+        scene.net.borrow_mut().set_faults(TOWARD_CLIENT, takes);
+        scene.owner_turn();
+        assert_eq!(read(&scene), freed, "the next poll sends nothing");
     });
 }
 
