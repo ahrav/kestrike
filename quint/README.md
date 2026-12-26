@@ -2672,8 +2672,9 @@ them; the read the host holds; the successes it adopted; the leading bytes of
 each slot, as many as its capture staged, against the staged units, or at a
 slot no capture wrote the bytes the image was made with; the stages made and
 their count; and `ev`, which tells a staged capture from each refusal. At
-`recover` the load must be warm with no damage, withhold nothing, be one that
-installs, and hold the rows the named capture staged. The set's slots and its
+`recover` the slot reader's load must be warm with no damage, withhold nothing,
+read as installable by the reader's own report, and hold the rows the named
+capture staged. The replay installs no load. The set's slots and its
 quarantine are compared at the 36 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
@@ -2718,9 +2719,10 @@ model. Nor do they reach a write submitted at a version the record has
 passed, so no call returns the store's refusal; a parked write that commits
 when it is applied, since each of the three is refused on its version; a
 `read` that returns a record the host does not already hold; a success that
-leaves the set unshrunk; a cold recovery; or a damaged slot. The store's
-exact-version condition is the double's, and the image loses, tears or delays
-no unit write.
+leaves the set unshrunk; a cold recovery; a damaged slot; or the install of a
+load, since the replay ends at the slot reader's report and starts no warm
+bootstrap. The store's exact-version condition is the double's, and the image
+loses, tears or delays no unit write.
 
 A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
 `confirmExact`, whose Confirm is parked, at state 5 on `inflight`; one that

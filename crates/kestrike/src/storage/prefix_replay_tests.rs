@@ -43,8 +43,8 @@
 //! - `content`: for each slot, the capture whose staged units its leading bytes equal. `written` and `submits`: the
 //!   stages made, each by its slot, its data units and its capture, and their count.
 //! - `ev`: at a `capture`, whether the constructor staged or which refusal it gave. `recovered`: at `recover`, warm
-//!   where the load has no damage and its verdict is warm. Such a load must be one that installs, with nothing
-//!   withheld, and its entries the rows the named capture staged.
+//!   where the load has no damage and its verdict is warm. Such a load must read as installable by the reader's own
+//!   report, with nothing withheld, and its entries the rows the named capture staged.
 //!
 //! `succeeded`, `submits` and the capture in `written` are the driver's own: the replies it adopted and the stages the
 //! constructor gave it. So is a write's number, in each variable that holds one: the driver counts its submissions, and
@@ -68,7 +68,8 @@
 //! No trace takes `stale`: a written slot never becomes free in the unchanged model, so no later capture writes it.
 //! No write is submitted at a version the record has passed, so no call returns the store's refusal. No parked write
 //! commits when it is applied: each is refused on its version. Each `read` returns the record the host already holds, no
-//! success leaves the set unshrunk, and every `recover` is warm.
+//! success leaves the set unshrunk, and every `recover` is warm. No load is installed: the replay ends at the slot
+//! reader's report and starts no warm bootstrap.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -675,8 +676,8 @@ impl Driver {
     }
 
     /// The model's name of the load of the checkpoint the stored record names, read from the image alone: warm where the
-    /// load has no damage and its verdict is warm. Such a load must install, with nothing withheld, and hold the rows
-    /// the named capture staged.
+    /// load has no damage and its verdict is warm. Such a load must read as installable by the reader's own report, with
+    /// nothing withheld, and hold the rows the named capture staged. The replay installs no load.
     fn recover(&self, world: &World) -> Result<&'static str, String> {
         let (_, record) = stored(&world.store.double);
         let mut named = record.checkpoint.ok_or("recover: no checkpoint named")?;
