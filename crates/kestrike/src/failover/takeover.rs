@@ -15,6 +15,9 @@
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
+//!    Behind the fence mark's check the step ends with the one check that reads the store: the coverage page at the
+//!    index of the step-1 record's page count is absent or unwritten (`Fencing::count_stands`), so the record's
+//!    count was not lowered below a page a tenure fenced (COUNT-STANDS in `storage::page_coverage`).
 //! 3. The takeover CAS ([`Client::take_over`]): owner `:= this host`, `E: n -> n + 1`, no standby, by an exact-version
 //!    compare-and-swap on the step-1 read, and proceed only on its acknowledged success; the session is
 //!    `g·2^32 + 2n + 2`.
@@ -150,8 +153,10 @@
 //!   host's pair holding. That restart refuses a single-reach record, a record past the bound and a suffix-only
 //!   record in its step 1, and, where it passes its step 1 and the local record's step, a checkpoint the layout
 //!   cannot hold and a page cap below the empty page at its step 2, each ahead of its device and its bump, as
-//!   `restart::Check` states for each. The hold lasts for the run that makes it: a restart reads the record it
-//!   finds as its first, so over a record whose page count alone was lowered it completes at that count. The
+//!   `restart::Check` states for each. A page count lowered on the final read refuses there by the successor rule,
+//!   and the restart that follows, which reads the lowered count as its first, refuses it at its step 2 where a
+//!   written page stands past the count (COUNT-STANDS), so no later run adopts a count lowered below a page a
+//!   tenure fenced. The
 //!   sequence drops the record that the shard read ahead of the preempt returns and checks that read's tenure and
 //!   active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
@@ -235,7 +240,8 @@ pub trait Device {
 /// The check that refused. No variant requests a retirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
-    /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
+    /// A record read failed: step 1, step 2's read of the coverage page at the record's page count, a volume
+    /// reread after a Report, or a shard read of a tenure check. The final
     /// shard read: its record breaks a rule of `Record::succeeds` against the record the compare-and-swap
     /// committed, as `StoreError::Successor` names it, and the takeover refuses ahead of step 9 with the own
     /// tenure (LAST-READ-JUDGED).
@@ -284,7 +290,10 @@ pub enum Check {
     Superseded,
     /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`); the takeover
     /// refuses before its compare-and-swap with no recovery tenure and the record unchanged, so the standby goes
-    /// on waiting and each nomination of the record refuses the same way. The final shard read: its record holds
+    /// on waiting and each nomination of the record refuses the same way. Step 2: a tenure wrote the coverage page
+    /// at the index of the record's page count, so the count was lowered (`Fencing::count_stands`); the takeover
+    /// refuses the same way, and each nomination of the record does until an operator restores the count. The
+    /// final shard read: its record holds
     /// such a `C_page` (LAST-READ-JUDGED). Step 9: the coverage pages could not be fenced under the new session.
     Coverage(FenceRefused),
     /// Step 1: the shard record names suffixes and no checkpoint, which the warm read cannot replay; the takeover
@@ -416,6 +425,12 @@ impl<'a> Takeover<'a> {
             own,
             volume.value().pinned_attach(self.restart.holder.host, own),
         );
+        // COUNT-STANDS: the last check ahead of the compare-and-swap, of the step-1 record's page count. It reads
+        // the store, so it stands behind every check that needs no request: a nomination refused for the
+        // local record or an unmarked fence sends none.
+        Fencing::count_stands(client, shard.value())
+            .map_err(|error| before(Check::Records(error)))?
+            .map_err(|refusal| before(Check::Coverage(FenceRefused::Fencing(refusal))))?;
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {

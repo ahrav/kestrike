@@ -13,6 +13,12 @@
 //! - CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence
 //!   commits, and the fence's read carries its entry, or fails its version condition. So every INVALIDATE an
 //!   earlier tenure acknowledged is in a successor's coverage once the successor fenced every page.
+//! - COUNT-STANDS: CARRY-FORWARD holds over the pages the successor's shard record counts, and a key's page is
+//!   [`page_of`] under that count, so a record whose count was lowered below a page that holds acknowledged intervals
+//!   would have the successor fence, and copy to its warm source, a coverage without them. The shared-reach
+//!   restart and the takeover therefore start no tenure from a record whose count does not stand
+//!   ([`Fencing::count_stands`]): the page at the index of the count is absent, or no tenure has written it. The
+//!   fresh first acquisition and the single-reach sequences take the count of their first read as it stands.
 //! - COVER-BEFORE-SUBMIT: everything a coverage write will block, its interval, a hull or a saturation, enters the
 //!   tenure's coverage before the write is submitted.
 //! - ACK-ON-COMMIT: [`Fencing::cover_page`] returns [`Progress::Done`], the INVALIDATE's acknowledgment point, only on
@@ -1331,7 +1337,8 @@ pub struct Growth {
     pub held_saturated_pages: usize,
 }
 
-/// Why [`Fencing::new`] refuses, checked in this order.
+/// Why a tenure's fencing of a record's pages is refused before any page is fenced: the three refusals of
+/// [`Fencing::new`], checked in this order, and the refusal of [`Fencing::count_stands`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FencingRefusal {
     /// The session's `E` bump was on another shard than the record's.
@@ -1340,6 +1347,9 @@ pub enum FencingRefusal {
     Generation,
     /// The record's `C_page` is smaller than the encoded empty page.
     PageCap,
+    /// The store holds a coverage page that a tenure wrote at the index of the record's page count `B`, one past
+    /// the record's pages: the count was lowered below a fenced page (COUNT-STANDS).
+    PageCount,
 }
 
 /// Why [`Fencing::fenced`] refuses: the fencing's construction, a withdrawing step, or a page still unfenced after
@@ -1651,6 +1661,47 @@ impl Fencing {
             return Err(FencingRefusal::PageCap);
         }
         Ok(page_bytes)
+    }
+
+    /// COUNT-STANDS: whether `record`'s page count `B` stands, so that no coverage page past it holds a tenure's
+    /// write. The shard's creation writes the pages `0..B` ahead of its record and no writer deletes a page, so a
+    /// count lowered to `B` leaves the page at index `B` in place, and the call reads that one page through
+    /// `client`:
+    ///
+    /// - absent: the count was never above `B`, and it stands;
+    /// - empty at [`Version::FIRST`]: no tenure fenced the page. A tenure issues a coverage write only once it
+    ///   fenced every page of its count ([`Fencing::cover_begin`]), and a fence is a write of the page, so no
+    ///   tenure acknowledged an INVALIDATE under a count above `B`, and the count stands;
+    /// - any other page: [`FencingRefusal::PageCount`].
+    ///
+    /// The shared-reach restart and the takeover call it on the record of their first shard read, as the last check
+    /// of their step 2: the restart ahead of its first device command and its bump, the takeover ahead of its
+    /// compare-and-swap. The read is the client's own, so a page the store returns is checked against the
+    /// watermark and raises it.
+    ///
+    /// The call holds against a lowered count alone. A count that was lowered while the page at the new count
+    /// stood unwritten, served under, and then raised again passes it: the page at the raised count is absent,
+    /// and the intervals acknowledged under the lower count lie on pages the raised count does not ask for their
+    /// keys.
+    ///
+    /// # Errors
+    ///
+    /// The outer error is the read's [`StoreError`] other than [`StoreError::Absent`], a page that does not decode
+    /// among them: a read that returned no page passes nothing.
+    pub fn count_stands<S: Store, L: WatermarkLog>(
+        client: &mut Client<S, L>,
+        record: &ShardRecord,
+    ) -> Result<Result<(), FencingRefusal>, StoreError> {
+        let past = Key::Page(record.shard, record.pages.get());
+        match client.read::<CoveragePage>(past) {
+            Err(StoreError::Absent) => Ok(Ok(())),
+            Err(error) => Err(error),
+            Ok(page) => {
+                let unwritten =
+                    page.version() == Version::FIRST && *page.value() == CoveragePage::default();
+                Ok(unwritten.then_some(()).ok_or(FencingRefusal::PageCount))
+            }
+        }
     }
 
     /// The fencing of `record`'s `B` pages by the tenure of `session`, keeping at most `intervals` intervals of one

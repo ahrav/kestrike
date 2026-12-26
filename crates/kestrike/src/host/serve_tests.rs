@@ -2102,16 +2102,21 @@ fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store
     let shard = fresh_tests::shard_record(0).shard;
     let (record, volume) = (Key::Shard(shard), Key::Volume(fresh_tests::holder().volume));
     let recovery = match restart {
-        false => [
+        false => vec![
             (false, volume),
             (false, record),
             (true, volume),
             (true, record),
             (true, record),
         ],
-        true => [
+        // The restart reads the page at the record's page count behind its two record reads.
+        true => vec![
             (false, volume),
             (false, record),
+            (
+                false,
+                Key::Page(shard, fresh_tests::shard_record(0).pages.get()),
+            ),
             (false, volume),
             (true, record),
             (false, volume),

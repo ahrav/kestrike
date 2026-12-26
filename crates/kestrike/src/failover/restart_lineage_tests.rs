@@ -145,7 +145,7 @@ fn a_refused_or_unknown_bump_issues_no_register_or_preempt_and_the_rerun_takes_t
         let mut card = predecessor_holds();
         match arm {
             Some(arm) => {
-                for scheduled in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, arm] {
+                for scheduled in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, arm] {
                     store.schedule(scheduled);
                 }
             }
@@ -562,8 +562,9 @@ fn restarted_through(
 }
 
 /// The lineage arm judges the shard record of its last read, the one its completion fences and reads the warm
-/// source from, by step 2's two last checks. A record put in place at the bumped tenure behind the arm's bump that
-/// names a checkpoint of a later identity at the volume layout's slot count refuses as the arm's confirmation of
+/// source from, by the two checks of step 2's `completable`. A record put in place at the bumped tenure behind the
+/// arm's bump that names a checkpoint of a later identity at the volume layout's slot count refuses as the arm's
+/// confirmation of
 /// `Named`, and so does one that names it in the layout's last slot with one unit past a slot's units, which a
 /// judgment by the slot alone would pass. One whose page cap lies one byte below the encoded empty page refuses
 /// `Coverage`. Each refusal holds with no flip and the bumped tenure as the recovery hint, follows Report #2 with
@@ -801,14 +802,12 @@ fn the_rerun_behind_a_lineage_restart_refused_for_a_lowered_page_count_refuses_b
         let mut device = Card::new();
         device.entries = card.entries.clone();
         let held = refused_at(0, restart().run(&mut rerun, &sample(), &mut device));
-        assert!(
-            matches!(held.check, Check::Coverage(FenceRefused::Fencing(_))),
-            "a new client: {fresh}: {:?}",
-            held.check
-        );
+        let page_count = Check::Coverage(FenceRefused::Fencing(
+            crate::storage::page_coverage::FencingRefusal::PageCount,
+        ));
         assert_eq!(
-            (held.flip, held.recovery),
-            (None, Some(Target::of(&shard_record(6)))),
+            (held.check, held.flip, held.recovery),
+            (page_count, None, Some(Target::of(&shard_record(6)))),
             "a new client: {fresh}"
         );
         assert!(

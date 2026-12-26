@@ -222,7 +222,12 @@ fn history(name: &str) -> (Vec<&'static str>, bool, Driver) {
         "unknown compare-and-swap" => {
             let mut world = World::new(4, false);
             let mut driver = Driver::new(&world);
-            let arms = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }];
+            let arms = [
+                Arm::Pass,
+                Arm::Pass,
+                Arm::Pass,
+                Arm::Timeout { commit: true },
+            ];
             let (refused, path) = take_over(&world, &mut driver, host, (None, &arms));
             let refused = refused.expect_err("an unknown reply refuses the takeover");
             assert_eq!(refused.check, Check::TakeOver(StoreError::Unknown));

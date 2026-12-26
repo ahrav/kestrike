@@ -859,7 +859,7 @@ fn held_at_bump(
     let arena = crate::storage::gate_fixture::arena_with(16, 9);
     let clock = crate::storage::gate_fixture::Ticking::default();
     let read = shard_now(store);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, bump] {
         store.schedule(arm);
     }
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;

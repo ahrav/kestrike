@@ -907,8 +907,9 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
             &store,
             &standby(c_host(), c_record(), &registry, &now),
             &mut |_, _| {
-                // The period's role read and the takeover's step-1 reads pass; its write times out.
-                for arm in [Arm::Pass; 4] {
+                // The period's role read, the takeover's step-1 reads and its read of the page at the record's count
+                // pass; its write times out.
+                for arm in [Arm::Pass; 5] {
                     armed.schedule(arm);
                 }
                 armed.schedule(Arm::Timeout { commit });
@@ -3358,7 +3359,7 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         &store,
         &standby(c_host(), c_record(), &registry, &now),
         &mut |_, _| {
-            for arm in [Arm::Pass; 4] {
+            for arm in [Arm::Pass; 5] {
                 armed.schedule(arm);
             }
             armed.schedule(Arm::Timeout { commit: false });

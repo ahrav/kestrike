@@ -775,7 +775,7 @@ fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
 fn a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it() {
     let store = world();
     let read = shard_now(&store);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
         store.schedule(arm);
     }
     let mut card = restart_tests::Card::new();

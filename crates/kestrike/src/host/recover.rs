@@ -1578,8 +1578,8 @@ enum Coverage {
 }
 
 /// The class of a coverage refusal. A fence that is no activated session shows no later tenure, and parks with the
-/// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, and a
-/// `C_page` below the encoded empty page.
+/// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, a
+/// `C_page` below the encoded empty page, and a page count lowered below a written page.
 fn coverage(refused: &FenceRefused) -> Coverage {
     match refused {
         FenceRefused::Fence(Withdraw::NewerFence { fence, .. })
@@ -1592,7 +1592,9 @@ fn coverage(refused: &FenceRefused) -> Coverage {
             | Withdraw::Malformed { .. }
             | Withdraw::Store(StoreError::Codec(_) | StoreError::Absent),
         )
-        | FenceRefused::Fencing(FencingRefusal::PageCap) => Coverage::Parks,
+        | FenceRefused::Fencing(FencingRefusal::PageCap | FencingRefusal::PageCount) => {
+            Coverage::Parks
+        }
         FenceRefused::Fence(Withdraw::Store(_) | Withdraw::NoPage { .. } | Withdraw::Unpaired)
         | FenceRefused::Fencing(FencingRefusal::Shard | FencingRefusal::Generation)
         | FenceRefused::Unresolved { .. } => Coverage::Sequence,

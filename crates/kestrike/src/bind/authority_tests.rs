@@ -5525,9 +5525,11 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
     assert_eq!(hold_files(&setup), 0, "no hold file at the end");
     assert_eq!(held_at_a_step.get(), 0, "no hold file at any record step");
     assert_eq!(marker_files(&setup), 0);
-    let (volume, pages) = (
+    let (volume, pages, past) = (
         Key::Volume(tests::holder().volume),
         [0, 1].map(|page| Key::Page(shard(), page)),
+        // The page at the record's page count, which the restart reads once behind its two record reads.
+        Key::Page(shard(), 2),
     );
     let shard = Key::Shard(shard());
     let fence = [
@@ -5566,6 +5568,7 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
                 vec![
                     (false, volume),
                     (false, shard),
+                    (false, past),
                     (false, volume),
                     (true, shard),
                     (false, volume)

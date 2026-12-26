@@ -2156,7 +2156,7 @@ fn a_restart_held_behind_an_unknown_bump_hands_its_held_status_over() {
     for held in [false, true] {
         let world = World::warm(false);
         let link: &'static Link = Box::leak(Box::default());
-        for _ in 0..5 {
+        for _ in 0..6 {
             world.store.schedule(Arm::Pass);
         }
         world.store.schedule(Arm::Timeout { commit: true });
@@ -2202,7 +2202,7 @@ fn a_restart_held_behind_an_unknown_bump_hands_its_held_status_over() {
 #[test]
 fn a_clock_that_unwinds_at_the_reading_of_a_held_status_still_hands_the_custody_to_the_stop() {
     let (world, link) = (World::warm(false), Link::default());
-    for _ in 0..5 {
+    for _ in 0..6 {
         world.store.schedule(Arm::Pass);
     }
     world.store.schedule(Arm::Timeout { commit: true });
@@ -5227,7 +5227,7 @@ fn a_final_status_the_cell_refuses_at_its_first_tries_is_handed_over_on_a_later_
             };
             match handing {
                 "held restart" => {
-                    for _ in 0..5 {
+                    for _ in 0..6 {
                         world.store.schedule(Arm::Pass);
                     }
                     world.store.schedule(Arm::Timeout { commit: true });
@@ -7051,8 +7051,11 @@ fn a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_reco
         ("park", (6, 4), vec!["report"]),
     ];
     let read = [Request::Read(volume), Request::Read(record)];
-    // The incarnation's own requests ahead of the stop: the role read, step 1, and the reread behind Report #1.
-    let ahead = [&read[..], &read[..], &read[..1]].concat();
+    // The page at the record's page count, which the restart reads once behind its step 1.
+    let past = [Request::Read(Key::Page(shard, 2))];
+    // The incarnation's own requests ahead of the stop: the role read, step 1, the read of that page, and the
+    // reread behind Report #1.
+    let ahead = [&read[..], &read[..], &past[..], &read[..1]].concat();
     for halts in [false, true] {
         let (world, link) = (World::warm(false), Rc::new(Link::default()));
         let trace = Rc::new(RefCell::new(Vec::new()));

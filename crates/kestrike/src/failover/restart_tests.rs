@@ -1175,7 +1175,7 @@ fn first_report_rows() -> Vec<Case> {
 /// arm holds with no flip. The hint names the step-1 target, or the bumped target once the client saw the commit.
 fn bump_rows() -> Vec<Case> {
     let bump = |name, arm, moved| Case {
-        arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, arm],
+        arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, arm],
         moved,
         flip: Flip::None,
         recovery: Flip::Read,
@@ -1689,6 +1689,7 @@ fn crash_at_each_step() {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Pass);
+                store.schedule(Arm::Pass);
                 store.schedule(arm);
                 let refused = restart()
                     .run(&mut client(&store), &sample(), &mut card)
@@ -1950,6 +1951,7 @@ fn a_late_commit_of_an_earlier_bump_refuses_the_rerun_and_the_next_run_takes_the
     let store = store(shard_record(n), volume_record());
     let read = Target::of(&shard_record(n));
     let mut card = Card::new();
+    store.schedule(Arm::Pass);
     store.schedule(Arm::Pass);
     store.schedule(Arm::Pass);
     store.schedule(Arm::Pass);
@@ -3257,8 +3259,8 @@ fn a_report_with_nobody_holding_is_judged_against_the_reread() {
         }
         let store = self::store(shard_record(4), seed());
         let passes = match step {
-            ReportStep::First => 2,
-            ReportStep::Second => 4,
+            ReportStep::First => 3,
+            ReportStep::Second => 5,
         };
         for _ in 0..passes {
             store.schedule(Arm::Pass);
@@ -3296,7 +3298,7 @@ fn failed_rereads_after_a_report_request_no_flip_or_show_no_successor() {
         ..holder(standby_pair(), 2)
     };
     let store = self::store(shard_record(4), volume_record());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
         store.schedule(arm);
     }
     let mut card = Card::new();
@@ -3312,7 +3314,14 @@ fn failed_rereads_after_a_report_request_no_flip_or_show_no_successor() {
     assert_eq!(shard_now(&store).attempts, 4);
 
     let store = self::store(shard_record(4), volume_record());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
+    for arm in [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Unavailable,
+    ] {
         store.schedule(arm);
     }
     let mut card = Card::new();
@@ -3333,7 +3342,7 @@ fn failed_rereads_after_a_report_request_no_flip_or_show_no_successor() {
     assert_eq!(shard_now(&store).attempts, 5);
 
     let store = self::store(shard_record(4), with_standby());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
         store.schedule(arm);
     }
     let mut card = Card::new();
@@ -3755,14 +3764,12 @@ fn a_restart_over_a_page_count_lowered_below_a_written_page_refuses_before_its_b
     let mut card = Card::new();
     let result = restart().run(&mut client(&store), &sample(), &mut card);
     let refused = refused_at(0, result);
-    assert!(
-        matches!(refused.check, Check::Coverage(FenceRefused::Fencing(_))),
-        "{:?}",
-        refused.check
-    );
+    let page_count = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCount,
+    ));
     assert_eq!(
-        (refused.flip, refused.recovery),
-        (None, Some(Target::of(&lowered)))
+        (refused.check, refused.flip, refused.recovery),
+        (page_count, None, Some(Target::of(&lowered)))
     );
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(
@@ -3898,7 +3905,8 @@ fn the_layout_holds_a_named_checkpoint_by_its_own_slot_count_and_slot_units() {
     assert!(layout_holds(&shard_record(2), &layout));
 }
 
-/// Control of step 2's two last checks, for the page cap: a restart that skips them (`Plant::NoPreflight`) bumps and
+/// Control of the two checks of step 2's `completable`, for the page cap: a restart that skips them
+/// (`Plant::NoPreflight`) bumps and
 /// runs every device step before its fencing refuses the cap, so the recovery hint names the bumped tenure and the
 /// case's assertion on the hint fails.
 #[test]
@@ -3910,7 +3918,8 @@ fn negative_control_a_restart_that_skips_its_preflights_bumps_before_it_refuses_
     );
 }
 
-/// Control of step 2's two last checks, for the named checkpoint: a restart that skips them (`Plant::NoPreflight`)
+/// Control of the two checks of step 2's `completable`, for the named checkpoint: a restart that skips them
+/// (`Plant::NoPreflight`)
 /// runs every device step over a checkpoint at the layout's slot count and reaches FB, so the case's assertion of
 /// the empty device log fails.
 #[test]
@@ -4879,8 +4888,9 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
     assert_eq!(cold.checkpoint, None);
     let lost = same_runs_whatever_the_tally(
         |arms, preload, plant| restart_over_a_tally(cold, arms, preload, plant),
-        // The volume read, the shard read and the volume reread after Report #1 precede the bump.
-        (3, Arm::Timeout { commit: false }),
+        // The volume read, the shard read, the read of the page at the record's count and the volume reread after
+        // Report #1 precede the bump.
+        (4, Arm::Timeout { commit: false }),
         Target::of(&shard_record(5)),
         false,
         |refused| refused.check == Check::Bump(StoreError::Unknown),
@@ -4910,7 +4920,8 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
 }
 
 /// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its
-/// device behind its volume read and its shard read, and the armed restart issues one start ahead of both reads
+/// device behind its volume read, its shard read and its read of the page at the record's count, and the armed
+/// restart issues one start ahead of those reads
 /// and then every request and command of the unarmed restart in their order, its start behind the reads among
 /// them, with the unarmed restart's result, shard record and log writes.
 #[test]
@@ -4922,13 +4933,14 @@ fn the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_resta
     assert!(unarmed.result.is_ok(), "{:?}", unarmed.result);
     let start = Request::Device("start");
     assert_eq!(
-        unarmed.requests[..3],
+        unarmed.requests[..4],
         [
             Request::Read(Key::Volume(volume_id())),
             Request::Read(Key::Shard(shard())),
+            Request::Read(Key::Page(shard(), shard_record(4).pages.get())),
             start.clone(),
         ],
-        "the unarmed restart starts its device behind its volume read and its shard read"
+        "the unarmed restart starts its device behind its record reads and its read of the page at the count"
     );
     assert_eq!(unarmed.commands, FULL);
     let mut expected = unarmed;

@@ -11230,7 +11230,7 @@ fn a_restart_that_holds_after_its_refused_takeover_committed_blocks_the_shard_an
 }
 
 /// Over a stalled volume the process whose takeover committed keeps the shard whichever exit ends its next
-/// incarnation. s3's volume stalls, and H3's restart holds. H0's requests then take queued arms: the four reads and
+/// incarnation. s3's volume stalls, and H3's restart holds. H0's requests then take queued arms: the five reads and
 /// the write of its takeover's period and both reads of its next incarnation's role read pass, and that
 /// incarnation's own first record read inside `host::recover` is unavailable. The period's first Report gets no
 /// completion and the period ends `Rerun(Takeover)` with its write committed; the next incarnation ends
@@ -11242,7 +11242,7 @@ fn a_takeover_s_next_incarnation_that_ends_at_a_rerun_exit_over_a_stalled_volume
         |fleet, live, slots| {
             fleet.fail_volume(live, slots, 3, super::volumes::Device::Stalled)?;
             assert_eq!(fleet.cells[3].holder, 3);
-            let passes = 4 + 1 + 2;
+            let passes = 5 + 1 + 2;
             let mut faults = fleet.faults.store.borrow_mut();
             for _ in 0..passes {
                 faults.arm(0, Arm::Pass);
@@ -13873,7 +13873,7 @@ fn withdrawn(report: &Report) -> (Vec<u32>, u32) {
 fn a_refused_takeover_s_next_incarnation_makes_its_host_the_holder_under_its_own_record() {
     let (at, member, owner) = (5, 1, 4);
     let commit = Arm::Timeout { commit: true };
-    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
+    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
     let unread = [&period(commit)[..], &[Arm::Unavailable]].concat();
     let records = [
         &period(commit)[..],
@@ -13916,7 +13916,14 @@ fn a_refused_takeover_s_next_incarnation_makes_its_host_the_holder_under_its_own
 fn a_crash_behind_a_refused_takeover_that_committed_counts_the_shard_and_the_return_restarts_it() {
     let (at, member) = (5, 1);
     let commit = Arm::Timeout { commit: true };
-    let period = [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, commit];
+    let period = [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        commit,
+    ];
     let unread = [&period[..], &[Arm::Unavailable]].concat();
     let records = [&period[..], &[Arm::Pass, Arm::Pass, Arm::Unavailable]].concat();
     for (arms, check) in [(unread, "Unavailable"), (records, "Records")] {
@@ -14022,7 +14029,7 @@ fn a_takeover_period_that_reads_its_host_owner_makes_its_host_the_holder_and_its
 fn a_refused_takeover_s_next_incarnation_that_holds_its_shard_reads_blocked_on_a_healthy_volume() {
     let at = 5;
     let commit = Arm::Timeout { commit: true };
-    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
+    let period = |swap: Arm| [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, swap];
     let unread = [&period(commit)[..], &[Arm::Unavailable]].concat();
     let (left, ran) = taken_over_from_a_serving_owner(&unread, &[]);
     assert_eq!(left.blockers, ["Unavailable"]);

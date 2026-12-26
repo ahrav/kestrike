@@ -1190,7 +1190,12 @@ impl Run<'_> {
                 let (mut card, local) = world.host(standby);
                 super::fence_ahead(&world.records, world.shard, standby);
                 let path = takeover_of(&world.records, standby);
-                for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
+                for arm in [
+                    Arm::Pass,
+                    Arm::Pass,
+                    Arm::Pass,
+                    Arm::Timeout { commit: true },
+                ] {
                     world.records.schedule(arm);
                 }
                 let refused = path

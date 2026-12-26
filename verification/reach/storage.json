@@ -177,6 +177,7 @@
 {"enum":"storage::cache::coverage::FencingRefusal","variant":"Shard","sites":[["storage/cache/coverage.rs","Fencing::new","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:fencing-mismatched-session"},
 {"enum":"storage::cache::coverage::FencingRefusal","variant":"Generation","sites":[["storage/cache/coverage.rs","Fencing::new","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:fencing-mismatched-session"},
 {"enum":"storage::cache::coverage::FencingRefusal","variant":"PageCap","sites":[["storage/cache/coverage.rs","Fencing::new","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:small-page-cap"},
+{"enum":"storage::cache::coverage::FencingRefusal","variant":"PageCount","sites":[["storage/cache/coverage.rs","Fencing::count_stands","eager"]],"state":"unmeasured"},
 {"enum":"storage::checkpoint::BoundsRefusal","variant":"Limits","sites":[["storage/checkpoint.rs","SuffixBounds::admitted","path"]],"state":"unmeasured"},
 {"enum":"storage::checkpoint::BoundsRefusal","variant":"Margin","sites":[["storage/checkpoint.rs","SuffixBounds::admitted","struct"]],"state":"unmeasured"},
 {"enum":"storage::checkpoint::BoundsRefusal","variant":"Step","sites":[["storage/checkpoint.rs","SuffixBounds::admitted","struct"]],"state":"unmeasured"},

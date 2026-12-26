@@ -2107,7 +2107,7 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
         let store = records(takeover_tests::shard_record(), with_c());
         takeover_tests::fence_owner(&store);
         let nominated = takeover_of(&store, c_host());
-        for arm in [Arm::Pass, Arm::Pass, unknown] {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, unknown] {
             store.schedule(arm);
         }
         let refused = nominated
@@ -2129,7 +2129,7 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
         let (disk, _control) = host(&registry, own(), 1);
         let mut fencer = fencer_of(disk, own(), &arena, &clock);
         let store = records(shard_record(4), with_c());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, unknown] {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, unknown] {
             store.schedule(arm);
         }
         let refused = restart_tests::restart()

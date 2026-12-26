@@ -266,9 +266,11 @@ fn the_restart_refusals_give_the_hold_rows() {
         [],
         "an observed refusal flips"
     );
-    // The volume read, the shard read and the volume reread after Report #1 precede the bump.
+    // The volume read, the shard read, the read of the page at the record's count and the volume reread after
+    // Report #1 precede the bump.
     let lost = run(&|store, _| {
         for arm in [
+            Arm::Pass,
             Arm::Pass,
             Arm::Pass,
             Arm::Pass,

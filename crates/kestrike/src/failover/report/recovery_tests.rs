@@ -61,7 +61,7 @@ fn a_takeover_write_with_a_lost_reply_shows_unknown_and_restart() {
         takeover_tests::fence_owner(&store);
         let path = takeover_of(&store, c_host());
         if let Some(fault) = fault {
-            for arm in [Arm::Pass, Arm::Pass, fault] {
+            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, fault] {
                 store.schedule(arm);
             }
         }
@@ -203,8 +203,10 @@ fn restart_refusals_read_their_check_store_class_and_next_step() {
             "lost bump reply",
             4,
             |store, _| {
-                // The volume read, the shard read and the volume reread after Report #1 precede the bump.
+                // The volume read, the shard read, the read of the page at the record's count and the volume
+                // reread after Report #1 precede the bump.
                 for arm in [
+                    Arm::Pass,
                     Arm::Pass,
                     Arm::Pass,
                     Arm::Pass,

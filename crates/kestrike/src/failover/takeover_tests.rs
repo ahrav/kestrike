@@ -1930,7 +1930,7 @@ fn an_unknown_cas_outcome_issues_no_device_command_and_continues_only_by_restart
         fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
-        for scheduled in [Arm::Pass, Arm::Pass, arm] {
+        for scheduled in [Arm::Pass, Arm::Pass, Arm::Pass, arm] {
             store.schedule(scheduled);
         }
         let mut card = Card::new(c_pair(), &reservation);
@@ -2011,7 +2011,7 @@ fn an_unknown_takeover_cas_then_a_restart_device_failure_keeps_the_volume() {
         fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
-        for scheduled in [Arm::Pass, Arm::Pass, arm] {
+        for scheduled in [Arm::Pass, Arm::Pass, Arm::Pass, arm] {
             store.schedule(scheduled);
         }
         let mut card = Card::new(c_pair(), &reservation);
@@ -3186,7 +3186,7 @@ fn a_modification_during_either_report_refuses_at_its_reread() {
 /// reread after Report #2 and the final tenure check.
 #[test]
 fn a_failed_read_at_each_step_refuses_and_names_the_own_tenure() {
-    for (passes, issued) in [(3, 4), (4, 4), (5, 6), (6, 6)] {
+    for (passes, issued) in [(4, 4), (5, 4), (6, 6), (7, 6)] {
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
         let path = takeover_of(&store, c_host());
@@ -3232,7 +3232,7 @@ fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
     let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);
     let nominated = takeover_of(&store, c_host());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
         store.schedule(arm);
     }
     let reservation = a_holds_c_registered();
@@ -3262,7 +3262,7 @@ fn a_late_commit_of_an_earlier_takeover_cas_mints_no_session() {
 
     let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
         store.schedule(arm);
     }
     let first = nominated
@@ -3842,7 +3842,7 @@ fn an_unknown_takeover_cas_continues_only_by_the_restart_it_names() {
         fence_owner(&store);
         let reservation = a_holds_c_registered();
         let path = takeover_of(&store, c_host());
-        for scheduled in [Arm::Pass, Arm::Pass, arm] {
+        for scheduled in [Arm::Pass, Arm::Pass, Arm::Pass, arm] {
             store.schedule(scheduled);
         }
         let mut card = Card::new(c_pair(), &reservation);
@@ -4107,7 +4107,12 @@ fn a_held_successor_after_an_unknown_cas_is_taken_over_by_the_next_standby() {
     fence_page_zero(&store);
     let reservation = a_holds_c_registered();
     let path = takeover_of(&store, c_host());
-    for scheduled in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
+    for scheduled in [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Timeout { commit: true },
+    ] {
         store.schedule(scheduled);
     }
     let refused = path
@@ -4862,14 +4867,12 @@ fn the_restart_behind_a_takeover_refused_for_a_lowered_page_count_refuses_before
         let mut rerun = if fresh { client(&store) } else { taking };
         let mut device = Card::new(c_pair(), &card.reservation);
         let held = restart_tests::refused_at(0, restart.run(&mut rerun, &stored_c(), &mut device));
-        assert!(
-            matches!(held.check, Rerun::Coverage(FenceRefused::Fencing(_))),
-            "a new client: {fresh}: {:?}",
-            held.check
-        );
+        let page_count = Rerun::Coverage(FenceRefused::Fencing(
+            crate::storage::page_coverage::FencingRefusal::PageCount,
+        ));
         assert_eq!(
-            (held.flip, held.recovery),
-            (None, Some(own_target())),
+            (held.check, held.flip, held.recovery),
+            (page_count, None, Some(own_target())),
             "a new client: {fresh}"
         );
         assert!(
@@ -4886,10 +4889,10 @@ fn the_restart_behind_a_takeover_refused_for_a_lowered_page_count_refuses_before
 }
 
 /// A takeover whose first read of the shard record already returns a page count lowered from two to one, over a
-/// page 1 that holds A's fence and an interval A acknowledged, refuses in its step 1: no read of the host-local
-/// record, no compare-and-swap, no device command and no recovery tenure, so its next step is a stop. A count held
-/// only to the record the takeover's own write committed has no earlier record to hold this read to, and completes
-/// over one page.
+/// page 1 that holds A's fence and an interval A acknowledged, refuses at the end of its step 2, behind its read of
+/// the host-local record: no compare-and-swap, no device command and no recovery tenure, so its next step is a
+/// stop. A count held only to the record the takeover's own write committed has no earlier record to hold this read
+/// to, and completes over one page.
 #[test]
 fn a_takeover_over_a_page_count_lowered_below_a_written_page_refuses_before_its_compare_and_swap() {
     let store = fenced_by_the_owner();
@@ -4904,14 +4907,19 @@ fn a_takeover_over_a_page_count_lowered_below_a_written_page_refuses_before_its_
     let path = takeover_of(&store, c_host());
     let result = path.run(&mut client(&store), &local, &mut card);
     let refused = restart_tests::refused_at(0, result);
-    assert!(
-        matches!(refused.check, Check::Coverage(FenceRefused::Fencing(_))),
-        "{:?}",
-        refused.check
+    let page_count = Check::Coverage(FenceRefused::Fencing(
+        crate::storage::page_coverage::FencingRefusal::PageCount,
+    ));
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (page_count, None)
     );
-    assert_eq!(refused.recovery, None);
     assert!(matches!(path.next(&refused), Next::Stop));
-    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert_eq!(
+        reads.get(),
+        1,
+        "the page count is read behind step 2's read"
+    );
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(
         (
@@ -6255,8 +6263,8 @@ fn a_takeover_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
     assert!(shard_record().checkpoint.is_some());
     let lost = restart_tests::same_runs_whatever_the_tally(
         takeover_over_a_tally,
-        // The two step-1 reads precede the compare-and-swap.
-        (2, Arm::Timeout { commit: true }),
+        // The two step-1 reads and the read of the page at the record's count precede the compare-and-swap.
+        (3, Arm::Timeout { commit: true }),
         own_target(),
         true,
         |refused| refused.check == Check::TakeOver(StoreError::Unknown),

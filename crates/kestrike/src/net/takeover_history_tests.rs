@@ -4662,7 +4662,12 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     let (mut card, local) = world.host(c_host());
     fence_ahead(&world.records, world.shard, c_host());
     let path = takeover_of(&world.records, c_host());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
+    for arm in [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Timeout { commit: true },
+    ] {
         world.records.schedule(arm);
     }
     let refused = path

@@ -23,7 +23,11 @@ use crate::net::ownership::Shard;
 pub enum Key {
     Shard(Shard),
     Volume(VolumeId),
-    /// Coverage page `i` of the shard, `i < B`.
+    /// Coverage page `i` of the shard. The shard's pages are those with `i < B`, its record's page count. A
+    /// restart and a takeover also read the key at `i = B`, where the store holds a page only once the count was
+    /// lowered (`Fencing::count_stands` in `storage::page_coverage`). A deployment that grants a cache host its
+    /// pages key by key grants that key as well: while its read is denied, every restart and takeover of the shard
+    /// refuses as a failed record read.
     Page(Shard, u16),
     /// The standby census of the AZ.
     Standbys(Zone),

@@ -511,7 +511,13 @@ fn an_unknown_bump_holds_and_the_next_incarnation_bumps_from_the_current_e() {
         let registry = own_holds();
         let arena = arena_with(16, 9);
         let clock = Ticking::default();
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
+        for arm in [
+            Arm::Pass,
+            Arm::Pass,
+            Arm::Pass,
+            Arm::Pass,
+            Arm::Timeout { commit },
+        ] {
             store.schedule(arm);
         }
         let (exit, device, class) = ended_with_class(recovered(
@@ -2293,6 +2299,7 @@ fn a_refused_sequence_reads_refused_with_its_class_and_each_incarnation_counts_o
     let records = store(shard_record(4), with_c());
     let registry = own_holds();
     for arm in [
+        Arm::Pass,
         Arm::Pass,
         Arm::Pass,
         Arm::Pass,
