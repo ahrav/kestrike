@@ -1315,36 +1315,7 @@ impl<'a> UploadCore<'a> {
             } else if upload.waits() && !upload.due && now_us >= upload.retry_us {
                 // `sends` counts the first send too, so the resends are spent once it exceeds the budget.
                 if upload.sends > u64::from(attempts) {
-                    let publishable = upload
-                        .shape
-                        .is_some_and(|shape| upload.sent_prefix >= shape.count());
-                    if upload.cancelled || !upload.handed {
-                        // The CANCEL's own resends are spent, or no send call reached a frame.
-                        upload.decide(upload.uncertain());
-                    } else if publishable {
-                        // The owner can publish on what was sent, so the upload resends nothing more on its timer and awaits the owner's RESULT or ERROR: its retry timer rests at its deadline, and the fragments its last retry made due are due no more. It keeps its slots and its count of sent fragments, and a later receipt marks what it names.
-                        upload.retry_us = upload.deadline_us;
-                        let mut at = upload.first;
-                        while let Some(here) = at {
-                            let held = &mut self.slots[here as usize];
-                            held.due = false;
-                            at = held.next;
-                        }
-                        upload.cursor = None;
-                        self.data.remove(slot as u16);
-                    } else {
-                        // The owner cannot publish on what was sent, so the upload asks it to settle: the cancel state as `cancel` enters it, with `TimedOut` on its CANCEL.
-                        upload.cancelled = true;
-                        upload.gave_up = true;
-                        upload.due = true;
-                        upload.sends = 0;
-                        // The settlement ends one ladder behind this tick, whatever the transport takes and whenever: the upload's deadline moves up to that cutoff.
-                        let ladder_us = (u64::from(attempts) + 1).saturating_mul(retry_us);
-                        let cutoff_us = now_us.saturating_add(ladder_us);
-                        upload.deadline_us = upload.deadline_us.min(cutoff_us);
-                        self.marked.set(slot as u16);
-                        self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
-                    }
+                    self.spent(slot, upload, now_us);
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
@@ -1373,6 +1344,43 @@ impl<'a> UploadCore<'a> {
             self.reclaim(requests);
         }
         self.timers.fold(end);
+    }
+
+    /// Acts on `upload`, in table slot `slot`, whose resends the timer pass found spent at `now_us`, as the module's entry on spent resends states: it decides it, lets it wait, or enters the cancel state. Cold and out of line to keep the timer pass's loop over due retries small.
+    #[cold]
+    #[inline(never)]
+    fn spent(&mut self, slot: usize, upload: &mut Upload, now_us: u64) {
+        let (retry_us, attempts) = (self.config.retry_us, self.config.attempts);
+        let publishable = upload
+            .shape
+            .is_some_and(|shape| upload.sent_prefix >= shape.count());
+        if upload.cancelled || !upload.handed {
+            // The CANCEL's own resends are spent, or no send call reached a frame.
+            upload.decide(upload.uncertain());
+        } else if publishable {
+            // The owner can publish on what was sent, so the upload resends nothing more on its timer and awaits the owner's RESULT or ERROR: its retry timer rests at its deadline, and the fragments its last retry made due are due no more. It keeps its slots and its count of sent fragments, and a later receipt marks what it names.
+            upload.retry_us = upload.deadline_us;
+            let mut at = upload.first;
+            while let Some(here) = at {
+                let held = &mut self.slots[here as usize];
+                held.due = false;
+                at = held.next;
+            }
+            upload.cursor = None;
+            self.data.remove(slot as u16);
+        } else {
+            // The owner cannot publish on what was sent, so the upload asks it to settle: the cancel state as `cancel` enters it, with `TimedOut` on its CANCEL.
+            upload.cancelled = true;
+            upload.gave_up = true;
+            upload.due = true;
+            upload.sends = 0;
+            // The settlement ends one ladder behind this tick, whatever the transport takes and whenever: the upload's deadline moves up to that cutoff.
+            let ladder_us = (u64::from(attempts) + 1).saturating_mul(retry_us);
+            let cutoff_us = now_us.saturating_add(ladder_us);
+            upload.deadline_us = upload.deadline_us.min(cutoff_us);
+            self.marked.set(slot as u16);
+            self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
+        }
     }
 
     pub(super) fn close_all(&mut self, requests: &mut ClientRequests<'_>) {
