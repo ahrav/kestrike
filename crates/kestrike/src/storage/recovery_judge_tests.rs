@@ -1,7 +1,8 @@
 //! The judge's cases: each stored generation loads whole under the judge's literals, a seeded sweep of its edits
 //! agrees, a sealed edit that a decoder accepts encodes back, the two runs of a pair of blocks and a withheld entry
 //! count as the judge states, and so do a unit's three checksums and its spare table entry. Each byte of a generation
-//! edited alone under checksums that hold agrees, a slot that miscounts its rows is not accepted, and a unit of an
+//! edited alone agrees: under its unit's checksums computed again, and a byte of a stored checksum under the two
+//! others, so that its unit fails that one checksum. A slot that miscounts its rows is not accepted, and a unit of an
 //! earlier session is refused. The controls run the judge over a block reader that admits a block on its magic alone,
 //! over a reader that skips the write identity of a sealed unit, and over a slot encoder that writes a word behind
 //! each row or leaves its buffer's bytes there.
@@ -181,9 +182,16 @@ fn a_block_that_fails_one_checksum_alone_is_damaged_and_refused() {
 #[test]
 fn a_damaged_last_block_is_damage_in_the_one_run_and_the_tail_in_the_other() {
     for stored in &GENERATIONS[2..] {
+        let Format::Blocks(first) = stored.format else {
+            unreachable!("the last two generations are blocks");
+        };
         let image = flipped(stored.bytes, UNIT_LEN + HEADER);
-        let ahead = &stored.entries[..stored.entries.len() - 1];
-        assert_eq!(stored.installs(&image), [ahead], "{:?}", stored.write);
+        let ahead = stored.entries[..stored.entries.len() - 1].to_vec();
+        let (end, start) = (stored.units() as u64, 0);
+        let damage = stored.replayed(first, end, &image);
+        assert_eq!(damage, None, "{:?}", stored.write);
+        let tail = stored.replayed(first, start, &image);
+        assert_eq!(tail, Some(ahead), "{:?}", stored.write);
     }
 }
 
@@ -264,25 +272,36 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
     }
 }
 
-/// Each byte of each stored generation is edited alone, in its lowest bit and in its highest, under its unit's three
-/// checksums computed again, so the edit lies behind every checksum: in the header's identity and lengths, in a
-/// sealed unit's write identities, in a count, a form, a reserved byte, a part's header or a record's body. The judge
-/// agrees with each image. In each generation some load installs an edited entry, so the walk reaches units that a
-/// reader accepts with their edit. A reader that passes over one of these bytes accepts a unit that the sealer or the
-/// encoder writes otherwise, or reads past a unit's end. The walk takes seconds, so each generation's runs on a thread
-/// of its own.
+/// Each byte of each stored generation is edited alone, in its lowest bit and in its highest. A byte of a stored
+/// checksum is edited under the two other checksums computed again, so that its unit fails that one checksum. Every
+/// other byte is edited under its unit's three checksums computed again, so the edit lies behind every checksum: in
+/// the header's identity and lengths, in a sealed unit's write identities, in a count, a form, a reserved byte, a
+/// part's header or a record's body. The judge agrees with each image. In each generation some load installs an edited
+/// entry, so the walk reaches units that a reader accepts with their edit. A reader that passes over one of these bytes
+/// accepts a unit that the sealer or the encoder writes otherwise, or reads past a unit's end. The walk takes seconds,
+/// so each generation's runs on a thread of its own.
 #[test]
 fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_agrees() {
     let walk = |(n, stored): (usize, &Generation)| {
         let foreign = |entry: &CaptureEntry| !stored.entries.contains(entry);
         let mut edited = 0;
         for place in 0..stored.bytes.len() {
+            // The stored checksum that holds the byte, where one does, stays as the edit leaves it.
+            let within = place % UNIT_LEN;
+            let stale = |&(field, _): &(usize, Checksum)| (field..field + 4).contains(&within);
             for bit in [0x01, 0x80] {
                 let mut image = stored.bytes.to_vec();
                 image[place] ^= bit;
-                let image = sealed(image, place / UNIT_LEN);
-                let judged = stored.judged(&image);
+                let unit = &mut image.as_chunks_mut().0[place / UNIT_LEN];
+                let others = CHECKSUMS.into_iter().filter(|crc| !stale(crc));
+                others.for_each(|crc| write_crc(unit, crc));
                 let at = format!("generation {n}, byte {place}, bit {bit:#04x}");
+                if CHECKSUMS.iter().any(stale) {
+                    let fails_it_alone = |crc| holds(unit, crc) != stale(&crc);
+                    assert!(CHECKSUMS.into_iter().all(fails_it_alone), "{at}");
+                }
+                assert!(image != stored.bytes, "{at}");
+                let judged = stored.judged(&image);
                 assert!(judged.is_ok(), "{at}: {judged:?}");
                 edited += usize::from(stored.installs(&image).iter().flatten().any(foreign));
             }
