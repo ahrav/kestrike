@@ -1281,7 +1281,7 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
 #[test]
 fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands() {
     const NOTICE: &str = "kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained\n";
-    let (kept, waits) = crate::storage::device::connect::scripted_park(false, || {
+    let (kept, waits) = crate::storage::device::scripted_park(false, || {
         crate::native::Supervisor::contain(&super::Parked);
     });
     assert_eq!(kept, NOTICE);

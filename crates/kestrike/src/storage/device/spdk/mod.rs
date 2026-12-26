@@ -152,7 +152,7 @@ pub(crate) use attach_tests::{
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
-pub(crate) use connect_tests::isolated;
+pub(crate) use connect_tests::{isolated, scripted_park};
 #[cfg(any(test, kestrike_lab))]
 pub use disk::BoundClaim;
 #[cfg(test)]

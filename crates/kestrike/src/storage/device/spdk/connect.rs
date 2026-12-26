@@ -600,63 +600,14 @@ thread_local! {
 /// A case's stand-ins for a park of its own thread: the stream that each attempt at the notice is given, in the
 /// place of standard error, and the wait of the park's loop, in the place of the thread's own.
 #[cfg(test)]
-type ScriptedPark = (
+pub(super) type ScriptedPark = (
     Box<dyn FnMut() -> Option<Box<dyn Write>>>,
     Box<dyn FnMut(Option<Duration>)>,
 );
 
 #[cfg(test)]
 thread_local! {
-    static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `park`, a call that parks the calling thread, over a scripted stream and wait, and returns the text the
-/// stream kept and what each wait was given. The stream refuses its first write where `refusing` is set and keeps
-/// the bytes of every other write. The third wait ends the park by an unwind, which stops here.
-#[cfg(test)]
-pub(crate) fn scripted_park(
-    refusing: bool,
-    park: impl FnOnce() + std::panic::UnwindSafe,
-) -> (String, Vec<Option<Duration>>) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    struct Stream(Rc<RefCell<(bool, Vec<u8>)>>);
-
-    impl Write for Stream {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let (refusing, kept) = &mut *self.0.borrow_mut();
-            if std::mem::take(refusing) {
-                return Err(std::io::Error::other("refused"));
-            }
-            kept.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let stream = Rc::new(RefCell::new((refusing, Vec::new())));
-    let waits = Rc::new(RefCell::new(Vec::new()));
-    let (given, waited) = (Rc::clone(&stream), Rc::clone(&waits));
-    SCRIPTED_PARK.set(Some((
-        Box::new(move || Some(Box::new(Stream(Rc::clone(&given))) as Box<dyn Write>)),
-        Box::new(move |period| {
-            waited.borrow_mut().push(period);
-            if waited.borrow().len() == 3 {
-                std::panic::resume_unwind(Box::new(()));
-            }
-        }),
-    )));
-    let ended = std::panic::catch_unwind(park);
-    assert!(
-        ended.is_err_and(|end| end.is::<()>()),
-        "the park ended otherwise than at its third wait"
-    );
-    let kept = std::mem::take(&mut stream.borrow_mut().1);
-    (String::from_utf8(kept).unwrap(), waits.take())
+    pub(super) static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How long a park of the storage side waits between two attempts at its notice: a working value.

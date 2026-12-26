@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{
-    ConnectError, Unready, connect_fresh, connect_restart, hold, scripted_park, stop, stop_table,
+    ConnectError, SCRIPTED_PARK, Unready, connect_fresh, connect_restart, hold, stop, stop_table,
 };
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
@@ -932,6 +932,56 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
             }
         },
     );
+}
+
+/// Runs `park`, a call that parks the calling thread, over a scripted stream and wait in the place of standard
+/// error and the thread's own wait, and returns the text the stream kept and what each wait was given. The stream
+/// refuses its first write where `refusing` is set and keeps the bytes of every other write. The third wait ends
+/// the park by an unwind, which stops here.
+pub(crate) fn scripted_park(
+    refusing: bool,
+    park: impl FnOnce() + std::panic::UnwindSafe,
+) -> (String, Vec<Option<Duration>>) {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+
+    struct Stream(Rc<RefCell<(bool, Vec<u8>)>>);
+
+    impl Write for Stream {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (refusing, kept) = &mut *self.0.borrow_mut();
+            if std::mem::take(refusing) {
+                return Err(std::io::Error::other("refused"));
+            }
+            kept.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Rc::new(RefCell::new((refusing, Vec::new())));
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let (given, waited) = (Rc::clone(&stream), Rc::clone(&waits));
+    SCRIPTED_PARK.set(Some((
+        Box::new(move || Some(Box::new(Stream(Rc::clone(&given))) as Box<dyn Write>)),
+        Box::new(move |period| {
+            waited.borrow_mut().push(period);
+            if waited.borrow().len() == 3 {
+                std::panic::resume_unwind(Box::new(()));
+            }
+        }),
+    )));
+    let ended = std::panic::catch_unwind(park);
+    assert!(
+        ended.is_err_and(|end| end.is::<()>()),
+        "the park ended otherwise than at its third wait"
+    );
+    let kept = std::mem::take(&mut stream.borrow_mut().1);
+    (String::from_utf8(kept).unwrap(), waits.take())
 }
 
 /// A park of the storage side whose first write of its notice is refused writes the notice again behind each
