@@ -4010,6 +4010,64 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, over the port's burst: the loan hands the driver the burst's count as it is. The mock port takes neither of two frames and reports the first as one it may hold; the burst sets that frame aside, counts it as the one frame it took from its caller, and releases the frame behind it. The loan's count is one.
+///
+/// The case rejects a loan that adds the frame set aside to a count that already holds it: its count is then two, and the engine reads the frame the burst released as sent.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
+    use crate::native::burst_tests::{LOCAL, PEERS};
+    use crate::native::mock::{self, Forged, MockPort, iova};
+    use crate::native::{Burst, Role};
+    use crate::net::{Payload, PeerId};
+
+    let arena = mock::arena();
+    let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = mock::payload_pool(arena, mock::COUNT);
+    let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let port = MockPort {
+        accept: 0,
+        uncertain: true,
+        ..MockPort::open()
+    };
+    let wire = crate::native::Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited());
+    let translation = &*Box::leak(Box::new(Forged(iova, || true)));
+    let mut burst = Burst::new(
+        port,
+        wire.expect("the wire"),
+        [header.state, payload.state, receive.state],
+        translation,
+        mock::watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    )
+    .expect("the burst stands over the mock port");
+    let bytes = [0x5D; 192];
+    let frame = Outgoing {
+        peer: PeerId(0),
+        header: &bytes,
+        payload: [Payload::Inline(b"f"), Payload::EMPTY],
+    };
+    let loan = OnLoan::port(&mut burst);
+    let mut lent = &loan;
+    let sent = lent.send(&[frame; 2]);
+    drop(loan);
+    let report = burst.report();
+    assert_eq!(
+        (report.sent, report.quarantined, report.ring_full),
+        (0, 1, 1),
+        "the premise: the burst set the first frame aside and released the second"
+    );
+    assert_eq!(
+        sent,
+        Ok(1),
+        "the loan's count holds the frame set aside alone"
+    );
+}
+
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer.
 ///
 /// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends.
