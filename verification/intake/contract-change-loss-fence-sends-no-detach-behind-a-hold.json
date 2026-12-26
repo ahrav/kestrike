@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-fence-sends-no-detach-behind-a-hold",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-fence-sends-no-detach-behind-a-hold restates DetachUnheld: no detach goes out behind a barrier whose receipt write-back read the receipt held, where it read that no detach goes out while the receipt reads held. Its LIMITS add the window from the barrier's receipt write-back to the first detach request of the batch, in which a hold that latches does not stop that request (LfNoHeldRequest), each later request of the batch rereading the shard record and the receipt and stopping the batch where a hold moved the receipt. The record's tests add LfNoHeldRequest, and its transition adds the abandon of the attempt whose named spare's attaching host a loop reads lost and names the loss fence.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-fence-sends-no-detach-behind-a-hold",
+    "reason": "The model now takes the barrier and the detach request behind it as two steps (Detach, Send), and DetachUnheld reads the receipt at the barrier's receipt write-back, the request's authorization: no store write orders a provider call against a later hold, and the code's first request of a batch follows the write-back with no reread. The invariant states the change in its first clause and in its LIMITS. loss-fence (126693677 distinct states) and loss-fence-turning (279578756) pass with DetachUnheld among Safety's invariants, barrier-skips-receipt violates DetachUnheld with its last step Detach (7 states), LfNoHeldRefusal reaches a barrier whose receipt write-back a hold refuses (7 states, Detach) and LfNoHeldRequest reaches a request behind a hold that latched behind its barrier (8 states, Send)."
+  }
+}

@@ -701,7 +701,6 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
-        ("inputs_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
@@ -744,48 +743,78 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
-/// Callers strip comments and literal contents from `code`. Each `ExactChild::spawn` or `ExactChild::spawn_under` reference must be a call whose last argument is `&[]` or contains `child_env(` after whitespace removal. `direct_child_starts` returns violations.
+/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose last preceding `let` initializer contains `child_env(`. Local references may include a leading `&` and a trailing `.as_slice()`.
 fn direct_child_starts(code: &str) -> Vec<String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let name = concat!("ExactChild", "::spawn");
-    let (mut direct, mut rest) = (Vec::new(), code.as_str());
-    while let Some(at) = rest.find(name) {
-        let call = &rest[at..];
+    let (mut direct, mut from) = (Vec::new(), 0);
+    while let Some(found) = code[from..].find(name) {
+        let at = from + found;
+        let call = &code[at..];
         let behind = &call[name.len()..];
         let behind = behind.strip_prefix("_under").unwrap_or(behind);
         let head = call.len() - behind.len();
-        let (mut depth, mut from, mut arguments, mut end) = (0_i32, 1, Vec::new(), None);
+        let (mut depth, mut start, mut arguments, mut end) = (0_i32, 1, Vec::new(), None);
         for (at, c) in behind.char_indices() {
             depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
             if depth == 0 || (depth == 1 && c == ',') {
-                arguments.push(&behind[from.min(at)..at]);
-                from = at + 1;
+                arguments.push(&behind[start.min(at)..at]);
+                start = at + 1;
             }
             if depth == 0 {
                 end = Some(at);
                 break;
             }
         }
+        let bound = |env: &str| {
+            let local = env.strip_prefix('&').unwrap_or(env);
+            let local = local.strip_suffix(".as_slice()").unwrap_or(local);
+            let named = !local.is_empty() && local.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let binding = format!("let{local}=");
+            let last = code[..at].rfind(&binding).filter(|_| named);
+            last.is_some_and(|last| {
+                let value = &code[last + binding.len()..at];
+                let value = value.split(';').next().unwrap_or(value);
+                value.contains("child_env(")
+            })
+        };
         let env = arguments.iter().rev().find(|argument| !argument.is_empty());
         let called = behind.starts_with('(') && end.is_some();
-        let through = env.is_some_and(|env| *env == "&[]" || env.contains("child_env("));
+        let through =
+            env.is_some_and(|env| *env == "&[]" || env.contains("child_env(") || bound(env));
         if !(called && through) {
             let shown = end.map_or(call.len(), |end| head + end + 1);
             direct.push(call[..shown].to_owned());
         }
-        rest = &call[name.len()..];
+        from = at + name.len();
     }
     direct
 }
 
 #[test]
 fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
-    let rows: [(&str, &[&str]); 9] = [
+    let rows: [(&str, &[&str]); 13] = [
         ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
         ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
         (
             "ExactChild::spawn_under(program, &WORDS, id, super::tools_tests::child_env(&env).as_slice(),\n)",
             &[],
+        ),
+        (
+            "let env = super::tools_tests::child_env(env.as_slice());\nlet child = ExactChild::spawn_under(program, &WORDS, id, env.as_slice());",
+            &[],
+        ),
+        (
+            "let inherited = child_env(&inherited); ExactChild::spawn(CASE, &inherited)",
+            &[],
+        ),
+        (
+            "let env = given; ExactChild::spawn(id, env.as_slice())",
+            &["ExactChild::spawn(id,env.as_slice())"],
+        ),
+        (
+            "let env = child_env(&given); let env = other; ExactChild::spawn(id, &env)",
+            &["ExactChild::spawn(id,&env)"],
         ),
         (
             "crate::exact_child::ExactChild::spawn(id, env).unwrap()",
@@ -3079,15 +3108,21 @@ fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command 
     let own = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut safe = std::ffi::OsString::from("safe.directory=");
     safe.push(own);
+    let transports = if words.first() == Some(&"clone") {
+        "file"
+    } else {
+        ""
+    };
     git.arg("-c")
         .arg(safe)
-        .arg("-C")
+        .args(["-c", "core.useReplaceRefs=false", "-C"])
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", transports)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C");
     git
@@ -3197,6 +3232,182 @@ fn the_overlay_case_passes_over_a_shallow_clone_that_lacks_the_start_commit_and_
     assert!(!shown.status.success());
 }
 
+/// `start_held` returns `Ok(true)` where `root` is the top level of a repository that holds the
+/// commit `start`, and `Ok(false)` where [`start_read`] returns false for a shallow clone.
+fn start_held(root: &std::path::Path, start: &str) -> Result<bool, String> {
+    let shown = root.display();
+    let top = git_in(root, &["rev-parse", "--show-toplevel"]);
+    if !top.status.success() {
+        let said = git_said(&top);
+        return Err(format!("{shown}: git reads no top level: {said}"));
+    }
+    let named = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+    let named = PathBuf::from(std::ffi::OsString::from_vec(named.to_vec()));
+    let same = match (std::fs::canonicalize(&named), std::fs::canonicalize(root)) {
+        (Ok(named), Ok(root)) => named == root,
+        _ => false,
+    };
+    if !same {
+        return Err(format!(
+            "{shown} is not the top level of its repository, which is {}",
+            named.display()
+        ));
+    }
+    if !start_read(root, start) {
+        return Ok(false);
+    }
+    let held = git_in(root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    if held.status.success() {
+        return Ok(true);
+    }
+    let said = git_said(&held);
+    Err(format!(
+        "the whole clone at {shown} holds no commit {start}: {said}"
+    ))
+}
+
+fn told(root: &std::path::Path, words: &[&str]) -> String {
+    let told = git_in(root, words);
+    assert!(told.status.success(), "{words:?}: {}", git_said(&told));
+    String::from_utf8(told.stdout)
+        .expect("git answers in UTF-8")
+        .trim_end()
+        .to_owned()
+}
+
+#[test]
+fn the_start_commit_is_asked_of_the_root_s_own_repository_and_a_whole_clone_holds_it() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    repository(&source, &["one", "two"]);
+    let first = told(&source, &["rev-parse", "HEAD~1"]);
+    let second = told(&source, &["rev-parse", "HEAD"]);
+    let tree = told(&source, &["rev-parse", &format!("{second}^{{tree}}")]);
+    assert_eq!(start_held(&source, &first), Ok(true));
+    assert_eq!(start_held(&source, &second), Ok(true));
+    for (absent, why) in [
+        (tree.as_str(), "a tree"),
+        (&"0123456789".repeat(4), "no object"),
+    ] {
+        assert!(start_read(&source, absent), "{why}");
+        let refused = start_held(&source, absent).expect_err(why);
+        assert!(refused.contains("holds no commit"), "{why}: {refused}");
+    }
+    let nested = source.join("nested");
+    std::fs::create_dir(&nested).expect("the nested directory");
+    assert!(start_read(&nested, &first));
+    let refused = start_held(&nested, &first).expect_err("a directory below the top level");
+    assert!(refused.contains("is not the top level"), "{refused}");
+    cloned_at_depth_one(&source, &clone);
+    assert_eq!(start_held(&clone, &second), Ok(true));
+    assert_eq!(start_held(&clone, &first), Ok(false));
+}
+
+#[test]
+fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    repository(&source, &[]);
+    let committed = |text: &str, message: &str| {
+        std::fs::write(source.join("file"), text).expect("the file");
+        told(&source, &["add", "file"]);
+        let identity = [
+            "-c",
+            "user.name=cell",
+            "-c",
+            "user.email=cell@example.invalid",
+        ];
+        let commit = ["commit", "--quiet", "-m", message];
+        told(&source, &[&identity[..], &commit[..]].concat());
+        told(&source, &["rev-parse", "HEAD"])
+    };
+    let first = committed("held by the source\n", "the commit that holds the file");
+    let blob = told(&source, &["rev-parse", &format!("{first}:file")]);
+    let second = committed(
+        "held by the second commit\n",
+        "the commit that replaces the first",
+    );
+    told(&source, &["config", "uploadpack.allowFilter", "true"]);
+    told(
+        &source,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let url = format!("file://{}", source.display());
+    let partial = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    told(scratch.path(), &[&partial[..], &[&url, "clone"]].concat());
+    let clone = scratch.path().join("clone");
+    let missing = git_in(&clone, &["cat-file", "-e", &blob]);
+    assert!(
+        !missing.status.success(),
+        "the read fetched the blob from the clone's promisor remote"
+    );
+    let mut older = git_command(&clone, &["cat-file", "-e", &blob]);
+    older.env_remove("GIT_NO_LAZY_FETCH");
+    let missing = output_quiet(&mut older).expect("git starts");
+    assert!(
+        !missing.status.success(),
+        "a read with no GIT_NO_LAZY_FETCH fetched the blob over the file transport"
+    );
+    let mut fetching = git_command(&clone, &["cat-file", "-e", &blob]);
+    fetching
+        .env_remove("GIT_NO_LAZY_FETCH")
+        .env("GIT_ALLOW_PROTOCOL", "file");
+    let fetched = output_quiet(&mut fetching).expect("git starts");
+    assert!(
+        fetched.status.success(),
+        "a read with neither fetch guard fetches the blob: {}",
+        git_said(&fetched)
+    );
+    assert!(git_in(&source, &["cat-file", "-e", &blob]).status.success());
+    let parent = |commit: &str| told(&source, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    let (own, other) = (parent(&first), parent(&second));
+    assert_ne!(own, other, "the two commits hold one tree");
+    told(&source, &["replace", &first, &second]);
+    told(&source, &["config", "core.useReplaceRefs", "true"]);
+    assert_eq!(parent(&first), own, "the read followed the replacement");
+    let replaced = format!("{first}^{{tree}}");
+    let words = ["-c", "core.useReplaceRefs=true", "rev-parse", &replaced];
+    let mut unguarded = git_command(&source, &words);
+    unguarded.env_remove("GIT_NO_REPLACE_OBJECTS");
+    let unguarded = output_quiet(&mut unguarded).expect("git starts");
+    assert!(unguarded.status.success(), "{}", git_said(&unguarded));
+    assert_eq!(
+        String::from_utf8_lossy(&unguarded.stdout).trim_end(),
+        other,
+        "a read with neither guard follows the replacement"
+    );
+    let command = git_command(&source, &["status"]);
+    let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    let mut safe = std::ffi::OsString::from("safe.directory=");
+    safe.push(std::fs::canonicalize(&source).unwrap());
+    assert_eq!(
+        words,
+        [
+            os("-c"),
+            safe.as_os_str(),
+            os("-c"),
+            os("core.useReplaceRefs=false"),
+            os("-C"),
+            source.as_os_str(),
+            os("status"),
+        ]
+    );
+    let set = |command: &std::process::Command, name: &str| {
+        let set = command.get_envs().find(|(key, _)| *key == os(name));
+        set.and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+    };
+    for name in ["GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS"] {
+        assert_eq!(set(&command, name).as_deref(), Some(os("1")), "{name}");
+    }
+    assert_eq!(set(&command, "GIT_ALLOW_PROTOCOL").as_deref(), Some(os("")));
+    let cloning = git_command(&source, &["clone", "--quiet", &url, "again"]);
+    assert_eq!(
+        set(&cloning, "GIT_ALLOW_PROTOCOL").as_deref(),
+        Some(os("file"))
+    );
+}
+
 const SCRUBBED: &str = "storage::device::spdk::hardware_tests::cell::binding_tests::the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name_another";
 
 #[test]
@@ -3277,9 +3488,13 @@ fn recipe_start() -> &'static str {
 fn start_files() -> Option<impl Fn(&str) -> String> {
     let start = recipe_start();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if !start_read(&root, start) {
-        eprintln!("the shallow clone holds no start commit {start}");
-        return None;
+    match start_held(&root, start) {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("the shallow clone holds no start commit {start}");
+            return None;
+        }
+        Err(refused) => panic!("{refused}"),
     }
     Some(move |path: &str| {
         let shown = git_in(
@@ -6384,9 +6599,79 @@ fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
     std::env::join_paths(ahead.chain(std::env::split_paths(&inherited))).ok()
 }
 
+mod stand_in;
+
+/// Writes the stand-in `text` to `path` at mode 0755 through a child that [`output_quiet`] starts.
+/// `output_quiet` takes the spawn guard itself, so the caller holds no guard of [`spawn_quiet`], which its
+/// thread would take a second time without return, and no membership of the count that guard waits on,
+/// which the start would wait out to its bound and then panic.
 fn executable(path: &std::path::Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+    stand_in::written_by_a_child(path, text, output_quiet);
+}
+
+/// A stand-in that [`executable`] writes over a file this process holds open for writing starts while the
+/// handle is open: the helper puts a new file in place, and this process holds no descriptor that writes
+/// that file. A helper that wrote through `path` would rewrite the held file, whose start the kernel refuses
+/// with `ETXTBSY`. A helper that wrote a new file in this process and renamed it would pass.
+#[test]
+fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_is_open() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stand-in");
+    let held = std::fs::File::create(&path).unwrap();
+    executable(&path, "#!/bin/sh\nexit 7\n");
+    let started = output_quiet(&mut std::process::Command::new(&path));
+    drop(held);
+    assert_eq!(
+        started
+            .map(|output| output.status.code())
+            .map_err(|error| error.raw_os_error()),
+        Ok(Some(7)),
+        "the start of the stand-in beside this process's handle on the file it replaced"
+    );
+}
+
+/// [`executable`] writes no byte of a stand-in on the thread that calls it: across the call, the count of
+/// bytes that the thread passed to its own writes, the `wchar` of `/proc/thread-self/io`, rises by less than
+/// the stand-in's length in bytes. A helper that wrote the text itself, through the path or to a new file
+/// that it then renamed, would raise the count by that length, as the premise's write of the same text
+/// does.
+///
+/// The count is the thread's own. It holds no write of another thread, the test harness's among them, and
+/// none of a child: the kernel adds a reaped child's count to the process's count, which
+/// `/proc/self/io` gives, and to no thread's. The helper hands the text to its writer as an argument of the
+/// child's command, which is no write; a helper that sent the text to a child through a pipe would write it
+/// on this thread and fail here as well. The bound is the stand-in's length and not zero, so a write of
+/// fewer bytes on this thread during the call passes. Where `/proc/thread-self/io` cannot be read or gives
+/// no count as `wchar`, the case fails with a message that names that premise.
+#[test]
+fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper() {
+    const PREMISE: &str =
+        "premise: /proc/thread-self/io gives the count of bytes this thread wrote as `wchar`";
+    let written = || {
+        let io = std::fs::read_to_string("/proc/thread-self/io").expect(PREMISE);
+        let count = io.lines().find_map(|line| line.strip_prefix("wchar: "));
+        count.expect(PREMISE).parse::<usize>().expect(PREMISE)
+    };
+    let scratch = Scratch::new();
+    let text = format!("#!/bin/sh\nexit 7\n#{}\n", "x".repeat(4096));
+    let before = written();
+    std::fs::write(scratch.path().join("written-here"), &text).unwrap();
+    let here = written() - before;
+    let path = scratch.path().join("stand-in");
+    let before = written();
+    executable(&path, &text);
+    let by_the_helper = written() - before;
+    let stands = std::fs::read_to_string(&path).is_ok_and(|stands| stands == text);
+    assert!(
+        here >= text.len(),
+        "premise: the count rises by the length of a text this thread writes: {here}"
+    );
+    assert_eq!(
+        (by_the_helper < text.len(), stands),
+        (true, true),
+        "(the count rose by less than the text's length across the helper's call, the stand-in holds the \
+         text): the count rose by {by_the_helper}"
+    );
 }
 
 fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
@@ -11857,12 +12142,9 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
     let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
-    let child = crate::exact_child::ExactChild::spawn_under(
-        "unshare",
-        &UNSHARE,
-        id,
-        super::tools_tests::child_env(env.as_slice()).as_slice(),
-    );
+    let env = super::tools_tests::child_env(env.as_slice());
+    let child =
+        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {

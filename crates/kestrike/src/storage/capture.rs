@@ -6,7 +6,7 @@
 //!
 //! # Locks
 //!
-//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy.
+//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. The read of the suffix backlog for the host report's entry enters through `capture_lock` as well and raises nothing, since producing an entry changes no counter of the owner's report. A try that lands raises no count.
 //!
 //! Publication and removal try the pool gate under their shard gate when the in-flight pass needs the departing member's entry, so the entry is copied while the member still owns its units. A required suffix also needs that try for every FILL publication and every recorded removal, to copy the record's entry or identity; a failed try refuses the change.
 //!
@@ -23,7 +23,7 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError};
+use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -46,6 +46,9 @@ thread_local! {
     pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
     /// Tests use this one-shot hook to act on the pool immediately before `Storage::cut_intact` or a capture start reads the attach words.
     pub(super) static AHEAD_OF_WORDS: std::cell::RefCell<Option<AheadOfWords>> = const { std::cell::RefCell::new(None) };
+    /// A planted fault: the try that the membership lock and the capture pass's visit share raises the pool's count of
+    /// lost tries on a try that lands as well.
+    pub(super) static COUNT_EVERY_TRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -117,7 +120,14 @@ impl Pool {
     fn epoch(&self) -> super::recovery::CaptureEpoch {
         super::recovery::CaptureEpoch(self.capture_epoch.load(Ordering::SeqCst))
     }
-    /// One nonblocking try at the `capture` mutex.
+    /// One nonblocking try at the `capture` mutex, taken by [`with_suffix_attached`](Storage::with_suffix_attached),
+    /// by [`capture_lock_counted`](Self::capture_lock_counted), by the read of the suffix backlog and, in a test
+    /// build, by the read of a pass's overflow mark. It raises no count. Of the product's takers, a try that finds
+    /// the mutex held is counted by `capture_lock_counted`, by
+    /// [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job in its completion, and the
+    /// read of the suffix backlog, which is the host report's own, is counted nowhere; a read that a case or a
+    /// hardware case's rig makes through this lock or through [`with_suffix`](Storage::with_suffix) stands in
+    /// neither count.
     ///
     /// # Errors
     ///
@@ -133,21 +143,58 @@ impl Pool {
         }
         Ok(capture)
     }
+    /// [`capture_lock`](Self::capture_lock) for a taker on the owner thread: the capture pass's calls other than its
+    /// visit, the warm install and the Headroom stage's read of the suffix queue. A try that finds the mutex held
+    /// raises the pool's count of lost tries by one; a try that lands and a poisoned mutex raise nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`capture_lock`](Self::capture_lock).
+    pub(super) fn capture_lock_counted(&self) -> Result<MutexGuard<'_, Capture>, GateError> {
+        self.capture_lock().map_err(|error| match error {
+            GateError::Contended => self.count_lost_capture_try(),
+            GateError::Poisoned => error,
+        })
+    }
+    /// Raises the pool's count of the capture mutex's lost tries on the owner thread by one and returns
+    /// `GateError::Contended`. One load and one `fetch_max` of the saturating sum, as a shard counts its failed gate
+    /// tries: the count never decreases and `usize::MAX` stays put. Two raisers that load the same value raise it
+    /// by one between them, so with takers on more than one thread the count is a lower bound. The count is a
+    /// diagnostic and authorizes nothing.
+    fn count_lost_capture_try(&self) -> GateError {
+        let count = self.capture_lost.load(Ordering::Relaxed);
+        (self.capture_lost).fetch_max(count.saturating_add(1), Ordering::Relaxed);
+        GateError::Contended
+    }
     /// One nonblocking try at the `capture` mutex for a membership change and for the delta writer's drain. It takes the guard of a poisoned mutex too and returns with it whether the mutex is poisoned: its holder panicked, or a holder called `Capture::poison`. A poisoned mutex stays poisoned, and its guard is returned as it stands inside an [`Unsettled`], which reads the capture and yields the mutable guard through [`Unsettled::settle`] alone; `settle` runs [`Capture::settle_poisoned`] on a poisoned mutex first. [`capture_membership_guard`](Self::capture_membership_guard) settles it at once for a membership change, and the delta writer settles it behind its test of the log's pair, so a log of another pair is left as the writer found it.
+    /// The takers of the owner thread that share this entry are a fill's publication, a removal, a retirement and the delta writer's stage; in a test build the hardware cases' rigs take it as well, for a membership change and for their reads of the journal, and a try of theirs that finds the mutex held raises the same count. A fired `capture-busy` point of the simulation, which its taker reads as a lost try, raises the pool's count of lost tries by one; behind the point the entry takes [`capture_any_lock`](Self::capture_any_lock), which raises that count on a held mutex and raises nothing on a try that lands.
     ///
     /// # Errors
     ///
     /// `GateError::Contended` if another holder has the mutex.
     pub(super) fn capture_membership_lock(&self) -> Result<Unsettled<'_>, GateError> {
         if crate::sim::chaos::chaos!(CaptureBusy) {
-            return Err(GateError::Contended);
+            return Err(self.count_lost_capture_try());
         }
+        self.capture_any_lock()
+    }
+    /// `capture_any_lock` tries `capture` once without blocking. On acquisition it returns the guard inside an [`Unsettled`] whose `poisoned` is `true` exactly when the mutex is poisoned.
+    /// It is the owner thread's entry: [`capture_membership_lock`](Self::capture_membership_lock) and the capture pass's visit take it, and a job of the store lane must not, since a try here that finds the mutex held raises the pool's count of lost tries by one, and the lane's lost tries stand in its completions. A try that lands and a poisoned mutex raise nothing.
+    ///
+    /// # Errors
+    ///
+    /// `GateError::Contended` if another holder has the mutex.
+    fn capture_any_lock(&self) -> Result<Unsettled<'_>, GateError> {
         match self.capture.try_lock() {
             Ok(capture) => {
+                #[cfg(test)]
+                if COUNT_EVERY_TRY.with(std::cell::Cell::get) {
+                    self.count_lost_capture_try();
+                }
                 let poisoned = capture.poisoned();
                 Ok(Unsettled { capture, poisoned })
             }
-            Err(TryLockError::WouldBlock) => Err(GateError::Contended),
+            Err(TryLockError::WouldBlock) => Err(self.count_lost_capture_try()),
             Err(TryLockError::Poisoned(poisoned)) => Ok(Unsettled {
                 capture: poisoned.into_inner(),
                 poisoned: true,
@@ -446,7 +493,7 @@ impl<P: Platform> Storage<P> {
         cap: super::recovery::SideCap,
     ) -> Result<super::recovery::CaptureStarted, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
+        let mut capture = pool.capture_lock_counted()?;
         let epoch = pool.epoch();
         #[cfg(test)]
         if REPLACE_AFTER_EPOCH.with(std::cell::Cell::get) {
@@ -484,7 +531,16 @@ impl<P: Platform> Storage<P> {
         self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;
         Ok(found)
     }
-    /// `capture_visit` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
+    pub fn capture_visit(
+        &self,
+        counter: u32,
+        max: usize,
+        sink: impl FnMut(&CaptureEntry),
+    ) -> Result<usize, CaptureError> {
+        self.capture_visit_marked(counter, max, sink)
+            .map_err(|unvisited| unvisited.error)
+    }
+    /// `capture_visit_marked` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
     ///
     /// `sink` runs under the `capture` mutex and pool gate, so membership changes it attempts fail their nonblocking lock acquisition.
     ///
@@ -492,18 +548,32 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// A zero `max` reports `InvalidConfig`. Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, `Idle` or `Abandoned`; an entry copy whose extent vector cannot be reserved reports `Allocation` and abandons the pass.
-    pub fn capture_visit(
+    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit_marked` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
+    ///
+    /// `capture_visit_marked` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
+    pub fn capture_visit_marked(
         &self,
         counter: u32,
         max: usize,
         mut sink: impl FnMut(&CaptureEntry),
-    ) -> Result<usize, CaptureError> {
-        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
-        let mut access = pool.try_lock_quiet()?;
-        capture.check_counter(counter)?;
-        let (t0, slots) = capture.batch(max)?;
+    ) -> Result<usize, Unvisited> {
+        let unread = |error| Unvisited {
+            error,
+            side_list: SideMark::Unread,
+        };
+        let pool = self.live_pool().ok_or(unread(CaptureError::Closed))?;
+        let unsettled = pool
+            .capture_any_lock()
+            .map_err(|held| unread(held.into()))?;
+        let side_list = unsettled.side_mark(counter);
+        let refused = |error| Unvisited { error, side_list };
+        if unsettled.poisoned() {
+            return Err(refused(CaptureError::Poisoned));
+        }
+        let mut capture = unsettled.settle();
+        capture.check_counter(counter).map_err(refused)?;
+        let (t0, slots) = capture.batch(max).map_err(refused)?;
+        let mut access = pool.try_lock_quiet().map_err(|gate| refused(gate.into()))?;
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();
         let mut entry = std::mem::take(&mut capture.scratch);
@@ -523,12 +593,12 @@ impl<P: Platform> Storage<P> {
         match walked {
             Ok(Ok(())) => {
                 capture.scratch = entry;
-                capture.advance(end)?;
+                capture.advance(end).map_err(refused)?;
                 Ok(visited)
             }
             Ok(Err(error)) => {
                 capture.abandon();
-                Err(error)
+                Err(refused(error))
             }
             // A table-walk panic poisons both locks here before it resumes, because a guard taken by a thread that was already unwinding releases unpoisoned on drop.
             Err(payload) if !in_sink.get() => {
@@ -551,11 +621,12 @@ impl<P: Platform> Storage<P> {
     /// Contention is retryable (`Unavailable`); a poisoned mutex and finalization are terminal (`Poisoned`, `Closed`). A stale handle reports `Superseded`, an ended pass `Idle`, and an abandoned pass `Abandoned`.
     pub fn capture_side_len(&self, counter: u32) -> Result<usize, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let capture = pool.capture_lock()?;
+        let capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.side_len()
     }
-    pub fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
+    #[cfg(test)]
+    pub(crate) fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let capture = pool.capture_lock()?;
         capture.check_counter(counter)?;
@@ -568,7 +639,7 @@ impl<P: Platform> Storage<P> {
     /// Access can report `Unavailable`, `Poisoned` or `Closed`; pass validation can report `Superseded`, `Idle`, `Abandoned` or `Incomplete`.
     pub fn capture_saved(&self, counter: u32) -> Result<Vec<CaptureEntry>, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
+        let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.take_saved()
     }
@@ -586,7 +657,7 @@ impl<P: Platform> Storage<P> {
         submit: impl FnOnce() -> T,
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
+        let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.submission_allowed()?;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(submit)) {
@@ -609,7 +680,7 @@ impl<P: Platform> Storage<P> {
         counter: u32,
     ) -> Result<super::recovery::CutIntact, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
+        let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         #[cfg(test)]
         ahead_of_words(pool);
@@ -697,6 +768,10 @@ impl<P: Platform> Storage<P> {
 
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
+    /// The store lane's jobs call it, and a try of theirs that finds the mutex held is counted in the job's
+    /// completion and raises nothing of the pool's count; a caller on the owner thread takes
+    /// [`with_suffix_counted`](Self::with_suffix_counted). A read that a hardware case's rig makes through this
+    /// entry is counted nowhere.
     /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
     /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
     /// whose closure can refuse such a log for the storage's attached pair takes
@@ -716,6 +791,23 @@ impl<P: Platform> Storage<P> {
             }
             f(log)
         })
+    }
+
+    /// [`with_suffix`](Self::with_suffix) for a caller on the owner thread: a try that finds the capture mutex held
+    /// raises the pool's count of lost tries by one, and the call returns what `with_suffix` returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix`](Self::with_suffix).
+    pub(crate) fn with_suffix_counted<T>(
+        &self,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
+    ) -> Result<T, CaptureError> {
+        let tried = self.with_suffix(f);
+        if matches!(tried, Err(CaptureError::Unavailable)) {
+            self.pool.count_lost_capture_try();
+        }
+        tried
     }
 
     /// `with_suffix_attached` holds the `capture` mutex while it reads the storage's attachment and runs `f` over
@@ -753,7 +845,9 @@ impl<P: Platform> Storage<P> {
     /// the try finds the mutex held or poisoned, or while the suffix log's own admission is closed, before the log
     /// opens and after it closes. The storage's admission flag, which [`close`](Self::close) sets, is a separate
     /// cutoff: an open log keeps reporting after it. The try holds the mutex for the read, so a concurrent taker's own
-    /// single try can find it held and retry on its next call.
+    /// single try can find it held and retry on its next call. The read is the host report's own and takes the
+    /// uncounted lock: producing a report's entry changes no counter of the owner's report, so a try here that finds
+    /// the mutex held raises nothing of the pool's count of lost tries.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;
@@ -770,7 +864,7 @@ impl<P: Platform> Storage<P> {
         counter: u32,
     ) -> Result<(), CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
+        let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         let saved = capture.finish();
         drop(capture);

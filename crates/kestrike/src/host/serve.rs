@@ -534,7 +534,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
         record && !turned.is_some_and(|now| owner.record_window_open(now))
     };
-    let ended = over(owner);
+    let ended = matches!(owner.authority_state(), State::Withdrawn | State::Closed);
     if !ended && owner.readiness() == Readiness::Loaded {
         // A loaded record-basis owner can reach `Live` only while its record window is open.
         if closed(owner) {
@@ -720,9 +720,8 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
 /// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
 /// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
-/// rule. [`Exit::Held`]
-/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
-/// `None` or the tenure's enrollment supplies no read that names the tenure.
+/// rule. For a volume label other than `Labeled::Shared`, `start_up` returns `Exit::Held` at the tenure's target
+/// before any device write if `records` is `None` or the tenure's enrollment supplies no read naming the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -797,6 +796,27 @@ where
             verdict: None,
         })
     };
+    let enrollment =
+        enrolled.filter(|enrollment| enrollment.read().names_tenure(authority.session()));
+    let unproven =
+        authority.label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
+    if unproven {
+        if let Some(records) = records {
+            records.enroll(None);
+        }
+        let held = Box::new(Unbrought {
+            exit: Exit::Held {
+                recovery: authority.session().target(),
+            },
+            custody: Custody::Driver { disk, transport },
+            unpublished: None,
+            cause: None,
+            withheld: None,
+            verdict: None,
+        });
+        return Err(unattached((authority, fencing, enrollment, named), held));
+    }
+    let enrolled = enrollment;
     if storage.is_issued() {
         let refused = fault(
             "storage: the facade is already issued".to_owned(),
@@ -892,22 +912,8 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
-    let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-    let unproven =
-        owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
-        records.enroll(enrollment);
-    }
-    if unproven {
-        let recovery = owner.tenure().target();
-        return Err(Box::new(Unbrought {
-            exit: Exit::Held { recovery },
-            custody: Custody::Owner(Box::new(owner)),
-            unpublished: None,
-            cause: None,
-            withheld: None,
-            verdict: None,
-        }));
+        records.enroll(enrolled);
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
@@ -1125,6 +1131,11 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// - an owner that an earlier unwound turn poisoned reruns ([`Rerun::Poisoned`]);
 /// - a volume that lost its device, as a `ControllerEvent` leaves it at its next refused submit, reruns
 ///   ([`Rerun::ControllerEvent`]);
+/// - an owner whose own receive returned its transport closed reruns ([`Rerun::PortClosed`]). The row stands
+///   behind the two above, so a turn that shows a closed transport beside a poisoned owner or a lost device ends
+///   as that row's rerun. It stands ahead of every row below of a withdrawn or closed authority. An owner whose
+///   admission is closed makes no receive ([`Owner::transport_closed`]), so a tenure whose owner closed before
+///   its port did takes those rows: a planned transfer of an earlier turn ends by its own;
 /// - a volume whose metadata ended `MetadataFailed` reruns under a standing authority ([`Rerun::Metadata`]);
 /// - a planned transfer the owner's driver has outstanding ([`Handoff::Outstanding`]) keeps the withdrawn tenure
 ///   polling with no exit, and an acknowledged one ([`Handoff::Committed`]) ends it [`Exit::Stopped`], ahead of the
@@ -1162,6 +1173,9 @@ pub fn ended<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     if owner.lost() {
         return Some(Exit::Rerun(Rerun::ControllerEvent));
+    }
+    if owner.transport_closed() {
+        return Some(Exit::Rerun(Rerun::PortClosed));
     }
     match owner.authority_state() {
         State::PreBoundary | State::Recovering | State::Serving => {

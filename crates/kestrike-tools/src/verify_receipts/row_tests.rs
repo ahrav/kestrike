@@ -409,7 +409,7 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
     let record = ["--record", "m"];
     for job in KEYED {
         let lacked = format!(
-            "row takes --module by the job: the job {job} takes --module with a value, the module that keys its records, and the command's words name none"
+            "row takes --module by the job: the job {job:?} takes --module with a value, the module that keys its records, and the command's words name none"
         );
         let named = ["--job", job];
         assert_eq!(read(&[&named, &record]), Err(lacked.clone()), "{job}");
@@ -429,6 +429,18 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
         let path =
             "the command's words hold an absolute path, /a_model, which no receipt's key holds";
         assert_eq!(rooted, Err(path.to_owned()), "{job}");
+        // The command's own words are read whole, as a judge's value is: a value that is a
+        // slash alone, or holds one directly behind a colon, is an absolute path, which the
+        // reading of a detail line passes; a slash behind no colon and at no start is none.
+        for value in ["/", "/:x", "a:/"] {
+            let refused = read(&[&named, &one, &["--record", value]]);
+            let path = format!(
+                "the command's words hold an absolute path, {value}, which no receipt's key holds"
+            );
+            assert_eq!(refused, Err(path), "{job} {value}");
+        }
+        let plain = read(&[&named, &one, &["--record", "a/b:c"]]);
+        assert_eq!(plain, Ok(format!("{own} --record a/b:c")), "{job}");
         let ledger = format!(
             r#"{{"rows": [{{"id": "r", "judge": "scripts/tool.sh verify-receipts row {own} --record m",
                 "statement": {{"path": "s.md"}},
@@ -457,13 +469,25 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
         let named = ["--job", job];
         for module in ["a_model", "", "/a_model"] {
             let spare = format!(
-                "row takes --module by the job: the job {job} takes no --module, which keys the records of another job, and the command's words name the module {module:?}"
+                "row takes --module by the job: the job {job:?} takes no --module, which keys the records of another job, and the command's words name the module {module:?}"
             );
             let refused = read(&[&named, &["--module", module], selection]);
             assert_eq!(refused, Err(spare), "{job} {selection:?}");
         }
         assert!(read(&[&named, selection]).is_ok(), "{job} {selection:?}");
     }
+    // A job and a module of the command's words may hold any text, since the misfit is said
+    // ahead of the words' form: each stands in the refusal quoted on one line and cut behind
+    // 256 characters with the count of the bytes left out. A refusal that printed the job as
+    // it is written would hold the line feed, and one that printed either whole would grow by
+    // the 44 bytes each leaves out here.
+    let long = format!("a\nb{}", "c".repeat(297));
+    let cut = format!("\"a\\nb{}\" and 44 more bytes", "c".repeat(253));
+    let spare = format!(
+        "row takes --module by the job: the job {cut} takes no --module, which keys the records of another job, and the command's words name the module {cut}"
+    );
+    let refused = read(&[&["--job", &long], &["--module", &long], &record]);
+    assert_eq!(refused, Err(spare));
 }
 
 /// The judge's module reaches the read-only path of `credit`. Over a stored run of a Loom

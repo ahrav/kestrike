@@ -67,7 +67,7 @@ mod client_tests;
 #[cfg(test)]
 mod data_hash_tests;
 #[cfg(test)]
-mod ena_hardware_tests;
+pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
@@ -362,6 +362,8 @@ mod put_terminal_window_tests;
 pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod read_answer_tests;
 #[cfg(test)]
 mod read_grant_bound_tests;
 #[cfg(test)]

@@ -60,6 +60,12 @@ echo "$!" > "$PWD/left"
 
 const LIMIT: Duration = Duration::from_secs(60);
 const BOUND: Duration = Duration::from_secs(10);
+/// A start through `fork` copies the page tables of the test process, which beside the library's
+/// other cases can take minutes once that process has grown to many gigabytes. It then returns once
+/// every copy of the child's end of its close-on-exec socket pair has closed, and a child that
+/// another thread forks while that end is open holds a copy until it runs its program or ends. The
+/// wait for a start runs far past both.
+const FORK_WAIT: Duration = Duration::from_secs(600);
 
 const UNHELD: &str = "the case holds its role unreaped";
 const UNWAITED: &str = "left no status to wait for";
@@ -69,6 +75,8 @@ const ALL: Arranged = Arranged {
     handled: true,
     watched: true,
     grouped: true,
+    #[cfg(target_env = "gnu")]
+    fixed: true,
 };
 
 fn ran(bench: &Path, name: &str) -> bool {
@@ -84,11 +92,13 @@ fn ran(bench: &Path, name: &str) -> bool {
 }
 
 /// The empty `pre_exec` hook forces the standard library to use `fork`, so the child runs the
-/// fork handlers.
+/// fork handlers. The sleeper requests an hour, past [`FORK_WAIT`] and every bound that follows a
+/// start, so it cannot sleep its time out while the return of its start is held; a sleeper that
+/// has ended was ended.
 fn sleeper() -> Command {
     let mut sleeper = Command::new("/usr/bin/sleep");
     sleeper
-        .arg("120")
+        .arg("3600")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -460,6 +470,13 @@ fn forked(body: impl FnOnce() -> libc::c_int) -> libc::pid_t {
 }
 
 fn thread_end_ends_its_sleeper() {
+    thread_end_ends_a_sleeper_started_within(BOUND);
+}
+
+/// The case takes the sleeper from its forking thread within `wait` and then sees it sleep within
+/// `wait` again, both while that thread runs. The kill it asserts stands behind the thread's end
+/// and keeps [`BOUND`].
+fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
     let (started, taken) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let forking = std::thread::spawn(move || {
@@ -469,11 +486,11 @@ fn thread_end_ends_its_sleeper() {
             .expect("the case takes the sleeper");
         let _the_case_dropped_its_end = held.recv();
     });
-    let sleeper = taken.recv_timeout(BOUND).expect("the sleeper started");
+    let sleeper = taken.recv_timeout(wait).expect("the sleeper started");
     let begun = Instant::now();
     while !sleeper.sleeps() {
         assert!(
-            begun.elapsed() < BOUND,
+            begun.elapsed() < wait,
             "the sleeper did not sleep while the thread that forked it ran"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -486,7 +503,7 @@ fn thread_end_ends_its_sleeper() {
 
 #[test]
 fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
-    thread_end_ends_its_sleeper();
+    thread_end_ends_a_sleeper_started_within(FORK_WAIT);
 }
 
 #[test]
@@ -779,6 +796,10 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
     libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
 }
 
+/// At a pending-signal limit of 0 the kernel strips the record of a queued acknowledgment, and the
+/// handoff ends on the stripped record. The case waits [`ANSWER_MS`] for each of the role's two
+/// answers and for the handed record, and [`BOUND`] for the role's end; the role waits ten seconds
+/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own.
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
     let [far, near] = pair().expect("the record socket is made");
@@ -1281,9 +1302,19 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         let own = libc::pid_t::try_from(std::process::id()).expect("an id fits");
         let mut copies = filled(io::stdin());
         copies.truncate(copies.len() - 2);
-        let started = super::watched(own);
+        let begun = Instant::now();
+        // At startup `watched` runs ahead of the fork handlers' registration. The call runs exempt
+        // from them, so its intermediate closes no spare descriptor and hands nothing to this
+        // process's own watcher.
+        let started = exempt(|| super::watched(own));
+        let took = begun.elapsed();
         drop(copies);
-        let ([report, spare], answer) = started.expect("a watcher answers");
+        let ([report, spare], answer) = started.unwrap_or_else(|| {
+            panic!(
+                "`watched` gave no watcher after {took:?}; the limit of its wait for the \
+                 watcher's answer is {ANSWER_MS} ms"
+            )
+        });
         assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
         assert!(report >= FLOOR && spare >= FLOOR, "{report} {spare}");
         return;
@@ -2207,6 +2238,12 @@ extern "C" fn noted(_signal: libc::c_int) {
 fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
     const NAME: &str = "a_startup_wait_that_signals_interrupt_ends_at_its_bound";
     if started_again(START).is_some() {
+        struct Stopping<'a>(&'a AtomicBool);
+        impl Drop for Stopping<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
         // SAFETY: All-zero bytes form a valid `sigaction`.
         let (installed, waiting) = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -2216,23 +2253,22 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
         };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
         let [far, _near] = pair().expect("the silent socket is made");
-        let done = std::sync::Arc::new(AtomicBool::new(false));
-        let interrupting = std::thread::spawn({
-            let done = std::sync::Arc::clone(&done);
-            move || {
+        let done = AtomicBool::new(false);
+        let (answer, took) = std::thread::scope(|scope| {
+            scope.spawn(|| {
                 let begun = Instant::now();
                 while !done.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(3) {
-                    // SAFETY: `waiting` must identify a live thread when `pthread_kill` runs.
+                    // SAFETY: The waiting thread runs the scope, which joins this sender on
+                    // return and on unwind, so `waiting` names a live thread.
                     unsafe { libc::pthread_kill(waiting, libc::SIGUSR1) };
                     std::thread::sleep(Duration::from_millis(20));
                 }
-            }
+            });
+            let _stopping = Stopping(&done);
+            let begun = Instant::now();
+            let answer = answered(&far, 300);
+            (answer, begun.elapsed())
         });
-        let begun = Instant::now();
-        let answer = answered(&far, 300);
-        let took = begun.elapsed();
-        done.store(true, Ordering::SeqCst);
-        interrupting.join().expect("the interrupting thread ends");
         assert_eq!(answer, None, "a silent socket answered");
         assert!(
             NOTED.load(Ordering::SeqCst) > 0,
@@ -2554,6 +2590,88 @@ fn each_raw_call_of_the_watcher_and_of_its_cases_passes_six_full_words() {
     assert_eq!(narrow_calls("plant", named), Vec::<String>::new());
 }
 
+/// `prepare` gives the body of the function that `text` registers as the prepare handler of its
+/// one call of `pthread_atfork`: the body's tokens other than brackets, joined by one space. It
+/// gives a line that says what is missing where `text` holds no such call or no such body.
+fn prepare(text: &str) -> String {
+    let tokens = rust_tokens::read(text).expect("the source lexes");
+    let entries = tokens.entries();
+    let word = |at: usize| entries.get(at).map_or("", |entry| &text[entry.range()]);
+    let calls: Vec<usize> = (0..entries.len())
+        .filter(|at| word(*at) == "pthread_atfork")
+        .collect();
+    // Each group stands ahead of its contents: `pthread_atfork`, `(..)`, `Some`, `(..)`, the name.
+    let [call] = calls[..] else {
+        return format!("{} calls of pthread_atfork", calls.len());
+    };
+    let name = word(call + 4);
+    let defined = (0..entries.len()).find(|at| word(*at) == "fn" && word(at + 1) == name);
+    let Some(body) = defined
+        .map(|at| at + 3)
+        .filter(|at| word(*at).starts_with('{'))
+    else {
+        return format!("no body of a prepare handler named {name:?}");
+    };
+    let leaves: Vec<&str> = entries[body + 1..]
+        .iter()
+        .take_while(|entry| entry.range().start < entries[body].range().end)
+        .filter(|entry| !matches!(entry.kind(), Kind::Group { .. }))
+        .map(|entry| &text[entry.range()])
+        .collect();
+    leaves.join(" ")
+}
+
+/// The prepare handler that `arrange` registers reads the process's id and stores it, and does
+/// nothing else: a handler that waits on an initializer or takes the allocator's locks hangs a
+/// `fork` that a signal handler makes on a thread it interrupted there. The case reads the
+/// handler's body from the source's tokens and turns down a body that also trims.
+///
+/// The trim is claimed in normal context, by `claim_where_due` with the times the case supplies
+/// and a trimmer that counts. No process claims but the one `arrange` ran in, with its handlers
+/// registered, behind its first `fork`, and the clock is read for no other. The first call
+/// starts the clock and claims nothing; one claim falls due two seconds behind it and one more
+/// two seconds behind each claim, with no second claim at one time.
+#[test]
+fn the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due() {
+    const STORE: &str = "FORKER . store unsafe libc :: getpid , Ordering :: SeqCst ;";
+    assert_eq!(prepare(include_str!("watcher.rs")), STORE);
+    let registered = "libc::pthread_atfork(Some(entering), None, Some(forked));";
+    let stores = "extern \"C\" fn entering() { \
+                  FORKER.store(unsafe { libc::getpid() }, Ordering::SeqCst); }";
+    let trims = "extern \"C\" fn entering() { let own = unsafe { libc::getpid() }; \
+                 FORKER.store(own, Ordering::SeqCst); \
+                 if own == OWNER.load(Ordering::SeqCst) { trim(); } }";
+    assert_eq!(prepare(&format!("{registered}\n{stores}")), STORE);
+    assert_ne!(prepare(&format!("{registered}\n{trims}")), STORE);
+    assert_eq!(prepare(stores), "0 calls of pthread_atfork");
+
+    #[cfg(target_env = "gnu")]
+    {
+        let (claimed, count) = (
+            std::sync::atomic::AtomicU64::new(0),
+            std::cell::Cell::new(0),
+        );
+        let unread = || -> u64 { panic!("the clock is read for a process that may not trim") };
+        let trim = || count.set(count.get() + 1);
+        for (handled, ids) in [(false, [7, 7, 7]), (true, [7, 7, 8]), (true, [7, 0, 7])] {
+            super::claim_where_due(handled, ids, &claimed, unread, trim);
+        }
+        assert_eq!((claimed.load(Ordering::SeqCst), count.get()), (0, 0));
+        let rows = [
+            (1, 0),
+            (2_000, 0),
+            (2_001, 1),
+            (2_001, 1),
+            (4_000, 1),
+            (4_001, 2),
+        ];
+        for (now, trimmed) in rows {
+            super::claim_where_due(true, [7, 7, 7], &claimed, || now, trim);
+            assert_eq!(count.get(), trimmed, "at {now} ms");
+        }
+    }
+}
+
 #[test]
 fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
     let Arranged {
@@ -2593,5 +2711,120 @@ fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
     assert!(
         filters.iter().any(|filter| id.contains(filter)),
         "no filter of the chaos row, {filters:?}, selects {id}"
+    );
+}
+
+/// The size in bytes of the block the role frees first and of the run of chunks it then holds.
+/// The free of a mapped block of this size raises glibc's trim threshold to twice it in a
+/// process whose threshold no `mallopt` call has set.
+#[cfg(target_env = "gnu")]
+const RUN: usize = 8 << 20;
+
+/// The size in bytes of one chunk of the run: below glibc's mmap threshold of 128 KiB, so each
+/// chunk comes from an arena.
+#[cfg(target_env = "gnu")]
+const CHUNK: usize = 64 << 10;
+
+/// `resident` reads the resident size in kilobytes of the process `id` from that process's
+/// `smaps_rollup`, which the kernel sums from the process's page tables at the read. It
+/// returns `None` where the file does not read or holds no such line, as for a process that
+/// has ended.
+#[cfg(target_env = "gnu")]
+fn resident(id: u32) -> Option<usize> {
+    let rollup = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).ok()?;
+    let size = rollup.lines().find_map(|line| line.strip_prefix("Rss:"))?;
+    size.trim().strip_suffix(" kB")?.parse().ok()
+}
+
+/// A process of the test executable returns to the system a run of chunks it frees at the top of
+/// an arena, also behind the free of a large mapped block. The role frees a block of [`RUN`]
+/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's resident
+/// size from outside the role, ahead of the chunks, with them and behind their free.
+///
+/// The readings reject a start that makes no `mallopt` call: under glibc's own setting the free
+/// of the block raises the trim threshold to twice the block's size, and the freed chunks stay
+/// resident. The record of [`arranged`], which the case and the role each read, rejects a start
+/// whose call did not take.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
+    const NAME: &str =
+        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
+    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
+    assert!(arranged().fixed, "`mallopt` took the trim threshold");
+    if started_again(START).is_some() {
+        let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
+        // A mark is one byte written to a file the role opens ahead of its first block, and a
+        // wait is a read of standard input, whose buffer the first wait makes. So the role takes
+        // no memory between the run's last chunk and the last reading, and no block of its own
+        // stands between the freed run and the arena's top.
+        let mut marks = File::create_new(bench.join("marks")).expect("the role opens its marks");
+        let mut reached = || {
+            io::Write::write_all(&mut marks, b".").expect("the role marks its phase");
+            let mut released = [0u8];
+            let read = io::stdin().read_exact(&mut released);
+            read.expect("the case releases the role behind its reading");
+        };
+        drop(std::hint::black_box(vec![1u8; RUN]));
+        reached();
+        let chunks: Vec<Vec<u8>> =
+            std::hint::black_box((0..RUN / CHUNK).map(|_| vec![1u8; CHUNK]).collect());
+        reached();
+        drop(chunks);
+        reached();
+        return;
+    }
+    let bench = Scratch::new("watcher-threshold");
+    let (mut role, start) = role(NAME, &bench.0);
+    role.process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A variable of the caller's environment can set a threshold by itself.
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes == b"GLIBC_TUNABLES" || bytes.starts_with(b"MALLOC_") {
+            role.env_remove(&name);
+        }
+    }
+    let mut child = role.spawn().expect("the role starts");
+    let mut input = child.stdin.take();
+    let running = Pinned::child(&child);
+    let marks = bench.0.join("marks");
+    let mut sizes = Vec::new();
+    for (marked, phase) in (0u64..).zip(PHASES) {
+        let cutoff = Instant::now() + LIMIT;
+        let reached = loop {
+            if fs::metadata(&marks).is_ok_and(|marks| marks.len() > marked) {
+                break true;
+            }
+            if running.ended() || Instant::now() >= cutoff {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let size = reached.then(|| resident(child.id())).flatten();
+        let released = input
+            .as_mut()
+            .is_some_and(|input| io::Write::write_all(input, &[0]).is_ok());
+        let Some(size) = size.filter(|_| released) else {
+            drop(running);
+            let output = settled(child, input);
+            panic!(
+                "the role did not pass its reading {phase}: {}",
+                shown(&output)
+            );
+        };
+        sizes.push(size);
+    }
+    running.released();
+    let output = settled(child, input);
+    assert!(output.status.success(), "{}", shown(&output));
+    start.expect_taken();
+    let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
+    assert!(
+        with.saturating_sub(before) >= 6 << 10 && behind.saturating_sub(before) < 2 << 10,
+        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB resident ahead \
+         of them, {with} kB with them and {behind} kB behind their free"
     );
 }
