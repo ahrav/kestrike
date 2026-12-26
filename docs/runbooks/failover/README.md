@@ -348,7 +348,12 @@ names the member at fault as a path from the index's top.
   RB-control-plane and RB-store-degraded in the same change, as the first rule
   of this list states for an entry point, and a change of
   `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
-  RB-bind-volume and raises its revision in the same change.
+  RB-bind-volume and raises its revision in the same change. So does a
+  change of the bind unit `crates/kestrike/kestrike-bind.service`, whose
+  install, read-back and ends RB-bind-volume states under The bind at boot;
+  the word table
+  `crates/kestrike-tools/tests/readiness_words/tables/bind-unit.json` holds
+  the unit's lines beside the sentences that quote them.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the
@@ -471,7 +476,7 @@ every tick, replaces `status.sealed` or removes it when the tick's seal failed,
 and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
-`observed_at_us`, `directory_version`, `client`,
+`observed_at_us`, `run`, `directory_version`, `directory_read`, `client`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
@@ -488,7 +493,15 @@ tick's survey runs, the loop's own count and no read of the store; the
 reconciler service of this tree actuates no step and prints 0 on every tick
 ([the reconciler guide](../../agents/reconciler.md#status-output) states the
 count). A document carries `owed` from `"format": 6` on. It carries
-`unserved_us` and `unserved_past` from `"format": 7` on. `status.json` prints variant names
+`unserved_us` and `unserved_past` from `"format": 7` on. `run` names the process that wrote the document
+and what it loaded: `invocation`, the ID of the unit's invocation from the process's environment, or `null`;
+`directory`, the path of the directory file that each tick rereads; and `debt_max_us` and `detach_settle_us`,
+the two bounds as the loop uses them. `directory_read` states what became of the tick's read of that file:
+`admitted` with the `version`, `refused` with the `check` or the `succession` rule that refused it, or `unread`
+with the `kind` of the failed open or read
+([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
+`directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
+nothing. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -496,7 +509,7 @@ names a value in the form of the field it reads.
 
 Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2 or 4 and no status line of a later
+does. Where the unit's last run exited 2, 4 or 126 and no status line of a later
 run stands behind that exit, make no read of `status.json` or of any other
 name in `{state_dir}`, whatever the program's line ahead of that exit reads,
 and go by
@@ -506,8 +519,8 @@ The reads below follow a symbolic link, and a directory file that stands at
 the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
-opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, finished no comparison and prints no line on it. The comparison
+opened: a start that exits 2 on an earlier check, 4 on the state
+directory, or 126 on the CPU check, finished no comparison and prints no line on it. The comparison
 resolves a link at each name the service writes, so a start that made it
 refuses a link at `status.json` that leads to an input. A link placed
 while the unit stands stopped is compared by no start until the next one.
@@ -528,7 +541,15 @@ The third line selects rows of class `Blocked` with their document's `format`, `
 members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
-A second read can meet the next tick's document.
+A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
+time that the step's operator sets ([Parameters](#parameters)).
+
+A step holds a time of a document or of the unit as a count of whole seconds since the Unix epoch, which reads
+the same in every time zone, and records it beside its time in UTC. In a `jq` filter
+`(.observed_at_us / 1000000 | floor, todate)` prints both for a document, a line each, and
+`date -u -d @<seconds>` prints the time in UTC of a count from another reading, as one of `date -u +%s`, of
+`stat -c %Z` or of `systemctl show --timestamp=unix`. This paragraph is the home of that recipe: a step names
+it and gives the reading it applies to.
 
 The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`
@@ -926,12 +947,35 @@ does not hold stops at that step. For each role slot of RB-activation's step
 a member under the slot's name: the persons who may sign for the slot, by the
 names they sign with. The tool's help (`-h`) states that member's form.
 
+Three rules hold for every runbook:
+
+- `{since}` is the time from which a step reads the unit's journal. The operator sets it at the step, and the
+  operator file holds none: a time ahead of the first firing of the entry point that opened the procedure,
+  written in UTC in a form that `journalctl --since` takes, as `2026-12-22 14:00:00 UTC`. A step that needs
+  an earlier line, as the unit's last `Started` line, reads again from an earlier time.
+- A path parameter (`{state_dir}`, `{config}`, `{directory_file}`, `{directory_lock}`, `{directory_edit}`) is
+  an absolute path of letters, digits, `/`, `.`, `_` and `-` alone. The operator file holds no other path, so
+  each stands in a command as one shell word, inside quotation marks or outside them.
+- `{config}` and `{directory_file}` stand outside `/tmp`, `/var/tmp`, `/home`, `/root` and `/run/user`. The
+  unit has a temporary directory of its own at the first two and sees the other three empty
+  ([the reconciler guide](../../agents/reconciler.md#deployment)), so a path below one of the five names
+  another file to the unit than to the operator's shell. The rule holds for the path as it resolves, through
+  a link in any component, and the deployed unit adds no mount of its own over either path.
+  `run.directory` of `status.json` is text: it names
+  to the operator the file that the unit rereads only under this rule.
+
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
 directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it.
+value that `check` prints for it. A step that takes a
+proof of [editing the directory file](#editing-the-directory-file) records
+its readings as read: each reply of the unit, for each document of part 2
+its `tick`, its `run` and `directory_read` members and its whole seconds with
+their time in UTC, for the baseline of part 5 its `tick` and its
+`run.invocation`, and the count of seconds that part 5 prints with its time in UTC
+([the recipe](#reading-the-reconciler-status)).
 
 ## Editing the directory file
 
@@ -946,26 +990,29 @@ says; write each path parameter as one shell-quoted word:
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
 # 2. The target proof's readings. Go on only where the proof below holds and both zones read the same; for a unit stopped on exit 2 over a directory file that fails a check, run the first command alone, which reads no status.json, and go on where the approver's check of RB-control-plane step 3 stands in the proof's place.
-sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . else "not a number" end' -- {directory_file} &&
-  stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file}
-systemctl show -p InvocationID --value kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
-# 3. The candidate, a new name of mode 0600. Go on only where this prints "prepared".
-new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
+sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . else "not a number" end' -- {directory_file}
+systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
+  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  systemctl show -p ActiveState -p InvocationID kestrike-reconciler
+# 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
+/usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
+  new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
-# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line of this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
+# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line that names this step's edit alone ahead of the count of listed hosts; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 printf '%s\n' "$checked"
-# 5. The install and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints an "installed" line, exit 0, a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, run the lines ahead of the last command alone, which read no status.json, and go on where they print the "installed" line, exit 0 and a count of seconds.
+# 5. The install and the baseline: the clock, the unit's reply and the document's tick and invocation. Go on only where this prints an "installed" line, exit 0, a count of seconds, a reply that reads active with an InvocationID, a tick and that InvocationID; for a unit stopped on exit 2, run the lines ahead of the last command alone, which read no status.json, and go on where they print the "installed" line, exit 0 and a count of seconds.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
-systemctl show -p InvocationID --value kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick'
+systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
+  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick, .run.invocation'
 # 6. The release, behind the expected result, its timeout or a stop.
 exec 9>&-
 ```
@@ -1003,50 +1050,35 @@ The rules below state what each part shows and where the edit stops:
   of this edit made, and no other file, and then releases it, unless the
   calling procedure still needs it. `{directory_lock}` stands ahead of the
   edit, in no directory that the path of `{config}` passes.
-- Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
-  is later than the file's last modification, its `directory_version` equals the
-  file's `version`, `{directory_file}` is the path that the running unit loaded,
-  no shard reads `Unobserved` with source `Succession` or
-  `Directory`, and the change from the current file holds only this step's edit
-  and the `version` raised by one. Hold the times as counts of whole seconds
-  since the Unix epoch, which read the same in every time zone.
-  `observed_at_us` counts microseconds since that epoch, and
-  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
-  document's `tick`, its whole seconds and its time in UTC, a line each. Take
-  those lines from the read of the document that gives the proof's other
-  parts, since a second read can meet a later tick's document.
-  `stat -c '%F %Y' -- {directory_file}` and `stat -L -c %Y -- {directory_file}`
-  print the last modification of the name and of the file it resolves to. The
-  tick is later only where its whole seconds read above both counts. The three
-  counts are readings of one clock, the wall clock of `{reconciler_host}`,
-  where that host's kernel stamped each file time at a write: a time that a
-  tool set or a file server stamped is no such reading and shows no order.
-  Neither do counts between which the wall clock stepped: where a step cannot
-  be ruled out, wait, under the lock, for a document of the `InvocationID`
-  read in part 2 whose `tick` is two or more above the `tick` first read, and
-  take the proof's other parts from it; without one the proof is unmet.
-  Record each count with its time in UTC, which `date -u -d @<seconds>` prints
-  for a count of `stat`. This
-  proof does not cover a writer that
-  ignores `{directory_lock}`, or the first directory a restarted run admits. The
-  path is shown where `{directory_file}` is the `directory` that `{config}`
-  names and `{config}` has not changed since the unit's start, by the comparison
-  that
-  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  makes: each tick rereads the directory file at the path that the unit loaded
-  at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
-  `status.json` prints no path. Take the unit's state, `InvocationID` and start
-  in one reply first, as that step takes them, read the `directory` of
-  `{config}` behind it, the two change times of `{config}` behind the value, and
-  the same reply again last, behind the read of the document that gives the
-  proof's other parts, and take no earlier reading of the value or of the
-  times: a change of `{config}` between a reading of the times and the read of
-  the value passes the comparison, and so does a change with a restart between
-  the read of the value and the first reading of the start. Where `{config}`
-  changed since the start, or the
-  change or the resolution of its path cannot be shown as that step asks, stop.
-  Take the readings of that comparison ahead of part 3, whose candidate moves
-  the change time of the directory that holds it.
+- Target proof: a document that the running unit published behind the lock admits, at the path that the unit
+  rereads, the `version` that the file on disk holds, and the change from the current file holds only this
+  step's edit and the `version` raised by one. Part 2 reads the file's `zone` and `version`, and then the
+  unit's reply, the document and the reply again. The proof stands on a document of which four things are
+  shown, each by a word of the document and none by a file time. It is the running unit's: both replies read
+  `ActiveState=active` and print one `InvocationID`, and `run.invocation` equals it, as
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) compares them;
+  equality shows that the writer's environment held that ID, and the proof does not cover another process of
+  `{reconciler_user}` that writes `{state_dir}`.
+  It read this file: `run.directory` reads `{directory_file}`, character for character, and
+  `{directory_file}` stands where the unit sees the host's files ([Parameters](#parameters)); each tick rereads
+  the path that `run.directory` prints. It admitted the file: `directory_read` reads `admitted` with a
+  `version` equal to the file's `version`, and its `zone` equals the file's `zone`. Its tick read the file
+  behind the lock: its `tick` reads two or more above the `tick` of the first document that part 2 read
+  under the lock, under one `run.invocation`, since the tick one above that first document can have read
+  the file ahead of the lock. Reread the document for such a `tick` for at most three tick periods, or for the
+  timeout of the step that called for this proof where that is longer. Each reread is part 2's second
+  command, run again. Take every value from one read of a
+  document, since a second read can meet a later tick's document. Where one of the four is not shown inside
+  that wait, where a reply fails or names another state or another ID, or where `run.directory` reads `null`
+  or another path, the proof is unmet: stop, change nothing, release `{directory_lock}` and escalate to the
+  contact that the runbook's Escalation row names, with the readings. Record the document's `tick` and its
+  whole seconds with their time in UTC, which part 2's `jq` line prints; the seconds order no document. This
+  proof does not cover a writer that ignores `{directory_lock}`, or the first directory a restarted run
+  admits. A unit whose build writes a format below 8, one not yet upgraded or one rolled back, publishes no
+  document that this proof takes, for as long as that build runs. Where the first document read under the
+  lock and the next tick's document both read a format below 8, stop without the further wait: no edit of
+  the directory file, a zone hold among them, has a proof under that build, so escalate for the upgrade. One
+  document below format 8 behind an upgrade is the earlier run's, which the new run's first publish replaces.
   Part 2 prints the file's `zone` and `version`
   only where each is a number, and `"not a number"` in the place of any other
   value, a missing member among them: the file holds every host's keys, and a
@@ -1063,7 +1095,13 @@ The rules below state what each part shows and where the edit stops:
 - Write the new file with mode 0600, owned by `{reconciler_user}`, and let
   `install` put it in place
   ([the reconciler guide](../../agents/reconciler.md#commands)). Parts 3
-  to 5 do so. `mktemp` makes the name new and at mode 0600 before a byte is
+  to 5 do so. Part 3's first line counts the lines that name `install` in
+  the usage that the executable's `--help` prints on standard output, and
+  the part makes its candidate only behind a count of 1. An executable
+  built before `install` prints no such line there, so the count reads 0 and
+  the part makes no candidate: stop, and escalate to the contact that the
+  runbook's Escalation row names, since the edit by this section takes an
+  executable that holds `install`. `mktemp` makes the name new and at mode 0600 before a byte is
   written, and
   `jq`'s own messages, which can quote a key, go nowhere: where
   part 3 prints no `prepared`, remove the name that `echo "$new"`
@@ -1092,19 +1130,21 @@ The rules below state what each part shows and where the edit stops:
   stands, to `$refusal`, a new file of the operator's own, and prints the exit
   status and the count of that file's lines that open with
   `kestrike-reconciler: candidate`; part 5 does the same for `install`, in
-  a `$refusal` of its own. Part 5's line `installed` names the copy
+  a `$refusal` of its own. Each part's second line counts that file's
+  lines that open with `kestrike-reconciler: unknown command` and with
+  `kestrike-reconciler: expected`, the two fixed openings of a command
+  line that the executable refused. Part 5's line `installed` names the copy
   `install` kept of the former file and its SHA-256: record that path as
   `$kept` with the digest, keep the copy until part 5 has printed its count
-  and a status document reads the new `directory_version`, and remove it
-  and `$new` then. That document shows the admission; the syncs of
+  and a status document shows the admission of the new version, by the
+  admission rule of the expected result below, and remove it
+  and `$new` then; the syncs of
   `install` make the edit durable on a file system that honors them. On
   exit 2, 6, 7 or 9 of part 4 or 5 remove the name that part
   3's `prepared` line printed and stop: the line names the failed check or
   the refusal, and the rule for refusal lines below says where it is read.
   Such a line says that `{directory_file}` holds what it held, behind exit
-  9 with the copy of it that the line names, which goes with `$new`, and
-  `unknown command` is the answer of an executable built before that
-  command, which judged and placed nothing. On exit 10 the new file stands
+  9 with the copy of it that the line names, which goes with `$new`. On exit 10 the new file stands
   and its rename is not shown durable: record the line's kept path and
   digest, keep both files, read the expected result, and escalate the open
   durability to the contact that the runbook's Escalation row names. Where
@@ -1125,12 +1165,24 @@ The rules below state what each part shows and where the edit stops:
   journal and the run that held the former file admits the new one, on the
   build that part 4 ran, its `admitted` line, behind that tick's status
   line, holds part 4's phrases; a run's first admission names the version
-  alone. A file
+  alone. A
+  document shows the admission of a written `version` only where three of its
+  words agree: its `run.invocation` equals the `InvocationID` of an `active`
+  reply read with it, its `run.directory` reads `{directory_file}`, and its
+  `directory_read` reads `admitted` with that `version`. The first such
+  document is enough, at any `tick` and under a new `InvocationID` as well,
+  since the raised version stands in the new file alone. Where a document
+  reads the version and one of the three does not agree, keep `$kept`, change
+  nothing more and escalate to the contact that the runbook's Escalation row
+  names. The rule shows that the running unit admitted a file of that version
+  at that path, and no more. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
-  succession refusal) or `Directory` (a failed check), and the journal names the
-  check. With `{directory_lock}` held, and behind the rename where this edit
+  succession refusal) or `Directory` (a failed check or a failed read), and
+  `directory_read` of the same document tells the three apart. With
+  `{directory_lock}` held, and behind the rename where this edit
   made one, read the baseline of this decision, as part 5 does: the unit's
-  `InvocationID` and the `tick` of the document in place. `tick` is the
+  `InvocationID` and the `tick` of the document in place, with its
+  `run.invocation`. `tick` is the
   loop's count of its ticks in one run: a run's first document reads 1 and
   each tick reads one above the tick before it, so two documents of one run
   are ordered by their `tick`, on no clock. A refusal is one of this file
@@ -1138,9 +1190,10 @@ The rules below state what each part shows and where the edit stops:
   `tick`, read under the baseline `InvocationID`: no rename follows the
   baseline under the lock, the tick one above it can have read the file ahead
   of the rename, and each later tick reads the file behind the document of
-  the tick before it. A document whose `tick` reads below the baseline's shows
-  that an earlier run wrote the baseline's document: take that lower `tick` as
-  the baseline and wait from it. Read the `InvocationID` and the document together at
+  the tick before it. A baseline document whose `run.invocation` differs from
+  the reply's `InvocationID`, or reads `null`, is another process's: wait for
+  the running unit's first document and take its `tick` as the baseline. Read
+  the `InvocationID` and the document together at
   each reading, as part 2 does. The count of `date -u +%s` that part 5 prints
   and a document's whole seconds are readings of the wall clock of
   `{reconciler_host}`, which can step: record each with its time in UTC, and
@@ -1148,36 +1201,37 @@ The rules below state what each part shows and where the edit stops:
   started again and counts its ticks from 1: the baseline orders none of its
   documents, and the Repair rule below reads a new run. Every other refusal
   changes nothing: read the next tick's document.
-  The wait for such a document ends three tick periods behind the baseline, or
-  with the timeout of the step that called for this proof where that is longer:
-  a shorter timeout, as one tick, bounds the admission of a good file alone,
-  and the document two above the baseline can come later than that. Then release `{directory_lock}`, change nothing, and escalate to the contact
-  that the runbook's Escalation row names, with the baseline, the counts and the last
-  document. The document reads the same for a file that the loop could not
-  read, and the journal's line for that tick names the cause. A line is the
-  line of this file and of that document only where three things are shown.
-  The unit: take `ActiveState` and `InvocationID` in one reply of
-  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead
-  of the journal's read and again ahead of the restore. Both replies read
+  One deadline holds for every reread of this section: three tick periods behind the reading of part 5's
+  clock, or the timeout of the step that called for this proof where that is longer: a shorter timeout, as
+  one tick, bounds the admission of a good file alone, and the document two above the baseline can come later
+  than that. Three periods leave room for that document where each tick ends inside its period: a period
+  spaces the starts of two ticks and a tick publishes its document at its end, so the document two above the
+  baseline is published up to two periods and that tick's own duration behind the baseline's read. At the
+  deadline release `{directory_lock}`, change nothing, and escalate to the contact that the
+  runbook's Escalation row names, with the baseline, the counts and the last document.
+  The rule for a refused file acts on `directory_read` alone, in a document that counts. The unit: take
+  `ActiveState` and `InvocationID` in one reply of
+  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead of the document's read and again
+  ahead of the restore. Both replies read
   `active` and one `InvocationID`; a reply that lacks either value is a reading
   that failed, and a unit in another state, or under another ID, is classified
   by [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
   ahead of any repair. The second reply shows the unit active at that read and
-  no later. The journal is read by the recorded ID,
-  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`.
-  The path: the line prints the path that the loop read, as
-  `directory file <path>: ...`, and that path is `{directory_file}`.
-  The tick: where the document's `tick` reads N, a failed read or a failed
-  check of that tick prints its line ahead of the journal's status line
-  `tick=N` and behind its status line of the tick before, or behind the
-  journal's start for the run's first tick, and a refusal by succession
-  prints its line behind the status line `tick=N` and ahead of the next
-  tick's. A line at another place is another tick's.
-  Where the line names a failed read, where no line can be read, or where one
-  of the three is not shown, change nothing and escalate the same way, with
-  the line where one was read. Only where a line that meets the three names a
-  check that this file failed, restore the previous content at a version
-  above both and stop.
+  no later. The document counts where its `run.invocation` equals that `InvocationID` and the baseline's, its
+  `run.directory` reads `{directory_file}`, and its `tick` reads two or more above the baseline `tick`.
+  `refused` names the check that this file failed, under `check`, or the succession rule that refused it,
+  under `succession`: record it, restore the previous content at a version above both the admitted version
+  and the refused version, and stop. `unread` names the kind of a failed open or read, under `kind`: the loop
+  read no content of the file, so keep the file as it is, change nothing and escalate the same way. A document
+  that does not count, one that prints `null` for `directory_read` among them, decides nothing, and neither
+  does a `refused` that holds neither or both of `check` and `succession`, or an outcome of another name: read the next
+  tick's document inside the deadline. The journal's line of that tick is evidence of the cause and decides
+  nothing. It reads `tick <n>: directory file <path>: ...` with `<n>` the document's `tick`, and is matched
+  by that number among the lines of the recorded ID,
+  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`, and by no place in the journal.
+  The reading of part 5's clock stays: a rename keeps the time of the write, so no file time dates the
+  rename, and the reading taken under the lock bounds the wait. Where part 5 printed no count of seconds,
+  that reading was not taken: make no restore, release `{directory_lock}` and escalate with what was read.
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a
@@ -1203,14 +1257,15 @@ The rules below state what each part shows and where the edit stops:
   rule, and go by exit 2 of
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service).
   With no kept copy, with a refused version that cannot be read,
-  or where the journal names a failed read, stop and escalate to the contact
+  or where the document reads `unread`, stop and escalate to the contact
   that the runbook's Escalation row names. A repair has its own stop, in place
-  of the stops of every rule of this section, the stop behind a count of 0
+  of the stops of every rule of this section, the stop behind
+  `exit 2 candidate lines 0`
   and the stop where `mktemp` gives no `$refusal` file among them: at every
   stop of a repair remove the
   candidate that the repair's own run of part 3 made, and no other file, and
-  keep `$kept` until part 5 has printed its count and a status document reads
-  the repaired version.
+  keep `$kept` until part 5 has printed its count and a status document shows
+  the admission of the repaired version, by the admission rule above.
   While the refused file stands at `{directory_file}`, `$kept` is the only
   file that holds the content the loop last admitted. The repair's own
   `installed` line names a copy of the refused file: record it apart, and
@@ -1244,10 +1299,33 @@ The rules below state what each part shows and where the edit stops:
   the word written for `{config}` names another file, one that holds a key,
   a quoted value or a field's name can be key material. So where part 4 or
   part 5
-  prints exit 2 and a count of 0, leave `$refusal` unread and stop. At such a
+  prints `exit 2 candidate lines 0`, leave `$refusal` unread and stop. At such a
   stop of an edit, remove the name that its part 3 made, as on every exit
   2; at such a stop of a repair keep `$kept`, the only copy of the content
-  the loop last admitted, and remove the repair's own candidate alone. Record
+  the loop last admitted, and remove the repair's own candidate alone. The
+  part's second line then says what the unread file holds. A count of 1
+  for `unknown command`: the
+  executable holds no command of that name, so it read no file, judged
+  nothing and put nothing in place. An executable built before `install`
+  answers part 5 so, and part 3's first line shows it ahead of the
+  candidate. A count of 1 for `expected`: the executable refused the words
+  of the command line ahead of every read of a file, as it does for a word
+  that is missing, misspelled or out of its order and for a digest that is
+  not 64 lowercase hexadecimal digits. An executable built before a word that
+  the part gives, as one whose `check` takes no `--retire`, counts one
+  such line as a slip of the words does: the usage that a run of
+  `/usr/local/bin/kestrike-reconciler --help` prints names each word that
+  executable takes, and so tells the two apart. Behind
+  either count the line quotes the command word or nothing, and no text of
+  a file: record the exit status and both counts, and remove `$refusal`
+  unread. A slip of the words is corrected in a new run of the parts, and
+  an executable that lacks a word goes to the contact that the runbook's
+  Escalation row names. Both counts read so only where the word written
+  for `{config}` opens with `/`: the executable prints a refused
+  configuration behind that word, and a line behind such a word opens
+  with neither counted opening. With both counts at 0, or under another
+  word for `{config}`, the line is of another kind, a refused `{config}`
+  among them: record
   the exit status and the fixed label
   `diagnostic withheld`, and send the file whole to `{escalation_security}`
   alone, by a protected channel, or withhold it where none is at hand, as

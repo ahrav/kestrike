@@ -450,10 +450,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         self.quiet(None)?;
         let request_at = self.monotonic();
-        self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
-        let requested = self.ready()?;
-        self.requested = Some(requested);
+        let (requested, checked_at) = self.ready()?;
+        self.requested = Some((requested, checked_at));
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
         request.insert("time", Value::Float(requested));
@@ -630,14 +629,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let Some(at) = posix_seconds(second) else {
             return false;
         };
-        let (Some(launched), Some(returned), Some(request_at)) =
-            (self.launched, self.returned, self.request_at)
+        let (Some(launched), Some(returned), Some((_, checked_at))) =
+            (self.launched, self.returned, self.requested)
         else {
             return false;
         };
         let skew = SKEW_SECONDS as f64;
-        let lower = requested + (launched - request_at) - skew;
-        let upper = requested + (returned - request_at) + skew;
+        let lower = requested + (launched - checked_at) - skew;
+        let upper = requested + (returned - checked_at) + skew;
         lower <= at as f64 && (at + 1) as f64 <= upper
     }
 
@@ -759,16 +758,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
-    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
-    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
-    /// seconds since `request_at`.
     fn abort_time(&self) -> f64 {
         let wall = self.wall();
-        match (self.sent, self.requested, self.request_at) {
-            (true, Some(requested), Some(request_at)) => {
-                wall.max(requested + (self.monotonic() - request_at))
-            }
-            _ => wall,
+        match self.requested {
+            Some((requested, checked_at)) => wall.max(requested + (self.monotonic() - checked_at)),
+            None => wall,
         }
     }
 
