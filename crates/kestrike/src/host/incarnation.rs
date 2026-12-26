@@ -179,6 +179,8 @@ pub const MISREAD: &str = "incarnation: the volume read returned another volume'
 /// reason follows it.
 pub const UNVETTED: &str =
     "incarnation: the caller's vetting step refused the records of the role read";
+/// `UNSERVED` prefixes the debug representation of the reach check in a standby role's fault.
+pub const UNSERVED: &str = "incarnation: the device serves no standby over the shard record";
 /// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
 pub const UNWINDOWED: &str =
     "incarnation: the serving periods pass the window of the inputs' bounds";
@@ -225,6 +227,24 @@ pub struct Single<'a> {
 }
 
 type Lent<'a, C> = (Box<dyn ServingClock>, Option<C>, Option<Admit<'a>>);
+
+/// [`unsequenced`] ends [`begin`] or [`standby`] before fencer creation with the caller's `exit` and `cause`. It
+/// drops `clock`, `connect`, and `admit` in that order, each through a separate call to [`discarded`].
+fn unsequenced<'a, D: Disk, C>(
+    (clock, connect, admit): Lent<'a, C>,
+    exit: Exit,
+    cause: Option<Cause>,
+) -> Box<Ended<'a, D>> {
+    let unsequenced = Ended {
+        exit,
+        device: Release::Unconnected,
+        refusal: None,
+        cause,
+        bumped: false,
+    };
+    let unclocked = discarded(clock, Box::new(unsequenced));
+    discarded(admit, discarded(connect, unclocked))
+}
 
 /// What a standby's wait is told beside the incarnation's link, its run and the volume's recovery status: the
 /// stop flag, the view period, the clock a nomination's expiry is read against, the detector window and the step
@@ -440,22 +460,13 @@ where
         single,
     } = device;
     let ended = |lent: Lent<'a, C>, exit: Exit, cause: Option<Cause>, role: Option<Role>| {
-        let (clock, connect, admit) = lent;
-        let unsequenced = Ended {
-            exit,
-            device: Release::Unconnected,
-            refusal: None,
-            cause,
-            bumped: false,
-        };
-        let unclocked = discarded(clock, Box::new(unsequenced));
         let Ended {
             exit,
             device,
             refusal,
             cause,
             ..
-        } = *discarded(admit, discarded(connect, unclocked));
+        } = *unsequenced(lent, exit, cause);
         Begun::Ended(Box::new(Unbegun {
             cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
             exit,
@@ -513,24 +524,22 @@ where
     let reach = single.as_ref().map_or(Reach::Shared, |single| {
         identity_reach(single.mapped.kind, single.mapped.pci)
     });
+    // A single-reach record takes the mapped entry of its reach and a connector that takes the admission. A
+    // shared record requires `single == None` and `C::TAKES_ADMITTED == false`.
+    let lone = record.reach != Reach::Shared;
+    let served = record.reach == reach && single.is_some() == lone && C::TAKES_ADMITTED == lone;
     let fenced = matches!(role, Role::Restart | Role::Fresh | Role::Standby { .. });
-    if fenced && record.reach != reach {
+    if fenced && !served {
         let check = SingleReachCheck::Reach(record.reach);
+        let lent = unused(clock, connect, single);
+        if let Role::Standby { .. } = role {
+            let fault = Exit::Fault(format!("{UNSERVED}: {check:?}"));
+            return ended(lent, fault, None, Some(role));
+        }
         let cause = Cause::Open(OpenReason::SingleReach(check.clone()));
         let exit = Exit::Refused(Refusal::SingleReach(check));
-        let lent = unused(clock, connect, single);
         return ended(lent, exit, Some(cause), Some(role));
     }
-    let sequenced = matches!(role, Role::Restart | Role::Fresh);
-    let single = match single {
-        Some(single) if sequenced && record.reach != Reach::Shared => Some(single),
-        unused => {
-            if contain(move || drop(unused)).is_err() {
-                return unwound((clock, Some(connect), None));
-            }
-            None
-        }
-    };
     // A standby role runs no sequence of its own: it waits, and a nomination it accepts starts its takeover.
     if let Role::Standby { .. } = role {
         let device = Device {
@@ -600,8 +609,7 @@ where
         }
     }
     let fencer = match single {
-        None => Fencer::new(gate, connect, inputs.limits(), arena, steps),
-        Some(Single { mapped, admit }) => {
+        Some(Single { mapped, admit }) if matches!(role, Role::Restart | Role::Fresh) => {
             match Fencer::single_reach(gate, &mapped, (connect, admit), arena) {
                 Ok(fencer) => fencer,
                 Err(check) => {
@@ -611,6 +619,10 @@ where
                 }
             }
         }
+        // Retired and unnamed roles bypass the `served` check, so their fencer can receive an admission even on
+        // the `Fencer::new` path.
+        unused => Fencer::new(gate, connect, inputs.limits(), arena, steps)
+            .keeping(unused.map(|single| single.admit)),
     };
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
@@ -708,6 +720,9 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 /// exit, its cause and what the fencer released. The branch builds its fencer first, so the clock and the
 /// connect of `device` drop as [`stand_by`] states; the closures of `waiting` drop outside every unwind
 /// boundary and without unwinding (LENT-DROPS in [`super`]).
+///
+/// A `device` with `single`, or with a connect that takes an admission, ends the branch [`Exit::Fault`] with
+/// [`UNSERVED`] through [`unsequenced`] before fencer construction or wait entry.
 #[expect(
     clippy::too_many_arguments,
     reason = "the branch takes both gates, the link and the run, the standby's inputs, its two record sources, \
@@ -738,8 +753,12 @@ where
         connect,
         arena,
         clock: steps,
-        single: _,
+        single,
     } = device;
+    if single.is_some() || C::TAKES_ADMITTED {
+        let lent = (clock, Some(connect), single.map(|single| single.admit));
+        return Err(unsequenced(lent, Exit::Fault(UNSERVED.to_owned()), None));
+    }
     let fencer = Fencer::new(gate, connect, inputs.limits(), arena, steps);
     #[cfg(test)]
     let fencer = early(fencer);
