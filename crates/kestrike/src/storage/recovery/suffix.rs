@@ -599,6 +599,13 @@ impl SuffixLog {
         (self.sealed.len() + usize::from(open > 0), open)
     }
 
+    /// `last_block` identifies the block containing the latest record's final bytes.
+    #[cfg(test)]
+    pub(crate) fn last_block(&self) -> u64 {
+        self.head
+            .saturating_sub(u64::from(self.packer.open.is_empty()))
+    }
+
     #[cfg(test)]
     pub fn take(&mut self, unit: &mut [u8; UNIT_LEN]) -> Option<u64> {
         let unlimited = super::HostShare {

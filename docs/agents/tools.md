@@ -4902,19 +4902,39 @@ and `$!` is that group's id, which `build` records. On HUP, INT or TERM, `build`
 CONT to the recorded group, probes the group up to 50 times at intervals of 0.1 seconds until
 it holds no process, sends KILL to a group that still holds one, waits for the job, removes its
 scratch tree, prints `install.sh: the signal NAME stops the build` and exits with 129, 130 or
-143. A TERM of the script's
+143. A `sleep` that fails ends the grace, and the next probe that finds the group sends KILL.
+Where the removal of the scratch tree fails, `build` prints
+`install.sh: the scratch tree PATH stays, its removal failed` and keeps its exit status.
+A TERM of the script's
 process therefore ends the build it started before the script exits, and nothing is copied into
 PREFIX behind it. A job that fails takes the same road at the job's own exit status. The stop
 reaches the recorded group: a process of the build that leads a group of its own, as a compile
-that Ninja starts, is ended by its starter. A signal that reaches the script alone while another
+that Ninja starts, is ended by its starter. A starter that ignores TERM takes the stop's KILL,
+which ends it before it can stop what it started, so a process it started in another group runs
+on behind the script's exit. The stop names the job `build` started and no other: the script
+unsets the names the stop uses ahead of their first assignment, so an attribute or a name
+reference of the caller's startup file does not reach them, and the stop reads `$!` only between
+the job's start and its recording, where `$!` differs from the value it had ahead of the start.
+A background job that the caller's startup file left in the shell is neither signalled nor
+waited for. A signal that reaches the script alone while another
 step behind the first trap runs, the clone, the
 copy into PREFIX or `record`, takes effect when that step ends; behind a copy that ended whole
 and wrote `build.txt`, `install.sh record PREFIX` writes the lineage where `record`'s own checks
 pass, as the end of this section states. The copy into PREFIX, with the two files `build` writes
 under it, runs with HUP, INT and TERM ignored, so a signal of the script's process group, as a
-terminal sends, ends the script behind a copy that ended whole. `build` and `record` remove the scratch tree and
+terminal sends, ends the script behind a copy that ended whole. Inside the copy, `build` starts
+the tool through `setsid` of util-linux, in a session of its own: the launcher starts the pinned
+`rustc`, which catches INT where it starts with INT ignored, and a signal of the script's
+process group reaches the members of that group alone. `build` and `record` remove the scratch tree and
 the scratch directory with HUP, INT and TERM ignored, and `rm` inherits those dispositions, so
 the removal ends whole under the signals of a closing terminal.
+
+`install.sh record PREFIX` runs `record` as a background job of the same form, under the same
+traps. On HUP, INT or TERM the script stops that job's group as `build` stops its own, prints
+`install.sh: the signal NAME stops record` and exits with 129, 130 or 143, so `record` writes
+nothing behind the script's exit. For both words the script's shell ignores TTOU ahead of the
+job's start, and the job inherits that, so its writes pass on a terminal under `stty tostop`,
+which stops a background job at a write.
 
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
 PREFIX leads. The script makes a relative `TMPDIR`, `RUSTUP_HOME` and

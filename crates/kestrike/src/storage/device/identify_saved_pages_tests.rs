@@ -130,6 +130,7 @@ fn the_saved_pages_of_a_real_volume_decode_and_derive_a_sixteen_kib_unit_at_four
     let attach = AttachFacts {
         identity: identity.clone(),
         identify: IdentifySnapshot::new(raw, LIMITS),
+        kind: crate::bind::DeviceKind::Ebs,
         block_write: BlockWrite::Atomic,
         read_share: ReadShare::Lent,
     };
