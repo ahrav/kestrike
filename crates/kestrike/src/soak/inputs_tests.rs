@@ -378,3 +378,35 @@ fn the_receipt_s_inputs_line_names_the_build_by_the_word_that_version_prints_for
     );
     assert_eq!(line.matches("\"mode\": ").count(), 1, "{line}");
 }
+
+#[test]
+fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_lifecycle_line() {
+    use super::super::{SMOKE, SMOKE_BOUND, Witnesses};
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mebibytes, body) = (SMOKE_BOUND.raw_bytes >> 20, SMOKE.body_cap);
+    assert_eq!(
+        (mebibytes << 20, body % 1000),
+        (SMOKE_BOUND.raw_bytes, 0),
+        "premise: the span is whole mebibytes and the body cap whole thousands"
+    );
+    let span = format!(
+        "A run occupies the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 bytes \
+         there: a pass shows nothing of the rest of the volume, nor of its speed.",
+        SMOKE.keys,
+        body / 1000
+    );
+    assert_eq!(whole.matches(&span).count(), 1, "{span}");
+    let shown = format!("{:?}", Witnesses::default());
+    let fields = shown
+        .strip_prefix("Witnesses { ")
+        .and_then(|rest| rest.strip_suffix(" }"))
+        .unwrap_or_else(|| panic!("the witnesses print as a struct: {shown}"));
+    let names: Vec<&str> = fields
+        .split(", ")
+        .map(|field| field.strip_suffix(": false").unwrap_or(field))
+        .collect();
+    assert_eq!(names.len(), 5, "the help counts five marks: {names:?}");
+    for name in names {
+        assert_eq!(whole.matches(&format!("`{name}`: ")).count(), 1, "{name}");
+    }
+}

@@ -270,7 +270,39 @@ has not concluded, and a file with no run line comes from an earlier build,
 or from a first write that failed. A last line whose write outlasts its bound can
 still land whole, so a receipt can end `passed` beside status 1 with
 `Receipt`: that is no pass. A receipt that ends `passed` ran for at least the
-seconds that its run line sets.
+seconds that its run line sets. No line of the receipt holds the exit status
+or what the run wrote to standard error: a receipt that is passed on needs
+both beside it, so record them with the receipt.
+
+Four members and the witnesses, each with what it says:
+
+  credits_reported  in a cut line, the lease credits the storage reports
+                    reserved, or null where it gives no report. A cut
+                    where it differs from `leases`, the count the soak's
+                    ledger holds, fails the run `Credits`.
+  tape_sha256       in a cut line, the SHA-256 of the decisions the
+                    workload drew in the window. No verdict reads it.
+  reason_code       in the lifecycle line, how the volume opened: `opened
+                    fresh` where the run formatted it, `opened cold` where
+                    its format stood, and otherwise the code of the
+                    outcome that kept the volume from opening.
+  aborted_fill      in the lifecycle line, true once the run ended a fill
+                    unpublished, as it does with a fill that is open at
+                    the close. A pass can hold true.
+  witnesses         in the lifecycle line, five marks of what the run
+                    reached. `queue_full`: the volume refused a read
+                    because every read operation was live. `held_read`: a
+                    read was live across a cut. `near_capacity`:
+                    maintenance evicted to keep the volume's headroom, or
+                    a fill's reservation met a full volume, full object
+                    slots or a full index. `healed`: behind a burst of
+                    held leases, a fill was published and its read came
+                    back whole. `served`: the run's authority read
+                    Serving at a poll ahead of the close.
+
+A pass asks for no witness but `served`, which every pass holds, since a
+run that never served fails `NeverServing`. Each of the other four says
+what the run happened to reach, and false beside a pass is no fault.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
