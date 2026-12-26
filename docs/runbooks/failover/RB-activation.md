@@ -268,9 +268,9 @@ blocked for a host that lacks one of the three conditions of its Pass.
     accepts that effect. A supervisor sized so that the backoff plus the start time alone stay below the grace
     can pass it by the first term. The change names which status each end leaves last, and the longest time an
     incarnation can run behind that status: on this tree the serving duties publish a tenure's last status in
-    the phase its authority holds, a waiting host publishes `Standby`, and each incarnation publishes a
+    the phase its authority holds, a waiting host publishes `Standby`, and each incarnation whose serving inputs `incarnate` admits publishes a
     `Starting` status ahead of its role read: `begin` publishes it (`host/incarnation.rs`), and `incarnate` of
-    the same file is the one caller of `begin`. Both take a `HostGate`, and the callers of `incarnate` on this
+    the same file is the one caller of `begin` outside tests; an incarnation whose serving periods, suffix bounds or capture policy it refuses ends ahead of `begin` and publishes none. Both take a `HostGate`, and the callers of `incarnate` on this
     tree are test code and the gated hardware test, so no shipped binary publishes a `Starting` status, a parked
     one or a held final one. A held end is outside the bound: the agent reads the
     process held from its final status, or from the exit label `held` that its successor's statuses carry,
