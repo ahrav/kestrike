@@ -2423,20 +2423,17 @@ impl Host {
     ///
     /// The answer assumes of its caller an entry that is absolute, names no
     /// `..` and passes on its lookup no link whose text leads outside its
-    /// base, as an absolute text does, and no link of `proc` that leads to
-    /// a held place and not along a path, as a descriptor link does. The
+    /// base, as an absolute text does. The
     /// rule walks the names of the base as spelled, then the entry from
     /// its base's canonical name, and a link by its text, where the
     /// kernel starts an entry that is not absolute at the working
     /// directory, steps up at a `..` into a mount on the thread's root
-    /// directory, looks a name up outside the base in the mount that stands
-    /// there, and follows such a link of `proc` to the place it holds.
+    /// directory and looks a name up outside the base in the mount that
+    /// stands there.
     ///
     /// The rule refuses part of what that premise sets aside. An entry
-    /// whose lookup passes a [task's place link](place_link), one of three
-    /// links of `proc` that lead to a held place, counts as covered. So
-    /// does an entry whose walk hands on a place outside its base, under
-    /// neither name the rule holds for the base: the end of a descent, an
+    /// whose walk hands on a place outside its base, under
+    /// neither name the rule holds for the base, counts as covered: the end of a descent, an
     /// absent name or a link there, as [`lookups`] keeps them. Under the
     /// bind that [`procfs_covered`](Self::procfs_covered) admits, an entry
     /// counts as covered where any step of its lookup puts it outside
@@ -2449,10 +2446,22 @@ impl Host {
     /// where a parent step on the way reaches the thread's root directory
     /// and a mount stands on that directory.
     ///
+    /// A link of `proc` that leads to a held place and not along a path,
+    /// as a descriptor link and a process's `cwd`, `root` and `exe` do, is
+    /// no part of that premise. An entry whose lookup passes a
+    /// [task's place link](place_link), one of those three, counts as
+    /// covered by its name, and the kernel answers for every such link: an
+    /// entry under `proc` that the cover rules pass is
+    /// [opened once](Self::unheld) as spelled, with no such link followed,
+    /// and is refused where the open meets one or cannot be checked. An
+    /// entry under `sys` is not opened.
+    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
-    /// `entry` or `entry` lies under both bases, so a caller that reads
+    /// `entry`, `entry` lies under both bases, or the kernel's lookup of an
+    /// entry under `proc` passes a link that leads to a held place or
+    /// [cannot be checked](Self::unheld) for one, so a caller that reads
     /// `NotFound` as absence does not read a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
         (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
@@ -2469,9 +2478,47 @@ impl Host {
             self.sysfs_covered(mounts, entry)
         };
         if covered {
-            Err(io::Error::other("a mount covers the entry"))
-        } else {
-            Ok(entry)
+            return Err(io::Error::other("a mount covers the entry"));
+        }
+        if entry.starts_with(&self.proc) {
+            Self::unheld(entry)?;
+        }
+        Ok(entry)
+    }
+
+    /// The kernel's own word on the lookup of `entry`, a path under `proc`
+    /// that the cover rules pass: one `openat2` of the entry as spelled
+    /// that follows no magic link (`RESOLVE_NO_MAGICLINKS`), for a path
+    /// descriptor and with a last link followed, closed at once. The cover
+    /// rules walk a link by the path it prints, and a link of `proc` that
+    /// leads to a held place, as a descriptor link and a process's `cwd`,
+    /// `root` and `exe` do, takes the kernel to the file it holds, which a
+    /// mount the rules count as hidden can show.
+    ///
+    /// The answers are a closed table. A descriptor passes. `ENOENT` and
+    /// `ENOTDIR` pass as the kernel's own absence, which the caller's read
+    /// meets again. `ELOOP` refuses: the lookup passes such a link, or
+    /// more links than the kernel follows. Every other error counts as
+    /// covered, since the lookup was not checked: a kernel or a system
+    /// call policy without `openat2` refuses every entry under `proc` so.
+    ///
+    /// # Errors
+    ///
+    /// An error of a kind other than `NotFound` for `ELOOP` and for every
+    /// error outside the table.
+    fn unheld(entry: &Path) -> io::Result<()> {
+        let spelled = CString::new(entry.as_os_str().as_bytes())?;
+        let Err(error) = opened(None, &spelled, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS) else {
+            return Ok(());
+        };
+        match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR) => Ok(()),
+            Some(libc::ELOOP) => Err(io::Error::other(
+                "the entry's lookup passes a link that leads to a held place",
+            )),
+            _ => Err(io::Error::other(
+                "the entry's lookup could not be checked for a link that leads to a held place",
+            )),
         }
     }
 
@@ -3661,24 +3708,33 @@ struct OpenHow {
 
 fn beneath(root: &File, at: &Path) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    opened(Some(root), &path, libc::O_PATH | libc::O_DIRECTORY, resolve)
+}
+
+/// Opens `path` by `openat2` with the open flags `flags` and the
+/// resolution rules `resolve`, from the directory `at` holds or, with
+/// none, as the calling thread resolves a path. The descriptor closes on
+/// an exec. `openat2` needs Linux 5.6 or later.
+fn opened(at: Option<&File>, path: &CStr, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let how = OpenHow {
-        flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
-            .map_err(io::Error::other)?,
+        flags: u64::try_from(flags | libc::O_CLOEXEC).map_err(io::Error::other)?,
         mode: 0,
-        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+        resolve,
     };
+    let at = at.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
         path.expose_provenance() as Word,
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
-    // keeps open, and the size by value. It reads the NUL-terminated string
-    // at the path's address and `size` bytes at the address of `how`, one
-    // `open_how` record. Both stay alive and unchanged across the call, and
-    // `openat2` treats both buffers as read-only.
-    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
+    // SAFETY: `openat2` takes the descriptor, which the borrow behind `at`
+    // keeps open, or `AT_FDCWD`, and the size by value. It reads the
+    // NUL-terminated string at the path's address and `size` bytes at the
+    // address of `how`, one `open_how` record. Both stay alive and unchanged
+    // across the call, and `openat2` treats both buffers as read-only.
+    let words = [Word::from(at), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
