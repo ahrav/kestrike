@@ -245,7 +245,8 @@ fn a_boot_clock_that_does_not_read_ends_the_tenure_behind_its_driver_s_stop() {
 /// - an earlier driver left with the rig, the one refusal that reads unproven.
 ///
 /// A store that stands refuses the tenure too and keeps its bytes, also where it holds its watermark log and no record,
-/// as the open of its client leaves it.
+/// as the open of its client leaves it. So does a link at the store's name that leads nowhere, which stays that link:
+/// the tenure looks at the entry of that name and follows no link.
 #[test]
 fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let setup = owner_setup();
@@ -336,6 +337,11 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &arena, |_| {}, "the retirement marker");
     std::fs::remove_file(&marker).unwrap();
     assert!(!store.exists(), "a refused tenure made a store");
+    let nowhere = state.join("nowhere");
+    std::os::unix::fs::symlink(&nowhere, &store).unwrap();
+    refused(doubled(), &arena, |_| {}, "store: ");
+    assert_eq!(std::fs::read_link(&store).ok(), Some(nowhere));
+    std::fs::remove_file(&store).unwrap();
 
     drop(crate::soak::gated_client(&setup.lock).unwrap());
     let bytes = || {
