@@ -70,8 +70,8 @@ use super::permit::PutPermits;
 use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, ReadEnd, ServeConfig, ServeCore,
-    header,
+    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
+    ServeConfig, ServeCore, header,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, SessionReject, Sessions};
@@ -227,6 +227,11 @@ pub enum OwnerError {
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
+    /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
+    ReplyRing {
+        replies: u32,
+        floor: u32,
+    },
     /// One of these PUT limits is out of range:
     /// - the peers' PUT shares exceed `put.puts`;
     /// - `put.puts` exceeds the request slots;
@@ -266,6 +271,19 @@ pub enum OwnerError {
     Permits(KeyError),
     Entropy(EntropyError),
     Budget(EngineBudgetExceeded),
+}
+
+impl std::fmt::Display for OwnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReplyRing { replies, floor } => write!(
+                f,
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+                super::serve::READ_ROUNDS
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
 }
 
 /// The bytes [`Owner::start`] charges, by part, in charge order: the key ring and PUT grants, the request table and the turn's scratch (receive slots, send headers, reply slots, bound reads, parked GETs, events, the receive window, the INVALIDATE queue and the INVALIDATED answers kept for a full reply ring), the session table, the namespace's wire slots, the GET scheduler's timers, pacing, reply rings and window checksums, and the PUT core's lanes.
@@ -338,7 +356,8 @@ impl DropReason {
     pub const COUNT: usize = Self::Declined as usize + 1;
 }
 
-/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool.
+/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool, and
+/// `maintenance_evicted` and `maintenance_expired`, which read the storage's totals of evictions and of expiries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerReport {
     /// Datagrams the transport reported received, each counted once in `handled` or `dropped` while no turn has
@@ -410,6 +429,17 @@ pub struct OwnerReport {
     pub poll_gaps: [u64; POLL_GAP_BUCKETS],
     /// What the owner held at the report.
     pub retained: RetainedCensus,
+    /// `maintenance_evicted` is the storage's saturating total of evictions at the report
+    /// ([`MaintainTotals::evicted`](crate::storage::MaintainTotals::evicted)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's headroom stage removed as its victim, an object and not its units, with no key named.
+    pub maintenance_evicted: u64,
+    /// `maintenance_expired` is the storage's saturating total of expiries at the report
+    /// ([`MaintainTotals::expired`](crate::storage::MaintainTotals::expired)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's sweep removed as expired, counted at the call that removed it and not where its lifetime ended or
+    /// where a GET found it expired.
+    pub maintenance_expired: u64,
 }
 
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
@@ -1509,6 +1539,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
+        let gets = share.min(config.caps.slots).min(read_backed);
+        let follow = config.follow;
+        let parked = if follow.followers == 0 {
+            0
+        } else {
+            follow.peer_followers.min(follow.followers).min(gets)
+        };
+        let reading = if config.serve.max_wait_us > READ_ANSWER_US {
+            ServeConfig::read_answers(gets - parked)
+        } else {
+            0
+        };
+        let floor = parked + reading;
+        #[cfg(test)]
+        let floor = if super::parked::planted(super::parked::Plant::RingUnchecked) {
+            0
+        } else {
+            floor
+        };
+        if config.serve.replies < floor {
+            let replies = config.serve.replies;
+            return refuse(OwnerError::ReplyRing { replies, floor }, bundle, transport);
+        }
         // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers, and no read admitted ahead of the start holds a read operation record that `read_backed` counts.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
             return refuse(OwnerError::Borrowed, bundle, transport);
@@ -1734,9 +1787,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .saturating_add(size_of::<Preparation<'s, P>>())
     }
 
-    /// The owner's counters, with the retained census taken at the call.
+    /// The owner's counters, with the retained census and the storage's totals of evictions and of expiries taken
+    /// at the call.
     pub fn report(&self) -> OwnerReport {
         let table = self.volume.table_report();
+        let totals = self.volume.storage().maintain_totals();
         OwnerReport {
             wrong_operation: self.requests.wrong_operation(),
             parked: self.parked.report(),
@@ -1746,6 +1801,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
+            maintenance_evicted: totals.evicted,
+            maintenance_expired: totals.expired,
             capture_lost: self.storage().capture_lost() as u64,
             ..self.report
         }
@@ -1996,7 +2053,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
-    /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
+    /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {
@@ -3428,12 +3485,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 header.key,
                             );
                             self.parked.count_answer(answer);
+                        } else if outcome == GetOutcome::Duplicate {
+                            let wire = RequestId::from_wire(header.request);
+                            if let Route::Same {
+                                active: Some(id), ..
+                            } = self.requests.lookup(session.peer, wire, Operation::Get)
+                            {
+                                self.answer_read(id, now_us);
+                            }
                         }
                     }
                     Kind::Ack => {
-                        self.serve
-                            .ack(&mut self.requests, *session, &header, now_us);
+                        let repeated =
+                            self.serve
+                                .ack(&mut self.requests, *session, &header, now_us);
                         self.regrant = true;
+                        if let Some(id) = repeated {
+                            self.answer_read(id, now_us);
+                        }
                     }
                     _ => self
                         .serve
@@ -3491,7 +3560,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
+    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
     #[inline]
     fn holds_parked(
         &self,
@@ -3529,6 +3598,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.parked.holds(id)
                 && (self.requests.serve(id)).is_some_and(|serve| now_us < serve.deadline_us())
         })
+    }
+
+    #[inline]
+    fn answer_read(&mut self, id: RequestId, now_us: u64) {
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::NoAnswer) {
+            return;
+        }
+        let bound = (self.bound.get(usize::from(id.slot())))
+            .is_some_and(|read| read.is_some_and(|read| read.request == id));
+        if bound
+            && self.read_admission().is_ok()
+            && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us)
+        {
+            self.parked.count_answer(answer);
+        }
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.
