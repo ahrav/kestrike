@@ -697,6 +697,7 @@ enum Work<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parked {
     Listed,
+    Capped,
     Stated,
 }
 
@@ -1418,10 +1419,10 @@ impl<'a> Zone<'a> {
                     first_successor(filled, entry, MIN_ERA, fence, shown, self.stated.rows());
                 next.is_ok_and(|(next, _)| mark_kept(&next, record, row.host, peers, shown))
             };
-            let unmarked = filled.live(record.owner).is_none() && !marked();
-            let taken =
-                bound(filled, row.instance) || !sheds(filled, row.host, listing) || unmarked;
-            taken.then_some(Parked::Listed)
+            let unmarked = || filled.live(record.owner).is_none() && !marked();
+            let taken = bound(filled, row.instance) || !sheds(filled, row.host, listing);
+            let capped = || unmarked().then_some(Parked::Capped);
+            taken.then_some(Parked::Listed).or_else(capped)
         };
         let stated = || {
             let misstated = self.stated.misstates(row.host, row.instance);
@@ -2232,6 +2233,7 @@ impl<'a> Zone<'a> {
                 host,
                 target,
             };
+            let closed = (parked == Some(Parked::Capped)).then_some(Closed::EntryCap);
             let work = match (step, parked) {
                 (Some(step), _) => Work::InFlight(need, step),
                 (None, Some(cause)) => Work::Parked(record, cause),
@@ -2241,7 +2243,7 @@ impl<'a> Zone<'a> {
                 ShardState::Enrolling { need, phase, host },
                 blocker,
                 work,
-                None,
+                closed,
             );
         }
         match self.choose(records, need, incumbent, &Tally::default()) {
@@ -4170,7 +4172,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
-            Work::Parked(step, Parked::Listed) => parked.push(step),
+            Work::Parked(step, Parked::Listed | Parked::Capped) => parked.push(step),
             Work::Parked(step, Parked::Stated) => zone.mismatched.push(step),
             Work::Idle => {}
         }

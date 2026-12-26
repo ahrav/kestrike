@@ -1662,7 +1662,10 @@ report's era is below `MIN_ERA`, reads `NoEligibleHost` with no line
 (`Zone::vacant`), and a record that the listing refuses as well reads
 `Alarm(Binding)` with no blocker (`Plan::parked`), since one function
 names the cause in the order in which the record's writer asks
-(`Zone::unlisted`). A slot host that displaces a live named standby keeps
+(`Zone::unlisted`). Where the record that the first record would leave
+holds no row for the ended owner's mark, and no earlier cause parks it, the
+shard's row carries `closed` `EntryCap` beside that line (`Parked::Capped`).
+A slot host that displaces a live named standby keeps
 the held record and its line. A recorded
 slot host whose report comes to contradict its row takes no attach
 request, its `Attach` step reading `Alarm(RowMismatch)`

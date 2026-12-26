@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -402,7 +402,9 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       that reads `Alarm(Binding)` or `Alarm(RowMismatch)` on every tick outside warm-up is a first
       standby record that the plan parks (`Plan::parked`, `Plan::mismatched` in
       `failover/zone_loop/plan.rs`): the shard row reads `Enrolling` in phase `Reserved` with no
-      blocker, and the shard gets no standby while the alarm stands. `Alarm(RowMismatch)` has the
+      blocker, and the shard gets no standby while the alarm stands. The row carries `closed` `EntryCap`
+      where the record that the first record would leave holds no row for the ended owner's mark and no
+      earlier cause parks it (`Parked::Capped`). `Alarm(RowMismatch)` has the
       fourth cause, for the slot host's row or for the row of a live entry that binds no instance.
       A slot whose host's report contradicts its row keeps that host while the alarm stands, so the
       shard gets no other host, and its shard row reads the blocker `NoEligibleHost` beside the
