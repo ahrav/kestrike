@@ -1,6 +1,6 @@
 use super::*;
 use crate::failover::report::alarm_tests::Input;
-use crate::failover::rollout::State;
+use crate::failover::rollout::{Reason, State};
 
 const H0: u64 = 1001;
 const H5: u64 = 1006;
@@ -14,7 +14,23 @@ fn played(config: &Config, draining: &[u64], held: Option<(u64, Option<u64>)>) -
     fleet.zone_hold = held;
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
-    fleet.play_script(draws).expect("a run inside the limits")
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let log = &report.alarm_log;
+    let sealed = (log.unsealed, log.unsealable);
+    assert_eq!(sealed, (0, 0), "the writers seal every record");
+    let refused = alarms::inputs(log).1;
+    assert_eq!(refused, 0, "the readers accept every sealed record");
+    report
+}
+
+fn failed_rules(report: &Report) -> Vec<&'static str> {
+    report.failures().filter_map(Verdict::rule).collect()
+}
+
+fn first_admission(report: &Report, zone: u16) -> Option<u64> {
+    let mut admitted = report.waves.admitted.iter();
+    let first = admitted.find(|(_, of, ..)| *of == zone);
+    first.map(|&(round, ..)| round)
 }
 
 #[derive(Debug)]
@@ -26,10 +42,7 @@ struct Published {
 }
 
 fn published(report: &Report) -> Vec<Published> {
-    let (inputs, refused) = alarms::inputs(&report.alarm_log);
-    assert_eq!(refused, 0, "the readers accept every sealed record");
-    let unsealable = report.alarm_log.unsealable;
-    assert_eq!(unsealable, 0, "the writers seal every record");
+    let (inputs, _) = alarms::inputs(&report.alarm_log);
     let text = |value: &serde_json::Value| value.as_str().expect("a label").to_owned();
     let mut statuses = Vec::new();
     for input in &inputs {
@@ -85,8 +98,23 @@ fn a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admit
         let report = played(&config, &[H0], Some((5, Some(150))));
         let plain = played(&config, &[H0], None);
         assert_eq!(report.credit(), plain.credit(), "root {root}");
+        assert_eq!(failed_rules(&report), failed_rules(&plain), "root {root}");
+        assert_eq!(waves::checked(&report), None, "root {root}");
         let log = &report.waves;
         assert_eq!(log.admitted, [(150, 1, H0, S3)], "root {root}");
+        let under_hold = (State::Held, Some(Reason::OperatorHold));
+        let refusals: Vec<Reason> = (log.refused.iter())
+            .filter(|row| row.zone == 1 && row.round < 150 && row.outcome == under_hold)
+            .map(|row| row.reason)
+            .collect();
+        assert!(
+            !refusals.is_empty()
+                && refusals
+                    .iter()
+                    .all(|reason| *reason == Reason::OperatorHold),
+            "root {root}: {:?}",
+            log.refused
+        );
         let held = (log.states.iter()).any(|(round, zone, state, reason)| {
             let named = reason.as_deref() == Some("OperatorHold");
             *zone == 1 && *round < 150 && *state == State::Held && named
@@ -120,7 +148,17 @@ fn a_wave_admits_no_restart_under_the_operator_s_hold_and_runs_to_done_once_it_c
     for zone in [1, 2] {
         assert!(!restarts(&plain, zone).is_empty(), "zone {zone}");
         assert_eq!(restarts(&held, zone), restarts(&plain, zone), "zone {zone}");
+        let started = |report: &Report| {
+            let mut colors = report.waves.colors.iter();
+            let first = colors.find(|(_, of, _)| *of == zone);
+            first.map(|&(round, ..)| round)
+        };
+        assert_eq!(started(&held), started(&plain), "zone {zone}");
+        let before = first_admission(&plain, zone);
+        assert!(before.is_some_and(|round| round < 200), "zone {zone}");
+        assert_eq!(first_admission(&held, zone), Some(200), "zone {zone}");
     }
+    assert_eq!(waves::checked(&held), None);
     assert_eq!(held.waves.admitted.len(), plain.waves.admitted.len());
     let rounds = |report: &Report| -> Vec<u64> {
         (report.waves.admitted.iter())
@@ -168,10 +206,30 @@ fn a_hold_set_behind_a_sent_handoff_leaves_its_shard_without_a_standby_and_the_s
     let (owner, standby) = handed_record(&report);
     assert_eq!(owner, H5);
     assert!(standby.is_some_and(|host| host != H0), "{standby:?}");
+    let cleared = 300..=300 + 4 * reconcile::TICK_ROUNDS;
+    let named: Vec<(u64, u64)> = (report.recon.designations.iter())
+        .filter(|named| named.shard == S3)
+        .map(|named| (named.host, named.round))
+        .collect();
+    let [(host, round)] = named[..] else {
+        panic!("one designation of the moved shard: {named:?}");
+    };
+    assert_eq!(Some(host), standby);
+    assert!(
+        cleared.contains(&round),
+        "a designation within four ticks of the clear: {named:?}"
+    );
     assert_eq!(last_state(&report, 1), Some((State::Idle, Some("NoWave"))));
 
     let kept = played(&Config::planned_handoff(1), &[H0], Some((23, None)));
     assert_eq!(kept.credit().rule(), Some(oracles::UNSETTLED));
+    assert_eq!(
+        failed_rules(&kept),
+        [oracles::UNSETTLED],
+        "{}",
+        kept.summary()
+    );
+    assert_eq!(waves::checked(&kept), None);
     assert_eq!(handed_record(&kept), (H5, None));
     let halted = Some((State::Halted, Some("ProgressUnverified")));
     assert_eq!(last_state(&kept, 1), halted);

@@ -115,6 +115,8 @@ fn an_attach_request_that_never_lands_leaves_the_shard_behind_its_fence_and_move
             assert!(case.flips.iter().all(|&flips| flips == 0), "{name}");
             assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
             assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED), "{name}");
+            let failed: Vec<&str> = report.failures().filter_map(Verdict::rule).collect();
+            assert_eq!(failed, [oracles::UNSETTLED], "{name}: {}", report.summary());
             let dropped = report.shards[0].placement.shard.get();
             assert!(
                 case.nominated.iter().any(|&(_, shard)| shard == dropped),

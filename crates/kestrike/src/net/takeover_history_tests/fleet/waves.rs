@@ -28,7 +28,7 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+    Action, Authorization, Bounds, Command, Decision, FormatSet, Reason, Release, State, Wave,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -250,6 +250,7 @@ pub(crate) struct WaveLog {
     /// Each deploy phase that read an admitted restart's shard held or refused on its host and left its gate short of
     /// a `RestartRefused` halt: the round, the zone and the shard.
     pub(crate) unhalted: Vec<(u64, u16, u32)>,
+    pub(crate) refused: Vec<RefusedCommand>,
     /// Each transfer the deploy phase admitted, in the planned handoff.
     pub(crate) transfers: Vec<Transfer>,
     /// Each change of the exit status the reports the loop read show for a transfer's shard on its outgoing host:
@@ -285,6 +286,14 @@ pub(crate) struct WaveLog {
     pub(crate) released: Vec<Released>,
     pub(crate) admissions: Vec<crate::failover::rollout::Action>,
     pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefusedCommand {
+    pub(crate) round: u64,
+    pub(crate) zone: u16,
+    pub(crate) reason: Reason,
+    pub(crate) outcome: (State, Option<Reason>),
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -811,7 +820,6 @@ impl<'c> Fleet<'c> {
     /// workload and every zone has left its warm-up, it queues a `Handoff` of
     /// [`HANDED`](super::hosts::HANDED) at its record's tenure on each tick until the gate's outcome admits it.
     fn control_handoff(&mut self, r: usize) {
-        use crate::failover::rollout::{Decision, Reason};
         let scenario = self.config.scenario;
         let fault = scenario.handoff_fault();
         let zone = self.reconcilers[r].zone;
@@ -1205,6 +1213,16 @@ impl<'c> Fleet<'c> {
         for host in &exiting {
             if !log.exiting.contains(host) {
                 log.exiting.push(*host);
+            }
+        }
+        for decision in &outcome.decisions {
+            if let Decision::Refused(reason) = decision {
+                log.refused.push(RefusedCommand {
+                    round,
+                    zone: zone.0,
+                    reason: *reason,
+                    outcome: (outcome.state, outcome.reason),
+                });
             }
         }
         for action in &outcome.admitted {
