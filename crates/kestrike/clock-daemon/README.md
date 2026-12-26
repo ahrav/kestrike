@@ -45,6 +45,12 @@ writes `/var/run/clockbound/shm0` and takes no lock, so no build of the vendor's
 The recipe is the commands below, typed in this order in one `bash` shell on an AArch64 Linux host with
 rustup, Rust 1.99.0 and its target `aarch64-unknown-linux-musl`. `<patch>` is the path of the patch in this
 directory and `<dir>` is a name that is free. Stop at the first command that fails.
+`rustup target add --toolchain 1.99.0 aarch64-unknown-linux-musl` adds the target; without it the `cargo`
+command stops at ``can't find crate for `core` `` and names the target. Type the commands in a shell opened
+for them and end that shell behind the digest. They export `RUSTFLAGS`, `CARGO_HOME`, `CARGO_TARGET_DIR`
+and the target's linker, and every later `cargo` command of the shell takes them: on a host with no static
+C library, a build of this repository there, as step 3 of "Laying the build on a host" needs one for
+`kestrike-inspect`, stops at ``linking with `cc` failed`` and `cannot find -lc`.
 
 ```sh
 patch=$(readlink -f <patch>); mkdir -- <dir>; cd <dir>; here=$PWD
@@ -64,6 +70,18 @@ The commands fetch the daemon's source at the commit above and compare its tree 
 They apply the patch and run the `cargo` build
 with the source and the registry directories mapped to fixed names, so the executable does not depend on
 `<dir>`. The build needs network access to github.com and to the crates registry.
+
+The commands fix the flags, the linker, the target directory and Cargo's home against the shell. Cargo
+still reads each `.cargo/config.toml` in `<dir>` and in every directory above it, the home directory's
+among them where `<dir>` stands under it, and each `CARGO_` variable of the shell. One that sets a member
+of the release profile, or that takes crates.io by another protocol or from a replacement registry, gives
+another digest: the executable holds the name of the registry's directory,
+`index.crates.io-1949cf8c6b5b557f`, in 60 paths. Measured on one more host of the kind named below: six
+builds in six directories gave the digest below, one of them inside a checkout of this repository, one on
+another file system and one with rustup's home at another path; a build with `debug = true` under
+`[profile.release]` in a `.cargo/config.toml` two directories above `<dir>`, and a build with
+`CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git`, each gave another. Where the commands print another digest,
+read Cargo's configuration files above `<dir>` and the shell's `CARGO_` variables first.
 
 The executable is linked static: Rust's own linker `rust-lld`, the C library of the target
 `aarch64-unknown-linux-musl`, `-C target-feature=+crt-static` and `-C relocation-model=static`. Its type is
