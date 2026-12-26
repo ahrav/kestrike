@@ -50,6 +50,9 @@ mod area_kani;
 mod arena;
 #[cfg(test)]
 mod arena_tests;
+mod coalesce;
+#[cfg(test)]
+mod coalesce_tests;
 mod config;
 mod custody;
 #[cfg(test)]
@@ -159,6 +162,7 @@ pub use acceptance::{Exclusion, exclusion};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
+pub use coalesce::Coalesce;
 pub use config::{
     BufferConfig, BufferConfigError, IO_UNIT, PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig,
 };
