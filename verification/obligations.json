@@ -2867,7 +2867,7 @@
     {
       "id": "expiry-revisits-an-earlier-bind-behind-the-cursor",
       "property": "u10-expire-earlier-deadline-bound-mid-pass-expires-within-one-revisit",
-      "transition": "expiry steps funded for three visits each over sixteen slots, the cursor mid-pass at slot 14 with the pass under way, a resident bound at slot 12, behind the cursor, with the earliest deadline and the sample at that deadline",
+      "transition": "expiry steps funded for three visits each over eighty slots in two zones, the cursor mid-pass at slot 78, in the second zone, with the pass under way, a resident bound at slot 12, in the first zone behind the cursor, with the earliest deadline and the sample at that deadline",
       "invariant": "the bind folds its deadline into the pass's running least and the published bound, so the bound resident behind the cursor is the sweep's candidate within ceil(count / visits) + 1 calls and every wrap on the way publishes a bound at or below its deadline; withholding the running-minimum update with the sample between the bind's deadline and the others' keeps the sample below the published bound, so the step visits nothing and the resident stays unreached, and withholding only the pass's least makes the wrap publish a bound above the bind's deadline; stopped sweeps resume where they stopped",
       "job": "workspace",
       "tests": [
@@ -2877,7 +2877,7 @@
         "storage::expire_tests::the_candidate_ends_the_run_at_every_position_of_steps_and_remainder"
       ],
       "controls": [
-        {"test": "storage::expire_tests::negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor", "violation": "was not the candidate within 7 calls"},
+        {"test": "storage::expire_tests::negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor", "violation": "was not the candidate within 28 calls"},
         {"test": "storage::expire_tests::negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap", "violation": "call 1: the wrap published a bound above the bind's deadline"}
       ],
       "reference": "the revisit bound derived in the test's documentation from the slot count and the visits each allowance funds"
