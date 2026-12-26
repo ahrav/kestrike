@@ -107,7 +107,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Whether `submit` is valid at `now_us`, the time of the caller's call: the whole of [`Refusal::Invalid`], on passed-in time, so a caller on another thread judges a request as the driver does.
+    /// Whether `submit` is valid at `now_us`, the time of the caller's call: the whole of the driver's own [`Refusal::Invalid`], on passed-in time, so a caller on another thread judges a request as the driver does.
     ///
     /// A submit is invalid for a deadline not after `now_us`; a put with a length above its cap or a zero time to live; an invalidate whose `low` exceeds its `high`; and a buffer shorter than the bytes the request names, both caps for a get and both lengths for a put.
     #[must_use = "an unread check refuses nothing"]
@@ -138,7 +138,7 @@ impl Limits {
 pub enum Refusal {
     /// The table holds no free entry.
     Busy = 1,
-    /// [`Limits::admits`] refused the submit.
+    /// [`Limits::admits`] refused the submit, or a caller around the driver refused it by a rule of its own: the completion table of a hosted handle, which takes a put through a lent buffer alone, refuses so a put offered to its [`submit`](super::table::Table::submit).
     Invalid = 2,
     /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
     Stopped = 3,
@@ -177,15 +177,15 @@ pub struct Terminal {
     pub status: Option<Status>,
     /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
-    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
+    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver writes or the completion table builds.
     pub object: Option<Object>,
     /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,
     pub intended_us: u64,
     pub attempted_us: u64,
-    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle writes itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
+    /// The time of the turn whose engine call admitted the operation, for an invalidate the turn in which the transport took its INVALIDATE; `None` for one the engine never admitted. In a terminal the completion table of a hosted handle builds itself, at a deadline or a stop, `None` says that the admission is not known, never that there was none.
     pub admitted_us: Option<u64>,
-    /// The time of the turn that wrote this terminal; in one the completion table writes itself, the clock read its take, its turn or its stop passed.
+    /// The time of the turn that wrote this terminal; in one the completion table builds itself, the clock read its take, its turn or its stop passed.
     pub decided_us: u64,
 }
 
