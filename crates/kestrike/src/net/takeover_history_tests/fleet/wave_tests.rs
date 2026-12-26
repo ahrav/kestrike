@@ -1262,8 +1262,16 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted.len(), 5, "{restarted:?}");
-    for lost in [12, 30, 80, 234, 252, 310, 364, 380] {
+    let losses = [12, 30, 80, 234, 252, 310, 364, 380];
+    for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
         let report = lost_at(&Config::wave(1), &[lost]);
+        assert_eq!(
+            report.waves.replayed,
+            [logged],
+            "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 374, \
+             and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
+        );
         let states = gate_of_zone_1(&report);
         let halts = states
             .iter()

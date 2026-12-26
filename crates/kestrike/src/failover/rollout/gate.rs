@@ -3539,6 +3539,8 @@ impl Gate {
     /// A standing halt input on the graded rows ([`Gate::graded`]) blocks delivery. Where the grading of
     /// `observation` changes a row, the halt inputs are read against the watch the gate holds on `observation`
     /// ahead of that grading, as a tick reads them ([`Gate::begin`]). The gate retains its halt state.
+    /// `deliverable` sets an unset `begun_us` of the action to the later of `observation.now_us` and the action's
+    /// `admitted_us` once the checks ahead of `delivers` pass.
     ///
     /// # Errors
     ///

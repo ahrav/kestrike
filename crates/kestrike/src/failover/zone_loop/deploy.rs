@@ -298,7 +298,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound.
-    /// If a first copy returns `Unknown`, an accepted open allows one resend tick before the progress bound.
     /// Each copy waits for [`Gate::deliverable`].
     /// [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`

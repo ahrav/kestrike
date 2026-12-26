@@ -256,6 +256,66 @@ fn a_row_handed_on_inside_its_bound_halts_once_its_gates_have_counted_the_bound(
     );
 }
 
+#[test]
+fn a_successor_reads_a_handed_length_against_its_own_progress_bound() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    tick(&mut earlier, &mut world, vec![command]);
+    world.later(7_000);
+    let counted = tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(read(&counted), (State::Verifying, None));
+    let mut tighter = Gate::new(Bounds::new(1, 1, 10, 5_000, 5_000, 100, 0).unwrap());
+    tighter
+        .rebuild(earlier.logged(), [], earlier.handover(), world.now_us)
+        .unwrap();
+    world.later(10);
+    let opened = tick(&mut tighter, &mut world, Vec::new());
+    assert_eq!(
+        read(&opened),
+        UNVERIFIED,
+        "the handoff stood 7,000 us under a bound of 10,000 and its successor's bound is 5,000; a successor that \
+         reads the length against the earlier gate's bound reads `Verifying` here"
+    );
+}
+
+#[test]
+fn a_row_with_no_copy_out_starts_its_bound_on_the_successor_whose_tick_first_reads_no_hold() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = earlier.tick(&world.observation(), vec![command]).admitted;
+    assert_eq!(admitted.len(), 1);
+    world.inputs.hosts = true;
+    world.later(1_000);
+    let held = (State::Held, Some(Reason::Hosts));
+    assert_eq!(read(&tick(&mut earlier, &mut world, Vec::new())), held);
+    let mut gate = successor(&earlier, &world);
+    for behind in 1..=30 {
+        world.later(1_000);
+        assert_eq!(
+            read(&tick(&mut gate, &mut world, Vec::new())),
+            held,
+            "{behind},000 us behind the rebuild: a successor that starts each handed row at its rebuild halts \
+             past 10,000 us, with no copy sent by either gate"
+        );
+    }
+    world.inputs.hosts = false;
+    world.later(1);
+    let cleared = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&cleared), (State::Verifying, None));
+    world.later(10_000);
+    let within = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&within), (State::Verifying, None));
+    world.later(1);
+    let past = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&past),
+        UNVERIFIED,
+        "10,001 us behind the first tick that read no hold"
+    );
+}
+
 fn handed_past_the_bound(held: Option<Reason>) -> (Gate, World) {
     let mut world = World::new();
     let mut earlier = gate();

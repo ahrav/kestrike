@@ -230,6 +230,7 @@ struct Controller {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WaveLog {
     pub(crate) handed: Vec<Handed>,
+    pub(crate) replayed: Vec<usize>,
     pub(crate) admitted: Vec<(u64, u16, u64, u32)>,
     pub(crate) colors: Vec<(u64, u16, u16)>,
     pub(crate) states: Vec<(u64, u16, State, Option<String>)>,
@@ -695,6 +696,9 @@ impl<'c> Fleet<'c> {
         let record = self.waves.records.entry(zone.0).or_default();
         record.opens += u32::from(controller.opened);
         controller.renew = controller.opened;
+        if controller.opened {
+            (self.waves.log.borrow_mut().replayed).push(record.log.len());
+        }
         let zone_loop = self.reconcilers[r]
             .zone_loop
             .as_mut()
