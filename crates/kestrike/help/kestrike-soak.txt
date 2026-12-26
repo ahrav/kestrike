@@ -141,8 +141,15 @@ and the run's last lines on standard error follow it under each signal's
 inherited action. A drained
 stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
 soak line of its receipt reads `lifecycle: drained` and its last line
-`"concluded": "failed"`. SIGQUIT ends a run where it stands, and a SIGINT
-or a SIGHUP that the run was started with ignored does nothing.
+`"concluded": "failed"`. A request that stands when the run comes to an
+attach ends the run there, with that attach not made: the run exits 2
+behind the line `kestrike-soak: <signal>: the soak run stopped ahead of an
+attach`. SIGQUIT ends a run where it stands, and a SIGINT
+or a SIGHUP that the run was started with ignored does nothing. The
+terminal's interrupt goes to every process of the foreground group: a
+reader of a pipe that holds the receipt, as `tee`, ends at it ahead of the
+run's close, and the receipt then lacks the run's lifecycle and `concluded`
+lines. Give the receipt a file of its own.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO

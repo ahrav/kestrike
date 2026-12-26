@@ -50,9 +50,14 @@
  * notice of a start that holds, and the notice of a containment, which the
  * hosted client writes where the port's stop stays unproven, where the
  * teardown passes its deadline, and where a recovery of the port in place
- * passes its own. The containment's one line speaks of a stop in each of
- * the three, and it can come while the runtime serves: it shows no start
- * and no stop under way. The polling thread writes
+ * passes its own. The first line of a containment's notice speaks of a stop
+ * in each of the three, and the notice can come while the runtime serves: it
+ * shows no start and no stop under way. Ahead of each of the two notices, and
+ * where its attempt is skipped, the parking thread sets the action of SIGINT,
+ * SIGHUP and SIGQUIT to ignore for the whole process, over an action the
+ * program set. From then on none of the three ends the process and no
+ * handler of the program runs for them; SIGTERM keeps the action the program
+ * gave it. The polling thread writes
  * under the C library's lock of the stream, and a stop waits for that
  * thread: a host holds no lock of its error stream across a call of the
  * library, and keeps that stream drained. The guide
@@ -776,8 +781,10 @@ int32_t kestrike_start(const kestrike_config *config,
  * thread where a recovery of the port in place passed its own deadline.
  * The second is the function in reach: the
  * polling thread parks because the network function's bus mastering could
- * not be shown off behind a release with no proven stop of the port. A
- * program ends
+ * not be shown off behind a release with no proven stop of the port. In
+ * both cases the parking thread sets the action of SIGINT, SIGHUP and
+ * SIGQUIT to ignore for the whole process, as the head of this file states.
+ * A program ends
  * through this call: the library stops no runtime at
  * the process's exit.
  */

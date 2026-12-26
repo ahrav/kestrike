@@ -70,13 +70,21 @@ covers the watched steps behind them alone, and a stop that reaches a start
 behind its signal guard and ahead of ready first waits out the rest of the
 bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to 86400000,
 and a value outside that range is refused with the usage, at 2, ahead of
-every lock and record. Stops of a served client on one
+every lock and record. Each number of the client's words is decimal digits
+with no sign and no leading zero, so `07000` and `+7000` are refused the
+same way. A unit whose words hold a deadline below 1000, or a number in
+another spelling, ends at 2 at its next start until its words are
+corrected. Stops of a served client on one
 device host took 0.26 to 0.27 s; that reading sizes nothing.
 
 Behind its signal guard a SIGINT or a SIGHUP stops a client as the service
 manager's SIGTERM does, each where the client was not started with that
 signal ignored. Ahead of the guard each keeps the action the client was
-started with.
+started with. A client prints nothing at the signal: its next line is its
+`END` line, behind the release, and a stop ahead of ready first waits out
+the bring-up. SIGQUIT, the terminal's quit key, keeps its default action
+while no park stands: it ends the client where it stands, with the device
+in use and no `end` record.
 
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
@@ -167,4 +175,4 @@ ran.
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Words the program refuses are the exception: that `stop` ends at 2 with the usage and attempted no stop. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
-| `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |
+| `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
