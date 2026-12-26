@@ -1,6 +1,10 @@
 //! The first tenure the replay drives: a cold volume over fresh media, the store double and the tenure's client of it.
+//!
+//! The atomics census reads each source file but those whose names end in `_tests.rs`, `_bench.rs` or `_model.rs`, and
+//! refuses a caller of [`Storage::evict_step`] outside the maintenance stages. This file's name keeps the call of
+//! [`Tenure::evict`] out of that reading.
 
-use crate::failover::records::{Record, ShardRecord, VolumeRecord};
+use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{c_host, with_c};
 use crate::storage::checkpoint::PossiblyNamed;
@@ -88,18 +92,17 @@ impl<'s, 'a> Tenure<'s, 'a> {
             .map_err(|error| format!("evict {error:?}"))
     }
 
-    /// Slot service behind enough certifications for a retired slot that holds no right to return. Returns the visits
-    /// it made to retired slots.
+    /// Slot service behind enough certifications for a retired slot that holds no right to return. Returns the retired
+    /// slots with no right left that wait for their removal record's block behind the last round.
     pub(super) fn serve(&self) -> usize {
-        let served = (0..8).map(|_| {
+        (0..8).fold(0, |_, _| {
             let _ = self
                 .storage
                 .certify(&mut budget())
                 .expect("a certification");
             let report = self.storage.service(&mut budget()).expect("slot service");
-            report.visited
-        });
-        served.sum()
+            report.awaiting_journal
+        })
     }
 
     /// The media bytes of device unit `unit`.
@@ -110,15 +113,5 @@ impl<'s, 'a> Tenure<'s, 'a> {
     /// Whether device unit `unit` holds the zero bytes of fresh media.
     pub(super) fn blank(&self, unit: u32) -> bool {
         self.unit(unit).iter().all(|&byte| byte == 0)
-    }
-
-    /// The stored shard record and its version.
-    pub(super) fn stored(&self) -> (ShardRecord, u64) {
-        let store = self.records.0.borrow();
-        let item = store
-            .current(&Key::Shard(shard()))
-            .expect("a stored record");
-        let record = ShardRecord::decode(&item.value).expect("a shard record");
-        (record, item.version.get())
     }
 }
