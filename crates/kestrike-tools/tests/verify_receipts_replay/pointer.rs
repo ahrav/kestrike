@@ -1773,13 +1773,13 @@ const CASES: &[Case] = &[
         base: &[CREDIT], head: &[&[Set(F, BOUNDS, r#""three binders""#), Set(FILED, "bounds", r#""three binders""#)]],
         refused: &[("ledger-held", P, "its bounds are not its target's bounds text"),
             ("ledger-change", P, "its bounds differs from the base's")], ..BASE_F },
-    Case { name: "a held property's text changes under a standing held status",
-        falsifier: "PT4: the text that says what a held property's check is about is rewritten while the status stands",
-        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""another text""#)]],
+    Case { name: "a held property comes to hold a text under a standing held status",
+        falsifier: "PT4: a text, which says what a held property's check is about, is written into the property while the status stands",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)]],
         refused: &[("ledger-held", P, "its text at the commit"),
             ("ledger-change", P, "its text differs from the base's")], ..BASE_F },
-    Case { name: "a held property's form changes under a standing held status",
-        falsifier: "PT4: the form of a held property's statement is rewritten while the status stands",
+    Case { name: "a held property comes to hold a form under a standing held status",
+        falsifier: "PT4: a form of its statement is written into a held property while the status stands",
         base: &[CREDIT], head: &[&[Set(F, "properties/0/form", r#""always""#)]],
         refused: &[("ledger-held", P, "its form at the commit"),
             ("ledger-change", P, "its form differs from the base's")], ..BASE_F },
@@ -1798,12 +1798,12 @@ const CASES: &[Case] = &[
         base: &[CREDIT], tip: &[&[Write("notes.md", "a note\n")]],
         head: &[&[Set(F, "properties/0/statement", r#""a written statement""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP)]],
         refused: &[("ledger-held", P, "its statement at the commit")], ..BASE_F },
-    Case { name: "a held property's text changes against a reset",
-        falsifier: "PT4: the reset that passes is refused for the property's changed text",
-        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""another text""#)], RESET], ..BASE_F },
-    Case { name: "a held property's text changes against a fresh credit at a commit that holds the change",
-        falsifier: "PT4: the fresh credit that passes is refused for the property's changed text",
-        base: &[CREDIT], tip: &[&[Set(F, "properties/0/text", r#""another text""#)], RESET],
+    Case { name: "a held property comes to hold a text against a reset",
+        falsifier: "PT4: the reset that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], head: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET], ..BASE_F },
+    Case { name: "a held property comes to hold a text against a fresh credit at a commit that holds it",
+        falsifier: "PT4: the fresh credit that passes is refused for the text the property comes to hold",
+        base: &[CREDIT], tip: &[&[Set(F, "properties/0/text", r#""a text""#)], RESET],
         head: &[CREDIT, &[Set(F, NOTED, CHECK_TIP), Set(FILED, "check", CHECK_TIP)]], ..BASE_F },
     Case { name: "a held property comes to write its statement as null, where the base and the check's commit hold no such member",
         falsifier: "a member that one side lacks and the other writes as null is a changed item, and a ledger that writes the null out loses its credit",
@@ -3025,13 +3025,14 @@ fn a_base_of_an_enclosing_repository_names_no_commit(words: &[&str]) {
     );
 }
 
-/// The same holds for the comparison's base. The contract comparison stands ahead of the rule
-/// and resolves the base in the checkout's own repository alone, as the rule's reads do: Git's
-/// search ends at the checkout's top, so the base names no commit of the checkout and the run
-/// ends with that crash. A comparison that resolved the base through the enclosing repository
-/// would hold the checkout's catalog to that repository's commit.
+/// The same holds for the comparison's base, in a run that reads the list of ledgers. The
+/// contract comparison stands ahead of the rule and resolves the base in the checkout's own
+/// repository alone, as the rule's reads do: Git's search ends at the checkout's top, so the
+/// base names no commit of the checkout and the run ends with that crash. A comparison that
+/// resolved the base through the enclosing repository would hold the checkout's catalog to
+/// that repository's commit.
 #[test]
-fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
+fn a_base_of_an_enclosing_repository_names_no_commit_to_a_run_that_reads_the_list() {
     a_base_of_an_enclosing_repository_names_no_commit(&["--base", "{root}"]);
 }
 
