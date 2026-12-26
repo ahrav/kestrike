@@ -151,7 +151,8 @@ fn control_a_write_planted_behind_the_settle_fails_the_plain_handoff_from_a_drai
     let config = Config::planned_handoff(1).hostile(Plant::SettledWrite, 0);
     let plain = played(&config, &[H0], None);
     assert!(plain.planted, "the plant's write committed");
-    let failed = Verdict::Fail(hosts::FIXPOINT, "1 writes, 0 calls".into());
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(plain.credit(), failed, "{}", plain.summary());
 }
 

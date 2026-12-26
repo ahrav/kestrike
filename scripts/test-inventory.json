@@ -5243,6 +5243,8 @@
             "net::takeover_history_tests::fleet::handoff_tests::the_parked_rules_read_a_restart_s_commands_by_its_exit_and_a_period_s_for_every_park",
             "net::takeover_history_tests::fleet::handoff_tests::a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over",
             "net::takeover_history_tests::fleet::handoff_tests::a_handoff_over_a_record_the_lane_refuses_issues_no_transfer",
+            "net::takeover_history_tests::fleet::hold_tests::a_handoff_from_a_draining_host_is_refused_under_the_operator_s_hold_and_admitted_once_it_clears",
+            "net::takeover_history_tests::fleet::hold_tests::control_a_write_planted_behind_the_settle_fails_the_plain_handoff_from_a_draining_host",
             "net::takeover_history_tests::fleet::host_tests::a_crash_drops_the_deposed_tenures_of_its_host",
             "net::takeover_history_tests::fleet::host_tests::a_crash_drops_the_rerun_queued_for_its_hosts_ended_tenure",
             "net::takeover_history_tests::fleet::host_tests::a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_restart_the_shard",
