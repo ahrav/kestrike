@@ -165,6 +165,7 @@ pub(crate) struct World {
     pub(crate) unnamed: Vec<(Shard, Option<bool>)>,
     pub(crate) detached: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
+    pub(crate) capped: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
@@ -288,6 +289,7 @@ impl World {
             unnamed: Vec::new(),
             detached: Vec::new(),
             unread: Vec::new(),
+            capped: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
@@ -407,7 +409,7 @@ impl World {
                     state,
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
-                    capped: false,
+                    capped: self.capped.contains(&record.shard),
                 }
             })
             .collect();
