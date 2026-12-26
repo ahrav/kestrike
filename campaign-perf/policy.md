@@ -25,6 +25,15 @@ provisional numbers".
 
 ## ebs-hit-path
 
+**The unit's records are of older sources than this tree's.** The calibration record
+`campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
+`campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
+the cell's start recipe by blob, and files of both differ from those blobs in this
+tree. The freeze stage refuses the unit until it is enrolled anew. `check build`
+refuses this tree's recipe, whose section "A later build of the kind" holds no measure
+build line, so the contract's build command fails until the unit is enrolled anew. An
+enrollment needs a measured run on the unit's cell.
+
 One run is one measure run of the cell's committed measure command on the bound ebs
 volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
 driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
