@@ -10425,6 +10425,47 @@ fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
     );
 }
 
+/// A directory of mode 0311 opens each of its entries by name and refuses its listing, so no
+/// listing shows how it spells an entry. The classification compares paths as texts, and a file
+/// system that folds case opens `SRC/real/target.rs` as the leaf: where a path it compares is
+/// not held to the names its directories list, the root's stop stands. The kernel source
+/// includes the leaf and `crates/apart/spare.rs`, which the root does not reach. With every
+/// directory listed the leaf is excluded; with the program's directory unlisted the walk
+/// cannot hold a reached file to its name, and with `crates/apart` unlisted the classification
+/// cannot tell the included file from a reached one under another spelling. A reader that
+/// opens those files and never lists their directories excludes the leaf in both. Under a user
+/// who lists a directory of mode 0311 the case returns behind its control.
+#[test]
+fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop() {
+    use std::os::unix::fs::PermissionsExt;
+    let spare = [("../../apart/spare.rs", "")];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &spare, &[]);
+    let kernel = format!(
+        "#[path = \"../../{LEAF}\"]\nmod held;\n#[path = \"../../crates/apart/spare.rs\"]\nmod beside;\n"
+    );
+    written(&root, &[("package/src/k.rs", kernel.as_str())]);
+    let scope = || {
+        let read = |path: &str| read_decoded(&root, path);
+        let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .expect("the classification completes");
+        (scope.excluded().to_vec(), scope.stop().map(str::to_owned))
+    };
+    assert_eq!(scope(), (vec![LEAF.to_owned()], None), "the control");
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    for unlisted in ["crates/kestrike/program", "crates/apart"] {
+        let directory = Listable(root.join(unlisted));
+        let mode = fs::Permissions::from_mode(0o311);
+        fs::set_permissions(&directory.0, mode).expect("the mode is set");
+        if fs::read_dir(&directory.0).is_ok() {
+            eprintln!("skipped: this user lists a directory of mode 0311");
+            return;
+        }
+        let found = scope();
+        drop(directory);
+        assert_eq!(found, (vec![], Some(stop.clone())), "{unlisted}");
+    }
+}
+
 /// A path attribute of a reached file whose target leaves the checkout ends the classification
 /// with the refusal that a crate source's attribute gets, named by the reached file and its line.
 /// In the control the target stands at the checkout's top and the leaf is excluded. The escape is
