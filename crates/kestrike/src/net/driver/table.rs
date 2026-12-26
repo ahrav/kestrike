@@ -7,7 +7,7 @@
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
-//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
+//! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`]. The handle's lock reads [`Table::pending`] behind a call of either side that moved an entry into or out of a request with no terminal, and of every entry behind the stop.
 //!
 //! # What the table trusts
 //!
@@ -332,6 +332,17 @@ impl Table {
     /// The entries the table holds, free or not.
     pub fn entries(&self) -> u32 {
         self.entries.len() as u32
+    }
+
+    /// The generation and the deadline of the request entry `at` holds with no terminal written, queued or driven: the request whose ticket a [`take`](Self::take) ahead of that deadline answers `Pending`. `None` for an entry that holds no such request. It writes nothing.
+    ///
+    /// # Panics
+    ///
+    /// For an `at` past the table's entries.
+    pub(crate) fn pending(&self, at: u32) -> Option<(u64, u64)> {
+        let entry = &self.entries[at as usize];
+        matches!(entry.phase, Phase::Queued | Phase::Driven)
+            .then_some((entry.generation, entry.deadline_us))
     }
 
     /// Reserves a free entry and lends its buffer at `now_us`, the time of the caller's call.
