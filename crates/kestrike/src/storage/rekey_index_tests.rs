@@ -92,3 +92,107 @@ fn a_loading_storage_whose_index_holds_a_key_keeps_the_pair_it_drew() {
     assert_eq!(storage.rekey_index(pair()), Rekey::Occupied);
     assert_eq!(storage.index_key_pair(), Some(drawn));
 }
+
+#[test]
+fn a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key_is_found() {
+    use super::FillReserveError;
+    use super::attempt_tests::{begin, departed, ready, records};
+    use super::fill::Record;
+    use super::lookup_tests::lookup;
+    use super::publish_tests::RETRIES;
+    use super::volume_fixture::{Device, ample_io, arena, settle};
+    use super::writable_tests::{admit, next_claim, partition, returned_claim};
+
+    let mut storage = ready(3);
+    storage.install_hasher(KeyHasher::with_key_pair(1, 2));
+    let storage = storage;
+    let k = key(1);
+    let drawn = storage.index_key_pair().expect("an indexed storage");
+    let geometry = storage.index_geometry().expect("an indexed storage");
+    let print = |pair: KeyPair| {
+        let route = KeyHasher::keyed(pair).route_unpaid(&k, geometry, Prefetch::NONE);
+        route.expect("an enabled shard").fingerprint()
+    };
+    assert_ne!(print(drawn), print(pair()), "premise: the fingerprints");
+    let before = partition(&storage);
+    let held = begin(&storage, &k).expect("a grant ahead of the attach");
+    let claim = next_claim(&storage, &k);
+    assert_eq!(storage.readiness.apply(Event::Attach), Ok(State::Loading));
+    assert_eq!(storage.rekey_index(pair()), Rekey::Installed);
+    let live = [
+        Event::LoadComplete,
+        Event::BeginReplay {
+            matches: true,
+            rows: 0,
+        },
+    ];
+    for event in live {
+        storage.readiness.apply(event).expect("a readiness move");
+    }
+    assert_eq!(storage.readiness.state(), State::Live);
+
+    let admitted = admit(&storage, 4, 20);
+    let refused = held.reserve_storage(admitted, Some(4), Some(20), TRIES, &mut budget());
+    assert_eq!(refused.err(), Some(FillReserveError::Superseded));
+    returned_claim(&storage, claim);
+    assert_eq!(partition(&storage), before);
+    let reserved = |shard| super::publish_tests::report(&storage, shard).reserved;
+    assert_eq!(reserved(0), 0);
+    assert_eq!(
+        records(&storage),
+        [departed(1, false), Record::Free, Record::Free]
+    );
+
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let fresh = begin(&storage, &k).expect("a grant behind the install");
+    let mut fill = fresh
+        .reserve_storage(admitted, Some(4), Some(20), TRIES, &mut budget())
+        .expect("a reservation under the installed pair");
+    let payload = [7u8; 24];
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(payload.len())
+    );
+    settle(&mut dev.volume, &dev.control);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .expect("a publication under the installed pair");
+    let mut reader = storage.register().expect("a registration");
+    let hit = lookup(&mut reader, &k, RETRIES).expect("a lookup under the installed pair");
+    assert_eq!(dev.read(&hit), payload);
+    drop((hit, lease, reader));
+}
+
+#[test]
+fn a_fill_reserved_ahead_of_an_install_is_superseded_at_its_publication() {
+    use super::FillPublishError;
+    use super::attempt_tests::{begin, ready};
+    use super::volume_fixture::{Device, ample_io, arena, settle};
+    use super::writable_tests::admit;
+
+    let mut storage = ready(3);
+    storage.install_hasher(KeyHasher::with_key_pair(1, 2));
+    let storage = storage;
+    let k = key(1);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let held = begin(&storage, &k).expect("a grant ahead of the install");
+    let admitted = admit(&storage, 4, 20);
+    let mut fill = held
+        .reserve_storage(admitted, Some(4), Some(20), TRIES, &mut budget())
+        .expect("a reservation ahead of the install");
+    let payload = [7u8; 24];
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(payload.len())
+    );
+    settle(&mut dev.volume, &dev.control);
+    let index = storage.index().expect("an indexed storage");
+    assert!(
+        index.hasher.rekey(pair()),
+        "the install behind the claim, as where the claim overlaps the emptiness sample"
+    );
+    let refused = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+    assert_eq!(refused.err(), Some(FillPublishError::Superseded));
+}

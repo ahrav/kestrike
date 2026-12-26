@@ -821,16 +821,16 @@ impl RunnerView for Made {
         0
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        Vec::new()
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 
     fn samples(&self) -> String {
         "0".to_owned()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        Vec::new()
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 }
 

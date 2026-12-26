@@ -112,7 +112,6 @@ pub(super) enum Hiding {
     /// A statement macro of the block, whose expansion can declare or
     /// import a function of the name.
     MacroInput,
-    /// A block constant, which a `cfg` can remove.
     Gated,
     /// Rebinding the module can change which helper the path identifies.
     Rebound,

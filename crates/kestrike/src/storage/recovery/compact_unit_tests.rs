@@ -1315,7 +1315,7 @@ fn a_compact_slot_at_its_charge_held_whole_decodes_within_its_charged_bytes() {
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::in_slot_under(write, (units, slot_units), (READER, CAPTURE), limits);
-    for at in (0..units).rev() {
+    for at in std::iter::once(0).chain((1..units).rev()) {
         fed.land(at, &slot.units[at][..]);
     }
     let load = fed.finish();
@@ -1646,9 +1646,9 @@ fn reads_landed_out_of_order_over_many_destinations_queue_one_set_of_facts_withi
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = fed(many);
+    fed.land(0, &[]);
     fed.land(2, &units[1][..]);
     fed.land(1, &units[0][..]);
-    fed.land(0, &[]);
     let load = fed.finish();
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(cold(&load.load()), "the slot of twelve named units");
@@ -1936,6 +1936,24 @@ fn a_window_cleared_past_its_charge_queues_no_more_heap_than_the_same_window_kep
         peak <= charged,
         "{peak} heap bytes at the peak beside {charged} charged"
     );
+}
+
+#[test]
+fn a_window_whose_rows_take_a_slot_of_three_named_units_past_its_charge_is_cleared_alone() {
+    let write = BlockWrite::Atomic;
+    let full = capacity(write, ALL);
+    let entries = one_tenure(2 * full, |_| 2048);
+    assert_eq!((full, rows_bound(3, units_of_rows(&entries))), (81, 82));
+    let slot = Slot::whole(write, &entries, &[(ALL, full); 2]);
+    assert_eq!(slot.units.len(), 3);
+    let load = slot.load();
+    assert_eq!(
+        canonical(in_order(&load).concat()),
+        canonical(entries[..full].to_vec()),
+        "the load keeps the first data unit's rows and none of the second's"
+    );
+    let (_, load) = damaged(load);
+    assert!(cold(&load), "{load:?}");
 }
 
 /// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::config::{load, load_unguarded};
+use crate::config::{GuardError, load, load_unguarded};
 use crate::fixture::Scratch;
-use crate::state::LockedState;
+use crate::state::{LockedState, StateError};
 use crate::status::{JSON, SEALED};
 
 fn configured(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value, &Path)) -> PathBuf {
@@ -238,6 +238,32 @@ fn the_load_of_init_and_run_refuses_a_path_that_passes_a_link_of_procfs() {
     );
 }
 
+#[test]
+fn the_load_of_init_and_run_refuses_a_directory_or_a_status_key_path_through_a_link_of_procfs_by_that_path()
+ {
+    let inputs = [
+        ("directory", "directory.json", "directory file"),
+        ("status_key", "status.key", "status key file"),
+    ];
+    for (field, name, label) in inputs {
+        let scratch = Scratch::new("aliased-procfs-input");
+        let file = scratch.path().join(name);
+        let through = Path::new("/proc/self/root").join(file.strip_prefix("/").unwrap());
+        let path = configured(&scratch, |config, _| config[field] = json!(through));
+        assert_eq!(fs::read(&through).unwrap(), fs::read(&file).unwrap());
+        let refused = load(&path).err().expect("the load refuses the input");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "{label}: {}: the path passes a symbolic link of procfs, which can name an object and no path",
+                through.display()
+            ),
+            "{field}"
+        );
+        assert!(load_unguarded(&path).is_ok(), "{field}");
+    }
+}
+
 /// `verdict` opens no state directory, so its load opens each input as the kernel resolves the path: a path
 /// through `/proc/self/root`, and an unlinked configuration file that only a descriptor's link under
 /// `/proc/self/fd` still names.
@@ -277,22 +303,28 @@ fn the_load_holds_the_directories_its_walks_passed_until_the_guard_has_compared_
 
 /// An input removed between the load and the lock fails the walk behind the lock. `init` and `run` print the
 /// guard's refusal as it displays, so it reads as the binary prints the load's refusal of the same file: the
-/// configuration file's path, the input's name in the load's words and the kernel's error.
+/// configuration path, the load's input label, the input path for directory and status key files, and the
+/// kernel's error.
 #[test]
 fn a_walk_that_fails_behind_the_lock_reads_as_the_load_s_refusal_behind_the_configuration_s_path() {
-    for (name, words) in [
-        ("config.json", "configuration file"),
-        ("directory.json", "directory file"),
-        ("status.key", "status key file"),
+    for (name, words, named) in [
+        ("config.json", "configuration file", false),
+        ("directory.json", "directory file", true),
+        ("status.key", "status key file", true),
     ] {
         let scratch = Scratch::new("aliased-lookup");
         let path = configured(&scratch, |_, _| {});
         let service = load(&path).unwrap();
-        fs::remove_file(scratch.path().join(name)).unwrap();
+        let file = scratch.path().join(name);
+        fs::remove_file(&file).unwrap();
         let locked = LockedState::open(&scratch.path().join("state")).unwrap();
         let refused = service.outside(&locked).unwrap_err();
+        let label = match named {
+            true => format!("{words}: {}", file.display()),
+            false => words.to_owned(),
+        };
         let line = format!(
-            "{}: {words}: No such file or directory (os error 2)",
+            "{}: {label}: No such file or directory (os error 2)",
             path.display()
         );
         assert_eq!(refused.to_string(), line, "{name}");
@@ -314,4 +346,78 @@ fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_an
     let refused = service.outside(&locked).unwrap_err();
     assert_eq!(refused.to_string(), refusal("status_key", &state));
     assert_eq!(fs::read(&key).unwrap(), before);
+}
+
+#[test]
+fn an_input_that_a_link_at_a_name_the_service_writes_resolves_to_is_refused_and_the_link_stands() {
+    let names = [
+        "watermark",
+        "watermark.tmp",
+        JSON,
+        SEALED,
+        ".status.json.staged",
+        ".status.sealed.staged",
+    ];
+    let inputs = [
+        (None, "config.json"),
+        (Some("directory"), "directory.json"),
+        (Some("status_key"), "status.key"),
+    ];
+    for name in names {
+        for (field, input) in inputs {
+            for relative in [false, true] {
+                let scratch = Scratch::new("aliased-link");
+                let path = configured(&scratch, |_, _| {});
+                let state = scratch.path().join("state");
+                let target = match relative {
+                    true => Path::new("..").join(input),
+                    false => scratch.path().join(input),
+                };
+                symlink(&target, state.join(name)).unwrap();
+                let locked = LockedState::open(&state).unwrap();
+                let refused = load(&path).unwrap().outside(&locked).unwrap_err();
+                let line = match field {
+                    Some(field) => refusal(field, &state),
+                    None => format!(
+                        "configuration file: it stands in the state directory {} or is reached through it, \
+                         which the service writes",
+                        state.display()
+                    ),
+                };
+                assert_eq!(refused.to_string(), line, "{name} -> {target:?}");
+                assert_eq!(fs::read_link(state.join(name)).unwrap(), target, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_link_at_a_written_name_with_no_target_passes_and_a_loop_of_links_is_a_state_error_that_names_the_entry()
+ {
+    let scratch = Scratch::new("aliased-loop");
+    let path = configured(&scratch, |_, _| {});
+    let state = scratch.path().join("state");
+    symlink(scratch.path().join("absent"), state.join(JSON)).unwrap();
+    let locked = LockedState::open(&state).unwrap();
+    load(&path).unwrap().outside(&locked).unwrap();
+    fs::remove_file(state.join(JSON)).unwrap();
+    symlink(SEALED, state.join(JSON)).unwrap();
+    symlink(JSON, state.join(SEALED)).unwrap();
+    let refused = load(&path).unwrap().outside(&locked).unwrap_err();
+    let GuardError::State(StateError::Entry(name, error)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        (name.as_str(), error.raw_os_error()),
+        ("status.json", Some(libc::ELOOP))
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the entry `status.json` could not be compared with the input files: Too many levels of symbolic links \
+         (os error 40)"
+    );
+    for name in [JSON, SEALED] {
+        let entry = fs::symlink_metadata(state.join(name)).unwrap();
+        assert!(entry.file_type().is_symlink(), "{name}");
+    }
 }

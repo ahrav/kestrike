@@ -262,7 +262,7 @@ pub enum Taken {
 pub struct Counters {
     /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
     pub fetch: Option<FetchReport>,
-    /// The engine's refusals of a get at admission, as the last finished turn left them; absent until a turn has finished. Each field counts refused offers of a get for that cause, repeat offers of one waiting get among them: neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals.
+    /// The gets the engine refused at admission, by cause, as the last finished turn left them; absent until a turn has finished. Each field counts a get once, at its first admission offer that the engine refuses for that cause: later refusals of that get for that cause add nothing, one get can count in more than one field, and a turn that does not offer a get does not refuse it. So each field is the number of gets the engine refused at least once for its cause, at most the gets callers submitted. No field tells how many gets waited or how long one waited, and none counts callers, `Busy` calls that got no ticket, lost packets or the peer's refusals. The request driver keeps the four counts, and the engine's own counts of refused offers reach no field.
     pub refusals: Option<AdmissionRefusals>,
     /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
@@ -413,7 +413,7 @@ impl Handle {
         self.shell.lock.cancel(ticket)
     }
 
-    /// An owned snapshot of the counters: the table's at this call, the engine's as the last finished turn left them, the client port's as its last read gave them, and the port's recoveries as the last look at the port counted them.
+    /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, the client port's as its last read gave them, and the port's recoveries as the last look at the port counted them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {

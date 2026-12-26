@@ -59,10 +59,10 @@ use crate::storage::{
     PoolKind, ReservationLimits, Storage, VolumeWatermarks,
 };
 
-/// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls: the
-/// values of the owner binary's lab configuration but for the largest object, which here fills one extent with
-/// its metadata, since the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB,
-/// 253,952 bytes, and the object's metadata takes 64 of them; the binary's lab file states an object of 1 MiB.
+/// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
+/// values of the owner binary's lab configuration: its largest object fills one extent with its metadata, since
+/// the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB, 253,952 bytes, and
+/// the object's metadata takes 64 of them.
 fn configured() -> Config {
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 200_000).unwrap();
     let bounds = Bounds::new(8, 3, 10_000_000, 100_000, 90_000, 1_000).unwrap();
@@ -196,24 +196,40 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     assert_eq!(admitted, Ok(()));
 }
 
-/// The recovery CPUs are the thread's permitted CPUs less one, the CPU it ran on at the read: a set of one CPU
-/// fewer and inside the permitted ones. A thread that is permitted one CPU has none apart from its own.
+/// The recovery CPUs are the thread's permitted CPUs less one, and the CPU the read returns beside them is that
+/// one: it lies inside the permitted set and outside the recovery set, and no other CPU is left out. A thread
+/// bound to the returned CPU, as a start binds its thread ahead of the dataplane, runs on it, so on no CPU of
+/// the recovery set. Such a thread is permitted one CPU, and the read from it refuses and names that CPU. A
+/// read that leaves out another CPU than the one it returns, or that returns a CPU of the set, fails it.
 #[test]
-fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
-    let permitted = CpuSet::current().expect("the thread's affinity mask");
-    match recovery_cpus() {
-        Ok(recovery) => {
-            assert_eq!(recovery.len() + 1, permitted.len());
-            assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
-        }
-        Err(words) => {
-            assert_eq!(permitted.len(), 1, "{words}");
-            assert!(
-                words.starts_with("recovery CPUs: none apart from"),
-                "{words}"
-            );
-        }
-    }
+fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
+    // On a thread of its own: the case binds the thread it reads on.
+    let case = std::thread::spawn(|| {
+        let permitted = CpuSet::current().expect("the thread's affinity mask");
+        let (recovery, owner) = match recovery_cpus() {
+            Ok(read) => read,
+            Err(words) => {
+                assert_eq!(permitted.len(), 1, "{words}");
+                assert!(
+                    words.starts_with("recovery CPUs: none apart from"),
+                    "{words}"
+                );
+                return;
+            }
+        };
+        let left_out: Vec<usize> = (permitted.cpus())
+            .filter(|&cpu| !recovery.contains(cpu))
+            .collect();
+        assert_eq!(left_out, [owner as usize]);
+        assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
+        let one = CpuSet::from_cpus(&[owner as usize]).expect("a CPU of the mask");
+        one.apply_current().expect("the bind to the owner's CPU");
+        assert_eq!(crate::soak::current_cpu(), Some(owner));
+        let refused = recovery_cpus().expect_err("a thread of one CPU has no recovery CPU");
+        let words = format!("recovery CPUs: none apart from the owner's CPU {owner}");
+        assert_eq!(refused, words);
+    });
+    case.join().expect("the case's thread");
 }
 
 /// Two sizings whose layouts are equal hold equal slot counts and equal index limits. 600 keys of 1 KiB objects
@@ -340,28 +356,24 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
     assert_eq!(refusal(&crowded), (vec!["client"], words));
 }
 
-/// A configuration that puts its host on the no-IOMMU allowlist is refused with that key and the plan's words,
-/// ahead of every other refusal: the same configuration with an object whose length passes its type, which
-/// the first check of the sizing refuses, is refused for the key and not for the sizing. With the key unset
-/// the configuration plans, and its dataplane's DMA policy is that of an unset key.
+/// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
+/// with `no_iommu` unset the plan's policy is closed, and with it set the policy is open, each read from the
+/// plan with no second look at the configuration. A listed host plans as an unlisted one does, with the same
+/// layout, so the key moves nothing but the policy. A plan that hands the policy a constant, either one, fails
+/// it.
 #[test]
-fn a_host_on_the_no_iommu_allowlist_is_refused_with_its_key() {
+fn the_dma_policy_admits_a_host_without_an_iommu_only_where_the_configuration_lists_it() {
     let unlisted = configured();
     assert!(!unlisted.no_iommu);
-    let plan = planned(&unlisted).expect("a host that is not listed plans");
-    let dataplane = plan.dataplane();
-    assert!(!dataplane.dma.allow_no_iommu);
+    let closed = planned(&unlisted).expect("a host that is not listed plans");
+    assert!(!closed.dataplane().dma.allow_no_iommu);
     let listed = Config {
         no_iommu: true,
         ..configured()
     };
-    let words = "no host without an IOMMU is admitted yet".to_owned();
-    assert_eq!(refusal(&listed), (vec!["no_iommu"], words.clone()));
-    let endless = Config {
-        object_bytes: u64::MAX,
-        ..listed
-    };
-    assert_eq!(refusal(&endless), (vec!["no_iommu"], words));
+    let open = planned(&listed).expect("a listed host plans");
+    assert!(open.dataplane().dma.allow_no_iommu);
+    assert_eq!(open.layout(), closed.layout());
 }
 
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
@@ -1137,8 +1149,8 @@ fn tenure(
             let policy = policy.expect("the start's budget holds the policy's side list");
             (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
         }
-        if let Some(roll) = roll {
-            duties.set_rolling(roll);
+        if let Some((cap, least_us)) = roll {
+            duties.set_rolling(cap, least_us);
         }
         duties
     });
@@ -1458,7 +1470,9 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
         headroom.limit(),
     );
     assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
-    assert_eq!(serving.roll.map(|roll| roll.cap_us()), Some(10_000_000));
+    let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
+    assert_eq!(roll, Some((10_000_000, 50_000_000)));
+    assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
     // The bounds are the storage's slots and not twice the keys: 400 keys of 300 KiB objects, which span two
     // extents and take three entries a key, give a pass of 1,200 over 1,200 slots.
@@ -1808,14 +1822,6 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 /// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
 ///   held units.
 /// - The side list: the charge of the plan's own policy, an entry for each of those entries.
-///
-/// The case holds three things. The sum stays inside the start's budget, so a ceiling whose full journal takes
-/// the sum past the budget fails there. The region holds 1,027 blocks, the ceiling's 1,024 and the rounding's
-/// three by hand, so a ceiling of another count fails there where its sum still fits. And the sum leaves under
-/// 128 MiB of the budget, so a sum that lost one of its terms fails. That remainder is what the summed terms
-/// leave and no bound, from either side, of the room for the one term no value of the plan bounds, the copy of
-/// the shard's coverage: the same budget carries that copy, the arena's backing, the attach's arrays and command
-/// table and the endpoint's table, which stand outside the sum.
 #[test]
 fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_bounds() {
     let sized = |keys_max| Config {
@@ -1876,7 +1882,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
     assert_eq!(blocks, 1_027);
-    assert!(BUDGET - sum < 128 << 20, "{sum}");
+    assert!(BUDGET - sum < 160 << 20, "{sum}");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and

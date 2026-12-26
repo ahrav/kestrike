@@ -235,13 +235,10 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    ///
-    /// The shard record's write range holds every version this build's writers give a record. A create introduces
-    /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
-    /// single-reach record, as the owner's bound bump does (`records::SHARD_SUCCESSOR_MAX`), so the range runs
-    /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
-    /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
-    /// This build declares shard formats 2 through 7 readable.
+    /// Each family reads every version it writes. The recovery block also reads a version above its write range,
+    /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
+    /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
+    /// writes format 3.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -277,15 +274,7 @@ impl FormatSet {
             Family::RecoveryBlock => {
                 let atomic = version(crate::storage::RECOVERY_BLOCK_VERSION);
                 let sealed = version(crate::storage::RECOVERY_SEALED_VERSION);
-                let written = if cfg!(feature = "measure") {
-                    sealed
-                } else {
-                    atomic
-                };
-                Versions {
-                    reads: (atomic, sealed),
-                    writes: (atomic, written),
-                }
+                Versions::both(atomic, sealed)
             }
             Family::CheckpointUnit => Versions {
                 reads: CHECKPOINT_READS,

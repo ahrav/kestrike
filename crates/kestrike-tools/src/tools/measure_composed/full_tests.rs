@@ -3,6 +3,7 @@ use std::path::Path;
 use super::member::{Member, split};
 use super::tape::write;
 use crate::measure::sha256;
+use crate::measure::tape::draw;
 use crate::measure::workload::Workload;
 
 const FULL: &str = "verification/measurement/targets/workload-ebs-full.json";
@@ -51,6 +52,16 @@ fn the_full_volume_file_reads_with_its_member_and_seed_one_s_tape_holds_both_wor
         let held = row[2].parse::<u64>().unwrap() < 978_469;
         loaded += u64::from(held);
         let version = row[4].parse::<u64>().unwrap();
+        let point = draw(1, 5, at) % 100;
+        let drawn = match (held, point) {
+            (true, 0) => "\"invalidate\"",
+            (true, 1) => "\"replace\"",
+            _ => "\"get\"",
+        };
+        assert_eq!(
+            row[1], drawn,
+            "open row {at}: stream 5 of seed 1 reads {point} of 100, and each share is 1 of 100"
+        );
         match row[1] {
             "\"invalidate\"" => {
                 assert!(held && version == 1, "open row {at}: {row:?}");

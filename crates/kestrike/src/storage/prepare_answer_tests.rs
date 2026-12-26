@@ -15,7 +15,7 @@ use super::lookup_tests::{body, key, lookup, publish, remove, reserved};
 use super::owner::Storage;
 use super::placed_claim_hint_tests::logged;
 use super::prepare::{Preparation, PreparedLookup};
-use super::prepare_tests::{search_start, slot_lines};
+use super::prepare_tests::{bucket_lines, search_start, slot_lines, summary_line};
 use super::publish_tests::{RETRIES, budget, install_seam, one_chain, refs};
 use super::test_platform::TestPlatform;
 use crate::index::{Key, excludes};
@@ -82,11 +82,30 @@ fn ends(storage: &Storage<TestPlatform>, asked: Key, shape: Shape, between: impl
     );
     let tag = storage.route(&asked).unwrap().tag();
     let named = search_start(storage, &asked).0.peek_slot(tag);
-    let slot_hints = named.map(|slot| slot_lines(storage, slot));
-    assert!(
-        slot_hints.is_none_or(|lines| hinted.ends_with(&lines)),
-        "premise: the lookahead's last hints are the named slot's lines, {shape:?}"
-    );
+    match named {
+        Some(slot) => assert!(
+            hinted.ends_with(&slot_lines(storage, slot)),
+            "premise: the lookahead's last hints are the named slot's lines, {shape:?}"
+        ),
+        None => {
+            let search: Vec<_> = [asked, filler()]
+                .iter()
+                .flat_map(|key| {
+                    let [first, second] = bucket_lines(storage, key);
+                    [summary_line(storage, key), first, second]
+                })
+                .collect();
+            assert!(
+                hinted.contains(&summary_line(storage, &asked)),
+                "the lookahead asks for the asked key's summary line, {shape:?}: {hinted:?}"
+            );
+            assert!(
+                hinted.iter().all(|hint| search.contains(hint)),
+                "a bucket that names no slot leaves the lookahead's hints at its keys' summary \
+                 and bucket lines, {shape:?}: {hinted:?}"
+            );
+        }
+    }
     between();
     let mut reader = storage.register().unwrap();
     let prepared = reader

@@ -37,7 +37,21 @@ fn quiet(launch: &mut Launch) -> io::Result<Launched> {
 ///
 /// As [`child::run`].
 pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
-    child::run_through(quiet, id, deadline, body);
+    child::run_through(quiet, id, deadline, || {
+        child_only();
+        body();
+        let _ = crate::soak::writers_joined(Duration::from_secs(2));
+    });
+}
+
+#[track_caller]
+pub(crate) fn child_only() {
+    let marked = child::marked();
+    assert!(
+        marked,
+        "this start belongs in a one-case child: reach it through `exact_child::run` or \
+         `ExactChild::spawn`, or start under `spawn_quiet`"
+    );
 }
 
 /// One supervised child of this crate running one test ID: a
@@ -97,6 +111,19 @@ impl ExactChild {
     /// As [`child::ExactChild::kill`].
     pub(crate) fn kill(self) -> Outcome {
         self.0.kill()
+    }
+}
+
+pub(crate) fn default_action(signal: libc::c_int) {
+    let open = crate::net::serving::only(signal);
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
+    // and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
     }
 }
 

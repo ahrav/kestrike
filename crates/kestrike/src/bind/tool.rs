@@ -21,8 +21,11 @@
 //! status 0 succeeds whatever its standard error holds, unless it is a
 //! listing run ([`Running::listing`]), which standard error judges as
 //! well: a listing run that ends with status 0 fails where the read of its
-//! standard error failed, and where what it captured there holds
-//! [`DUMP_INTERRUPTED`] or [`DUMP_TERMINATED`]. A tool past either bound is killed, then awaited for
+//! standard error failed, and where it captured any byte there. `ip`
+//! prints on its standard error, ahead of an exit with status 0, that the
+//! kernel flagged a listing as interrupted, that a dump ended early and
+//! that a reply reached it cut short, and a listing beside any text there
+//! may lack an entry. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -162,19 +165,8 @@ pub(crate) const LIMITS: Limits = Limits {
     cleanup: Duration::from_secs(5),
 };
 
-/// The sentence `ip` prints on its standard error, ahead of an exit with
-/// status 0, for a listing in which the kernel flagged a reply as
-/// interrupted: what the listing reads changed between two of its replies,
-/// and an entry that stood throughout may be missing from it. The words
-/// are those of iproute2 6.10.0.
-pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be inconsistent.";
-
-/// The words `ip` prints on its standard error where a listing's dump
-/// ended with an error ahead of its last reply. Most of its commands then
-/// fail; the link and address listings of iproute2 6.10.0 print the words,
-/// print no line of that listing and end with status 0, and a batch goes on
-/// to its next command.
-pub(crate) const DUMP_TERMINATED: &str = "Dump terminated";
+/// The most bytes of a listing run's standard error its refusal shows.
+const SHOWN: usize = 240;
 
 /// The bound a stopped tool passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,13 +414,19 @@ impl Running {
 
     /// This tool with its run a listing run: a run of `ip` whose standard
     /// output the caller judges as a listing of the kernel's state. Such a
-    /// run that ends with status 0 fails where its standard error holds
-    /// [`DUMP_INTERRUPTED`] or [`DUMP_TERMINATED`], and where the read of its standard error
-    /// failed, which leaves that sentence unread if `ip` printed it. It
+    /// run that ends with status 0 fails where its standard error holds any
+    /// byte, and where the read of its standard error failed, which leaves
+    /// unread what `ip` printed there. `ip` prints there that the kernel
+    /// flagged a reply of the listing as interrupted (`Dump was interrupted
+    /// and may be inconsistent.`), that a dump ended ahead of its last
+    /// reply (`Dump terminated`, behind which its link and address listings
+    /// print no entry and still end with status 0) and that a reply reached
+    /// it cut short (`Message truncated`): in each the listing may lack an
+    /// entry that stood throughout. The run
     /// also fails where its standard output is no valid UTF-8: the caller
     /// compares the listing's words, and a decode that replaced such bytes
     /// would make one word of two names `ip` printed apart. A run
-    /// of `ip` that writes is no listing run: the sentence behind its
+    /// of `ip` that writes is no listing run: a text behind its
     /// commands does not undo them.
     pub(crate) fn listing(mut self) -> Self {
         self.listing = true;
@@ -489,9 +487,8 @@ impl Running {
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
     /// read, wait or signal error. For a [listing](Self::listing) run that
     /// ends with status 0, the error of a failed read of its standard
-    /// error, `InvalidData` naming [`DUMP_INTERRUPTED`] or
-    /// [`DUMP_TERMINATED`] where its
-    /// captured standard error holds that sentence, and `InvalidData` where
+    /// error, `InvalidData` with the first [`SHOWN`] bytes of its standard
+    /// error where it captured any byte there, and `InvalidData` where
     /// its standard output is no valid UTF-8. Every other run returns such
     /// an output with the replacement character in the place of each byte
     /// sequence that is no UTF-8.
@@ -531,18 +528,16 @@ impl Running {
             ));
         }
         if self.listing {
-            // The sentence may stand in what a failed read left unread.
+            // What `ip` printed may stand in what a failed read left unread.
             if let Some(error) = unread {
                 return Err(error);
             }
-            // Either sentence tells of a listing that is not whole behind a status of 0.
-            let flag = [DUMP_INTERRUPTED, DUMP_TERMINATED]
-                .into_iter()
-                .find(|flag| memchr::memmem::find(&stderr, flag.as_bytes()).is_some());
-            if let Some(flag) = flag {
+            // Any text there tells of a listing that may not be whole behind a status of 0.
+            if !stderr.is_empty() {
+                let shown = String::from_utf8_lossy(&stderr[..stderr.len().min(SHOWN)]);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("`ip` flagged its listing: {flag}"),
+                    format!("the listing run wrote to its standard error: {shown:?}"),
                 ));
             }
         }

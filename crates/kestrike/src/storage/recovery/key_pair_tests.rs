@@ -120,13 +120,19 @@ fn a_slot_whose_unit_0_states_no_key_pair_routes_under_the_reader_s_hasher() {
 }
 
 #[test]
-fn a_window_that_lands_ahead_of_unit_0_settles_the_routing_on_the_reader_s_hasher() {
+fn a_window_that_lands_ahead_of_unit_0_waits_and_routes_under_the_stated_pair() {
     let entries = entries(100);
     let units = keyed(BlockWrite::Atomic, checkpoint(5), &entries, writer());
-    let load = landed(BlockWrite::Atomic, &units, (0..units.len()).rev());
-    assert_eq!(load.pair, None);
-    assert_eq!(load.verdict, Ok(()));
-    assert_eq!(routed_by(&load, &routing(4).0), canonical(entries));
+    let forward = landed(BlockWrite::Atomic, &units, 0..units.len());
+    let reverse = landed(BlockWrite::Atomic, &units, (0..units.len()).rev());
+    assert_eq!(
+        (forward.pair, reverse.pair),
+        (Some(writer()), Some(writer()))
+    );
+    assert_eq!((forward.verdict, reverse.verdict), (Ok(()), Ok(())));
+    let stated = routed_by(&reverse, &hasher_of(writer()));
+    assert_eq!(stated, canonical(entries));
+    assert_eq!(stated, routed_by(&forward, &hasher_of(writer())));
 }
 
 #[test]
