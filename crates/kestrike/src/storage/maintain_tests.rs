@@ -3438,8 +3438,8 @@ fn a_claim_beside_residents_of_one_deadline_is_admitted_while_the_volume_has_roo
     storage.platform.ticks(&[Some(10 * SECOND)]);
     for call in 0..4 {
         let report = maintain(&storage);
-        assert_eq!(report.expired, 0, "call {call}: {report:?}");
         assert_eq!(reserve_big(&storage), Ok(()), "call {call}");
+        assert_eq!(report.expired, 0, "call {call}: {report:?}");
     }
     assert_eq!(storage.expired_in_place(), Some(4));
 }
