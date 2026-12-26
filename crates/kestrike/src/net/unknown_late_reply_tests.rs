@@ -89,8 +89,7 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
         ));
     }
     let mut now_us = 20;
-    let mut resends = 0;
-    let mut spent = None;
+    let (mut resends, mut silent) = (0, 0);
     if route == Route::Resends {
         for retry in 0..ATTEMPTS + 2 {
             now_us += RETRY_US;
@@ -102,11 +101,11 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
             if retry < ATTEMPTS {
                 resends += again.len();
             } else {
-                let (silent, _) = spent.unwrap_or((0, None));
-                spent = Some((silent + again.len(), core.outcome(&requests, id)));
+                silent += again.len();
             }
         }
     }
+    let spent = (route == Route::Resends).then(|| (silent, core.outcome(&requests, id)));
     now_us = DEADLINE_US;
     core.tick(&mut requests, now_us);
     let ended = (now_us, resends, core.outcome(&requests, id));

@@ -18,23 +18,29 @@
 //!   what the owner can do with what was sent. The owner can publish an
 //!   upload whose every fragment counts as sent, and a prepared upload of no
 //!   fragment: such an upload sends no PUT CANCEL and resends nothing more on
-//!   its timer, keeps the source slots the receipt has not passed, and
-//!   stays undecided until a late PUT RESULT or PUT ERROR settles it or its
-//!   deadline ends it `Unknown`. A reply still acts on it: the READY that
-//!   moves it to `Ready`, or an ACK that moves its receipt base, starts its
-//!   resends again, and an ACK makes due the fragments it names as missing.
+//!   its timer, which rests at its deadline. It keeps the source slots the
+//!   receipt has not passed and stays undecided until a late PUT RESULT or
+//!   PUT ERROR settles it or its deadline ends it `Unknown`. A reply acts on
+//!   it as on any upload. Its resends start again at the READY of a prepared
+//!   upload, at an ACK that moves its receipt base, and at each ACK it takes
+//!   once the base stands at its fragment count. In `Ready`, a READY and an
+//!   ACK at or below the base leave it waiting, and such an ACK makes the
+//!   fragments it names as missing due.
 //!   The owner cannot publish an upload that
 //!   has no shape yet or whose count of sent fragments is below its fragment
 //!   count: such an upload enters the cancel state once, as
 //!   [`UploadCore::cancel`] enters it, except that its PUT CANCEL carries
-//!   `TimedOut` where a caller's carries `Cancelled`, so the owner's answer
-//!   tells the two apart. The owner's PUT ERROR then decides it `Failed`
+//!   `TimedOut` where a caller's carries `Cancelled`. The owner ends a live
+//!   put with the CANCEL's own status, so a give-up it confirms reads
+//!   `Failed(TimedOut)`, as a put the owner ended at its own deadline does.
+//!   The owner's PUT ERROR decides the upload `Failed`
 //!   with the owner's status, or `Unknown` where the owner holds no evidence
 //!   of the put; a PUT RESULT decides it `Published`; and a CANCEL whose own
 //!   resends are spent, or the deadline where it comes first, ends it
 //!   `Unknown`. The owner holds an unsettled put until the deadline its
 //!   BEGIN named, so the CANCEL is what frees the peer's share of puts and
-//!   the key for a later put. The test reads the count of sent fragments as
+//!   the key for a later put, once the put's writes in flight have ended.
+//!   The test reads the count of sent fragments as
 //!   an upper bound on what the transport took: where a transport reports a
 //!   datagram it sent as left unsent, the count runs low and a CANCEL goes
 //!   where the wait was owed. An upload no send call reached still ends
@@ -114,7 +120,7 @@ use super::slot_index::{Marks, Timers};
 pub struct UploadConfig {
     /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
-    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before the timer pass acts on a silent owner: an upload no send call reached ends `NotStarted`; one whose PUT CANCEL went unanswered ends `Unknown`; one the owner cannot publish on what was sent enters the cancel state, whose PUT CANCEL has this many resends of its own; and one the owner can publish sends nothing more and waits for its deadline. A READY or ACK resets the count.
+    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before the timer pass acts on a silent owner: an upload no send call reached ends `NotStarted`; one whose PUT CANCEL went unanswered ends `Unknown`; one the owner cannot publish on what was sent enters the cancel state, whose PUT CANCEL has this many resends of its own; and one the owner can publish resends nothing more on its timer and waits for a reply or its deadline. A READY or ACK resets the count.
     pub attempts: u32,
 }
 
@@ -1308,6 +1314,7 @@ impl<'a> UploadCore<'a> {
                         upload.due = true;
                         upload.sends = 0;
                         self.marked.set(slot as u16);
+                        self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
                     }
                 } else {
                     upload.due = true;
@@ -1328,7 +1335,7 @@ impl<'a> UploadCore<'a> {
                     }
                 }
             }
-            if upload.releases_all() {
+            if !upload.undecided() {
                 self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
             }
             self.timers.set(slot, upload.timer());

@@ -62,6 +62,8 @@ enum Event {
     Turn(u64),
     /// A PUT RESULT received at this time.
     Result(u64),
+    /// A read of the core's wake: whether a frame is due, and its least timer.
+    Wake,
 }
 
 /// What one event showed.
@@ -71,6 +73,8 @@ enum Seen {
     Turn(u64, Vec<Kind>, Option<UploadOutcome>),
     /// The time of a PUT RESULT, whether the core took it, and the outcome after it.
     Result(u64, bool, Option<UploadOutcome>),
+    /// Whether a frame is due, and the core's least timer.
+    Wake(bool, Option<u64>),
 }
 
 /// What the full receipt itself showed, before any event.
@@ -172,6 +176,10 @@ fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
                 let taken = core.receive(&mut requests, SESSION, &result, at);
                 Seen::Result(at, taken, core.outcome(&requests, id))
             }
+            Event::Wake => {
+                let (due, timer) = core.wake(&requests);
+                Seen::Wake(due, timer)
+            }
         })
         .collect();
     (receipt, seen)
@@ -228,7 +236,8 @@ fn a_full_receipt_awaits_the_result_and_resends_prepare_each_retry_interval_unti
 
 /// While the RESULT stays lost the upload asks for it with its first PREPARE and each resend the budget
 /// allows, one per interval and undecided throughout. The retry after the last resend sends nothing and
-/// decides nothing: the upload waits for the RESULT, and its deadline ends it `Unknown`, never `Published`.
+/// decides nothing: the upload waits for the RESULT with its timer at its deadline, which ends it `Unknown`,
+/// never `Published`.
 #[test]
 fn a_result_that_stays_lost_is_asked_for_at_every_retry_and_then_awaited_until_the_deadline() {
     let last = 1 + ATTEMPTS;
@@ -239,6 +248,7 @@ fn a_result_that_stays_lost_is_asked_for_at_every_retry_and_then_awaited_until_t
         Event::Turn(retry(4)),
         Event::Turn(retry(last + 1) - 1),
         Event::Turn(retry(last + 1)),
+        Event::Wake,
         Event::Turn(DEADLINE_US - 1),
         Event::Turn(DEADLINE_US),
     ]);
@@ -261,6 +271,7 @@ fn a_result_that_stays_lost_is_asked_for_at_every_retry_and_then_awaited_until_t
             Seen::Turn(retry(4), vec![Kind::PutPrepare], None),
             Seen::Turn(retry(last + 1) - 1, vec![], None),
             Seen::Turn(retry(last + 1), vec![], None),
+            Seen::Wake(false, Some(DEADLINE_US)),
             Seen::Turn(DEADLINE_US - 1, vec![], None),
             Seen::Turn(DEADLINE_US, vec![], Some(UploadOutcome::Unknown)),
         ],

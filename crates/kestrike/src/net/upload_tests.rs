@@ -5550,7 +5550,7 @@ mod shared_oracle {
     /// RESULT can say, and not `Failed`, which would report an object the owner binds as a failure: it is
     /// decided on the first turn at or after its deadline, under a deadline of 30 ms, ahead of the 63 ms
     /// after which its resends are spent, and under one of 300 ms, behind them, where the upload waits for
-    /// its RESULT with nothing more sent. The control delivers every RESULT through the same rule and ends
+    /// its RESULT. The control delivers every RESULT through the same rule and ends
     /// `Published`, so the lost RESULT is what the two cases turn on.
     #[test]
     fn every_result_lost_is_unknown_at_the_decision_and_a_delivered_result_publishes() {
@@ -5843,7 +5843,7 @@ fn a_put_timer_is_present_at_every_timestamp_and_expires_at_its_deadline() {
     }
 }
 
-/// PUT counts its staged control sends, the first included, and ends once the count exceeds the limit. At limit 0 the first retry timer after the BEGIN decides the upload with no resend; at `u32::MAX`, a count seeded at the limit resends once, its count passing `u32::MAX` without wrapping, and the next retry timer decides it.
+/// PUT counts its staged control sends, the first included, and an upload no send call reached ends `NotStarted` once the count exceeds the limit: the case reports no frame as handed to a send call. At limit 0 the first retry timer after the BEGIN decides the upload with no resend; at `u32::MAX`, a count seeded at the limit resends once, its count passing `u32::MAX` without wrapping, and the next retry timer decides it.
 #[test]
 fn put_resends_hold_at_zero_and_at_the_largest_limit() {
     for (member, attempts, seed) in [
@@ -6221,6 +6221,38 @@ fn a_prepare_after_a_cancel_is_refused_and_keeps_the_cancel_budget() {
             "prepare after {prepare_after:?} CANCEL sends"
         );
     }
+}
+
+/// A caller's cancel of an upload its owner can publish, a prepared upload of no fragment, ends as any cancel a silent owner leaves unanswered: `Unknown` at the retry behind the first CANCEL and its `attempts` resends, under a deadline far behind them. The timer pass holds no cancelled upload for its deadline, as it holds an upload that waits for its RESULT.
+#[test]
+fn a_cancelled_upload_its_owner_can_publish_ends_unknown_behind_its_cancel_s_resends() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut requests =
+        ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let mut core = limited_core(&mut requests, 1_000, 3);
+    let id = core
+        .put(&mut requests, SESSION, key(6), CacheVersion(0), 0, u64::MAX)
+        .unwrap();
+    let wire = requests.upload(id).unwrap().wire();
+    assert_eq!(sent(&mut core, &mut requests, 0), [Kind::PutBegin]);
+    core.handed(&mut requests, (PeerId(0), wire), true, true);
+    let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
+    assert!(core.receive(&mut requests, SESSION, &authority, 10));
+    assert_eq!(core.prepare(&mut requests, id, 0, 0, TTL_MS), Ok(()));
+    assert_eq!(sent(&mut core, &mut requests, 10), [Kind::PutPrepare]);
+    core.cancel(&mut requests, id);
+    let turns: Vec<_> = (0..6)
+        .map(|turn| {
+            let now = 10 + turn * 1_000;
+            core.tick(&mut requests, now);
+            let kinds = sent(&mut core, &mut requests, now);
+            (kinds, core.outcome(&requests, id))
+        })
+        .collect();
+    let mut expected = vec![(vec![Kind::PutCancel], None); 4];
+    expected.extend(vec![(vec![], Some(UploadOutcome::Unknown)); 2]);
+    assert_eq!(turns, expected);
 }
 
 /// `attempts` bounds a silent owner's PUT CANCEL resends whatever the caller does after the cancel: a second `cancel` of the cancelled upload after its second CANCEL leaves the resend count as it was, so the upload ends `Unknown` after the first CANCEL and `attempts` resends.

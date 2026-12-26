@@ -36,9 +36,9 @@ use super::serve::header;
 use super::session::{Admitted, Caps};
 use super::upload::{UploadConfig, UploadCore, UploadOutcome};
 
-/// Microseconds a sent BEGIN or PREPARE waits for its reply before the next resend.
+/// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend.
 const RETRY_US: u64 = 1_000;
-/// Resends after the first send before a silent owner ends the upload. At least 2.
+/// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send. At least 2.
 const ATTEMPTS: u32 = 3;
 /// The scenario steps the core twice per retry interval, so a resend that came early would show.
 const STEP_US: u64 = RETRY_US / 2;

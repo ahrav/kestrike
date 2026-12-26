@@ -4,7 +4,7 @@
 //!
 //! Each case drives one upload core over a client namespace with no network. `ready_core` brings the upload to `Ready` under a grant above its fragment count, the case supplies fragments and stages them through `data`, and it reports a frame unsent where the transport is said to leave it. The count shows in the receipts the core takes: `receive` answers `false` for a PUT ACK whose index lies above it.
 //!
-//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low. The last case follows such a frame, with no report and no reply of the owner behind it, to the end of the upload's resends and to its deadline.
+//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low. The last cases follow an upload with no reply of the owner behind its sends to the retry that finds its resends spent, where the count decides what the upload does: with every fragment counted as sent, such a frame's among them, it sends nothing and waits for its deadline or a late receipt; one fragment short of its count, it asks with PUT CANCEL and gives back the slots it held.
 
 use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::arena;
@@ -64,6 +64,20 @@ impl Run<'_, '_> {
             (ack.index, ack.grant) = (index, ack.count);
         });
         self.core.receive(self.requests, SESSION, &ack, now_us)
+    }
+
+    /// The upload's retry time `retry` intervals behind its first: a tick, and a poll whose send takes every control frame. Returns the kinds of the frames sent, the upload's outcome, and how many source slots hold a fragment.
+    fn retry(&mut self, retry: u64) -> (Vec<Kind>, Option<UploadOutcome>, usize) {
+        let now = RETRY_AT_US + retry * RETRY_US;
+        self.core.tick(self.requests, now);
+        let mut kinds = Vec::new();
+        self.core.poll(self.requests, now, 8, |_, header| {
+            kinds.push(header.kind);
+            true
+        });
+        let slots = self.core.slots().iter();
+        let held = slots.filter(|slot| slot.piece().is_some()).count();
+        (kinds, self.core.outcome(self.requests, self.id), held)
     }
 }
 
@@ -162,30 +176,65 @@ fn the_count_stands_across_the_release_and_the_reuse_of_a_slot() {
     });
 }
 
-/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE at each of its resends, undecided, and its deadline finds it `Unknown`, the outcome of an upload a send may have reached. The frame the send took causes no definite failure.
+/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE at each of its resends. The frame counts as sent, so the retry behind the last resend sends nothing, decides nothing and keeps the fragment's slot, and the deadline finds the upload `Unknown`, the outcome of an upload a send may have reached. The frame the send took causes no definite failure.
 #[test]
 fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
     run(8, 1, |run| {
         run.supply(0);
         assert_eq!(run.send().len(), 1, "the send takes the one frame");
-        let outcomes: Vec<_> = (0..=ATTEMPTS)
-            .map(|retry| {
-                let now = RETRY_AT_US + retry * RETRY_US;
-                run.core.tick(run.requests, now);
-                run.core.poll(run.requests, now, 8, |_, _| true);
-                run.core.outcome(run.requests, run.id)
-            })
-            .collect();
+        let retries: Vec<_> = (0..=ATTEMPTS + 1).map(|retry| run.retry(retry)).collect();
+        let mut expected = vec![(vec![Kind::PutPrepare], None, 1); ATTEMPTS as usize + 1];
+        expected.push((vec![], None, 1));
         assert_eq!(
-            outcomes,
-            [None, None, None, None],
-            "undecided through its resends"
+            retries, expected,
+            "a PREPARE at each retry of its budget, then nothing, undecided and holding its slot"
         );
         run.core.tick(run.requests, DEADLINE_US);
         assert_eq!(
             run.core.outcome(run.requests, run.id),
             Some(UploadOutcome::Unknown),
             "`Unknown` at its deadline"
+        );
+    });
+}
+
+/// The count one short of the fragment count: fragment 0 of two is sent and fragment 1 never is, with no reply of the owner. The retry behind the last resend finds an upload its owner cannot publish: it sends PUT CANCEL in the PREPARE's place, stays undecided, and gives back the slot of the fragment it held.
+#[test]
+fn an_upload_one_fragment_short_of_its_count_asks_with_a_cancel_and_gives_back_its_slot() {
+    run(8, 2, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "fragment 0 is sent");
+        for retry in 0..=ATTEMPTS {
+            assert_eq!(run.retry(retry), (vec![Kind::PutPrepare], None, 1));
+        }
+        assert_eq!(
+            run.retry(ATTEMPTS + 1),
+            (vec![Kind::PutCancel], None, 0),
+            "the retry behind the last resend"
+        );
+    });
+}
+
+/// An upload that waits takes a late receipt as any upload does. The receipt of its one fragment arrives at the retry that found its resends spent and gives back the fragment's slot, and the upload asks for its RESULT again one interval on, with a count of sends that started over.
+#[test]
+fn a_late_receipt_starts_the_resends_of_an_upload_that_waits_again() {
+    run(8, 1, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "the one fragment is sent");
+        for retry in 0..=ATTEMPTS {
+            run.retry(retry);
+        }
+        assert_eq!(
+            run.retry(ATTEMPTS + 1),
+            (vec![], None, 1),
+            "premise: the upload waits behind its spent resends"
+        );
+        let spent_us = RETRY_AT_US + (ATTEMPTS + 1) * RETRY_US;
+        assert!(run.takes_receipt(1, spent_us), "the one fragment was sent");
+        assert_eq!(
+            run.retry(ATTEMPTS + 2),
+            (vec![Kind::PutPrepare], None, 0),
+            "one interval behind the receipt"
         );
     });
 }
