@@ -1306,7 +1306,9 @@
   repeats its token on the restarted loop's first actuation, and attach and detach steps read the volume's
   attachment listing before they ask again (`crates/kestrike-aws/src/ec2/actions.rs`,
   `failover/zone_loop/actuate.rs`, RECORD-SETTLED). On this tree the service sends no mutating call, so nothing is
-  left unknown; the step applies once the production gate opens.
+  left unknown; the step applies once the production gate opens. Where the service reads host reports, this start
+  is one that the item on each shard's unserved count under [What the code does](#what-the-code-does) names: read
+  the shard rows of the first document whose `holds.warm_up` reads false as that item states.
 Read the document's `owed` beside the rows: the number of abandons the loop owes when the tick's survey runs
   ([the reconciler guide](../../agents/reconciler.md#status-output)). An abandon retires a created replacement
   volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in

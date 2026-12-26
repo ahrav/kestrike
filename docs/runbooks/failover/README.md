@@ -953,7 +953,7 @@ kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'umask 077 && cp -- "$1" "$2" && jq -f "$3" -- "$1" > "$4" 2> /dev/null && sync -- "$2" "$4"' sh {directory_file} "$kept" {directory_edit} "$new" &&
   echo "prepared $kept $new"
-# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a line that names this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error.
+# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a line that names this step's edit alone ahead of the count of listed hosts; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error.
 refusal=$(mktemp) &&
   sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal"
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"

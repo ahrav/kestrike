@@ -125,7 +125,7 @@ shard, and hears nothing of it while its clock stands still.
 | Class `Fresh`, attempts above 0, and `fence-foreign` or `fence-overdue` fired | The owner is lost and the fence ahead of the takeover stopped | Step F1 of [RB-retirement](RB-retirement.md#step-f1-find-what-stops-the-fence) |
 | Class `Fresh`, attempts above 0, and neither fired | The owner is lost and no takeover finished | [RB-blocker](RB-blocker.md#a-stopped-takeover) |
 | Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
-| Class `Served` with `unserved_past` true | The owner withholds and answers every read as a miss: its entry reads `entries.withheld` true | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
+| Class `Served` with `unserved_past` true, or with a number in `unserved_us` on the first document behind a start's warm-up | The owner withholds and answers every read as a miss: its entry reads `entries.withheld` true | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
 | Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
 
 ### Step 3: Read a volume record that names another shard
