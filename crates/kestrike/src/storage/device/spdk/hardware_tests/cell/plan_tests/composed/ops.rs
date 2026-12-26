@@ -173,9 +173,19 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         self.stopped
     }
 
+    fn held(&mut self, key: u64) -> Result<bool, LookupError> {
+        match self.probe.lookup(&key_bytes(key), TRIES, &mut budget()) {
+            Ok(lease) => {
+                drop(lease);
+                Ok(true)
+            }
+            Err(LookupError::Missing | LookupError::Expired) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn absent(&mut self, key: u64) -> bool {
-        let found = self.probe.lookup(&key_bytes(key), TRIES, &mut budget());
-        matches!(found, Err(LookupError::Missing | LookupError::Expired))
+        matches!(self.held(key), Ok(false))
     }
 
     fn unrecording(&self) -> bool {
@@ -233,10 +243,10 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 }
                 Err(error) => format!("lookup {}", variant(&error)),
             },
-            Word::Invalidate => {
-                let present = !self.absent(request.key);
-                self.unrecorded(present, "invalidate")
-            }
+            Word::Invalidate => match self.held(request.key) {
+                Ok(present) => self.unrecorded(present, "invalidate"),
+                Err(error) => format!("lookup {}", variant(&error)),
+            },
             Word::Fill | Word::Replace => self.unbegun(request),
         }
     }
