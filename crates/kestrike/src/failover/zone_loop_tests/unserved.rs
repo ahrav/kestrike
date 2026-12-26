@@ -84,7 +84,7 @@ impl Stopped {
     ) -> Self {
         let mut fixture = Fixture::new(6, 1);
         warm(&mut fixture, 12);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let record = record(&fixture);
         assert_eq!(
             (record.owner, record.standby),
@@ -327,7 +327,7 @@ fn a_host_read_unknown_counts_as_a_possible_prober_and_an_unknown_owner_as_no_lo
 fn a_lost_owner_s_last_device_hold_yields_to_quorum_unreachable() {
     let mut fixture = Fixture::new(6, 1);
     warm(&mut fixture, 12);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let held = at_tenure(&record(&fixture), RecordedRole::Owner, Phase::Held);
     let fault = stop(&[2, 6], &[], &[held]);
     let unreachable = (ShardState::Protected, Some(Blocker::QuorumUnreachable));
@@ -345,7 +345,7 @@ fn a_live_owner_with_no_entry_for_the_shard_reads_protected_with_no_blocker() {
         let mut fixture = Fixture::new(6, 1);
         fixture.waiting = true;
         warm(&mut fixture, 12);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         if bumped {
             let mut owner = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
             let stored = owner.read::<ShardRecord>(Key::Shard(id(1))).unwrap();
