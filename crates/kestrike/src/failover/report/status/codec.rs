@@ -32,6 +32,8 @@ const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
 /// attach ended, the count of shards enrolling past the stuck bound and two alarm counts by reason.
+/// The final counts cover shards whose owner reads lost at an unfenced generation and the subset the tick reads
+/// as replaced.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -53,13 +55,14 @@ const COUNTS: usize = CLASSES.len()
     + ATTACHES.len()
     + RECLAIMS.len()
     + 3
-    + 2 * ALARMS.len();
+    + 2 * ALARMS.len()
+    + 2;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
 /// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
 pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 2 + 1;
 
-const _: () = assert!(PART_LEN == 619 && ROW_LEN == 14 && super::MAX_LEN == 17_152);
+const _: () = assert!(PART_LEN == 627 && ROW_LEN == 14 && super::MAX_LEN == 17_280);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -285,7 +288,11 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.count(&mut part.enrolling_past)?;
     field(part.enrolling_past <= part.standby[at(STANDBYS, Standby::Enrolling)])?;
     f.counts(&mut part.events.alarms)?;
-    f.counts(&mut part.events.begun)
+    f.counts(&mut part.events.begun)?;
+    f.count(&mut part.owners_lost_unfenced)?;
+    field(u64::from(part.owners_lost_unfenced) <= MAX_SLOTS as u64)?;
+    f.count(&mut part.owners_lost_unfenced_replaced)?;
+    field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)
 }
 
 /// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
