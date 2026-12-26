@@ -1,0 +1,38 @@
+{
+  "key": {
+    "command": [
+      "chaos-judge-reach",
+      "ks-required-events-reached"
+    ],
+    "defect": "requires-invalidated-of-cluster-pressure",
+    "detail": "unreached cluster-pressure: invalidated; the row's property: \"In one sweep root, each cluster profile with at least 64 covered passes has, for each event the required-event table requires of it, a covered pass that reached the event, and no profile of the scenario is listed under no_pass. The passes of a profile are evidence for an event only when a passing run reached it.\"; excused pairs reached: none; A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.",
+    "evidence": {
+      "findings.json": "b1ad033a239efa75bd330685f46f03117f82992da1169eefe7a84f59e1c50f8d",
+      "history.jsonl": "363d17060237a24e0c922d1d3395c32819c810c2a3a301571eb7de31e2862ec3",
+      "run.json": "b202544f13bb7a896a3153169166cb5b6f44c07115c14ba237d147e0b6ff6dd3",
+      "suspects.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "sweep-status.json": "f7f41258cdb13df63ed538229630ea54708e3e1555ca875d191ca4a09cf0e2e3"
+    },
+    "harness": {
+      "chaos-run-scenario": "9fda4cdca3d2604be111287af8da81fed22a74da6f963284fbe97c63074bb01a"
+    },
+    "judge": {
+      "chaos-judge-reach": "9fda4cdca3d2604be111287af8da81fed22a74da6f963284fbe97c63074bb01a"
+    },
+    "mode": "control",
+    "outcome": "broken",
+    "row": "ks-required-events-reached",
+    "rows": {
+      "ks-reach-required-events": "61662aa0b2f50aa630f01dad978e4d6721325790bad87a7304b29e0193de058d",
+      "ks-required-events-reached": "54e81323948b064c82dead19eb03465228d7b048cde51f2f0a8f3cd4d0c90456"
+    },
+    "scenario": "ks-reach-required-events",
+    "system_build": "dafefeac009bc5cab3f699a818fcc57d137587cb5ea2a09ba675dc5d8d01f22d"
+  },
+  "run": {
+    "interpreter": "chaos-judge-reach 0.1.0",
+    "judged": "2026-12-26T13:59:36Z",
+    "run_id": "reach-control-1226",
+    "started": "2026-12-26T13:57:30Z"
+  }
+}

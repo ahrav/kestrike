@@ -1952,7 +1952,7 @@ fn shard_stepped(
                     volume,
                     host: record.owner,
                     layout: Layout {
-                        units: 16,
+                        units: 24,
                         slots: 3,
                         slot_units: 2,
                         entries: 1,

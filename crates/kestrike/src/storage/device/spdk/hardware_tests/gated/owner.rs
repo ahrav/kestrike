@@ -45,7 +45,7 @@ use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::Spdk;
+use super::super::cell::device::{Spdk, requested};
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
@@ -76,8 +76,9 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
 use crate::host::duties::{Open, Periods};
 use crate::host::fallback::Fallback;
+use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
-    self, Announce, Composition, Device, Fell, Held, Opening, Point, incarnate,
+    self, Announce, Composition, Device, Fell, Held, Opening, Point, Single, incarnate,
 };
 use crate::host::link::Status;
 use crate::host::recover::Role;
@@ -87,7 +88,7 @@ use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
-use crate::storage::device::spdk::connect::ConnectError;
+use crate::storage::device::spdk::connect::{Compared, ConnectError, FreshAdmission};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
@@ -108,7 +109,7 @@ const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
-const TIME_CEILING_NS: u64 = 1_000_000;
+pub(crate) const TIME_CEILING_NS: u64 = 1_000_000;
 const PACED_UNIT_NS: u64 = 100_000;
 /// The least report and preempt timeout the tenure admits, in microseconds of the turn clock. A tenure over a driver
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
@@ -198,6 +199,10 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 
+    fn single(&self, _rig: &R) -> Option<crate::bind::NvmeBinding> {
+        None
+    }
+
     /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
     /// ahead of the tenure's first driver. The device adapter takes nothing from it.
     fn laid(&mut self, _layout: &Layout) {}
@@ -276,6 +281,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     fn unwrap(&mut self, disk: Capped<SpdkDisk<'l>>) -> Capped<SpdkDisk<'l>> {
         disk
     }
+
+    fn single(&self, rig: &Spdk<'a, 'l>) -> Option<crate::bind::NvmeBinding> {
+        let mapped = rig.lock.0.mappings().ok()?.nvme?;
+        (crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared).then_some(mapped)
+    }
 }
 
 pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair, Refused> {
@@ -289,6 +299,34 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 /// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
 /// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
+
+pub(crate) trait Reaching {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c;
+}
+
+pub(crate) struct Networked;
+
+pub(crate) struct Alone;
+
+impl Reaching for Networked {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c {
+        move || connect(None)
+    }
+}
+
+impl Reaching for Alone {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c {
+        Admitted(move |kept| {
+            connect(Some(kept)).map(|(disk, pair)| (disk, pair, Compared::assumed()))
+        })
+    }
+}
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
 pub(crate) fn boot_ticks() -> Option<u64> {
@@ -314,6 +352,7 @@ pub(crate) struct Gated<'g> {
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
+    pub(crate) ceiling_ns: u64,
     /// The serving turn calls `opened` when the open record's writer reports success and the socket listens.
     pub(crate) opened: &'g dyn Fn(),
     /// The serving turn takes requests from the socket only while `intake` returns true.
@@ -825,7 +864,12 @@ where
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
-    let mut tenured = match opened(rig, inside, gated, &scope) {
+    let single = inside.single(rig);
+    let opened = match single {
+        None => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
+        single => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
+    };
+    let mut tenured = match opened {
         Ok(mut tenured) => {
             if let Some((accepted, _)) = scope.offered.get() {
                 let (record, note) = scope.stands(accepted);
@@ -1046,7 +1090,7 @@ pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Resul
 fn prepared(
     gated: &Gated<'_>,
     scope: &Scope<'_>,
-    sized: &Sized,
+    (sized, reach): (&Sized, Reach),
     (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
@@ -1101,7 +1145,11 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
+            let (record, volume) = records((shard, &holder, namespace), sized);
+            if reach != Reach::Shared {
+                client.admit_single_reach_creates();
+            }
+            let seeded = seed(&mut client, (ShardRecord { reach, ..record }, volume))?;
             started(&seeded, false)?;
             (false, seeded, Some(storage))
         }
@@ -1112,7 +1160,7 @@ fn prepared(
     scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
     let ours = ours || gated.successor.is_some();
-    if ours && record.reach != Reach::Shared {
+    if ours && record.reach != reach {
         let check = SingleReachCheck::Reach(record.reach);
         let refused = Exit::Refused(Refusal::SingleReach(check));
         return Err(Ending::clean(exit_code(&refused)));
@@ -1337,15 +1385,17 @@ pub(super) fn receive_buffers(config: &OwnerConfig) -> u32 {
     windows.max(24).saturating_add(RECEIVE_RESERVE)
 }
 
-fn opened<'a, R, W>(
+fn opened<'a, R, W, K>(
     rig: &mut R,
     inside: &mut W,
     gated: Gated<'_>,
     scope: &Scope<'_>,
+    single: Option<crate::bind::NvmeBinding>,
 ) -> Result<Tenured, Ending>
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
+    K: Reaching,
 {
     let gate = HostGate::qualified();
     let Checked {
@@ -1379,6 +1429,9 @@ where
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }
+    let reach = single.as_ref().map_or(Reach::Shared, |mapped| {
+        crate::bind::identity_reach(mapped.kind, mapped.pci)
+    });
     let provider = (gated.clock.open)().map_err(Ending::named("clock-provider"))?;
     let Prepared {
         client,
@@ -1390,7 +1443,7 @@ where
         seeded,
         storage,
         sized_on,
-    } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    } = prepared(&gated, scope, (&sized, reach), (bounds, limits, arena))?;
     // The pool is built behind the sizing: for a role that owns, its checks held the PUT cap to the arena's receive-write buffers, so the pool's bytes follow a cap the rig carries.
     let config = endpoint(gated.shape, arena);
     let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
@@ -1492,6 +1545,33 @@ where
             }
         }
     };
+    let bound = || SpdkAttachError::Authority(AdmissionError::Binding);
+    let locked = move || lock.mappings().ok().and_then(|mappings| mappings.nvme);
+    let connect = K::connector(|kept: Option<Kept>| {
+        let entry = match &kept {
+            Some(Kept::Admission(admission)) => Some(admission.entry()),
+            Some(Kept::Built(built)) => Some(built),
+            None => None,
+        };
+        if entry.is_some_and(|entry| locked().as_ref() != Some(entry)) {
+            *barred.borrow_mut() = Some(Ending::clean("binding"));
+            return Err(ConnectError::Attach(bound()));
+        }
+        connect()
+    });
+    let single = single.map(|mapped| {
+        let (entry, depth) = (mapped.clone(), planner.table_depth);
+        let admit: Admit<'_> = Box::new(move |_| {
+            if locked().as_ref() != Some(&entry) {
+                return Err(bound());
+            }
+            let record = LocalSource::local(lock)
+                .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
+            let authority = crate::bind::AttachAuthority::of(record, entry.clone());
+            Ok(FreshAdmission::of(authority, requested(depth)))
+        });
+        Single { mapped, admit }
+    });
     let mut plane = crate::failover::sim::Plane {
         listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
@@ -1564,6 +1644,10 @@ where
     // `release`, the caller's stop of the custody, set it, so an exit that parks ends its park before the first
     // role read.
     let halt = AtomicBool::new(false);
+    let captured = CaptureConfig {
+        time_ceiling_ns: gated.ceiling_ns,
+        ..CAPTURE
+    };
     let incarnation = Composition {
         announce: Announce {
             link: &link,
@@ -1583,6 +1667,7 @@ where
             connect,
             arena,
             clock: &turns,
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut status,
@@ -1598,7 +1683,7 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((CAPTURE, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited())),
             roll: None,
             requests: None,
             status_us: None,

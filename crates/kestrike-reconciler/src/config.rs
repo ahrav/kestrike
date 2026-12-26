@@ -140,8 +140,8 @@ impl Service {
             loss_ticks: _,
             replacements_inflight_max: _,
             create_attempts_max: _,
-            enroll_inflight_max: _,
-            attach_starts_per_window: _,
+            enroll_inflight_max,
+            attach_starts_per_window,
             host_hold: _,
             standbys_per_host_max: _,
             population_cap: _,
@@ -176,7 +176,9 @@ impl Service {
             ("fence", self.bounds.fence_us()),
         ]);
         format!(
-            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; owner, in the owners' \
+            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; limits: \
+             enroll_inflight_max={enroll_inflight_max}, attach_starts_per_window={attach_starts_per_window}; \
+             owner, in the owners' \
              unit: window={}, report_deadline={}, report_period={}, clock_error={}",
             owner.window, owner.report_deadline, owner.report_period, owner.clock_error
         )
