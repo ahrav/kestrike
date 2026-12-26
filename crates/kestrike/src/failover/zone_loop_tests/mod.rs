@@ -15,6 +15,7 @@ mod held;
 mod last_mark;
 mod long_tick;
 mod loss;
+mod moves;
 pub(crate) mod observe;
 mod owed;
 mod reclaim;

@@ -177,6 +177,7 @@ pub fn view(part: &ZonePart) -> Value {
         },
         "owners_ended": part.owners_ended,
         "enrolling_past": part.enrolling_past,
+        "moved_unserved": part.moved_unserved,
         "rows": rows,
     })
 }

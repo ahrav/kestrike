@@ -21,7 +21,7 @@ use super::world::{DetachFault, Event};
 
 pub(super) const TICKS: usize = 400;
 
-fn enrolled(cell: &Cell) -> bool {
+pub(super) fn enrolled(cell: &Cell) -> bool {
     let named = cell.shard(1).standby;
     named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
 }

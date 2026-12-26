@@ -13,7 +13,7 @@ use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
 use kestrike::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Holds, Moved, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
@@ -32,6 +32,7 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
         closed: None,
         exposure_us: None,
         overdue: false,
+        moved: None,
     }
 }
 
@@ -108,6 +109,10 @@ fn status() -> ZoneStatus {
     });
     enrolling.exposure_us = Some(70);
     enrolling.overdue = true;
+    enrolling.moved = Some(Moved {
+        count: 2,
+        last_us: 40,
+    });
     ZoneStatus {
         shards: vec![
             row(1, ShardState::NoCandidate, Some(Blocker::CensusFull)),
@@ -166,13 +171,14 @@ fn status() -> ZoneStatus {
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
     let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "moved": null, "class": class });
     let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
         "shard": 2, "state": "Enrolling", "need": "Standby", "phase": "Reserved", "host": 12, "blocker": null,
         "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
+        "moved": { "count": 2, "last_us": 40 },
         "class": "Recovering",
     });
     let mut replacing = empty(3, "Replacing", "Fresh");
@@ -193,7 +199,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 7, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,

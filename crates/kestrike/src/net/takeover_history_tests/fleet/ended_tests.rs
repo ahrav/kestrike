@@ -577,31 +577,13 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 }
 
 #[test]
-fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_six() {
+fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_one() {
     let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let done = |shard, host| (shard, host, None, DONE);
-    let taken = [
-        refused(H0),
-        refused(1003),
-        done(1, H3),
-        done(2, H3),
-        refused(1002),
-        done(5, 1005),
-    ];
-    let named = [
-        (3, H0),
-        (5, 1005),
-        (3, 1003),
-        (4, H5),
-        (1, 1002),
-        (2, 1005),
-        (3, 1002),
-        (3, H3),
-        (5, H0),
-    ];
-    let yields = "H5, the silent target, and H0, whose takeover of shard 3 parked, read unhealthy: the loop \
-                  names 1005 standby of shard 5 and H5 standby of shard 4 in their places, so 1005 takes shard \
-                  5 and 1002, the next host it names for shard 3, is refused there";
+    let taken = [refused(1003)];
+    let named = [(3, 1003), (5, 1005)];
+    let yields = "H5, the silent target, reads unhealthy: the loop names 1005 standby of shard 5 in its place. \
+                  Behind the transfer it names 1003, which did not own shard 3, and 1003's takeover is refused \
+                  there, the second move with no served tenure, so the loop names no further host for shard 3";
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -625,21 +607,20 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let rows = with_row(&halted, ("producer-missing", TICKET));
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
         let rows = with_row(&rows, (alarms::CAUSED, TICKET));
+        let rows = with_row(&rows, ("moved-unserved", TICKET));
+        let rows = with_row(&rows, ("no-standby-past-target", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let (inputs, _) = alarms::inputs(&silent.report.alarm_log);
         assert!(alarms::yielded(&inputs), "{yields}");
         let silenced = silenced(&silent.report);
-        assert!(
-            [4, 5].iter().all(|shard| silenced.contains(shard)),
-            "{yields}: {silenced:?}"
-        );
+        assert_eq!(silenced, [5], "{yields}");
         let designated: Vec<(u32, u64)> = (silent.report.recon.designations.iter())
             .map(|designation| (designation.shard, designation.host))
             .collect();
         assert_eq!(designated, named, "{yields}");
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
-        assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
+        assert_eq!(moves(&silent.case), [0, 0, 1, 0, 0, 0]);
         assert_eq!(silent.case.not_live[HANDED_AT], 600);
     }
 }

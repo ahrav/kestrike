@@ -2553,12 +2553,28 @@
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub(crate) fn bound",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/slot.rs",
+     "symbol": "pub(super) fn slots",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/slot.rs",
+     "symbol": "fn served",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "fn choose",
+     "sha256": null
     }
    ],
    "alarms": [
     "enrolling-past-stuck-bound",
     "fresh-held-operator",
     "fresh-held-zone-host",
+    "moved-unserved",
     "need-fresh",
     "no-standby-past-target",
     "standby-silent"
