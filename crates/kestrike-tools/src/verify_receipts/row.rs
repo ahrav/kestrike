@@ -64,7 +64,7 @@ use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_tlc::Tlc;
-use super::row_workspace::{STARTUP_FILES, Workspace};
+use super::row_workspace::{STARTUP_FILES, Workspace, first_ended};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -75,7 +75,7 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
-use crate::text::is_line_break;
+use crate::text::{is_line_break, text};
 
 #[cfg(test)]
 #[path = "row_tests.rs"]
@@ -107,6 +107,15 @@ const TRACE: &[u8] = b"GIT_TRACE";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
+/// [`STATED`] names the members of `held` in [`formed`], in the same order.
+const STATED: [&str; 5] = [
+    "statement.path",
+    "mutant.path",
+    "mutant.old",
+    "mutant.new",
+    "mutant.expect",
+];
+const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -787,7 +796,30 @@ fn live(
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence, true),
+            None => {
+                let judged = judged_from(&evidence, true);
+                let failed = match &judged {
+                    Ok(judged) => judged.outcome == Outcome::Failure,
+                    Err(_) => true,
+                };
+                let report = fs::symlink_metadata(named(&evidence, "report.json"));
+                let unreported = report.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                if !(failed && unreported) {
+                    return judged;
+                }
+                let tree = copy.tree();
+                let ended = first_ended(tree.parent().unwrap_or(&tree));
+                match judged {
+                    Ok(mut judged) => {
+                        judged.said = format!("{}; {ended}", judged.said);
+                        Ok(judged)
+                    }
+                    Err(fault) => Err(Fault::new(
+                        fault.class(),
+                        text!(fault.reason(), "; ", ended),
+                    )),
+                }
+            }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
@@ -807,10 +839,10 @@ fn live(
 /// # Errors
 ///
 /// The commit holds no such file, or the file gives no list that the pointer rule reads.
-fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
-    let beside = beside(run.judge.ledger, "project.yaml");
-    let project = run.judge.project.unwrap_or(&beside);
-    let source = run.side.file(project)?;
+fn frozen(judge: &Judge<'_>, side: &Side<'_>, target: &str) -> Result<(String, bool), Fault> {
+    let beside = beside(judge.ledger, "project.yaml");
+    let project = judge.project.unwrap_or(&beside);
+    let source = side.file(project)?;
     let unfiled = || {
         refusal(format!(
             "the project file {project} is no file of the judged commit"
@@ -825,7 +857,6 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
     let text = std::str::from_utf8(&source);
     let text = text.map_err(|error| unlisted(format!("it is no UTF-8: {error}")))?;
     let items = frozen_paths(text).map_err(unlisted)?;
-    let target = run.mutant.path;
     let covers = |item: &String| {
         let rest = target.strip_prefix(item.as_str());
         rest.is_some_and(|rest| item.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
@@ -871,6 +902,60 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
     }
 }
 
+/// `formed` returns the statement's path and the mutant of `row`.
+pub(super) fn formed(row: &Object) -> Result<(&str, Mutant<'_>), String> {
+    let member = |holder: &str, name: &str| match row.get(holder) {
+        Some(Value::Object(holder)) => text(holder, name),
+        _ => None,
+    };
+    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
+    let held = [
+        path("statement"),
+        path("mutant"),
+        member("mutant", "old"),
+        member("mutant", "new"),
+        member("mutant", "expect"),
+    ];
+    let [
+        Some(statement),
+        Some(path),
+        Some(old),
+        Some(new),
+        Some(expect),
+    ] = held
+    else {
+        let lacked = STATED.iter().zip(&held).filter(|(_, held)| held.is_none());
+        let lacked: Vec<&str> = lacked.map(|(name, _)| *name).collect();
+        return Err(format!("lacks {}: {STATED_FORM}", lacked.join(", ")));
+    };
+    if let Some(why) = unexpected(expect) {
+        return Err(format!("holds a mutant {why}"));
+    }
+    let lines = [(old, STATED[2]), (new, STATED[3])];
+    if let Some((_, member)) = lines.iter().find(|(text, _)| text.contains('\n')) {
+        return Err(format!(
+            "holds a mutant whose {member} holds a line feed: a mutant is one line"
+        ));
+    }
+    if old.is_empty() {
+        return Err(
+            "holds a mutant whose mutant.old is empty, which stands once in no file".to_owned(),
+        );
+    }
+    if old == new {
+        return Err(
+            "holds a mutant whose mutant.new is its mutant.old, so it changes nothing".to_owned(),
+        );
+    }
+    let mutant = Mutant {
+        path,
+        old,
+        new,
+        expect,
+    };
+    Ok((statement, mutant))
+}
+
 /// `stated` reads from `doc`, a verification ledger, the row that `asked` names: its
 /// statement's path, its mutant and the records it assumes.
 ///
@@ -901,27 +986,7 @@ fn stated<'a>(
     if let Some(differs) = differs {
         return Err(refusal(format!("the judge of the row {id} {differs}")));
     }
-    let member = |holder: &str, name: &str| match row.get(holder) {
-        Some(Value::Object(holder)) => text(holder, name),
-        _ => None,
-    };
-    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
-    let texts_of = ["old", "new", "expect"].map(|name| member("mutant", name));
-    let (Some(statement), Some(path), [Some(old), Some(new), Some(expect)]) =
-        (path("statement"), path("mutant"), texts_of)
-    else {
-        return Err(refusal(format!(
-            "the row {id} holds no statement path below the top with a mutant of such a path, an old, a new and an expected text"
-        )));
-    };
-    if let Some(why) = unexpected(expect) {
-        return Err(refusal(format!("the row {id} holds a mutant {why}")));
-    }
-    if [old, new].iter().any(|text| text.contains('\n')) {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose old or new text holds a line feed: a mutant is one line"
-        )));
-    }
+    let (statement, mutant) = formed(row).map_err(|why| refusal(format!("the row {id} {why}")))?;
     let assumed = assumed(row).ok_or_else(|| {
         refusal(format!(
             "the assumptions of the row {id} are no list of texts"
@@ -937,12 +1002,6 @@ fn stated<'a>(
             "the row {id} assumes a record, which a row of strength sampled alone may"
         )));
     }
-    let mutant = Mutant {
-        path,
-        old,
-        new,
-        expect,
-    };
     Ok((statement, mutant, assumed))
 }
 
@@ -1135,11 +1194,17 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             "the judge selects exact tests, which the arm of the job {job} does not judge"
         )));
     }
-    let filed = |path: &str| {
-        let unfiled = || refusal(format!("{path} is no regular file of the judged commit"));
+    let filed = |path: &str, shown: &str| {
+        let unfiled = || refusal(format!("{shown} is no regular file of the judged commit"));
         side.file(path)?.ok_or_else(unfiled)
     };
-    let (statement_bytes, target) = (filed(statement)?, filed(mutant.path)?);
+    let (statement_bytes, target) = (
+        filed(statement, &format!("the row's statement.path {statement}"))?,
+        filed(
+            mutant.path,
+            &format!("the row's mutant.path {}", mutant.path),
+        )?,
+    );
     let inputs = [
         (statement, hexdigest(&statement_bytes)),
         (mutant.path, hexdigest(&target)),
@@ -1158,7 +1223,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
     let further = [MANIFEST, CENSUS];
     for declared in six.into_iter().chain(further).chain(arm.declared()) {
-        filed(declared)?;
+        filed(declared, declared)?;
     }
     // The sources that the admission reads by their paths in the checkout are the judged
     // commit's alone: an entry among them that Git does not track ends the run ahead of the
@@ -1182,6 +1247,38 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let mut rooted = environ.clone();
     environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
     let environ = &rooted;
+    let (project, covered) = frozen(&asked, &side, mutant.path)?;
+    let mutated = values.flag("--mutant");
+    if mutated {
+        let path = mutant.path;
+        if !covered {
+            return Err(refusal(format!(
+                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
+            )));
+        }
+        let text = String::from_utf8(target);
+        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
+        mutant.applied(&text)?;
+    }
+    if let Some(named) = &stored {
+        let shown = named.display();
+        let stands = match fs::metadata(named) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some("is no directory".to_owned()),
+            Err(error) => Some(format!("cannot be read as a directory: {error}")),
+        };
+        if let Some(why) = stands {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which {why}; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe"
+            )));
+        }
+        let saved = fs::symlink_metadata(named.join("receipt.json"));
+        if saved.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, {TOOL} credit, saved in its evidence directory"
+            )));
+        }
+    }
     let checkout = Checkout::read(top)?;
     if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
@@ -1206,25 +1303,12 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         mutant,
         reported: None,
     };
-    let (project, covered) = frozen(&run)?;
-    let mutated = values.flag("--mutant");
     // Every run holds the handlers from here. A run on a stored lane run that judges a record
     // makes no scratch copy, and its closing comparison still takes the time in which a signal
     // can arrive.
     let unheld = |error| refusal(format!("no signal handler stands: {error}"));
     process::install_handlers().map_err(unheld)?;
     let mut stopped = None;
-    if mutated {
-        let path = run.mutant.path;
-        if !covered {
-            return Err(refusal(format!(
-                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
-            )));
-        }
-        let text = String::from_utf8(target);
-        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
-        run.mutant.applied(&text)?;
-    }
     // The judge's own target is resolved ahead of the lane's run, which takes the lane's whole
     // time from a clean tree: a target that the judged commit does not hold, or that the
     // lane's run reports under no one name, credits nothing.

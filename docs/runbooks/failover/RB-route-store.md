@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -14,8 +14,8 @@
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
 | Verification | For either regression row, use the reads and labels in step G1's evidence to confirm that the procedures open are the ones it released. For an unread label check the reads, their sources and the escalation in place of a procedure; for a waiting or withheld `log` procedure check the wait or escalation that step G1 records. For an ended condition check the end and the read that showed it. For other continuing alarms confirm the named section or procedure is open, or the table's observation and its escalation are recorded. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for `coverage-saturated`. |
-| Entry points | `store-regression`, `store-instance-change`, `store-regression-reconciler`, `store-instance-change-reconciler` (page); `coverage-saturated`, `store-unread` (ticket). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for `coverage-page-near-cap` and `coverage-saturated`. |
+| Entry points | `store-regression`, `store-instance-change`, `store-regression-reconciler`, `store-instance-change-reconciler` (page); `coverage-page-near-cap`, `coverage-saturated`, `store-unread` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -28,7 +28,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | `store-instance-change` | page | A host owner's client read a record naming another store instance (`namespace`): a restored or recreated table. | `entries.watermark` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
 | `store-regression-reconciler` | page | The reconciler's own client withdrew under `regression`, `checkpoint` or `log`; the service exits 3 and stays stopped. | Read the firing first, then the stopped run's last `ClientWithdrawn` journal line, then `client` and `store_alarm` in `status.json`. Record a document that disagrees with the line as stale; it adds no label. With all three values of step G1, keep the matched label even beside a later `Clear`; a later read that names another of the three labels, including the journal line, adds that label unless it is the stale document. Without all three values use the journal line; if it is missing or names none of the three, record the label as unread with the reads and their sources and escalate to `{escalation_store}` instead of opening a procedure in step G2. A `Namespace` line is a changed-instance observation for the store restore, not this row's label. Open the procedures step G1 releases; for `log` beside `regression` or `checkpoint`, open the store restore first and apply step G1's release conditions to `log` | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log`: [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which reads the alarm from the journal and starts the unit only over the watermark the service last wrote. |
 | `store-instance-change-reconciler` | page | The reconciler's own client read a record naming another store instance (`namespace`); the service exits 3 and stays stopped, as it does under every alarm of its client (`Exit::Withdrawn` in `crates/kestrike-reconciler/src/run.rs`). | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
-| `coverage-saturated` | ticket | Half the shard's coverage pages read saturated once the tenure fenced every page. | `entries.coverage.saturated` | Observation; escalate to `{escalation_owner}`. |
+| `coverage-page-near-cap` | ticket | The shard's largest coverage page read at or above nine tenths of the page capacity on a report, once the tenure fenced every page. | `entries.coverage.largest`, then `entries.coverage.saturated`, both of the series' entry in the host report. A `largest` below nine tenths is an end only where the same report reads both gauges and `entries.coverage.saturated` reads 0 used: above 0 a page has saturated, so go to [a shard's coverage room](#a-shards-coverage-room) and escalate; a gauge that reads `unavailable` and a report with no entry of the series are no end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
+| `coverage-saturated` | ticket | One or more of the shard's coverage pages read saturated on a report, once the tenure fenced every page. Each key of a saturated page is refused every later fill, through every restart and every replaced volume. | `entries.coverage.saturated`, then `entries.coverage.largest`, both of the series' entry in the host report. No later read is an end | Observation ([a shard's coverage room](#a-shards-coverage-room)); escalate to `{escalation_owner}`. |
 | `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. | the shard rows with `source` `Store` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). |
 
 ### Step G1: Read the alarm's series
@@ -107,6 +108,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   store restore authorizes no step of it. Where the Action recorded the label as unread, no read is an end and
   the Action's escalation stands. Where that label read `log`, and for every other alarm of this guide, the
   condition ended; record it.
+  For `coverage-saturated` no later read is an end. For `coverage-page-near-cap`, a `largest` below nine tenths
+  is that end only where the same host report reads both gauges and its `entries.coverage.saturated` reads 0
+  used; a gauge that reads `unavailable` and a report with no entry of the series are no end. Where
+  `entries.coverage.saturated` reads above 0, a page has saturated: go to
+  [a shard's coverage room](#a-shards-coverage-room) and escalate to `{escalation_owner}`, as for
+  `coverage-saturated`.
   One read is no end, whichever way the label was
   taken: `store-regression` on an entry that read `log` and reads `clear` on a later report, or that a later
   report no longer holds. The client that withdrew ended with its incarnation, as the section of
@@ -174,6 +181,73 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened.
+
+## A shard's coverage room
+
+The two coverage rows read one shard's coverage pages as the reporting tenure last knows them, once that tenure
+fenced every page: `entries.coverage.largest` reads the bytes of the largest page of the page capacity, and
+`entries.coverage.saturated` the saturated pages of the page count. Before that both gauges read unavailable and
+neither row fires. Both gauges are fields of the series' entry in the host report
+([reading a host report](README.md#reading-a-host-report)). The store's records give the same numbers as of
+their read ([reading a store record](README.md#reading-a-store-record)): the used value of
+`entries.coverage.largest` is the greatest byte count among the `entries:` lines of the shard's page records
+plus 19, the fixed bytes of a page, and its limit is the shard record's `page_cap:`; the used value of
+`entries.coverage.saturated` is the count of page records that print `saturated: true`, and its limit is the
+shard record's `pages:`.
+
+- **The room.** A shard holds a fixed count of coverage pages, each of a fixed capacity in bytes. The shard's
+  creation sets both numbers (`Reconciler::create_shard` in `failover/reconcile.rs`), every later write of the
+  shard record through the store client keeps them, and the record prints them as `pages:` and `page_cap:`
+  ([reading a store record](README.md#reading-a-store-record)). While the entry fits, an acknowledged INVALIDATE
+  of a key that its page does not hold adds 48 bytes to that page, and so does a disjoint interval of a key it
+  holds, up to the host's bound of four intervals a key; every later tenure that fences the page keeps the
+  key's coverage. The room is spent once for the shard's life: a restart, a takeover and a
+  replacement volume each start from the pages as the store holds them.
+- **A saturated page.** A coverage write that would take a page past its capacity, or that the store rejects
+  for its size, is written saturated, with no entry. A saturated page excludes every version of every key on it
+  (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm load
+  restores no object of one. A PUT BEGIN of a key whose coverage page the owner knows saturated ends with
+  status 27, `AttemptExhausted`, which a service does not retry. The page's store key names the shard and the
+  page number, and no generation and no volume: `page#<shard>#<page>`. No write through the store client clears
+  a page's saturation. So a
+  restart, a standby's takeover and a replacement volume each fence the same page and read it saturated, and no
+  step of this tree brings a saturated page back. A shard whose pages all read saturated admits no fill, and
+  behind its next warm load it serves no hit.
+- **The warning.** The row on the largest page fires on the first report in which that page reads at or above
+  nine tenths of the page capacity. The threshold is assumed. It says that one page is within a
+  tenth of its capacity. It is not guaranteed ahead of a saturated page: a page can pass from below nine tenths
+  to saturated between two reports, and a write that the store rejects for its size saturates a page below its
+  capacity. A saturated page holds no entry, so behind its saturation the gauge reads the largest of the other
+  pages: the firing can end while the page stays saturated, and the saturated gauge counts that page.
+- **The saturated row.** The row on the saturated pages fires on the first report in which a page reads
+  saturated. It fires once while the gauge reads above 0 and not again as further pages saturate:
+  `entries.coverage.saturated` reads how many of the shard's pages are saturated. A report whose gauge reads
+  unavailable ends the firing while the page stays saturated, so a later tenure can raise the row again for the
+  same pages. A repeat of either row for pages already escalated joins that escalation.
+- **The act.** Escalate to `{escalation_owner}` at once, with the gauges of the first report and the service
+  owner's act. One act delays a page's saturation: fewer INVALIDATEs from the service, since an INVALIDATE
+  alone adds an entry. It is the service owner's act, and the escalation names it. Then add the time left and
+  the page numbers to the escalation as you read them; a second report that does not come and a page left
+  unread hold back nothing. For the time left, read both gauges on a second report, and record each value with
+  its report. The limit of `entries.coverage.largest` less its used value on the later report is the room left
+  on the largest page, of which an entry takes 48 bytes. The room divided by the rise of the used value from
+  the earlier report to the later is the count of such spans left at that rate; the gauge reads whichever page
+  is largest on each report, so the page may have risen by more, and where the used value did not rise the two
+  reports give no time. For the page numbers: for each page number from 0 to one below the shard record's
+  `pages:`, read `page#<shard>#<page>` with `kestrike-record`
+  ([reading a store record](README.md#reading-a-store-record)). A saturated page prints `saturated: true`, and
+  the largest page prints the most bytes in its `entries:` line. A key lies on the page whose number is the
+  remainder of the key's first eight bytes, read as a little-endian number, by the page count (`page_of` in
+  `storage/cache/coverage.rs`).
+  Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
+  saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
+  shard under another name, whose creation sets its own page count and page capacity. No production binary of
+  this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
+- **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
+  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
+  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
+  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
+  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 

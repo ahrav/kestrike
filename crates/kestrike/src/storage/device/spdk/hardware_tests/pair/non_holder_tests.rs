@@ -907,8 +907,8 @@ fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
     );
 }
 
-/// The mappings a case read ahead of its owner lock are held to the ones the lock reads: the environment's
-/// address, a claim and a read of the function come from the first, the records and the attach from the second.
+/// The mappings a case read ahead of its owner lock are held to the ones the lock reads: a claim and a read of
+/// the function come from the first, the environment's address, the records and the attach from the second.
 /// Mappings that name another address than the lock's refuse the case.
 #[test]
 fn mappings_read_ahead_of_the_lock_are_held_to_the_ones_the_lock_reads() {
