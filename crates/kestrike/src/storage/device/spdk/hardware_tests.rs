@@ -71,6 +71,8 @@ mod io2_journal;
 #[cfg(test)]
 mod pair;
 #[cfg(test)]
+mod quiet_route;
+#[cfg(test)]
 mod raw_volume;
 #[cfg(test)]
 mod warm_cycle;
