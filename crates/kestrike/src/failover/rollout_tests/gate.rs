@@ -1051,10 +1051,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
-            Family::Receipt => (
-                range.0,
-                crate::failover::loss::RECEIPT_JUDGED_VERSION.into(),
-            ),
+            Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
@@ -3393,9 +3390,15 @@ fn the_state_and_reason_tables_list_each_variant_once() {
 fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
     let current = FormatSet::current();
     let receipts = |reads, writes| with_row(current, Family::Receipt, Versions { reads, writes });
+    for written in [3, 4] {
+        let writer = receipts((1, written), (1, written));
+        assert_eq!(compatible(&current, &writer), Ok(()), "writes to {written}");
+        assert_eq!(compatible(&writer, &current), Ok(()), "writes to {written}");
+        let short = receipts((1, written - 1), (1, 1));
+        let refused = Err(FormatRefusal::PresentReads(Family::Receipt));
+        assert_eq!(compatible(&short, &writer), refused, "writes to {written}");
+    }
     let writer = receipts((1, 3), (1, 3));
-    assert_eq!(compatible(&current, &writer), Ok(()));
-    assert_eq!(compatible(&writer, &current), Ok(()));
     for highest in [1, 2] {
         let base = receipts((1, highest), (1, 1));
         assert_eq!(compatible(&base, &current), Ok(()), "reads to {highest}");
@@ -3408,7 +3411,7 @@ fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt
         assert_eq!(paired, refused, "reads to {highest}");
     }
     let own = Versions {
-        reads: (1, 3),
+        reads: (1, 4),
         writes: (1, 1),
     };
     assert_eq!(current.versions(Family::Receipt), own);

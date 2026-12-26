@@ -1409,6 +1409,70 @@ fn a_receipt_of_the_exit_encodes_format_four_with_its_owner_attempts_and_run() {
 }
 
 #[test]
+fn the_hand_written_bytes_of_a_format_four_receipt_decode_to_its_cause_and_encode_back() {
+    const OTHER: [u8; 22] = *b"\x06vol-0a\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let mark = FenceMark {
+        volume: VolumeId::new("vol-0a").unwrap(),
+        streak: 9,
+        origin_us: 263,
+    };
+    let marks = [
+        (&NO_VOLUME, [0; 4], [0; 8], None),
+        (&OTHER, [0, 0, 0, 9], [0, 0, 0, 0, 0, 0, 1, 7], Some(mark)),
+    ];
+    for (volume, streak, origin, fence) in marks {
+        let bytes = [
+            &b"RPLC"[..],
+            &[0, 4],
+            &[0x5a; 16],
+            &[0, 0, 0, 7],
+            &[0, 0, 0, 4],
+            &[0, 0, 0, 2],
+            &[0, 0, 0, 0, 0, 1, 0, 2],
+            &[0, 0, 0, 16],
+            &[0, 0, 0, 3],
+            &[0, 0, 1, 5],
+            &[2, 0, 1],
+            &MADE,
+            volume,
+            &streak,
+            &origin,
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            &[0, 0, 1, 4],
+            &[0, 0, 0, 2],
+        ]
+        .concat();
+        assert_eq!(bytes.len(), 129);
+        let expected = Receipt {
+            request: Request {
+                namespace: Namespace::new([0x5a; 16]).unwrap(),
+                shard: Shard::new(7).unwrap(),
+                generation: ShardGeneration::new(4).unwrap(),
+            },
+            layout: Layout {
+                units: 65_538,
+                slots: 16,
+                slot_units: 3,
+                entries: 261,
+            },
+            attempt: 2,
+            phase: created("vol-0c"),
+            held: false,
+            released: true,
+            fence,
+            judged: None,
+            cause: Cause::OwnerLostUnfenced {
+                owner: Host::new(0x0102_0304_0506_0708).unwrap(),
+                attempts: 260,
+                run: 2,
+            },
+        };
+        assert_eq!(Receipt::decode(&bytes).as_ref(), Ok(&expected));
+        assert_eq!(expected.encode(), bytes, "{expected:?}");
+    }
+}
+
+#[test]
 fn a_receipt_of_the_exit_decodes_only_with_a_run_its_generation_allows() {
     let at = |generation: u64, run: u32| {
         let mut caused = receipt();
