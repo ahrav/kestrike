@@ -109,6 +109,7 @@
       "tests": [
         "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
         "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
+        "native::hosted::lock::hosted_model::a_polled_take_reads_pending_with_its_own_deadline_until_it_reads_its_one_terminal",
         "native::hosted::lock::hosted_model::a_starter_returns_where_its_thread_tells_and_where_its_closure_ends_with_no_word",
         "native::hosted::lock::hosted_model::a_stop_answers_every_waiter_and_refuses_every_later_submit",
         "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
@@ -1028,6 +1029,7 @@
             "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_at_the_window_it_ships_with_and_names_its_basis",
             "failover::report::alarm_tests::owner_states::each_owner_state_row_fires_on_the_values_it_ships_with_and_on_no_other",
             "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
+            "failover::report::alarm_tests::owner_states::the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
             "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
             "failover::report::alarm_tests::the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data",
@@ -2433,6 +2435,7 @@
             "failover::zone_loop::tests::replace::fence::a_listing_that_fails_from_the_fence_s_first_tick_alarms_fence_at_the_bound_with_no_request_sent",
             "failover::zone_loop::tests::replace::fence::one_call_a_tick_sends_one_fence_detach_a_tick_and_waits_budget_for_the_other",
             "failover::zone_loop::tests::replace::fence::a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_on_every_tick",
+            "failover::zone_loop::tests::replace::fence::a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps",
             "failover::zone_loop::tests::replace::fence::a_binding_behind_a_retried_flip_s_read_refuses_a_displaced_record_that_already_reads_active",
             "failover::zone_loop::tests::replace::fence::the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced_entry",
             "failover::zone_loop::tests::replace::fence::the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full_record_shed",
@@ -3835,6 +3838,11 @@
             "failover::zone_loop::tests::fence_waits::a_shard_s_detach_writes_its_own_record_back_where_another_shard_confirmed_the_end",
             "failover::zone_loop::tests::slot_host::a_capacity_end_gives_way_to_the_takeover_fence_s_end_of_the_same_host",
             "failover::zone_loop::tests::last_mark::a_gone_write_beside_a_live_owner_lands_while_a_stray_instance_is_listed",
+            "failover::zone_loop::tests::last_mark::a_start_whose_surveys_read_no_records_of_the_shard_writes_back_at_the_first_one_that_does",
+            "failover::zone_loop::tests::last_mark::a_first_listing_stands_on_a_tick_with_no_records_beside_the_standby_s_own_instance_alone",
+            "failover::zone_loop::tests::last_mark::a_stray_instance_in_one_writer_s_last_listing_starts_the_other_host_s_kept_listing_again",
+            "failover::zone_loop::tests::last_mark::a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_its_own_write_there",
+            "failover::zone_loop::tests::last_mark::a_last_write_that_the_store_refuses_or_leaves_unknown_on_every_tick_alarms_fence_at_the_bound",
             "failover::zone_loop::tests::takeover_set::an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile",
             "failover::zone_loop::tests::takeover_set::an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads",
             "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host"
@@ -11389,12 +11397,15 @@
           "kind": "isa",
           "tests": [
             "net::sha_lanes_tests::the_lone_chain_runs_the_one_chain_kernel_and_matches_the_reference",
+            "net::sha_lanes_tests::the_lone_tail_runs_one_pass_a_chain_and_matches_the_composition",
             "net::auth_tests::a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel",
             "net::auth_tests::a_group_of_one_frame_runs_the_one_chain_kernel"
           ],
           "witnesses": [
             "^isa: sha2-lone ran 82 times; aarch64 sha2=true sha3=true$",
-            "^isa: hmac-lone ran 8 times; aarch64 sha2=true sha3=true$",
+            "^isa: sha2-lone-tail ran 16 times; aarch64 sha2=true sha3=true$",
+            "^isa: hmac-lone ran 2 times; aarch64 sha2=true sha3=true$",
+            "^isa: hmac-lone-tail ran 2 times; aarch64 sha2=true sha3=true$",
             "^isa: group-lone ran 4 times; aarch64 sha2=true sha3=true$"
           ]
         },
