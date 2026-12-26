@@ -43,8 +43,9 @@ or of the other record is read in the working tree, the tree that holds the citi
 Each other quotation is read in the tree of the commit the record names, from Git's object
 store, with replacement objects and lazy fetches off. The tool takes a cited file's object
 from the commit's listing (`git ls-tree`) and, where the listing holds the path as a file,
-has Git look the same path up
-(`git rev-parse COMMIT:PATH`): a path at which the look-up fails or names another object has
+has Git look the same path up as one object name
+(`git rev-parse --verify --default COMMIT:PATH`): a path at which the look-up fails or names
+another object has
 no verdict.
 `pinned` reads commits of the project's history, whose trees Git wrote. It lists the tree of
 each commit a record names, also where no row cites a path of it, holds the listing to the

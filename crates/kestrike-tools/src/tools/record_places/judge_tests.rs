@@ -138,7 +138,7 @@ fn a_cited_path_that_git_s_look_up_resolves_to_another_object_has_no_verdict() {
     let place = format!("{commit}:src/small.rs");
     let listed = tree.git(&["rev-parse", &place]);
     let other = tree.git(&["rev-parse", &format!("{commit}:src/other.rs")]);
-    let looked = format!("rev-parse --verify --end-of-options {place}");
+    let looked = format!("rev-parse --verify --default {place}");
     let read = format!("cat-file blob {listed}");
     let starts = RefCell::new(Vec::new());
     let real = tree.start(&starts);

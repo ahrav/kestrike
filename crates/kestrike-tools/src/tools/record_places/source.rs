@@ -122,7 +122,7 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 /// the look-up names another object.
 pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
     let place = format!("{commit}:{path}");
-    let args = ["rev-parse", "--verify", "--end-of-options", &place];
+    let args = ["rev-parse", "--verify", "--default", &place];
     let reply = output(start, &args)?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),

@@ -846,8 +846,39 @@ fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
     }
     let (code, stdout, stderr) = fixture.run("pinned");
     assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
-    let opening = format!("{NAME}: git rev-parse --verify --end-of-options {commit}:src/b.rs: ");
+    let opening = format!("{NAME}: git rev-parse --verify --default {commit}:src/b.rs: ");
     assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
+fn pinned_reads_a_cited_path_that_holds_two_dots_as_one_object_name() {
+    let fixture = fixture("record-places-dots");
+    let repo = &fixture.repo;
+    let commit = repo.commit(&[
+        ("src/a", "fn plain() {}\n"),
+        ("src/a..HEAD", "fn dotted() {}\n"),
+        ("src/a..", "fn trailing() {}\n"),
+    ]);
+    for path in ["src/a..HEAD", "src/a.."] {
+        let place = format!("{commit}:{path}");
+        let ranged = ["rev-parse", "--verify", "--end-of-options", &place];
+        let ranged = repo.command("git").args(ranged).output();
+        let ranged = ranged.expect("git starts");
+        let said = String::from_utf8_lossy(&ranged.stderr);
+        assert!(said.contains("Needed a single revision"), "{path}: {said}");
+    }
+    let rows = "`src/a..HEAD`, `dotted`: \"fn dotted() {}\"\n`src/a..`: \"fn trailing() {}\"\n";
+    for name in RECORDS {
+        repo.write(name.as_bytes(), record(&commit, rows).as_bytes());
+    }
+    let counts = |name: &str| {
+        format!(
+            "{name}: 2 of 2 quotations stand at commit {commit} and 0 of 0 in the tree, 0 on more \
+             than one line; 0 cells read \"not stated\"\n"
+        )
+    };
+    let passed = counts(RECORDS[0]) + &counts(RECORDS[1]);
+    assert_eq!(fixture.run("pinned"), (Some(0), passed, String::new()));
 }
 
 #[test]
