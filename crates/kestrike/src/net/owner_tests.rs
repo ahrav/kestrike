@@ -85,16 +85,12 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
-/// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another, an INVALIDATED excepted, which the owner keeps for an asker whose session is active. One peer may park one GET, the widest peer cap a start with joins on admits beside that ring.
 pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     serve: ServeConfig {
         replies: 1,
         ..OWNER.serve
     },
-    follow: FollowConfig {
-        peer_followers: 1,
-        ..OWNER.follow
-    },
+    follow: FollowConfig::OFF,
     ..OWNER
 };
 
@@ -166,7 +162,7 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
-pub(super) fn payload(len: usize, seed: u64) -> Vec<u8> {
+pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
 }
@@ -5501,6 +5497,8 @@ struct Unwound {
     poisoned_at_once: bool,
     /// `poisoned()` after the 200 complete polls that followed them.
     poisoned_after_polls: bool,
+    /// Two PARKED counts read after 1,500 further complete polls: the answers the owner queued, shared or dropped, and the answers the reader counted.
+    answers: (u64, u64),
     /// The outcome of a GET of a published key sent after those polls.
     later_get: Option<Outcome>,
     /// Lookups that reached their pin while the later GET was handled.
@@ -5637,6 +5635,16 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let poisoned_after_polls = owner.poisoned();
     let custody_after_polls = owner.census().live();
     let _ = client.retire(missing);
+    // The 1,500 polls give the held GET 150 ms to resend.
+    for at in turn..turn + 1_500 {
+        turn_once(&mut client, &mut owner, &net, &control, at);
+    }
+    turn += 1_500;
+    let parked = owner.report().parked;
+    let answers = (
+        parked.answers + parked.answers_shared + parked.answers_dropped,
+        client.fetch_report().parked_answers,
+    );
 
     let (lookups, read) = (owner.lookups(), last_read(&control));
     let later_get = client
@@ -5695,6 +5703,7 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
         unwound,
         poisoned_at_once,
         poisoned_after_polls,
+        answers,
         later_get: client.outcome(later_get),
         later_lookups,
         later_read,
@@ -5810,6 +5819,26 @@ fn turns_that_all_complete_leave_admission_open() {
     assert_eq!(
         seen.custody_drained, 0,
         "custody ends once the closed owner's volume drains the read: {seen:?}"
+    );
+}
+
+/// After a turn unwinds, the owner refuses reads, and both PARKED counts remain zero for the held GET. When all turns complete, both counts reach at least one.
+#[test]
+fn an_owner_whose_turn_unwound_answers_no_get_that_waits_on_its_read() {
+    let open = unwound_turn(false, false);
+    assert!(
+        !open.unwound && open.answers.0 >= 1 && open.answers.1 >= 1,
+        "premise: an owner whose turns all completed answers the held GET inside the 180 ms: {open:?}"
+    );
+    let seen = unwound_turn(true, false);
+    assert!(
+        seen.unwound && seen.poisoned_after_polls,
+        "premise: a turn unwound and the owner stays poisoned: {seen:?}"
+    );
+    assert_eq!(
+        seen.answers,
+        (0, 0),
+        "an owner that refuses reads behind an unwound turn answers no frame of the GET it holds on a read: {seen:?}"
     );
 }
 
@@ -6650,7 +6679,7 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
 /// Makes a CHALLENGE wait in the owner's bootstrap reply slot behind a link that would block toward the client, retires the peer with `retire`, and requires the reply and the count the reply round stops on to be gone at once and after one more poll, with nothing queued toward the client.
 /// With `unblocked` the link takes frames again before that poll, so a reply the retirement kept would reach the link's queue.
 /// The client does not poll after its HELLO and the link is not advanced, so the owner receives nothing new: a datagram toward the client after the retirement can only be the reply of the retired handshake.
-fn a_retirement_discards_the_waiting_reply(
+pub(super) fn a_retirement_discards_the_waiting_reply(
     retire: impl FnOnce(&mut TestOwner<'_, '_, '_>),
     unblocked: bool,
 ) {
@@ -7807,17 +7836,19 @@ fn withdrawn_close_effects_keep_custody_with(disk_held: bool) {
     assert!(owner.shutdown().is_ok());
 }
 
+struct Clock(Rc<std::cell::Cell<u64>>);
+
+impl crate::storage::ServingClock for Clock {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
 /// The availability withhold returns `Missing` for new GETs while a previously admitted device read completes and the tenure stays `Serving`. Clearing the peer input restores hits for the same key.
 #[test]
 fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     use crate::failover::serving::{Event, State};
     use crate::failover::withhold::{M_US, W_US};
-    struct Clock(Rc<std::cell::Cell<u64>>);
-    impl crate::storage::ServingClock for Clock {
-        fn now_us(&self) -> Option<u64> {
-            Some(self.0.get())
-        }
-    }
     let object = payload(40_000, 61);
     let storage = storage(8);
     let buffers = arena(8);
@@ -7899,8 +7930,89 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     assert_eq!(bytes, object);
 }
 
+/// When `withhold` is true, the owner starts withholding after the device holds the GET's read. After 180 ms of turns, the helper samples `(withheld, (owner PARKED answer total, client parked_answers))` before releasing the read.
+fn held_get_answers(withhold: bool) -> (bool, (u64, u64)) {
+    use crate::failover::serving::Event;
+    use crate::failover::withhold::{M_US, W_US};
+    let object = payload(40_000, 62);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 62, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+    owner.authority_event(Event::ReadFailed { sent_at: 1 }, turn * 100);
+    let held = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    if withhold {
+        time.set(W_US + 1);
+        let peer = Event::Peer {
+            read_at: Some(M_US + 2),
+        };
+        owner.authority_event(peer, turn * 100);
+    }
+    let idle = |_: &mut [&mut Client<'_, LinkEnd<'_>>]| false;
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_800,
+        idle,
+    );
+    let parked = owner.report().parked;
+    let answers = (
+        parked.answers + parked.answers_shared + parked.answers_dropped,
+        client.fetch_report().parked_answers,
+    );
+    let withheld = owner.authority_report().withheld;
+    assert_eq!(client.outcome(held), None, "premise: the GET still waits");
+    control.release(token);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        idle,
+    );
+    (withheld, answers)
+}
+
+/// While the device holds the GET's read, the availability withhold keeps both PARKED answer counts at zero for 180 ms. When the owner admits reads, both counts reach at least one within that interval.
 #[test]
-fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
+fn a_withholding_owner_answers_no_get_that_waits_on_its_read() {
+    let (withheld, answers) = held_get_answers(false);
+    assert!(
+        !withheld && answers.0 >= 1 && answers.1 >= 1,
+        "premise: an owner that admits reads answers the held GET inside the 180 ms: {answers:?}"
+    );
+    assert_eq!(
+        held_get_answers(true),
+        (true, (0, 0)),
+        "an owner that refuses reads under the availability withhold answers no frame of the GET it holds on a read"
+    );
+}
+
+/// Each held read still counts toward `OWNER.peer_requests` after its wire slot becomes reusable.
+fn held_reads_fill_the_peer_share(end: FirstEnd) {
     let object = payload(900, 27);
     let storage = storage(8);
     let buffers = arena(8);
@@ -7928,31 +8040,29 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
     let mut tokens = Vec::new();
     for count in 1..=OWNER.peer_requests {
         let id = client
-            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .get(key(1), 0, 1 << 20, turn * 100, end.wait_us())
             .unwrap();
         let wire = RequestId::from_wire(client.get_wire(id).unwrap());
         assert_eq!(wire.slot(), 0);
         let (token, held_turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
         tokens.push(token);
-        turn = drive(
-            &mut [&mut client],
-            &mut owner,
-            &control,
-            &nets,
-            held_turn,
-            200,
-            |clients| clients[0].outcome(id).is_some(),
-        );
-        assert_eq!(client.outcome(id), Some(Outcome::Failed(Status::TimedOut)));
+        turn = end.end(&mut client, &mut owner, &control, &nets, id, held_turn);
+        let (status, decided_by, timeouts) = match end {
+            FirstEnd::OwnerTimeout => (Status::TimedOut, Decider::Owner, u64::from(count)),
+            FirstEnd::ClientCancel => (Status::Cancelled, Decider::Cancel, 0),
+            FirstEnd::ClientDeadline => (Status::TimedOut, Decider::Wait, 0),
+            FirstEnd::SessionReplaced => (Status::SessionMismatch, Decider::Session, 0),
+        };
+        assert_eq!(client.outcome(id), Some(Outcome::Failed(status)));
         assert_eq!(
             owner.serve_report().errors_by_status[Status::TimedOut as usize - 1],
-            u64::from(count)
+            timeouts
         );
         let terminal = client.terminal(id).unwrap();
         assert_eq!(
             (terminal.attempt, terminal.decided_by, terminal.censored()),
-            (id, Decider::Owner, false),
-            "the owner's own timeout is its terminal observation, not a censored end"
+            (id, decided_by, end != FirstEnd::OwnerTimeout),
+            "the owner's own timeout is its terminal observation, and the client's own end is a censored one"
         );
         assert!(client.retire(id));
         assert_eq!(owner.census().draining, count);
@@ -8003,6 +8113,21 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
         |_| false,
     );
     assert_eq!(owner.census().live(), 0);
+}
+
+#[test]
+fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
+    held_reads_fill_the_peer_share(FirstEnd::OwnerTimeout);
+}
+
+#[test]
+fn cancelled_reads_fill_the_peer_share_after_their_wire_bindings_free() {
+    held_reads_fill_the_peer_share(FirstEnd::ClientCancel);
+}
+
+#[test]
+fn replaced_sessions_reads_fill_the_peer_share_after_their_wire_bindings_free() {
+    held_reads_fill_the_peer_share(FirstEnd::SessionReplaced);
 }
 
 #[test]
@@ -8409,7 +8534,7 @@ fn an_ended_request_stays_in_the_peers_census_until_the_link_returns_its_chunk()
 }
 
 #[test]
-fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
+fn a_silent_cancel_frees_its_wire_binding_and_keeps_custody_until_the_read_drains() {
     let object = payload(900, 29);
     let storage = storage(8);
     let buffers = arena(8);
@@ -8456,6 +8581,7 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
         RequestId::from_wire(client.get_wire(replacing).unwrap()).slot(),
         wire.slot()
     );
+    let mut bytes = Vec::new();
     let turn = drive(
         &mut [&mut client],
         &mut owner,
@@ -8463,16 +8589,14 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
         &nets,
         turn,
         200,
-        |clients| clients[0].outcome(replacing).is_some(),
+        |clients| {
+            collect(clients[0], replacing, &mut bytes);
+            clients[0].outcome(replacing).is_some()
+        },
     );
-    assert_eq!(
-        client.outcome(replacing),
-        Some(Outcome::Pressure(Status::RequestPressure))
-    );
-    assert_eq!(owner.serve_report().refused_pressure.busy, 1);
-    assert_eq!(owner.serve_report().refused_pressure.peer, 0);
-    assert_eq!(owner.volume_report().quarantines, 1);
-    control.release(token);
+    assert_eq!(client.outcome(replacing), Some(Outcome::Complete));
+    assert_eq!(bytes, object);
+    assert!(client.retire(replacing));
     let turn = drive(
         &mut [&mut client],
         &mut owner,
@@ -8482,26 +8606,25 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
         50,
         |_| false,
     );
-    assert_eq!(owner.census().live(), 0);
-    assert!(client.retire(replacing));
-    let again = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
+    assert_eq!(owner.serve_report().refused_pressure.busy, 0);
+    assert_eq!(owner.serve_report().refused_pressure.peer, 0);
+    assert_eq!(
+        (owner.census().live(), owner.census().draining),
+        (1, 1),
+        "the cancelled record drains while the device holds its read"
+    );
+    assert_eq!(owner.volume_report().quarantines, 1);
+    control.release(token);
     drive(
         &mut [&mut client],
         &mut owner,
         &control,
         &nets,
         turn,
-        5_000,
-        |clients| {
-            collect(clients[0], again, &mut bytes);
-            clients[0].outcome(again).is_some()
-        },
+        50,
+        |_| false,
     );
-    assert_eq!(client.outcome(again), Some(Outcome::Complete));
-    assert_eq!(bytes, object);
+    assert_eq!(owner.census().live(), 0);
 }
 
 /// Microseconds the owner lets a GET wait: 50 turns of 100 us.
@@ -8509,6 +8632,9 @@ const REUSE_MAX_WAIT_US: u64 = 5_000;
 
 /// Microseconds the client lets each GET wait, far past the owner's.
 const REUSE_CLIENT_WAIT_US: u64 = 30_000_000;
+
+/// The client uses half the owner's wait so its deadline expires first.
+const REUSE_SHORT_WAIT_US: u64 = REUSE_MAX_WAIT_US / 2;
 
 /// Turns the scene runs so a frame the client queued reaches the owner and the owner acts on it.
 const REUSE_SETTLE: u64 = 8;
@@ -8520,6 +8646,58 @@ enum FirstEnd {
     OwnerTimeout,
     /// The client cancels before the owner's deadline; the owner sends no terminal.
     ClientCancel,
+    /// The client's deadline expires before the owner's.
+    ClientDeadline,
+    /// The client's new handshake replaces the session and ends the first GET with `Status::SessionMismatch`.
+    SessionReplaced,
+}
+
+impl FirstEnd {
+    fn wait_us(self) -> u64 {
+        match self {
+            Self::OwnerTimeout | Self::ClientCancel | Self::SessionReplaced => REUSE_CLIENT_WAIT_US,
+            Self::ClientDeadline => REUSE_SHORT_WAIT_US,
+        }
+    }
+
+    /// `OwnerTimeout` returns the turn when the client observes `first`'s outcome, and `SessionReplaced` the turn when the client's new session is active. `ClientCancel` and `ClientDeadline` allow `REUSE_SETTLE` turns for the owner to process the client's CANCEL.
+    fn end<'m>(
+        self,
+        client: &mut Client<'m, LinkEnd<'m>>,
+        owner: &mut TestOwner<'_, '_, '_>,
+        control: &SimControl,
+        nets: &[Rc<RefCell<Net<'_>>>],
+        first: RequestId,
+        turn: u64,
+    ) -> u64 {
+        let wait = 4 * REUSE_MAX_WAIT_US / 100;
+        let turn = match self {
+            Self::OwnerTimeout | Self::ClientDeadline => {
+                let decided = |clients: &mut [&mut Client<'m, LinkEnd<'m>>]| {
+                    clients[0].outcome(first).is_some()
+                };
+                drive(
+                    &mut [&mut *client],
+                    owner,
+                    control,
+                    nets,
+                    turn,
+                    wait,
+                    decided,
+                )
+            }
+            Self::ClientCancel => {
+                client.cancel(first);
+                turn
+            }
+            Self::SessionReplaced => open(client, owner, control, nets, turn),
+        };
+        if matches!(self, Self::OwnerTimeout | Self::SessionReplaced) {
+            return turn;
+        }
+        let settle = REUSE_SETTLE;
+        drive(&mut [client], owner, control, nets, turn, settle, |_| false)
+    }
 }
 
 /// What the client, the owner and the device showed.
@@ -8548,6 +8726,8 @@ struct Reused {
     /// The owner's live and draining records after the second GET was retired, the first read still held.
     live_while_held: u32,
     draining_while_held: u32,
+    peer_active_while_held: u32,
+    peer_draining_while_held: u32,
     /// The owner's live records after the held read was released.
     live_after_release: u32,
 }
@@ -8557,9 +8737,10 @@ fn wire_of(wire: Option<u64>) -> Option<(u16, u64)> {
         .map(|wire| (wire.slot(), wire.generation()))
 }
 
-/// On an owner whose `serve.max_wait_us` is short and that holds one object: issues a GET whose read the device holds, ends it as `first_end` says, retires it, issues at once a second GET of the same object, which takes the same wire slot under a higher generation, and releases the held read after the second GET's outcome. The scene is dropped before its caller asserts.
+/// The device holds the first GET's read while a GET for a different object reuses the wire slot with a higher generation. The helper releases the read after the second GET's outcome and drops the test fixture before the caller checks the results.
 fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     let object = payload(900, 37);
+    let other = payload(700, 38);
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -8577,7 +8758,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
         &storage,
         &buffers,
         &receive,
-        &[(key(1), 0, &object)],
+        &[(key(1), 0, &object), (key(2), 0, &other)],
         Mux::new(vec![owner_end]),
     );
     let mut client = client(0, &client_pool, &releases, client_end);
@@ -8585,33 +8766,11 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     let turn = open(&mut client, &mut owner, &control, &nets, 0);
 
     let first = client
-        .get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US)
+        .get(key(1), 0, 1 << 20, turn * 100, first_end.wait_us())
         .unwrap();
     let first_wire = wire_of(client.get_wire(first));
     let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-    let turn = match first_end {
-        FirstEnd::OwnerTimeout => drive(
-            &mut [&mut client],
-            &mut owner,
-            &control,
-            &nets,
-            turn,
-            4 * REUSE_MAX_WAIT_US / 100,
-            |clients| clients[0].outcome(first).is_some(),
-        ),
-        FirstEnd::ClientCancel => {
-            client.cancel(first);
-            drive(
-                &mut [&mut client],
-                &mut owner,
-                &control,
-                &nets,
-                turn,
-                REUSE_SETTLE,
-                |_| false,
-            )
-        }
-    };
+    let turn = first_end.end(&mut client, &mut owner, &control, &nets, first, turn);
     let first_outcome = client.outcome(first);
     let first_retired = client.retire(first);
     let report = owner.serve_report();
@@ -8620,7 +8779,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     let draining_before_reuse = owner.census().draining;
 
     let second = client
-        .get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US)
+        .get(key(2), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US)
         .ok();
     let second_wire = second.and_then(|id| wire_of(client.get_wire(id)));
     let mut bytes = Vec::new();
@@ -8657,6 +8816,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     );
     let census = owner.census();
     let (live_while_held, draining_while_held) = (census.live(), census.draining);
+    let share = owner.peer_census(PeerId(0));
 
     control.release(token);
     drive(
@@ -8677,12 +8837,14 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
         draining_before_reuse,
         second_wire,
         second_outcome,
-        exact: bytes == object,
+        exact: bytes == other,
         draining_at_outcome,
         busy,
         peer,
         live_while_held,
         draining_while_held,
+        peer_active_while_held: share.active,
+        peer_draining_while_held: share.draining,
         live_after_release: owner.census().live(),
     }
 }
@@ -8726,7 +8888,11 @@ fn a_get_reusing_the_wire_slot_of_a_sent_timeout_error_is_admitted_while_the_rec
         (1, 1),
         "premise: the owner sent one ERROR, the timeout: {observed:?}"
     );
-    assert_the_slot_was_reused_under_a_draining_record(&observed);
+    assert_the_reuse_was_admitted_while_the_record_drained(&observed);
+}
+
+fn assert_the_reuse_was_admitted_while_the_record_drained(observed: &Reused) {
+    assert_the_slot_was_reused_under_a_draining_record(observed);
     assert_eq!(
         (observed.second_outcome, observed.exact),
         (Some(Outcome::Complete), true),
@@ -8735,7 +8901,7 @@ fn a_get_reusing_the_wire_slot_of_a_sent_timeout_error_is_admitted_while_the_rec
     assert_eq!(
         (observed.busy, observed.peer),
         (0, 0),
-        "the sent ERROR freed the binding, so no reuse was refused: {observed:?}"
+        "the first GET's end freed the binding, so no reuse was refused: {observed:?}"
     );
     assert_eq!(
         observed.draining_at_outcome, 1,
@@ -8747,13 +8913,21 @@ fn a_get_reusing_the_wire_slot_of_a_sent_timeout_error_is_admitted_while_the_rec
         "the old record keeps its table record while its read is held: {observed:?}"
     );
     assert_eq!(
+        (
+            observed.peer_active_while_held,
+            observed.peer_draining_while_held
+        ),
+        (0, 1),
+        "the old record keeps its place in the peer's share while its read is held: {observed:?}"
+    );
+    assert_eq!(
         observed.live_after_release, 0,
         "the old record leaves the census once its read is released: {observed:?}"
     );
 }
 
 #[test]
-fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
+fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_admitted_while_the_record_drains() {
     let observed = reuse_the_wire_slot_after(FirstEnd::ClientCancel);
     assert_eq!(
         observed.first_outcome,
@@ -8765,26 +8939,40 @@ fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
         (0, 0),
         "premise: the owner sent no terminal for the cancelled GET: {observed:?}"
     );
-    assert_the_slot_was_reused_under_a_draining_record(&observed);
+    assert_the_reuse_was_admitted_while_the_record_drained(&observed);
+}
+
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_get_its_client_gave_up_at_its_deadline_is_admitted_while_the_record_drains()
+ {
+    let observed = reuse_the_wire_slot_after(FirstEnd::ClientDeadline);
     assert_eq!(
-        observed.second_outcome,
-        Some(Outcome::Pressure(Status::RequestPressure)),
-        "a silent cancel keeps its binding, so the reuse is refused: {observed:?}"
+        observed.first_outcome,
+        Some(Outcome::Failed(Status::TimedOut)),
+        "premise: the client's own deadline ended the first GET: {observed:?}"
     );
     assert_eq!(
-        (observed.busy, observed.peer),
-        (1, 0),
-        "the refusal counts the bound wire slot and not the peer's share: {observed:?}"
+        (observed.errors_before_reuse, observed.timeouts_before_reuse),
+        (0, 0),
+        "premise: the client's CANCEL ended the GET at the owner ahead of the owner's deadline, so the owner sent no terminal: {observed:?}"
+    );
+    assert_the_reuse_was_admitted_while_the_record_drained(&observed);
+}
+
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_replaced_sessions_get_is_admitted_while_the_record_drains() {
+    let observed = reuse_the_wire_slot_after(FirstEnd::SessionReplaced);
+    assert_eq!(
+        observed.first_outcome,
+        Some(Outcome::Failed(Status::SessionMismatch)),
+        "premise: the client's new session ended the first GET: {observed:?}"
     );
     assert_eq!(
-        (observed.live_while_held, observed.draining_while_held),
-        (1, 1),
-        "the cancelled record drains while its read is held: {observed:?}"
+        (observed.errors_before_reuse, observed.timeouts_before_reuse),
+        (0, 0),
+        "premise: the owner sent no terminal for the replaced session's GET: {observed:?}"
     );
-    assert_eq!(
-        observed.live_after_release, 0,
-        "the cancelled record leaves the census once its read is released: {observed:?}"
-    );
+    assert_the_reuse_was_admitted_while_the_record_drained(&observed);
 }
 
 /// A fenced owner of the scene that holds one INVALIDATE of `key(1)`: the store, the tenure's store client, which

@@ -21,17 +21,16 @@
 //!   hold the policy's side list ends as a fault.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
-//!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a configuration
-//!   that puts its host on the no-IOMMU allowlist; a value that passes its type, under the largest object's
-//!   key, the entry cap's two keys, the key count's or the volume's, the last two by checked conversions that
-//!   no value fails on the 64-bit targets the storage builds for; a warm load's guard above the plan's own
-//!   limit and a sizing that keeps no object at rest, under the three sizing keys; under the reservation
-//!   pool's key, a reservation report above the storage driver's largest command; and, under the clients' key,
-//!   a client count the write share of the command table does not cover. A reservation command count that
-//!   leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
-//!   configuration sets, and the refusal's printed form says so. The plan holds two ceilings that no key sets,
-//!   the engine budget and the guard's limit, and the refusal at each says which keys lower the charge and
-//!   that a sizing which needs them as they are needs more than one owner.
+//!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a value that
+//!   passes its type, under the largest object's key, the entry cap's two keys, the key count's or the
+//!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
+//!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
+//!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
+//!   largest command; and, under the clients' key, a client count the write share of the command table does
+//!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
+//!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
+//!   plan holds two ceilings that no key sets, the engine budget and the guard's limit, and the refusal at each
+//!   says which keys lower the charge and that a sizing which needs them as they are needs more than one owner.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -63,10 +62,10 @@
 //! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
 //! that does not divide 16 KiB, one of 12 KiB among them, tiles a prefix only where the prefix's bytes happen
 //! to be its multiple; for every other prefix the attach refuses the plan's volume, with a typed refusal and
-//! no write. The plan turns back every configuration that sets `no_iommu`, since the DMA policy it builds admits
-//! no host without an IOMMU. That takes a listed host that has an IOMMU with it. The owner's start path holds
-//! no rule of the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, and without that
-//! rule no plan admits such a host.
+//! no write. The plan keeps the configuration's `no_iommu` as it reads and hands it to the DMA policy of
+//! [`Plan::dataplane`]: a host the configuration lists may run with no IOMMU, and no other host may. The plan
+//! lays no mark of the boot and reads none: a start whose policy admits a host without an IOMMU keeps the
+//! mark's rule (`bind::boot_mark`) ahead of its first hugepage.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
 //! side list against a budget of the start's size, and not the warm attach's charge. The terms of that charge
 //! that follow from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with
@@ -251,8 +250,6 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
-/// The key that puts the host on the no-IOMMU allowlist.
-const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -385,13 +382,15 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on: the set an owner's recovery helpers and
-/// its store lane run on, since the dataplane's start pins the owner's thread to its current CPU.
+/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
+/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
+/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
+/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
 ///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
-pub fn recovery_cpus() -> Result<CpuSet, String> {
+pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
         crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
@@ -401,7 +400,7 @@ pub fn recovery_cpus() -> Result<CpuSet, String> {
             "recovery CPUs: none apart from the owner's CPU {owner}"
         ));
     }
-    Ok(cpus)
+    Ok((cpus, owner))
 }
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
@@ -641,6 +640,8 @@ pub struct Plan {
     port: u16,
     peers: Vec<(Ipv4Addr, u16)>,
     hugepages: PathBuf,
+    /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
+    no_iommu: bool,
     owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
@@ -654,7 +655,6 @@ impl Plan {
     ///
     /// In this order, each with the keys it names (KEYS-NAMED):
     ///
-    /// - The `no_iommu` key for a configuration that sets it, in the plan's words.
     /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
     ///   with no prefix floor, in the plan's words: a configuration reaches the entry cap's refusal alone, since
@@ -678,12 +678,6 @@ impl Plan {
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
-        // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
-        // configuration that puts its host on the no-IOMMU allowlist, and keeps nothing of the key.
-        if config.no_iommu {
-            let words = "no host without an IOMMU is admitted yet";
-            return Err(refused(&NO_IOMMU)(words.to_owned()));
-        }
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = usize::try_from(config.object_bytes);
@@ -788,6 +782,7 @@ impl Plan {
                 .map(|client| (*client.address.ip(), client.address.port()))
                 .collect(),
             hugepages: config.hugepages.clone(),
+            no_iommu: config.no_iommu,
             owner: caps,
             capture,
         };
@@ -923,8 +918,9 @@ impl Plan {
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed
     /// on, the port and the clients' addresses the wire's constructor judged, the hugepage directory of the
-    /// plan's configuration, and a DMA policy built from the configuration's `no_iommu` key. [`Plan::of`]
-    /// refuses a configuration that sets the key, so the policy of every plan is that of an unset key.
+    /// plan's configuration, and a DMA policy that admits a host without an IOMMU where the plan's configuration
+    /// lists its host (`no_iommu`) and nowhere else. A start that hands such a policy to the bring-up lays the
+    /// mark of the boot ahead of it.
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
         DataplaneConfig {
             arena: self.arena(),
@@ -935,7 +931,7 @@ impl Plan {
             port: self.port,
             hugepage_dir: &self.hugepages,
             dma: DmaPolicy {
-                allow_no_iommu: false,
+                allow_no_iommu: self.no_iommu,
             },
             recovery: Duration::from_secs(30),
             teardown: Duration::from_secs(60),

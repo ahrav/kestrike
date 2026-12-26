@@ -131,8 +131,12 @@
 //!   that begins inside that span and reads such an end only behind the part's last start. A volume's rate part
 //!   whose last row starts at or behind that span's end holds exactly its depth of rows that end there: the raw
 //!   volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions, as
-//!   [`Drain`] states it. Apart from that the reader holds the depth from above alone: how a part kept its rows
-//!   in flight over `saturation_s` is its raw case's rule. The volume's case holds the depth throughout. On the
+//!   [`Drain`] states it. A volume's rate part that holds a row holds its depth of rows or more, and none of
+//!   them ends ahead of the start of the depth-th: the case's first turn of a part starts the depth's rows
+//!   ahead of its first pick of completions, as [`Batch`] states it, and a row that ends in the microsecond
+//!   of that start is read. Apart from those two rules the reader holds the depth from above alone: that a
+//!   part kept its depth of rows in flight over its first `saturation_s` stays its raw case's rule. The
+//!   volume's case holds the depth throughout. On the
 //!   wire the depth is a target and an upper bound that the pinger refills toward: a send that the transport
 //!   refuses leaves that turn below it, for either operation, and a part of hits starts toward the depth
 //!   again on the first
@@ -1698,7 +1702,9 @@ impl<R: BufRead> Opened<R> {
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
     /// holds at most `depth` rows in flight and at most `depth` rows that end at or behind its span, none of
     /// them ahead of a later row's start, as [`Drain`] holds them, and a volume's rate part whose last row
-    /// starts at or behind its span exactly `depth` of them, which the part's closing line is held to; the
+    /// starts at or behind its span exactly `depth` of them, which the part's closing line is held to; a
+    /// volume's rate part holds none of its first `depth` rows ended ahead of the start of the last of them,
+    /// and `depth` rows or more where it holds a row, as [`Batch`] holds them; the
     /// wire's open part holds at most [`SLOTS`]
     /// rows in flight, and a part holds at most `cap` rows, a rate part fewer than `cap` and fewer than
     /// [`storage`] gives for the file's case, workload and tape. A row of the volume's
@@ -1712,7 +1718,8 @@ impl<R: BufRead> Opened<R> {
     /// # Errors
     ///
     /// The first line that is no row of the part as these rules hold it and no closing line of the part, the
-    /// closing line of a volume's rate part that [`Drain::closes`] refuses, a file that ends ahead of the
+    /// closing line of a volume's rate part that [`Batch::closes`] or [`Drain::closes`] refuses, a file that
+    /// ends ahead of the
     /// closing line, an open part whose rows find no memory, at its first row, a rate part whose rows find none,
     /// at the row that asks for it, and a part whose rows in flight find none, at its first row.
     fn rows(
@@ -1747,6 +1754,15 @@ impl<R: BufRead> Opened<R> {
             filled: self.which == Which::Volume,
             started_late: false,
         };
+        // A volume's rate part has a first batch of its depth, and no other part has one.
+        let mut batch = Batch {
+            depth: match self.which {
+                Which::Volume => depth,
+                Which::Wire => 0,
+            },
+            started: 0,
+            earliest_us: u64::MAX,
+        };
         // The rows the file's raw case stored of one part, for this workload and tape, and `cap` at the most.
         let (saturation_s, open) = (self.saturation_us / 1_000_000, self.open_rows(schedule));
         let most = storage(self.which, saturation_s, open as u64, self.concurrency).min(cap);
@@ -1762,6 +1778,8 @@ impl<R: BufRead> Opened<R> {
             let Value::Array(row) = &value else {
                 let closed = closing(&value, name, (begin_us, last_us), self.counted(depth));
                 let closed = closed.map_err(|reason| self.lines.refused(reason))?;
+                let batched = batch.closes(name);
+                batched.map_err(|reason| self.lines.refused(reason))?;
                 let drained = drain.closes(name);
                 drained.map_err(|reason| self.lines.refused(reason))?;
                 return Ok((samples, closed, lag_us));
@@ -1815,6 +1833,8 @@ impl<R: BufRead> Opened<R> {
                 };
                 return Err(self.lines.refused(fault));
             }
+            let batched = batch.takes(name, start_us, sample.end_us);
+            batched.map_err(|reason| self.lines.refused(reason))?;
             let drained = drain.takes(name, start_us, sample.end_us);
             drained.map_err(|reason| self.lines.refused(reason))?;
             started_us = start_us;
@@ -2035,6 +2055,62 @@ impl Drain {
             let (late, depth) = (self.late, self.depth);
             return Err(format!(
                 "closes the part {name} with {late} rows that end at or behind saturation_s, and behind a row that starts there the raw volume case holds the part's depth of {depth} in flight"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The first rows of a volume's rate part, up to its depth: the rows the raw volume case starts on the part's
+/// first turn. That turn starts rows until the depth is in flight, ahead of its one pick of completions: the
+/// queue the case runs by has a free entry for each command of `concurrency` objects, and it writes no part
+/// that filled the storage of its rows. The case reads the clock for a row's end only behind a pick. So a part
+/// that holds a row holds its depth of rows or more, and none of its rows ends ahead of the start of the
+/// depth-th. A row may end in the microsecond of that start, since the clock counts microseconds. A part that
+/// holds no row is one whose first turn began at or behind its span's end, and has no first batch. Neither
+/// has a wire's part, whose pinger starts no row on a turn whose transport takes no request, nor the open
+/// part, which has no depth.
+struct Batch {
+    /// The rows the part's first turn starts: the depth of a volume's rate part, and 0 for every other part.
+    depth: u64,
+    /// The rows taken, up to `depth`.
+    started: u64,
+    /// The earliest end of those rows, and the last microsecond a stamp holds while there is none.
+    earliest_us: u64,
+}
+
+impl Batch {
+    /// Takes a row of the part `name` that starts at `start_us`, at or behind the start of each row taken
+    /// before it, and ends at `end_us`. A row behind the depth-th is taken as it is.
+    ///
+    /// # Errors
+    ///
+    /// The sentence for the depth-th row where it starts behind the end of a row before it.
+    fn takes(&mut self, name: &str, start_us: u64, end_us: u64) -> Result<(), String> {
+        if self.started == self.depth {
+            return Ok(());
+        }
+        self.started += 1;
+        if self.started == self.depth && start_us > self.earliest_us {
+            let depth = self.depth;
+            return Err(format!(
+                "starts behind the end of a row of the part {name} as one of its first {depth} rows, which the raw volume case starts ahead of the part's first pick of completions"
+            ));
+        }
+        self.earliest_us = self.earliest_us.min(end_us);
+        Ok(())
+    }
+
+    /// Judges the part `name` at its closing line, behind its last row.
+    ///
+    /// # Errors
+    ///
+    /// The sentence for a part that holds a row and fewer rows than its depth.
+    fn closes(&self, name: &str) -> Result<(), String> {
+        if self.started != 0 && self.started < self.depth {
+            let (started, depth) = (self.started, self.depth);
+            return Err(format!(
+                "closes the part {name} with {started} rows, and the raw volume case starts the part's depth of {depth} ahead of its first pick of completions"
             ));
         }
         Ok(())

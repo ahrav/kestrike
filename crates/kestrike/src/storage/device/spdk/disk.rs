@@ -45,13 +45,15 @@ use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
-    recorded_identity, recorded_namespace, refusal_for,
+    recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
-use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
+use super::statistics::{
+    LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
+};
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
 };
@@ -190,10 +192,12 @@ pub enum SpdkAttachError {
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity,
-    /// or, for `Namespace`, a recorded namespace that was unavailable or changed on the second read.
+    /// or, for `Namespace`, a recorded namespace ID that names no individual namespace, which every attach entry
+    /// refuses ahead of its connect, or a recorded namespace that was unavailable or changed on the second read.
     Identity(IdentityPart),
     Limits(LimitsError),
-    /// The live geometry differs from the recorded geometry.
+    /// The recorded geometry is one that `recorded_geometry` refuses, which every attach entry refuses ahead of its
+    /// connect, or the live geometry differs from the recorded geometry.
     Geometry,
     /// SPDK returned no namespace Identify data to copy.
     Capture,
@@ -334,8 +338,10 @@ pub(crate) struct DriverWitness {
 /// A request SPDK accepted stays allocated until the controller detached, because SPDK may still write its page or run its callback.
 enum LogPage {
     None,
-    /// SPDK accepted the command and its callback has not been observed.
-    Outstanding(NonNull<AdminRequest<PAGE_LEN>>),
+    /// SPDK accepted the command and its callback has not been observed. Its outcome is published with the
+    /// receipt, which the consumption ahead of its submit returned; an abandonment that finds a request
+    /// coalesced behind the command publishes the later consumption's receipt in its place.
+    Outstanding(NonNull<AdminRequest<PAGE_LEN>>, StatisticsReceipt),
     /// The statistics page was published, and the driver's own read of the Changed Namespace List behind it is
     /// outstanding.
     Listing(NonNull<AdminRequest<PAGE_LEN>>),
@@ -347,7 +353,7 @@ impl LogPage {
     fn request(&self) -> Option<NonNull<AdminRequest<PAGE_LEN>>> {
         match self {
             Self::None => None,
-            Self::Outstanding(request) | Self::Listing(request) | Self::Abandoned(request) => {
+            Self::Outstanding(request, _) | Self::Listing(request) | Self::Abandoned(request) => {
                 Some(*request)
             }
         }
@@ -400,7 +406,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     address: String,
     /// The namespace whose EBS statistics page the driver reads.
     nsid: u32,
-    /// The request flag and latest reading every [`StatisticsHandle`] shares.
+    /// The request flag, the receipts and the latest reading every [`StatisticsHandle`] shares.
     statistics: Arc<Shared>,
     log_page: LogPage,
     /// A Host Identifier command that a poll failure or the admin timeout left outstanding: its request stays
@@ -638,11 +644,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `SpdkAttachError::Authority` or, for unreadable mappings, `SpdkAttachError::Mappings`;
     /// `SpdkAttachError::Authority(AdmissionError::Binding)` when the mappings hold another entry than `built`, and
     /// when `identity_reach` classifies `built` as another reach than `reach` or the build attaches no device of its
-    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of zero; then the connect's
-    /// checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
+    /// kind; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a namespace ID of 0 or 0xFFFFFFFF; then the
+    /// connect's checks that `attach_restart` shares (`Mappings`, `Stale`, `Identity(IdentityPart::Record)`,
     /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
-    /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
-    /// parse refuses, `AlreadyAttached`, and the native connect's.
+    /// `Identity(IdentityPart::Namespace)` for a recorded namespace ID that names no individual namespace, `Geometry`
+    /// for a recorded geometry that `recorded_geometry` refuses, `KernelBinding`), each ahead of the device lock; then
+    /// the lock's, `Connect` for an address the transport parse refuses, `AlreadyAttached`, and the native connect's.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
@@ -824,6 +831,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
     /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
     /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
+    ///
+    /// Behind those checks of the file, [`connect_entry`](Self::connect_entry) refuses the entry's recorded identity,
+    /// its recorded namespace ID and its recorded geometry, in that order, ahead of the kernel-binding check, the
+    /// device lock it takes and the connect.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
@@ -907,6 +918,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// here: the bound soak, the acceptance step, and a caller's stage of the bring-up that claims. For a caller
     /// that claims nothing ahead of its environment, the lock taken here and the look under it stand ahead of the
     /// connect alone.
+    ///
+    /// Ahead of the kernel-binding check and of the device lock, `connect_entry` judges the record alone, in this
+    /// order: `Identity` for a recorded identity that `recorded_identity` refuses, `Identity(IdentityPart::Namespace)`
+    /// for a recorded namespace ID that names no individual namespace, and `Geometry` for a recorded geometry that
+    /// `recorded_geometry` refuses. Such an entry costs no device lock taken here, no attached address, no connect
+    /// and no lease. Where the caller hands its claim in, these refusals stand behind the claim that caller took and
+    /// ahead of the connect. The configure step's namespace lookup and its `Limits` and `Geometry` refusals judge the
+    /// live controller behind the connect, and stay.
     fn connect_entry(
         host: &Host,
         _lock: &'l OwnerLock,
@@ -920,6 +939,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         ),
     ) -> Result<Self, SpdkAttachError> {
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
+        recorded_namespace(binding).map_err(SpdkAttachError::Identity)?;
+        if !recorded_geometry(binding) {
+            return Err(SpdkAttachError::Geometry);
+        }
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
@@ -1038,7 +1061,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// `Identity(IdentityPart::Record)` for an inventory with no device entry and
     /// `Authority(AdmissionError::Binding)` for an entry of a kind whose ownership mechanism is not NVMe
-    /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them
+    /// reservations, both ahead of every native call; then the refusals of [`connect_locked`], among them, behind
+    /// `claim` and ahead of the connect, `Identity(IdentityPart::Namespace)` and `Geometry` for an entry whose
+    /// recorded namespace ID or recorded geometry the driver's rules refuse, and
     /// `Authority(AdmissionError::Binding)` for a claim of another address or of another lock directory.
     ///
     /// [`connect_locked`]: Self::connect_locked
@@ -1296,8 +1321,8 @@ impl BoundClaim {
 /// # Errors
 ///
 /// In this order: `Authority` with the admission's refusal; `Authority(AdmissionError::Binding)` for an admitted
-/// entry that differs from `expected`; `ReservationLimits` for an unlimited caller over a kind whose ownership
-/// mechanism is NVMe reservations.
+/// entry that differs from `expected`; the refusal of [`served`]; `ReservationLimits` for an unlimited caller over
+/// a kind whose ownership mechanism is NVMe reservations.
 pub(super) fn fresh_authority(
     host: &Host,
     lock: &OwnerLock,
@@ -1312,6 +1337,7 @@ pub(super) fn fresh_authority(
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     let mapped = authority.mapped();
+    served(mapped)?;
     if !limited && reserves(mapped.kind, mapped.pci) {
         return Err(SpdkAttachError::ReservationLimits);
     }
@@ -1326,7 +1352,7 @@ pub(super) fn fresh_authority(
 ///
 /// In this order: `Mappings` for an unreadable mappings file; `Authority` with the admission's refusal;
 /// `Authority(AdmissionError::Binding)` for an admitted entry that differs from `single`'s, then the refusals of
-/// [`single_entry`].
+/// [`single_entry`]; with no `single`, the refusal of [`served`].
 pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,
@@ -1342,6 +1368,8 @@ pub(super) fn restart_authority(
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         single_entry(built, reach)?;
+    } else {
+        served(authority.mapped())?;
     }
     Ok(authority)
 }
@@ -1352,11 +1380,25 @@ pub(super) fn single_entry(
 ) -> Result<(), SpdkAttachError> {
     let single = reach != crate::failover::records::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
-        && crate::storage::device::attaches_kind(mapped.kind, mapped.pci);
+        && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
+}
+
+/// # Errors
+///
+/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that
+/// [`serves_kind`](crate::storage::device::serves_kind) refuses.
+fn served(mapped: &NvmeBinding) -> Result<(), SpdkAttachError> {
+    let shared = crate::bind::identity_reach(mapped.kind, mapped.pci)
+        == crate::failover::records::Reach::Shared;
+    if shared || crate::storage::device::serves_kind(mapped.kind, mapped.pci) {
+        Ok(())
+    } else {
+        Err(SpdkAttachError::Authority(AdmissionError::Unattached))
+    }
 }
 
 #[cfg(test)]
@@ -1692,6 +1734,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 capacity: expected.capacity,
             },
             identify,
+            kind,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
         };
@@ -1877,6 +1920,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                     command: limits.transfer,
                 },
             ),
+            kind: crate::bind::DeviceKind::Ebs,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
         };
@@ -2079,12 +2123,14 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A terminal staged during the admin poll, a failed poll or a failed controller turns the driver gone, and so does a namespace that SPDK's cache no longer holds as the attach accepted it behind the poll ([`namespace_accepted`](Self::namespace_accepted)): the poll can serve a namespace notice.
     /// A submit SPDK accepts while the driver leaves `State::Running` abandons the log-page request and answers `DeviceGone`.
     /// Behind each statistics page the driver reads the Changed Namespace List by a request of its own ([`read_changed_list`](Self::read_changed_list)), which the same polls advance; a request a handle makes meanwhile waits for that read.
+    /// A driver that left `State::Running` answers `DeviceGone` for its outstanding command and its pending requests ([`abandon_statistics`](Self::abandon_statistics)).
+    /// A stopped driver's call finds neither: the quiesce that proved the stop abandoned the command, and behind `Shared::stop` a request sets no flag and publishes its own `DeviceGone`, so the call consumes no request and publishes nothing.
     fn serve_statistics(&mut self) {
         if self.state != State::Running {
             self.abandon_statistics();
             return;
         }
-        if let LogPage::Outstanding(request) | LogPage::Listing(request) = self.log_page {
+        if let LogPage::Outstanding(request, _) | LogPage::Listing(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
             // SAFETY: the controller is attached and polled only on this thread; admin-poll callbacks reach the log-page request, a kept Host Identifier request and the staging cell, and the driver holds no reference into any of them.
             let rc = self.outside_poll(|| unsafe { N::process_admin_completions(ctrlr) });
@@ -2099,7 +2145,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 return;
             }
             self.take_log_page(request);
-        } else if self.statistics.take_request() {
+        } else if let Some(answered) = self.statistics.take_request() {
             let request = NonNull::from(Box::leak(Box::new(AdminRequest::<PAGE_LEN>::new())));
             // SAFETY: the request was just allocated and stays live.
             let (payload, len, callback, arg) = unsafe { AdminRequest::command(request) };
@@ -2109,7 +2155,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 N::get_log_page(ctrlr, LOG_PAGE, nsid, payload, len, callback, arg)
             });
             if rc == 0 {
-                self.log_page = LogPage::Outstanding(request);
+                self.log_page = LogPage::Outstanding(request, answered);
                 if self.state != State::Running {
                     self.abandon_statistics();
                 } else {
@@ -2123,26 +2169,31 @@ impl<N: Native> SpdkDisk<'_, N> {
             if gone {
                 self.failed(ControllerEvent::Reset, Some(-rc));
             }
-            // `take_request` consumed the request flag, so this branch answers the request itself.
+            // `take_request` consumed the request flag, so this branch answers the request itself, with the
+            // consumption's receipt.
             let failure = if self.state == State::Running {
                 StatisticsFailure::Refused(rc)
             } else {
                 self.gone_failure()
             };
-            self.statistics.publish(Err(failure));
+            self.statistics.publish(answered, Err(failure));
         }
     }
 
     /// Publishes the outstanding log-page command's outcome once its callback ran, inside the submit or a later admin
     /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
-    /// the page's place.
+    /// the page's place. The page's outcome is published with the receipt its consumption returned, which ends
+    /// the requests it answers; the list read answers no request, publishes nothing and ends none.
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
             return;
         };
-        let listing = matches!(self.log_page, LogPage::Listing(_));
+        let answered = match self.log_page {
+            LogPage::Outstanding(_, answered) => Some(answered),
+            _ => None,
+        };
         self.log_page = LogPage::None;
         // SAFETY: The callback has completed, and the driver exclusively owns the request allocated with `Box`.
         let request = unsafe { Box::from_raw(request.as_ptr()) };
@@ -2151,18 +2202,18 @@ impl<N: Native> SpdkDisk<'_, N> {
             self.failed(event, None);
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
-        if listing {
+        let Some(answered) = answered else {
             if !(read && list_spares(&request.payload, self.nsid)) {
                 self.failed(ControllerEvent::Reset, None);
             }
             return;
-        }
+        };
         let outcome = if read {
             parse(&request.payload).map_err(StatisticsFailure::Parse)
         } else {
             Err(StatisticsFailure::Status(status))
         };
-        self.statistics.publish(outcome);
+        self.statistics.publish(answered, outcome);
         self.read_changed_list();
     }
 
@@ -2217,12 +2268,14 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// Publishes `DeviceGone` once for the outstanding command, which also answers the requests coalesced behind it, or once per pending request flag.
     /// An outstanding read of the Changed Namespace List owes no reading of its own: its statistics page was
     /// published, so it is abandoned and the pending request flag alone is answered.
+    /// The publication carries the receipt of the latest request it answers, the outstanding command's or that of
+    /// a request coalesced behind it, so every request it answers reads ended. An abandoned request stays
+    /// allocated until the detach, whatever its receipt reads.
     fn abandon_statistics(&mut self) {
         let owed = match self.log_page {
-            LogPage::Outstanding(request) => {
+            LogPage::Outstanding(request, answered) => {
                 self.log_page = LogPage::Abandoned(request);
-                self.statistics.take_request();
-                true
+                Some(self.statistics.take_request().unwrap_or(answered))
             }
             LogPage::Listing(request) => {
                 self.log_page = LogPage::Abandoned(request);
@@ -2230,8 +2283,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
             LogPage::None | LogPage::Abandoned(_) => self.statistics.take_request(),
         };
-        if owed {
-            self.statistics.publish(Err(self.gone_failure()));
+        if let Some(answered) = owed {
+            self.statistics.publish(answered, Err(self.gone_failure()));
         }
     }
 
@@ -2969,7 +3022,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
-        if sink.remaining() == 0 || self.state == State::Detached {
+        if sink.remaining() == 0 {
             return;
         }
         if self.picks_to_removal_read == 0 {

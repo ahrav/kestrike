@@ -139,6 +139,13 @@ the cache's own owner.
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
   and 2 at the least, and one more.
+- An order that reads the owner's statuses sets `KESTRIKE_CELL_ENDINGS=record` on the cycle's gated `start`
+  steps, and a gated run copies each `cell-endings.<start>` beside the ledger; the wipe removes them. A
+  missing file is no zero, and no comparison of times joins an armed run with an
+  unarmed one. The file is one start's, and an armed start leaves none where its tenure ended no fill and no
+  invalidation, was cut ahead of its first line or could not create the file: read whether a start was armed
+  from the words its order gave that start, and never from a missing file. "The endings record" below states
+  the input, the file, its members and the write's place.
 
 ## The two words
 
@@ -175,6 +182,58 @@ unrecorded and leaves no
 unit then gets for the crash's reader alone. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
 of the two words ahead of the cell's usage text.
 
+## The endings record
+
+`KESTRIKE_CELL_ENDINGS=record` arms the record; unset or empty leaves it off, and another word exits 2. The
+gated `start` and the owner read the variable apart from the two words above, and `start` hands it to its
+owner's unit only where it is set: the unit of every other start unsets the name, so a word that the service
+manager holds arms no owner. Off, the owner's serving turn builds no line and writes no file.
+
+Armed, the owner leaves one JSON line in `cell-endings.<start>` (the start's ordinal) for each fill and each
+invalidation it ends, in the order of the ends: what the end held ahead of its fold into the reply's `acked`,
+`refused` or `error`. A get has no line. The file stands in the state directory at mode 0600 and is created
+at the tenure's first line, with its directory synced, so a tenure that ended no fill and no invalidation
+leaves none. The members, in the line's order:
+
+| Member | Value |
+| --- | --- |
+| `form`, `run`, `cycle`, `start` | the cell's form, the run, the cycle and the start's ordinal |
+| `session` | the tenure's session |
+| `seq` | the line's place in its record, from 0 |
+| `op`, `key`, `version` | `fill` or `invalidate`, and the request's key and version |
+| `arrival` | the count of the requests of that operation, key and version the tenure was handed, from 1 |
+| `ending` | A put: the client's `published`, `failed`, `not-started` or `unknown`, or the operations' `late` (the wait passed ahead of the client's admission), `unsent` (the client refused the call), `cancelled` (the client still held the put one backstop past its wait) or `shape` (the client refused the prepare or a supply). An invalidation: `acked`, `late` (the wait passed with no acknowledgment) or `unsent` (the client refused a send, the first or a resend). An invalidation's `late` and `unsent` state no acknowledgment and not that the owner applied nothing: an earlier send may have reached it. A request ended at its start, with no frame sent: `unstarted`. |
+| `status` | beside `failed` alone, the number the owner sent. The record states the number and no meaning of it: what a number means is the owner's code at the run's commit. |
+| `phase` | for a put the client admitted, the operations' own stage at the ending: `begin` (no PREPARE taken), `reserve` (the PREPARE taken and no fragment: the owner's reservation or priming) or `data` (a fragment taken: the data or the publication). The stage states what the client had taken and no more: `reserve` does not show that the owner received the PREPARE, and `data` shows that the owner's READY reached the client, not that the owner took a fragment. |
+| `turn_us` | the reading of the cell's clock, `CLOCK_MONOTONIC` in microseconds, that the serving turn took behind its poll of the operations. It is one reading a turn, which each end the turn settled shares, and the reading a hit's reply carries as `at_us`; it is no reading of the turn clock that the open record's `first_publish` states under the same name, and readings compare inside one boot alone. |
+
+A member with no value is `null`, never 0: `status` beside every other ending, `phase` beside every other
+end, and `turn_us` where the clock gave no reading.
+
+The serving turn appends and syncs a line at its end, behind the channel's own turn. Where no drain stands
+and the stream takes the whole reply, the reply's bytes reach the socket ahead of the line's sync; whether
+the client has read them by then the owner does not wait to learn. What the stream did not take of a reply,
+a part of it or all, is offered again in each later turn that runs the channel, behind that sync, and a
+drain that stands by then or a connection that ended drops it: the line then stands with no whole reply. An
+act the owner ends in a turn where a drain stands, one whose drain stood ahead of the channel's turn, has
+its line and no reply: such a turn runs no channel, and the drain's end drops the reply. So has an act that
+ended in the poll in which the operations' link failed: that turn returns the fault and runs no channel.
+Each line holds the owner's turn for its append and its sync, and the tenure's first for the file's
+creation: the state directory's file system sets how long, nothing bounds it, and an armed start's statuses
+and times are taken under that load.
+
+A line that cannot be appended or synced latches the record: it takes no later line of the tenure, every
+reply goes out as before, and the owner tells the cause once on its error stream, behind its serving. The
+file holds no mark of a latch. A record that latched at its creation left no file of its own, or an empty
+one where the directory's sync failed; one that latched at an append ends in the part of the line the file
+took; one that latched at a sync ends in that whole line. So a whole last line shows neither a record that took every end
+nor a sync that passed, and an owner cut ahead of the end of its serving tells no cause. A tenure cut ahead
+of a line lacks it, and one cut inside a line leaves bytes with no line feed behind the last whole line, as
+a failed append does. The record appends to the file it created and does not hold its name to that file
+ahead of an append, as `cell-writes` does: a record unlinked, replaced or cut short beside its owner keeps
+taking lines that its name no longer holds. The lines join nothing: a line names no try of a fill and no
+ledger row.
+
 ## The writes record
 
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose
@@ -187,9 +246,12 @@ that tenure ended ahead of its record or ran under no instant; the tenure record
 record begun then would state the later tenure's writes alone, and `start` and the owner exit 2, as they do
 beside a tenure record there that does not read or is of another run or cycle. A start entered a tenure
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
-under the name of another record that only its owner writes, each behind the tenure record: `cell-open`,
-`cell-ready`, `cell-took` or `cell-end`. The reading holds a record's writer and the starts between the
-writer and itself by the same records. A wipe begins a cycle. The
+under the name of one of these records that only its owner writes, each behind the tenure record:
+`cell-open`, `cell-ready`, `cell-took`, `cell-end` or `cell-endings`. Such an entry counts by its presence
+alone, a cut or empty one as well, and its absence shows nothing. The list is not every record an owner
+alone writes: the gated start's record `cell-gated` stands outside it, as it stands outside the cell's own
+list for its admission of an owner, which holds the first four. The reading holds a record's writer and the
+starts between the writer and itself by the same records. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot

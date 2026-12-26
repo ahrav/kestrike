@@ -281,19 +281,28 @@ fn another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing() {
     );
 }
 
+/// The guard below runs this case in its child and requires the child's standard error empty,
+/// so `noticed` has to write where libtest captures the line.
+#[test]
+fn a_notice_is_written_where_libtest_captures_it() {
+    noticed("a notice");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_cases_of_the_detect_witness_recording_leave_the_standard_error_of_their_process_empty() {
     use crate::restart::case_id;
     const NAME: &str =
         "the_cases_of_the_detect_witness_recording_leave_the_standard_error_of_their_process_empty";
-    let notices = case_id(
-        module_path!(),
+    let notices = [
         "another_model_passes_over_the_digests_and_keeps_the_names_and_the_listing",
-    );
+        "a_notice_is_written_where_libtest_captures_it",
+    ]
+    .map(|name| case_id(module_path!(), name));
+    let cases: Vec<&str> = notices.iter().map(String::as_str).collect();
     crate::restart::quiet(
         &case_id(module_path!(), ""),
         &case_id(module_path!(), NAME),
-        &[&notices],
+        &cases,
     );
 }

@@ -1,0 +1,919 @@
+use super::*;
+
+const THIRD: [u8; 32] = [0x33; 32];
+const STEP_US: u64 = 20;
+const HOUR_US: u64 = 3_600_000_000;
+const LIFE_US: u64 = 2 * HOUR_US;
+const SEQUENCES_AHEAD: u64 = 1_000;
+
+struct Shown {
+    decisions: Vec<Decision>,
+    pairs: Vec<(usize, State, Option<Reason>)>,
+    actions: Vec<Action>,
+}
+
+impl Shown {
+    fn restarts(&self) -> Vec<(u64, u32)> {
+        (self.actions.iter())
+            .map(|action| (action.host.get(), action.shard.0.get()))
+            .collect()
+    }
+
+    fn last(&self) -> (State, Option<Reason>) {
+        let &(_, state, reason) = self.pairs.last().unwrap();
+        (state, reason)
+    }
+}
+
+fn run(
+    gate: &mut Gate,
+    world: &mut World,
+    commands: Vec<Command>,
+    ticks: usize,
+    land: fn(&mut World, &Action),
+) -> Shown {
+    let mut shown = Shown {
+        decisions: Vec::new(),
+        pairs: Vec::new(),
+        actions: Vec::new(),
+    };
+    let mut pending: Vec<Action> = Vec::new();
+    let mut commands = commands;
+    for at in 1..=ticks {
+        world.later(STEP_US);
+        for action in pending.drain(..) {
+            land(world, &action);
+        }
+        let outcome = tick(gate, world, std::mem::take(&mut commands));
+        shown.decisions.extend(outcome.decisions.iter().copied());
+        let pair = (outcome.state, outcome.reason);
+        if (shown.pairs.last()).is_none_or(|&(_, state, reason)| (state, reason) != pair) {
+            shown.pairs.push((at, outcome.state, outcome.reason));
+        }
+        pending.extend(outcome.admitted.iter().copied());
+        shown.actions.extend(outcome.admitted);
+    }
+    shown
+}
+
+fn set_with(family: Family, versions: Versions) -> FormatSet {
+    let current = FormatSet::current();
+    let mut rows = Family::ALL.map(|each| current.versions(each));
+    rows[family.position()] = versions;
+    FormatSet::new(rows).unwrap()
+}
+
+fn listed(id: u64, target: [u8; 32], formats: Vec<([u8; 32], FormatSet)>) -> Release {
+    Release {
+        formats,
+        ..release(id, target)
+    }
+}
+
+fn ordered(id: u64, colors: Vec<Color>) -> Release {
+    Release {
+        colors,
+        ..release(id, NEW)
+    }
+}
+
+fn under(release: Release, authorization: Authorization) -> Command {
+    Command::Start {
+        release,
+        authorization,
+    }
+}
+
+fn granted(color: Color, target: [u8; 32], until_us: u64) -> Authorization {
+    Authorization {
+        wave: Wave { zone: ZONE, color },
+        target,
+        until_us,
+    }
+}
+
+fn second_host_onto_third(world: &mut World, action: &Action) {
+    world.complete(action);
+    if action.host == host(2) {
+        let hosted = world.hosts.get_mut(&action.host).unwrap();
+        hosted.digest = Some(THIRD);
+        hosted.sequence = 1;
+        let (boot, sequence) = action.seen.unwrap();
+        assert_ne!([hosted.boot; 16], boot);
+        assert!(hosted.sequence + SEQUENCES_AHEAD < sequence);
+    }
+}
+
+fn halted_on_the_third_restart(first: Vec<([u8; 32], FormatSet)>, reason: Reason) -> (Gate, World) {
+    let mut world = World::new();
+    let fifth = Hosted {
+        placement: placed(5, A),
+        ..world.hosts[&host(1)].clone()
+    };
+    world.hosts.insert(host(5), fifth);
+    world.put(sixth(5, 3));
+    world.hosts.get_mut(&host(2)).unwrap().sequence = 2 * SEQUENCES_AHEAD;
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, listed(1, NEW, first))],
+        4,
+        second_host_onto_third,
+    );
+    assert_eq!(shown.restarts(), [(1, 1), (1, 5), (2, 2)]);
+    assert_eq!(shown.last(), (State::Halted, Some(reason)));
+    (gate, world)
+}
+
+fn resume_on_a_stale_report(first: Vec<([u8; 32], FormatSet)>, reason: Reason) {
+    let current = FormatSet::current();
+    let whole = vec![(OLD, current), (NEW, current), (THIRD, current)];
+    let (gate, mut world) = halted_on_the_third_restart(first, reason);
+    world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let rows = [
+        (
+            "a resume alone",
+            vec![Command::Resume],
+            vec![Decision::Accepted],
+        ),
+        (
+            "a resume beside a start of another id, refused for the unreleased restart",
+            vec![Command::Resume, start(A, listed(2, NEW, whole))],
+            vec![Decision::Accepted, Decision::Refused(Reason::Busy)],
+        ),
+    ];
+    for (row, commands, decisions) in rows {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let resumed = run(&mut gate, &mut world, commands, 3, World::complete);
+        assert_eq!(resumed.decisions, decisions, "{row}");
+        assert_eq!(
+            resumed.pairs,
+            [(1, State::Held, Some(Reason::Stale))],
+            "{row}"
+        );
+        assert_eq!(
+            resumed.restarts(),
+            [],
+            "{row}: no host restarts beside the build the release refuses"
+        );
+        world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+        let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
+        assert_eq!(fresh.last(), (State::Halted, Some(reason)), "{row}");
+        assert_eq!(fresh.restarts(), [], "{row}");
+    }
+}
+
+#[test]
+fn a_resume_while_the_offending_report_of_a_restarted_host_is_stale_holds_stale_behind_a_digest_halt()
+ {
+    let current = FormatSet::current();
+    resume_on_a_stale_report(vec![(OLD, current), (NEW, current)], Reason::Digest);
+}
+
+#[test]
+fn a_resume_while_the_offending_report_of_a_restarted_host_is_stale_holds_stale_behind_an_incompatible_halt()
+ {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame).writes.1;
+    let apart = set_with(Family::Frame, Versions::one(frame + 1));
+    let first = vec![(OLD, current), (NEW, current), (THIRD, apart)];
+    resume_on_a_stale_report(first, Reason::Incompatible);
+}
+
+#[test]
+fn a_successor_that_takes_the_halted_gate_s_record_holds_stale_on_the_restarted_host_s_stale_report()
+ {
+    let current = FormatSet::current();
+    let first = vec![(OLD, current), (NEW, current)];
+    let (gate, mut world) = halted_on_the_third_restart(first, Reason::Digest);
+    world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let mut successor = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    successor
+        .rebuild(gate.logged(), [], gate.handover(), world.now_us)
+        .unwrap();
+    assert_eq!(successor.halt(), Some(Reason::Digest));
+    let commands = vec![Command::Resume, renewal(A, release(1, NEW), 1)];
+    let resumed = run(&mut successor, &mut world, commands, 3, World::complete);
+    assert_eq!(resumed.decisions, [Decision::Accepted; 2]);
+    assert_eq!(resumed.pairs, [(1, State::Held, Some(Reason::Stale))]);
+    assert_eq!(resumed.restarts(), []);
+    world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+    let fresh = run(&mut successor, &mut world, vec![], 1, World::complete);
+    assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)));
+}
+
+#[test]
+fn a_host_under_restart_whose_last_report_is_stale_and_of_the_admission_s_boot_holds_no_admission()
+{
+    let mut world = World::new();
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        2,
+        World::complete,
+    );
+    assert_eq!(shown.restarts(), [(1, 1), (1, 5)]);
+    let unreleased = shown.actions[1];
+    let read = unreleased.seen.map(|(boot, _)| boot);
+    assert_eq!(read, Some([world.hosts[&host(1)].boot; 16]));
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    let beside = run(&mut gate, &mut world, vec![], 1, |_, _| {});
+    assert_eq!(beside.last(), (State::Admitting, None));
+    assert_eq!(beside.restarts(), [(2, 2)]);
+    let other = beside.actions[0];
+    assert_eq!(gate.deliverable(other.id, &world.observation()), Ok(()));
+}
+
+#[test]
+fn a_resume_beside_a_refused_start_holds_stale_where_the_offending_host_holds_no_restart() {
+    let mut world = World::new();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        1,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Refused(Reason::Digest)]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    let started = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        1,
+        World::complete,
+    );
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    let halted = run(&mut gate, &mut world, vec![], 1, World::complete);
+    assert_eq!(halted.last(), (State::Halted, Some(Reason::Digest)));
+
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    let ended = under(release(2, NEW), granted(A, NEW, world.now_us));
+    let batch = run(
+        &mut gate,
+        &mut world,
+        vec![Command::Resume, ended],
+        3,
+        World::complete,
+    );
+    assert_eq!(
+        batch.decisions,
+        [Decision::Accepted, Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(batch.pairs, [(1, State::Held, Some(Reason::Stale))]);
+    assert_eq!(batch.restarts(), []);
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
+    assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)));
+    assert_eq!(fresh.restarts(), []);
+}
+
+fn bounded(life_us: u64) -> Gate {
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, life_us).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
+    gate
+}
+
+fn back(release: Release, authorization: Authorization) -> Command {
+    Command::Rollback {
+        release,
+        authorization,
+    }
+}
+
+#[test]
+fn an_authorization_is_taken_up_to_the_longest_life_above_the_clock_and_refused_beyond_it() {
+    let now_us = World::new().now_us + STEP_US;
+    let wall_us = 1_798_000_000_000_000;
+    let refused = Decision::Refused(Reason::Authorization);
+    let rows = [
+        (
+            "an hour above the clock",
+            now_us + HOUR_US,
+            Decision::Accepted,
+        ),
+        ("the longest life", now_us + LIFE_US, Decision::Accepted),
+        ("one past the longest life", now_us + LIFE_US + 1, refused),
+        ("an hour above a wall clock", wall_us + HOUR_US, refused),
+        ("the largest end", u64::MAX, refused),
+    ];
+    for (row, until_us, decision) in rows {
+        for send in [under, back] {
+            let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+            let command = send(release(1, NEW), granted(A, NEW, until_us));
+            let shown = run(&mut gate, &mut world, vec![command], 2, World::complete);
+            assert_eq!(world.now_us, now_us + STEP_US, "{row}");
+            assert_eq!(shown.decisions, [decision], "{row}");
+            if decision == refused {
+                assert_eq!(
+                    shown.pairs,
+                    [(1, State::Idle, Some(Reason::NoWave))],
+                    "{row}"
+                );
+                assert_eq!(shown.restarts(), [], "{row}");
+                continue;
+            }
+            assert_eq!(shown.restarts(), [(1, 1), (1, 5)], "{row}");
+            world.complete(&shown.actions[1]);
+            world.later(until_us - world.now_us - 1);
+            let last = tick(&mut gate, &mut world, vec![]);
+            assert_eq!(admitted_pairs(&last), [(2, 2)], "{row}");
+            world.later(1);
+            let ended = tick(&mut gate, &mut world, vec![]);
+            assert_eq!(
+                (ended.state, ended.reason),
+                (State::Held, Some(Reason::Authorization)),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the_gate_holds() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    let first = under(release(1, NEW), granted(A, NEW, world.now_us + HOUR_US));
+    let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    let held = gate.installed().map(|(_, granted)| granted.until_us);
+    let far = under(
+        release(1, NEW),
+        granted(A, NEW, world.now_us + STEP_US + LIFE_US + 1),
+    );
+    let refused = run(&mut gate, &mut world, vec![far], 1, World::complete);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(gate.installed().map(|(_, granted)| granted.until_us), held);
+    let near = world.now_us + STEP_US + LIFE_US;
+    let renewed = run(
+        &mut gate,
+        &mut world,
+        vec![under(release(1, NEW), granted(A, NEW, near))],
+        1,
+        World::complete,
+    );
+    assert_eq!(renewed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        gate.installed().map(|(_, granted)| granted.until_us),
+        Some(near)
+    );
+}
+
+#[test]
+fn a_start_renews_a_lapsed_wave_on_a_successor_s_clock_three_days_behind_and_a_rollback_keeps_the_comparison()
+ {
+    let ahead_us = 72 * HOUR_US;
+    let mut world = World::new();
+    world.later(ahead_us);
+    let mut gate = bounded(LIFE_US);
+    let held = world.now_us + STEP_US + HOUR_US;
+    let first = under(release(1, NEW), granted(A, NEW, held));
+    let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    assert_eq!(shown.restarts(), [(1, 1)]);
+    let canary = shown.actions[0].id;
+
+    world.now_us -= ahead_us;
+    let bounds = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, LIFE_US).unwrap();
+    let mut successor = Gate::new(bounds);
+    successor
+        .rebuild(gate.logged(), [], gate.handover(), world.now_us)
+        .unwrap();
+    let near = world.now_us + STEP_US + HOUR_US;
+    assert!(near < held);
+    let accepted = Decision::Accepted;
+    let refused = Decision::Refused(Reason::Authorization);
+    let lapsed = Err(Reason::Authorization);
+    let start: fn(Release, Authorization) -> Command = under;
+    let rows = [
+        (
+            "the held start again, decided as new: its end lies beyond the longest life on this clock",
+            start,
+            held,
+            refused,
+            held,
+            lapsed,
+        ),
+        (
+            "a start inside the bound",
+            start,
+            near,
+            accepted,
+            near,
+            Ok(()),
+        ),
+        (
+            "a rollback inside the bound",
+            back,
+            near,
+            accepted,
+            held,
+            lapsed,
+        ),
+        (
+            "a start above the record's end",
+            start,
+            held + 1,
+            refused,
+            held,
+            lapsed,
+        ),
+    ];
+    for (row, send, until_us, decision, installed, delivery) in rows {
+        let (mut successor, mut world) = (successor.clone(), world.clone());
+        let command = send(release(1, NEW), granted(A, NEW, until_us));
+        let shown = run(
+            &mut successor,
+            &mut world,
+            vec![command],
+            1,
+            World::complete,
+        );
+        assert_eq!(shown.decisions, [decision], "{row}");
+        let end = successor.installed().map(|(_, granted)| granted.until_us);
+        assert_eq!(end, Some(installed), "{row}");
+        let answer = successor.deliverable(canary, &world.observation());
+        assert_eq!(answer, delivery, "{row}");
+    }
+}
+
+#[test]
+fn an_order_without_a_zone_color_reads_done_and_reaches_that_color_under_another_id_alone() {
+    let (mut gate, mut world) = (gate(), World::new());
+    let short = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, ordered(1, vec![A]))],
+        12,
+        World::complete,
+    );
+    assert_eq!(short.decisions, [Decision::Accepted]);
+    assert_eq!(short.restarts(), [(1, 1), (1, 5), (2, 2)]);
+    assert_eq!(short.last(), (State::Done, None));
+    assert_eq!(world.hosts[&host(3)].digest, Some(OLD));
+    assert_eq!(world.hosts[&host(4)].digest, Some(OLD));
+
+    let ways = [
+        (
+            "the installed id for the other color",
+            start(B, ordered(1, vec![A])),
+            Decision::Refused(Reason::Authorization),
+            Vec::<(u64, u32)>::new(),
+        ),
+        (
+            "the installed id with the color added",
+            start(B, ordered(1, vec![A, B])),
+            Decision::Refused(Reason::Authorization),
+            vec![],
+        ),
+        (
+            "another id with both colors, for the other color",
+            start(B, ordered(2, vec![A, B])),
+            Decision::Refused(Reason::Order),
+            vec![],
+        ),
+        (
+            "another id with both colors, for the first color",
+            start(A, ordered(2, vec![A, B])),
+            Decision::Accepted,
+            vec![(1, 1), (1, 5), (2, 2)],
+        ),
+        (
+            "another id with the other color alone",
+            start(B, ordered(2, vec![B])),
+            Decision::Accepted,
+            vec![(3, 3), (4, 4)],
+        ),
+    ];
+    for (way, command, decision, restarts) in ways {
+        let (mut gate, mut world) = (gate.clone(), world.clone());
+        let shown = run(&mut gate, &mut world, vec![command], 12, World::complete);
+        assert_eq!(shown.decisions, [decision], "{way}");
+        assert_eq!(shown.restarts(), restarts, "{way}");
+    }
+}
+
+#[test]
+fn a_color_no_zone_host_holds_reads_done_on_the_tick_of_its_start_with_no_restart() {
+    let absent = Color(9);
+    let (mut gate, mut world) = (gate(), World::new());
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(absent, ordered(1, vec![absent, A, B]))],
+        3,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    assert_eq!(shown.pairs, [(1, State::Done, None)]);
+    assert_eq!(shown.restarts(), []);
+    let (mut gate, mut world) = (super::gate(), World::new());
+    let skipped = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, ordered(1, vec![absent, A, B]))],
+        1,
+        World::complete,
+    );
+    assert_eq!(skipped.decisions, [Decision::Accepted]);
+    assert_eq!(skipped.restarts(), [(1, 1)]);
+}
+
+#[test]
+fn a_refused_format_list_names_the_digest_its_host_the_family_and_the_build_that_reads_less() {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame);
+    let above = frame.writes.1 + 1;
+    let writes_above = Versions {
+        reads: (frame.reads.0, above),
+        writes: (above, above),
+    };
+    let listed_with = |third: FormatSet| vec![(OLD, current), (NEW, current), (THIRD, third)];
+    let volume = current.versions(Family::VolumeRecord);
+    let beyond = volume.reads.1 + 1;
+    let mut both = Family::ALL.map(|family| current.versions(family));
+    both[Family::VolumeRecord.position()] = Versions {
+        reads: (volume.reads.0, beyond),
+        writes: (beyond, beyond),
+    };
+    both[Family::Frame.position()] = Versions::one(above);
+    let both_apart = FormatSet::new(both).unwrap();
+    assert!(Family::VolumeRecord.position() < Family::Frame.position());
+    let digest = |host: Option<Host>, digest: [u8; 32]| Detail::Digest { host, digest };
+    let apart = |refusal: FormatRefusal| Detail::Incompatible {
+        host: host(3),
+        digest: THIRD,
+        refusal,
+    };
+    let rows = [
+        (
+            "no set for the target",
+            vec![(OLD, current)],
+            Reason::Digest,
+            digest(None, NEW),
+        ),
+        (
+            "no set for a reported digest",
+            vec![(OLD, current), (NEW, current)],
+            Reason::Digest,
+            digest(Some(host(3)), THIRD),
+        ),
+        (
+            "two unequal sets for a reported digest",
+            vec![
+                (OLD, current),
+                (NEW, current),
+                (THIRD, current),
+                (THIRD, set_with(Family::Frame, writes_above)),
+            ],
+            Reason::Digest,
+            digest(Some(host(3)), THIRD),
+        ),
+        (
+            "the reported build reads less than the target writes",
+            listed_with(set_with(Family::Frame, Versions::one(above))),
+            Reason::Incompatible,
+            apart(FormatRefusal::PresentReads(Family::Frame)),
+        ),
+        (
+            "the target reads less than the reported build writes",
+            listed_with(set_with(Family::Frame, writes_above)),
+            Reason::Incompatible,
+            apart(FormatRefusal::TargetReads(Family::Frame)),
+        ),
+        (
+            "two families fail and the earlier one of the table is named",
+            listed_with(both_apart),
+            Reason::Incompatible,
+            apart(FormatRefusal::TargetReads(Family::VolumeRecord)),
+        ),
+    ];
+    for (row, formats, reason, detail) in rows {
+        for send in [under, back] {
+            let mut world = World::new();
+            world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+            let command = send(listed(1, NEW, formats.clone()), granted(A, NEW, 1_000_000));
+            let outcome = tick(&mut gate(), &mut world, vec![command.clone()]);
+            assert_eq!(outcome.decisions, [Decision::Refused(reason)], "{row}");
+            assert_eq!(outcome.details, [Some(detail)], "{row}");
+            if detail == digest(None, NEW) {
+                continue;
+            }
+            world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+            let unread = tick(&mut gate(), &mut world, vec![command]);
+            assert_eq!(unread.decisions, [Decision::Accepted], "{row}");
+            assert_eq!(unread.details, [None], "{row}");
+        }
+    }
+    let mut world = World::new();
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+    let ended = under(release(1, NEW), granted(A, NEW, world.now_us));
+    let outcome = tick(&mut gate(), &mut world, vec![ended]);
+    assert_eq!(
+        outcome.decisions,
+        [Decision::Refused(Reason::Authorization)]
+    );
+    assert_eq!(outcome.details, [None]);
+}
+
+fn successor_of(gate: &Gate, now_us: u64) -> Gate {
+    let bounds = Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, LIFE_US).unwrap();
+    let mut successor = Gate::new(bounds);
+    successor
+        .rebuild(gate.logged(), [], gate.handover(), now_us)
+        .unwrap();
+    successor
+}
+
+fn end_of(gate: &Gate) -> Option<u64> {
+    gate.installed().map(|(_, granted)| granted.until_us)
+}
+
+#[test]
+fn a_rollback_at_or_below_an_expiry_its_wave_has_held_leaves_a_halt_behind_a_lower_renewal() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    let first = world.now_us + STEP_US + HOUR_US;
+    let replaced = back(release(1, NEW), granted(A, NEW, first));
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![replaced.clone()],
+        1,
+        World::complete,
+    );
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    let canary = shown.actions[0].id;
+    let halted = Some(Reason::StoreRegression);
+    let mut held = first;
+    let mut copy = replaced;
+    for succession in 1..=2 {
+        let mut successor = successor_of(&gate, world.now_us);
+        let lower = world.now_us + STEP_US + HOUR_US / 2;
+        assert!(lower < held, "succession {succession}");
+        let renewal = under(release(1, NEW), granted(A, NEW, lower));
+        let renewed = run(
+            &mut successor,
+            &mut world,
+            vec![renewal],
+            1,
+            World::complete,
+        );
+        assert_eq!(
+            renewed.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+
+        world.inputs.store_alarm = true;
+        let alarmed = run(&mut successor, &mut world, vec![], 1, World::complete);
+        assert_eq!(
+            alarmed.last(),
+            (State::Halted, halted),
+            "succession {succession}"
+        );
+        world.inputs.store_alarm = false;
+        let copied = run(&mut successor, &mut world, vec![copy], 1, World::complete);
+        assert_eq!(
+            copied.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(successor.halt(), halted, "succession {succession}");
+        assert_eq!(end_of(&successor), Some(lower), "succession {succession}");
+        let delivery = successor.deliverable(canary, &world.observation());
+        assert_eq!(delivery, Err(Reason::Halted), "succession {succession}");
+
+        held += 1;
+        let above = back(release(1, NEW), granted(A, NEW, held));
+        let installed = run(
+            &mut successor,
+            &mut world,
+            vec![above.clone()],
+            1,
+            World::complete,
+        );
+        assert_eq!(
+            installed.decisions,
+            [Decision::Accepted],
+            "succession {succession}"
+        );
+        assert_eq!(successor.halt(), None, "succession {succession}");
+        assert_eq!(end_of(&successor), Some(held), "succession {succession}");
+        (gate, copy) = (successor, above);
+    }
+}
+
+fn two_restarts_in_flight_and_a_build_halt(
+    first: Vec<([u8; 32], FormatSet)>,
+    reason: Reason,
+) -> (Gate, World, [Action; 2]) {
+    let mut world = World::new();
+    let fifth = Hosted {
+        placement: placed(5, A),
+        ..world.hosts[&host(1)].clone()
+    };
+    world.hosts.insert(host(5), fifth);
+    world.put(sixth(5, 3));
+    world.hosts.get_mut(&host(2)).unwrap().sequence = 2 * SEQUENCES_AHEAD;
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, listed(1, NEW, first))],
+        3,
+        World::complete,
+    );
+    assert_eq!(shown.restarts(), [(1, 1), (1, 5), (2, 2)]);
+    world.later(1);
+    let beside = tick(&mut gate, &mut world, vec![]);
+    assert_eq!(admitted_pairs(&beside), [(5, 6)]);
+    let returned = shown.actions[2];
+    world.later(1);
+    second_host_onto_third(&mut world, &returned);
+    world.hosts.get_mut(&host(2)).unwrap().fresh = false;
+    let unread = gate.deliverable(beside.admitted[0].id, &world.observation());
+    assert_eq!(unread, Err(Reason::Stale));
+    world.hosts.get_mut(&host(2)).unwrap().fresh = true;
+    let halted = tick(&mut gate, &mut world, vec![]);
+    assert_eq!((halted.state, halted.reason), (State::Halted, Some(reason)));
+    (gate, world, [returned, beside.admitted[0]])
+}
+
+fn replaced_by_a_process_that_names_no_build(world: &mut World, number: u64) {
+    let hosted = world.hosts.get_mut(&host(number)).unwrap();
+    hosted.digest = None;
+    hosted.boot += 1;
+    hosted.sequence = 1;
+}
+
+fn a_later_report_with_no_build_keeps_the_exemption_ended(
+    first: Vec<([u8; 32], FormatSet)>,
+    reason: Reason,
+) {
+    let (gate, mut world, [returned, other]) =
+        two_restarts_in_flight_and_a_build_halt(first.clone(), reason);
+    replaced_by_a_process_that_names_no_build(&mut world, 2);
+    let boot = [world.hosts[&host(2)].boot; 16];
+    assert!(returned.seen.is_some_and(|(read, _)| read != boot));
+    let mut taken = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    taken
+        .rebuild(gate.logged(), [], gate.handover(), world.now_us)
+        .unwrap();
+    let gates = [
+        ("the gate that read the build", gate, vec![Command::Resume]),
+        (
+            "a successor that took its record",
+            taken,
+            vec![Command::Resume, renewal(A, listed(1, NEW, first), 1)],
+        ),
+    ];
+    for (row, mut gate, commands) in gates {
+        let mut world = world.clone();
+        let held = run(&mut gate, &mut world, commands, 2, |_, _| {});
+        assert_eq!(held.pairs, [(1, State::Held, Some(Reason::Stale))], "{row}");
+        assert_eq!(held.restarts(), [], "{row}");
+        let delivery = gate.deliverable(other.id, &world.observation());
+        assert_eq!(delivery, Err(Reason::Stale), "{row}");
+
+        world.entry(6).exit = exit(other.id, resumed());
+        let backoff = run(&mut gate, &mut world, vec![], 1, |_, _| {});
+        assert_eq!(
+            backoff.last(),
+            (State::Held, Some(Reason::Resumed)),
+            "{row}"
+        );
+        world.later(100);
+        let retried = run(&mut gate, &mut world, vec![], 1, |_, _| {});
+        assert_eq!(retried.last(), (State::Held, Some(Reason::Stale)), "{row}");
+        assert_eq!(retried.restarts(), [], "{row}");
+        let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        assert_eq!(unreleased, [returned.id, other.id], "{row}");
+
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(NEW);
+        let named = run(&mut gate, &mut world, vec![], 1, |_, _| {});
+        assert_eq!(named.last(), (State::Admitting, None), "{row}");
+        assert_eq!(named.restarts(), [(5, 6)], "{row}");
+        assert_eq!(named.actions[0].retry, 1, "{row}");
+    }
+}
+
+#[test]
+fn a_report_with_no_build_behind_a_refused_one_keeps_a_restarted_host_s_exemption_ended_for_a_digest_halt()
+ {
+    let current = FormatSet::current();
+    let first = vec![(OLD, current), (NEW, current)];
+    a_later_report_with_no_build_keeps_the_exemption_ended(first, Reason::Digest);
+}
+
+#[test]
+fn a_report_with_no_build_behind_a_refused_one_keeps_a_restarted_host_s_exemption_ended_for_an_incompatible_halt()
+ {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame).writes.1;
+    let apart = set_with(Family::Frame, Versions::one(frame + 1));
+    let first = vec![(OLD, current), (NEW, current), (THIRD, apart)];
+    a_later_report_with_no_build_keeps_the_exemption_ended(first, Reason::Incompatible);
+}
+
+#[test]
+fn a_host_that_returned_on_the_target_under_another_boot_holds_the_wave_while_its_report_is_stale()
+{
+    let mut world = World::new();
+    let mut gate = super::rules::gate_with(2, 1);
+    let shown = run(
+        &mut gate,
+        &mut world,
+        vec![start(A, release(1, NEW))],
+        2,
+        World::complete,
+    );
+    assert_eq!(shown.restarts(), [(1, 1), (1, 5)]);
+    let unreleased = shown.actions[1];
+    world.complete(&unreleased);
+    let (boot, sequence) = unreleased.seen.unwrap();
+    let hosted = world.hosts.get_mut(&host(1)).unwrap();
+    hosted.sequence = 1;
+    hosted.fresh = false;
+    assert_eq!(hosted.digest, Some(NEW));
+    assert_ne!([hosted.boot; 16], boot);
+    let stale = run(&mut gate, &mut world, vec![], 2, |_, _| {});
+    assert!(world.hosts[&host(1)].sequence < sequence);
+    assert_eq!(stale.pairs, [(1, State::Held, Some(Reason::Stale))]);
+    assert_eq!(stale.restarts(), []);
+    assert_eq!(gate.halt(), None);
+    world.hosts.get_mut(&host(1)).unwrap().fresh = true;
+    let fresh = run(&mut gate, &mut world, vec![], 1, |_, _| {});
+    assert_eq!(fresh.last(), (State::Admitting, None));
+    assert_eq!(fresh.restarts(), [(2, 2)]);
+}
+
+#[test]
+fn an_installed_release_reaches_a_later_color_only_behind_the_empty_wave_of_an_absent_color() {
+    let absent = Color(9);
+    let order = || ordered(1, vec![A, absent, B]);
+    let grant = |color: Color| granted(color, NEW, 1_000_000_000);
+    for send in [under, back] {
+        let (mut gate, mut world) = (gate(), World::new());
+        let first = run(
+            &mut gate,
+            &mut world,
+            vec![send(order(), grant(A))],
+            12,
+            World::complete,
+        );
+        assert_eq!(first.restarts(), [(1, 1), (1, 5), (2, 2)]);
+        assert_eq!(first.last(), (State::Done, None));
+        let early = run(
+            &mut gate,
+            &mut world,
+            vec![send(order(), grant(B))],
+            1,
+            World::complete,
+        );
+        assert_eq!(early.decisions, [Decision::Refused(Reason::Order)]);
+        assert_eq!(early.restarts(), []);
+        let empty = run(
+            &mut gate,
+            &mut world,
+            vec![send(order(), grant(absent))],
+            1,
+            World::complete,
+        );
+        assert_eq!(empty.decisions, [Decision::Accepted]);
+        assert_eq!(empty.pairs, [(1, State::Done, None)]);
+        assert_eq!(empty.restarts(), []);
+        let last = run(
+            &mut gate,
+            &mut world,
+            vec![send(order(), grant(B))],
+            12,
+            World::complete,
+        );
+        assert_eq!(last.decisions, [Decision::Accepted]);
+        assert_eq!(last.restarts(), [(3, 3), (4, 4)]);
+        assert_eq!(last.last(), (State::Done, None));
+    }
+}
+
+#[test]
+fn a_start_at_or_below_the_held_expiry_installs_nothing_on_a_wave_that_is_not_lapsed() {
+    let (mut gate, mut world) = (bounded(LIFE_US), World::new());
+    let held = world.now_us + STEP_US + HOUR_US;
+    let first = under(release(1, NEW), granted(A, NEW, held));
+    let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    let earlier = under(release(1, NEW), granted(A, NEW, held - 1));
+    let copied = run(&mut gate, &mut world, vec![earlier], 1, World::complete);
+    assert_eq!(copied.decisions, [Decision::Accepted]);
+    assert_eq!(end_of(&gate), Some(held));
+    assert_eq!(gate.halt(), None);
+}
