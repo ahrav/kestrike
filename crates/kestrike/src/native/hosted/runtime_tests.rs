@@ -2,7 +2,6 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
-use std::cell::OnceCell;
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -34,7 +33,7 @@ use super::trust::client_inventory;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
 use crate::native::burst_tests::Containment;
-use crate::native::mock::{self, Counted};
+use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
@@ -43,7 +42,7 @@ use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, PollReport, Received, SessionObserved,
+    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
     SessionState, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
@@ -2861,46 +2860,39 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
-/// Behind a containment the stop makes no close, and the port takes no frame. Over the native transport on a mock port, the port announces a reset behind the first turn and the second turn's service runs a recovery, which loses the link in each run. Under a watch that could not arm, the recovery is refused and nothing is asked: the stop closes the driver, and the close's report reads no send, since no session stands over a mock port and the engine holds no get. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread: the stop makes no close. The turns behind the containment go on, and the port refuses each send and each receive of theirs, so a body stopped directly behind the recovery's turn and one stopped three turns later read alike, in the frames the port took among the rest.
+/// Behind a containment the stop closes its driver on a lost link, and the port takes no frame. Over the native transport on a mock port, the port announces a reset behind the first turn and the second turn's service runs a recovery. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread. The link reads lost behind the body's return, as it stood at the close: on such a link the burst refuses each send before it builds a frame. A body stopped directly behind the recovery's turn and one stopped three turns later read alike, in the count of the frames the port took among the rest. The control is a recovery whose stop of the port is not proven and whose watchdog asked nothing: its link is lost as well and its port took the same count. No frame falls due in the turns behind the recovery, since the resend of the opening frame lies five milliseconds out, and the engine holds no get over a mock port, so the count shows no offer that the lost link refused; that refusal is the burst's own, which `an_unproven_stop_loses_the_link_and_keeps_memory_held` holds.
 ///
-/// The case rejects a port's loan whose third word answers false whatever its recovery asked, and one whose word reads the lost link in the place of the ask.
+/// The case rejects a recovery whose watchdog asked to contain and which leaves the link up or down for the stop's close.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stop_behind_a_recovery_whose_watchdog_asked_to_contain_makes_no_close() {
-    let stopped = |watch: RecoveryWatch, turns: u32| {
-        let kept = OnceCell::new();
-        let keep = |handle: &Handle| {
-            let _ = kept.set(handle.clone());
-        };
+fn a_stop_behind_a_containment_closes_its_driver_on_a_lost_link_and_the_port_takes_no_frame() {
+    let stopped = |port: fn(&mut MockPort), watch: RecoveryWatch, turns: u32| {
         let step = |script: &Counted, _: &Handle, turn: u32| {
             script.reset.set(turn == 1);
             turn < turns
         };
-        let (link, report) = over_watched_mock_port(SIX, |_| {}, watch, keep, step);
-        let closed = kept.get().expect("the body lent its handle").close_sends();
-        let asked = report.episode.containment_requested;
-        (link, asked, closed, report.sent)
+        let (link, report) = over_watched_mock_port(SIX, port, watch, |_| {}, step);
+        (link, report.episode.containment_requested, report.sent)
     };
-    let (link, asked, closed, _) = stopped(mock::unarmed_watch(), 5);
-    assert_eq!(
-        (link, asked, closed),
-        (Link::Lost, false, Some(PollReport::default())),
-        "the control: a link lost with nothing asked, and the close behind it"
-    );
     let expired = || RecoveryWatch::new(Duration::ZERO, Arc::<Containment>::default());
-    let at_once = stopped(expired(), 2);
+    let at_once = stopped(|_| {}, expired(), 2);
     assert_eq!(
-        (at_once.0, at_once.1, at_once.2),
-        (Link::Lost, true, None),
-        "a recovery whose watchdog asked to contain, and no close behind it"
+        (at_once.0, at_once.1),
+        (Link::Lost, true),
+        "the link at the close behind a recovery whose watchdog asked to contain"
     );
     assert_eq!(
-        stopped(expired(), 5),
+        stopped(|_| {}, expired(), 5),
         at_once,
         "three turns more behind the containment, and the frames the port took"
+    );
+    assert_eq!(
+        stopped(|port| port.proven_stops = 0, mock::watch(), 5),
+        (Link::Lost, false, at_once.2),
+        "the control: a link lost with nothing asked of the watchdog"
     );
 }
 

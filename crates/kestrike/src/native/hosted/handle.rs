@@ -19,8 +19,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::burst::PortCounts;
 use super::lock::{Monotonic, Shared};
-#[cfg(test)]
-use crate::net::PollReport;
 use crate::net::driver::{self, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
 use crate::storage::{CacheVersion, serialize_before_sample};
@@ -85,9 +83,6 @@ struct Turns {
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
-    /// The report of the sends of the driver's close, once the polling side's body made that close; absent while the body turns and where it made none.
-    #[cfg(test)]
-    closed: Option<PollReport>,
 }
 
 /// What a case reads behind the return of the polling side's body, where the driver is closed or dropped, and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
@@ -242,20 +237,6 @@ impl Shell {
         turns.left_behind
     }
 
-    /// Notes the report of the sends of the driver's close, which the polling side's body made.
-    #[cfg(test)]
-    pub(crate) fn closed(&self, sends: PollReport) {
-        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.closed = Some(sends);
-    }
-
-    /// The report of the sends of the driver's close, or `None` where the polling side's body has made none.
-    #[cfg(test)]
-    pub(crate) fn close_sends(&self) -> Option<PollReport> {
-        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.closed
-    }
-
     /// A handle to this shell's requests.
     pub(crate) fn handle(self: &Arc<Self>) -> Handle {
         Handle {
@@ -361,12 +342,6 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
         self.shell.left_behind()
-    }
-
-    /// The report of the sends of the driver's close, which stays readable behind the runtime's stop: `None` where the polling side's body made no close.
-    #[cfg(test)]
-    pub(crate) fn close_sends(&self) -> Option<PollReport> {
-        self.shell.close_sends()
     }
 
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
