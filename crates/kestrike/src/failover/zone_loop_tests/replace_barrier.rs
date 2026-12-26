@@ -560,7 +560,7 @@ fn bar_marked_writes_its_mark_into_an_unmarked_receipt_and_keeps_a_standing_one(
 
 #[test]
 fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
-    use crate::failover::loss::{FenceMark, MARK_WRITER, RECEIPT_LEN, Receipt};
+    use crate::failover::loss::{FenceMark, RECEIPT_LEN, Receipt, WriterHeld};
     use crate::failover::records::{CodecError, SuccessorRule};
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
@@ -580,7 +580,7 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
         [Key::Shard(shard(1)), receipt].map(|key| store.commit_count(&key))
     };
     let before = commits(&cell);
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let refused = peer.bar_marked(&gate, &witness, Some(mark)).map(drop);
     let mut client = reconciler_client(cell.store());
     let read = client.read::<Receipt>(receipt).unwrap();
@@ -590,7 +590,7 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
     };
     let replaced = client.replace(&read, marked.clone()).map(drop);
     let batched = client.replace_all([(&read, marked.clone())]);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(
         refused,
         Err(ReconcileError::Store(StoreError::Successor(
@@ -620,14 +620,14 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
         fence: Some(mark),
         ..read.value().clone()
     };
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let made = client.create(receipt, created.clone()).map(drop);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(made, Err(StoreError::Codec(CodecError::Version)));
     let kept = client.replace(&read, marked.clone()).unwrap();
-    MARK_WRITER.set(false);
+    let writer_held = WriterHeld::set();
     let again = client.replace(&kept, marked).map(drop);
-    MARK_WRITER.set(true);
+    drop(writer_held);
     assert_eq!(again, Ok(()), "a write-back over a stored mark keeps it");
 }
 
@@ -1078,6 +1078,42 @@ fn a_flip_s_mark_keeps_a_gone_entry_whose_older_attach_the_flip_ends() {
             [(Ended, Some(instance(third.get()))), (Detach, None)]
         );
         assert_eq!(held.events.len(), MAX_EVENTS);
+    }
+}
+
+#[test]
+fn a_flip_marks_each_ended_host_whichever_of_them_stands_first_in_the_record() {
+    use crate::failover::records::MAX_EVENTS;
+    use EventKind::{Attach, Detach, Ended, Gone};
+    for own_first in [true, false] {
+        let (cell, lost) = flip_tick();
+        let free = unrecorded_hosts(&cell, lost.active);
+        let (own, third) = (free[0], free[1]);
+        let bound = |host: Host| Some(instance(host.get()));
+        plant_record(&cell, lost.active, |held| {
+            let era = held.events[0].era;
+            let mut ended = [(Ended, own, bound(own)), (Ended, third, bound(third))];
+            if !own_first {
+                ended.reverse();
+            }
+            let older = [(Attach, own, None), (Gone, own, bound(own))];
+            for (kind, host, bound) in older.into_iter().chain(ended) {
+                held.push(kind, host, era).unwrap();
+                held.events.last_mut().unwrap().instance = bound;
+            }
+            while held.events.len() < MAX_EVENTS - 1 {
+                held.push(Detach, host(910), era).unwrap();
+            }
+        });
+        let flip = looked_up_flip(&cell);
+        let row = format!("the host with its own gone entry first {own_first}");
+        assert!(matches!(flip, Ok(Flip::Flipped(_))), "{row}: {flip:?}");
+        let held = record_of(&cell, lost.active);
+        for host in [own, third] {
+            let entry = held.marked(host).map(|(_, instance)| instance);
+            assert_eq!(entry, bound(host), "{row}: {host:?}: {held:?}");
+        }
+        assert_eq!(held.events.len(), MAX_EVENTS, "{row}");
     }
 }
 
@@ -2127,12 +2163,12 @@ impl Ahead {
             }
             Self::Attacher => {
                 let gate = StandbyGate::qualified();
-                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let bounds =
+                    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
                 let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
                 assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
                 let moved = vec![(spare.1, MoveId::new([7; 16]))];
-                let restored =
-                    (cell.zone).rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+                let restored = (cell.zone).rebuild_deploy(Vec::new(), moved, None, cell.now_us);
                 assert_eq!(restored, Some(Ok(())));
             }
             Self::Budget => {
@@ -2540,6 +2576,40 @@ fn restarted_behind_a_committed_flip() -> (Cell, Lost, InstanceId) {
     assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
     cell.restart();
     (cell, lost, owner)
+}
+
+#[test]
+fn a_leftover_detach_whose_clock_reads_a_tick_past_its_survey_waits_for_a_tick_that_reads_inside() {
+    let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
+    cell.stall_us = Some(cell.bounds.config().tick_us);
+    for tick in 0..6 {
+        let late = turn(&mut cell);
+        assert_eq!(late.detaches, [], "tick {tick}");
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(attached(&cell, lost.active).contains(&owner));
+    cell.stall_us = Some(0);
+    let sent = turn(&mut cell);
+    assert_eq!(sent.detaches, [(lost.active, owner)]);
+    assert!(!attached(&cell, lost.active).contains(&owner));
+}
+
+#[test]
+fn a_fence_s_detach_whose_clock_reads_a_tick_past_its_survey_waits_for_a_tick_that_reads_inside() {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    cell.stall_us = Some(cell.bounds.config().tick_us);
+    for tick in 0..3 {
+        let late = turn(&mut cell);
+        assert_eq!(late.detaches, [], "tick {tick}");
+        let overrun = Some(Verdict::Wait(Reason::Overrun));
+        assert_eq!(verdict(&late), overrun, "tick {tick}");
+    }
+    assert!(attached(&cell, lost.active).contains(&owner));
+    cell.stall_us = Some(0);
+    let sent = turn(&mut cell);
+    assert_eq!(sent.detaches, [(lost.active, owner)]);
 }
 
 #[test]

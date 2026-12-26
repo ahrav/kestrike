@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -31,8 +31,9 @@ use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
-    Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Slot, Start, StartError, Step, Stream, Streams, Unserved, answered, check,
+    credential as credential_of, free_hugepages, native, native_stages, notified, parse,
+    run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -4497,6 +4498,45 @@ fn a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_star
     });
 }
 
+/// The step of the lines' helper, on the case's own thread and with a
+/// channel the case owns: a job that returns past the deadline it was
+/// given sends nothing, whatever it returned, and a job whose deadline
+/// stands far ahead sends what it returned. The late job sleeps until its
+/// own clock reads past its deadline, and the case reads the channel once
+/// the step has returned, so no order of two threads decides it. A step
+/// that sends whatever its job returned leaves the late job's value in
+/// the channel.
+#[test]
+fn a_job_that_returns_past_its_deadline_sends_nothing_and_one_far_ahead_of_it_sends_its_value() {
+    let (done, returned) = mpsc::sync_channel(1);
+    let until = Instant::now() + Duration::from_millis(5);
+    let late = || {
+        while Instant::now() <= until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        "late"
+    };
+    answered(until, late, &done);
+    let unsent = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(returned.try_recv(), unsent, "a job past its deadline");
+    answered(Instant::now() + DEADLINE, || "timely", &done);
+    assert_eq!(returned.try_recv(), Ok("timely"), "a job far ahead");
+}
+
+/// A bound that the clock cannot add to its reading answers `None` with
+/// no job run: the wait starts no helper thread for it. An addition that
+/// is not checked panics on the calling thread there.
+#[test]
+fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
+    let ran = Arc::new(AtomicBool::new(false));
+    let job = {
+        let ran = Arc::clone(&ran);
+        move || ran.store(true, Ordering::SeqCst)
+    };
+    assert_eq!(within(Duration::MAX, job), None);
+    assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+}
+
 /// A served start whose ready goes unreported while its error stream is a
 /// pipe with no room that nothing reads: the start ends with the failed
 /// verdict, its end record is published though the line that says why
@@ -5089,6 +5129,36 @@ fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records
         assert_eq!(value(&record(&client.state, "ready"), "run"), RUN, "{name}");
         assert_eq!(value(&record(&client.state, "end"), "run"), RUN, "{name}");
     }
+}
+
+/// A start leaves a record's displaced name alone. A whole record of the start's user with one link stands
+/// under `ready.displaced` and under `end.displaced`, the names an exchanging write of those records would
+/// leave a displaced entry under, in a state directory that holds no staged record. The start is admitted, so
+/// its sweep keeps no entry and it is refused for none, and each file keeps its bytes and its inode.
+#[test]
+fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_beside_it() {
+    let [(_, ready), (_, end)] = published_records();
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    let entries = [("ready.displaced", ready), ("end.displaced", end)];
+    let stood = entries.each_ref().map(|(name, bytes)| {
+        staged_record(&client.state.join(name), bytes);
+        std::fs::metadata(client.state.join(name)).unwrap().ino()
+    });
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+    let left = entries.each_ref().map(|(name, bytes)| {
+        let path = client.state.join(name);
+        let held = std::fs::read(&path).ok().map(|held| &held == bytes);
+        (held, std::fs::metadata(&path).ok().map(|meta| meta.ino()))
+    });
+    assert_eq!(admitted, Ok(()), "the start is admitted");
+    assert_eq!(
+        left,
+        stood.map(|inode| (Some(true), Some(inode))),
+        "each displaced name's file: its bytes and its inode"
+    );
 }
 
 #[test]

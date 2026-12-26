@@ -37,7 +37,8 @@ pub(crate) enum Plant {
     ShardRereadBeforeVolume,
     /// Step 1 accepts a shard record that names another owner or another active volume.
     NoDeposition,
-    /// Step 2 skips its two last checks: of the named checkpoint against the layout and of the page cap.
+    /// The restart skips its two checks of a record it could not complete on, of the named checkpoint against the
+    /// layout and of the page cap, at step 2 and on the lineage arm's last shard read.
     NoPreflight,
 }
 
@@ -186,6 +187,42 @@ pub(crate) fn below_the_empty_page() -> std::num::NonZeroU32 {
 /// A page cap at the encoded empty coverage page, the lowest cap the fencing admits.
 pub(crate) fn at_the_empty_page() -> std::num::NonZeroU32 {
     below_the_empty_page().checked_add(1).unwrap()
+}
+
+/// `record` with its checkpoint named again under the next capture at `slot`: a later identity than the one `record`
+/// names, which a store client that last saw `record`'s checkpoint admits on its next read.
+pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
+    let named = record.checkpoint.expect("the record names a checkpoint");
+    ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot,
+            capture: named.capture + 1,
+            ..named
+        }),
+        ..record
+    }
+}
+
+/// [`named_later_at`] with the checkpoint's unit count set to `units`.
+pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> ShardRecord {
+    let later = named_later_at(record, slot);
+    ShardRecord {
+        checkpoint: later
+            .checkpoint
+            .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+/// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
+/// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
+/// freshly seeded store fenced no page.
+pub(crate) fn fences(store: &Shared) -> Vec<u64> {
+    use crate::storage::store_tests::{page, stored};
+    let (_, record) = stored(store);
+    (0..record.pages.get())
+        .map(|at| page(store, at).fence)
+        .collect()
 }
 
 pub(crate) fn holder(pair: Pair, cntlid: u16) -> Registrant {
@@ -1243,9 +1280,10 @@ fn refuses_every_row(
             );
         }
         if let Some(target) = refused.flip {
-            let admitted = Retirement::new(volume_id(), Role::Active, target, Trigger::Events)
-                .unwrap()
-                .admit(&after);
+            let admitted =
+                Retirement::new(shard(), volume_id(), Role::Active, target, Trigger::Events)
+                    .unwrap()
+                    .admit(&after);
             let expected = if row.moved {
                 Err(Stale::Target)
             } else {
