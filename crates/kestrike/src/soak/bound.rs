@@ -374,6 +374,22 @@ pub fn startup_notice(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, STARTUP_PATIENCE);
 }
 
+/// `started` calls `initialize` with an empty log, writes a nonempty log to `error` as one record with a timeout
+/// of `patience`, and returns `initialize`'s result even if the write fails.
+pub(super) fn started<T, E>(
+    error: std::os::fd::BorrowedFd<'_>,
+    patience: Duration,
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut log = String::new();
+    let initialized = initialize(&mut log);
+    if !log.is_empty() {
+        let lines = log.strip_suffix('\n').unwrap_or(&log);
+        let _ = said(error, &lines, patience);
+    }
+    initialized
+}
+
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
 /// The hardware cases reach the soak's bounded line writer through this entry.
 ///
@@ -701,11 +717,18 @@ fn bound_run<W: Write>(
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
     };
-    let env = match Environment::initialize(&EnvConfig {
+    let native = EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
-    }) {
+    };
+    let initialized = {
+        use std::os::fd::AsFd;
+        started(std::io::stderr().as_fd(), SMOKE.patience, |log| {
+            Environment::initialize_reserved(&native, &mut None, Some(log))
+        })
+    };
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(early_exit(

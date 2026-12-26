@@ -13,7 +13,7 @@ use crate::storage::device::isolated;
 const BOUND: Duration = Duration::from_millis(100);
 const SLACK: Duration = Duration::from_secs(5);
 const SETTLED: Duration = Duration::from_secs(60);
-const FILL: u8 = b'.';
+pub(super) const FILL: u8 = b'.';
 const LATE: &str = "the write did not end within 100ms";
 
 fn child(name: &str, body: fn()) {
@@ -26,7 +26,7 @@ fn past(instant: Instant) {
     }
 }
 
-fn pipe() -> (std::fs::File, std::fs::File) {
+pub(super) fn pipe() -> (std::fs::File, std::fs::File) {
     let (reader, writer) = std::io::pipe().unwrap();
     let reader = std::fs::File::from(OwnedFd::from(reader));
     (reader, std::fs::File::from(OwnedFd::from(writer)))
@@ -46,7 +46,7 @@ fn polled(end: &std::fs::File, events: libc::c_short, within: Duration) -> libc:
     end.revents
 }
 
-fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
+pub(super) fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
     let (reader, mut writer) = pipe();
     // SAFETY: `writer` is an open pipe descriptor, and `F_GETPIPE_SZ` takes no third argument.
     let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
@@ -93,7 +93,7 @@ fn unwaited() -> bool {
     }
 }
 
-fn drained(mut reader: std::fs::File) -> Vec<u8> {
+pub(super) fn drained(mut reader: std::fs::File) -> Vec<u8> {
     assert!(hung_up(&reader), "a write end of the pipe stayed open");
     let mut left = Vec::new();
     reader.read_to_end(&mut left).unwrap();

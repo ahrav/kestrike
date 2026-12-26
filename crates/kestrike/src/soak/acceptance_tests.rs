@@ -4497,6 +4497,65 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 }
 
 #[test]
+fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startup_s_result_returns()
+{
+    use std::os::fd::AsFd;
+
+    use super::bound::started;
+    use super::output_tests::{FILL, drained, filled, pipe};
+    const BOUND: Duration = Duration::from_millis(100);
+    const SLACK: Duration = Duration::from_secs(5);
+    const LOG: &str = "EAL: a line of the startup\nEAL: its last line\n";
+    let (reader, writer, fill) = filled(0);
+    let stream = writer.try_clone().unwrap();
+    let (ended, heard) = std::sync::mpsc::channel();
+    let startup = std::thread::spawn(move || {
+        let starting = Instant::now();
+        let initialized = started(stream.as_fd(), BOUND, |log| {
+            log.push_str(LOG);
+            Ok::<_, String>("the startup's result")
+        });
+        let _ = ended.send((initialized, starting.elapsed()));
+    });
+    let Ok((initialized, took)) = heard.recv_timeout(SLACK) else {
+        // The drop of the read end fails the write the startup still waits in, so its thread ends.
+        drop(reader);
+        let _ = startup.join();
+        panic!("the startup's log waited on its reader past {SLACK:?}, with a bound of {BOUND:?}");
+    };
+    startup.join().unwrap();
+    assert_eq!(initialized, Ok("the startup's result"));
+    assert!(
+        took >= BOUND,
+        "the log's write ended {took:?} into a bound of {BOUND:?}"
+    );
+    drop(writer);
+    assert_eq!(
+        drained(reader),
+        vec![FILL; fill],
+        "no byte of the log lands behind its bound"
+    );
+    let (reader, writer) = pipe();
+    let failed = started(writer.as_fd(), SLACK, |log| {
+        log.push_str(LOG);
+        Err::<(), _>("the startup's error")
+    });
+    assert_eq!(failed, Err("the startup's error"));
+    let unended = started(writer.as_fd(), SLACK, |log| {
+        log.push_str("a log with no line feed");
+        Ok::<_, String>(())
+    });
+    let silent = started(writer.as_fd(), SLACK, |_| Ok::<_, String>(()));
+    assert_eq!((unended, silent), (Ok(()), Ok(())));
+    drop(writer);
+    assert_eq!(
+        String::from_utf8(drained(reader)).unwrap(),
+        format!("{LOG}a log with no line feed\n"),
+        "a live reader takes each log whole, and an empty log writes nothing"
+    );
+}
+
+#[test]
 fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_3() {
     let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
     let line = (

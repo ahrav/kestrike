@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
-    torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started,
+    startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -268,11 +268,15 @@ pub(super) fn opened(
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let env = match Environment::initialize(&EnvConfig {
+    let config = EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
-    }) {
+    };
+    let initialized = started(std::io::stderr().as_fd(), SMOKE.patience, |log| {
+        Environment::initialize_reserved(&config, &mut None, Some(log))
+    });
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(behind(format!("environment: {error:?}"), release(arena)).into());
