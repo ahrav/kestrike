@@ -2143,10 +2143,10 @@ impl Fencing {
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
     /// whose fence is below the tenure's session, whatever the page's form, then [`Fencing::checked`]'s errors, and
     /// then the same regression for a read page below the known version; [`Withdraw::Store`] for a rejected follow-up
-    /// saturated write and any other write error but
-    /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`Refusal::Condition`] and
-    /// [`Refusal::Unsent`], the refusal of a write whose call ended before its first request byte, which withdraws
-    /// nothing and ends [`Cover::Unresolved`] as an unknown outcome does. Each error but `Unpaired` latches.
+    /// saturated write and any other write error but [`Refusal::Rejected`] of the merged write,
+    /// [`StoreError::Unknown`], [`Refusal::Condition`] and [`Refusal::Unsent`], the refusal of a write whose call ended
+    /// before its first request byte, which withdraws nothing and ends [`Cover::Unresolved`] as an unknown outcome
+    /// does. Each error but `Unpaired` latches.
     ///
     /// A regression reaches this list from two places. The store client refuses a read or a committed write that
     /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
@@ -2272,11 +2272,10 @@ impl Fencing {
     /// - The version test. Versions never decrease, so a page below the known version, which an acknowledged write or
     ///   an earlier re-read returned, fails to show that version's write, a regression. A tenure that took such a page
     ///   as its next write basis would go on over a store that can lack an entry the tenure acknowledged. A store
-    ///   client that read or committed the page at the known version refuses such a read first, by its mark, but a
-    ///   step takes any client of the store, and another one can hold a lower mark of the page or none. A page at the
-    ///   known version passes: the store rejects a write on its size before it checks the condition, so the re-read
-    ///   behind a size rejection can return that version. The test compares no entries, so such a page becomes the
-    ///   write basis whatever entries it holds.
+    ///   client whose mark of the page is above the read refuses it first, but a step takes any client of the store,
+    ///   and another one can hold a mark that admits the read, or none. A page at the known version passes: the store
+    ///   rejects a write on its size before it checks the condition, so the re-read behind a size rejection can return
+    ///   that version. The test compares no entries, so such a page becomes the write basis whatever entries it holds.
     ///
     /// So an accepted read shows the tenure's own fence, at the known version or a later one. After a failed
     /// condition the read becomes the known value and its blocked set enters the coverage. After a size rejection
