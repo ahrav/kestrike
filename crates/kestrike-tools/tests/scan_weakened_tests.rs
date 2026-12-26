@@ -258,7 +258,7 @@ impl Repo {
         repo
     }
 
-    fn command(&self, program: &str) -> Command {
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
             .env_clear()
@@ -268,7 +268,12 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let output = self.command("git").args(args).output().expect("git starts");
+        let output = crate::git_support::unmaintained(
+            &mut self.command(crate::git_support::git_under(&self.env)),
+        )
+        .args(args)
+        .output()
+        .expect("git starts");
         assert!(
             output.status.success(),
             "git {args:?}: {}",
@@ -311,13 +316,14 @@ impl Repo {
     }
 
     fn dated(&self, date: &str, message: &str) -> String {
-        let output = self
-            .command("git")
-            .args(["commit", "-q", "--allow-empty", "-m", message])
-            .env("GIT_AUTHOR_DATE", date)
-            .env("GIT_COMMITTER_DATE", date)
-            .output()
-            .expect("git starts");
+        let output = crate::git_support::unmaintained(
+            &mut self.command(crate::git_support::git_under(&self.env)),
+        )
+        .args(["commit", "-q", "--allow-empty", "-m", message])
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("git starts");
         assert!(
             output.status.success(),
             "{}",
@@ -3821,4 +3827,88 @@ fn a_path_listed_twice_with_two_modes_exits_two_where_a_listing_names_it() {
     let run = repo.scan_head(&head);
     assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
     assert_eq!(run.stderr, "");
+}
+
+const LANDED_SOURCE: &str = "crates/kestrike/src/failover/rollout_tests/landed.rs";
+
+fn tables(table: u32, landed: u32) -> String {
+    format!(
+        "const LANDED: &[Row] = &[\n    (\"Link\", ({landed}, {landed}), ({landed}, {landed})),\n];\n\n\
+         const TABLE: &[Row] = &[\n    (\"Link\", ({table}, {table}), ({table}, {table})),\n];\n"
+    )
+}
+
+#[test]
+fn a_landed_table_other_than_the_table_ahead_of_the_last_change_exits_two_from_every_base() {
+    let repo = Repo::new("landed-table");
+    let first = repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    let second = repo.change(&[(LANDED_SOURCE, &tables(4, 3))]);
+    let third = repo.change(&[(LANDED_SOURCE, &tables(5, 4))]);
+    for base in [&repo.base, &first, &second] {
+        let run = repo.scan(&["--base", base, "--head", &third]);
+        assert_eq!(run.outcome(), (Some(0), ""), "{base}: {}", run.stderr);
+    }
+    let stale = repo.change(&[(LANDED_SOURCE, &tables(6, 4))]);
+    let line = format!(
+        "{LANDED_SOURCE} at {}: LANDED differs from each TABLE ahead of {}, the last change of TABLE; the \
+         TABLE of {}: LANDED lacks (\"Link\", (5, 5), (5, 5)), LANDED holds (\"Link\", (4, 4), (4, 4))",
+        &stale[..12],
+        &stale[..12],
+        &third[..12]
+    );
+    for base in [&repo.base, &first, &third] {
+        repo.refused(base, &stale, &line);
+    }
+}
+
+#[test]
+fn a_last_change_with_a_parent_that_declares_no_table_prints_a_notice_and_exits_zero() {
+    let repo = Repo::new("landed-unread");
+    let landing = repo.change(&[("src/other.rs", "fn other() {}\n")]);
+    repo.reset(&repo.base);
+    let branch = repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    repo.write(LANDED_SOURCE, tables(4, 9).as_bytes());
+    repo.git(&["add", "--", LANDED_SOURCE]);
+    let tree = repo.git(&["write-tree"]);
+    let joined = repo.git(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        &branch,
+        "-p",
+        &landing,
+        "-m",
+        "join",
+    ]);
+    let run = repo.scan(&["--base", &repo.base, "--head", &joined]);
+    assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
+    let notice = format!(
+        "scan-weakened-tests: {LANDED_SOURCE} at {}: LANDED is compared with no TABLE, because {} ahead of \
+         {}, the last change of TABLE, declares none\n",
+        &joined[..12],
+        &landing[..12],
+        &joined[..12]
+    );
+    assert_eq!(run.stderr, notice);
+}
+
+#[test]
+fn a_scan_from_a_subdirectory_holds_the_landed_table_as_a_scan_from_the_top_does() {
+    let repo = Repo::new("landed-subdirectory");
+    repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    let stale = repo.change(&[(LANDED_SOURCE, &tables(4, 9))]);
+    let root = repo.scan_head(&stale);
+    assert_eq!(root.code, Some(2), "{}", root.stderr);
+    let lacks = "LANDED lacks (\"Link\", (3, 3), (3, 3))";
+    assert!(root.stderr.contains(lacks), "{}", root.stderr);
+    let scripts = repo.repo.join("scripts");
+    let args = ["--base", repo.base.as_str(), "--head", stale.as_str()];
+    for env in [&[][..], &[("GIT_LITERAL_PATHSPECS", "1")]] {
+        let nested = repo.scan_with(&args, env, Some(&scripts));
+        assert_eq!(nested.code, root.code, "{}", nested.stderr);
+        assert_eq!(
+            (&nested.stdout, &nested.stderr),
+            (&root.stdout, &root.stderr)
+        );
+    }
 }

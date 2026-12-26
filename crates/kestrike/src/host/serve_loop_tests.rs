@@ -23,13 +23,13 @@ use crate::net::link::{Faults, Landed, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::{ActivatedEpoch, session_of};
 use crate::net::{Client, Outcome as Fetched, Owner, Releases, RequestId, SessionState};
-use crate::storage::device::sim::{Fault, Media, SimControl, Unwind};
+use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Unwind};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
 use crate::storage::portable::{Reading, Trust};
 use crate::storage::store::Key;
-use crate::storage::store::sim::Shared;
+use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
@@ -44,12 +44,12 @@ pub(crate) const ROUND_US: u64 = 100;
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
 
-pub(crate) type TestOwner<'w> = Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>;
+pub(crate) type TestOwner<'w, D = Reserving> = Owner<'w, 'w, 'w, TestPlatform, D, Mux<'w>>;
 
 /// One `Live` tenure of this host over the warm volume, restarted at `E = 5`, with a client on one link to its
 /// owner. The tenure's serving clock reads `now`, which each round advances by [`ROUND_US`].
-pub(crate) struct Stage<'w> {
-    pub(crate) owner: Option<TestOwner<'w>>,
+pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
+    pub(crate) owner: Option<TestOwner<'w, D>>,
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
@@ -59,7 +59,7 @@ pub(crate) struct Stage<'w> {
     /// another reading.
     pub(crate) clock: ClockScript,
     /// The drain bound each `serve` and `teardown` of the stage takes.
-    patience: u64,
+    pub(crate) patience: u64,
 }
 
 /// The world outside the owner: each round advances the link and the clock cell, polls the client and ticks the
@@ -310,12 +310,21 @@ pub(crate) fn staged_fresh_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_fresh_reading(store, (make, TRUSTED), body)
+}
+
+/// [`staged_fresh_on`] whose volume clock supplies `reading` from bring-up on.
+pub(crate) fn staged_fresh_reading<R>(
+    store: Shared,
+    (make, reading): (fn() -> Storage<TestPlatform>, Reading),
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
     staged_as(
         Role::Fresh,
         shared_table(Vec::new()),
         (store, media),
-        (make, 0, TRUSTED),
+        (make, 0, reading),
         |staged| live(staged, body),
     )
 }
@@ -472,29 +481,55 @@ pub(crate) fn staged_reading_by<R>(
         handover,
         |staged| match staged {
             Ok(stage) => body(Ok(stage)),
-            Err(Shorted {
-                mut unbrought,
-                rounds,
-                given,
-            }) => {
+            Err(mut shorted) => {
                 REFUSED.with(|observer| {
                     if let Some(observer) = observer.borrow_mut().as_mut() {
-                        observer(&mut unbrought, given);
+                        observer(&mut shorted.unbrought, shorted.given);
                     }
                 });
-                let Unbrought { exit, custody, .. } = *unbrought;
-                let (_, outcome) = custody_reading(&custody);
-                eprintln!("the bring-up ended {exit:?} with {outcome:?}");
-                drop(release_from(custody, || rounds.round()));
-                body(Err((exit, outcome)))
+                body(Err(settled(shorted)))
             }
         },
     )
 }
 
+/// `settled` reads the custody's metadata outcome, releases the custody and returns `(exit, outcome)`.
+fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
+    let Unbrought { exit, custody, .. } = *shorted.unbrought;
+    let (_, outcome) = custody_reading(&custody);
+    eprintln!("the bring-up ended {exit:?} with {outcome:?}");
+    drop(release_from(custody, || shorted.rounds.round()));
+    (exit, outcome)
+}
+
+pub(crate) fn staged_single_reach<R>(
+    (store, media): (Shared, Media),
+    make: fn() -> Storage<TestPlatform>,
+    recover: impl for<'a> FnOnce(
+        &Shared,
+        &Media,
+        &'a BufferArena<TestPlatform>,
+        ServingClock,
+    ) -> (crate::host::Tenure<'a, TestPlatform, SimDisk>, SimControl),
+    body: impl for<'w> FnOnce(Result<Stage<'w, SimDisk>, Short>) -> R,
+) -> R {
+    let link = crate::host::link::Link::default();
+    let records = store_client(&store);
+    let volume = (store.clone(), media.clone());
+    staged_on(
+        (store, media, shared_table(Vec::new())),
+        (make, 0, TRUSTED),
+        (volume, |arena, (store, media), serving| {
+            recover(store, media, arena, serving)
+        }),
+        (Some(records), super::tests::unread(&link)),
+        |staged| body(staged.map_err(settled)),
+    )
+}
+
 /// The return of a [`bring_up`] that ended short of `Live`, with the rounds that drove it.
-pub(crate) struct Shorted<'w> {
-    pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>>,
+pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
+    pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, D, Mux<'w>>>,
     pub(crate) rounds: Rounds<'w>,
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
@@ -548,13 +583,41 @@ fn staged_unsettled_by<R>(
     body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
 ) -> R {
     let (disk, control) = host_over(&registry, &media, own);
-    let arena = arena_with(16, 9);
     // A fresh acquisition's Register and Acquire complete only while the fencer's clock ticks the device.
     let fencing_clock: Box<dyn crate::storage::ServingClock> = if driving {
         Box::new(Driving::new(&control, []))
     } else {
         Box::new(Ticking::default())
     };
+    staged_on(
+        (store, media, registry),
+        (make, ahead_us, reading),
+        (fencing_clock, move |arena, clock, serving| {
+            (recover(disk, arena, &**clock, serving), control)
+        }),
+        (None, handover),
+        body,
+    )
+}
+
+fn staged_on<D: crate::storage::Disk, C, R>(
+    (store, media, registry): (Shared, Media, Control),
+    (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
+    (lent, recover): (
+        C,
+        impl for<'a> FnOnce(
+            &'a BufferArena<TestPlatform>,
+            &'a C,
+            ServingClock,
+        ) -> (crate::host::Tenure<'a, TestPlatform, D>, SimControl),
+    ),
+    (mut records, handover): (
+        Option<crate::storage::store::Client<Shared, MemLog>>,
+        crate::host::serve::Handover<'_>,
+    ),
+    body: impl for<'w> FnOnce(Result<Stage<'w, D>, Shorted<'w, D>>) -> R,
+) -> R {
+    let arena = arena_with(16, 9);
     let now = Rc::new(Cell::new(0));
     let serving = OwnerClock {
         strategy: Strategy::Honest {
@@ -565,7 +628,8 @@ fn staged_unsettled_by<R>(
     };
     let clock_reads = Rc::new(Cell::new(0));
     let serving = Counted(serving, Rc::clone(&clock_reads));
-    let tenure = recover(disk, &arena, &*fencing_clock, Box::new(serving));
+    let (tenure, control) = recover(&arena, &lent, Box::new(serving));
+    let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let given = tenure.warm().map(crate::storage::WarmSource::named);
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
@@ -613,7 +677,7 @@ fn staged_unsettled_by<R>(
             },
             endpoint,
             &mut budget,
-            None,
+            renewal.as_mut(),
             || rounds.round(),
             handover,
         )
@@ -644,22 +708,22 @@ fn staged_unsettled_by<R>(
     }))
 }
 
-type TestTeardown<'w> = Teardown<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>;
+type TestTeardown<'w, D = Reserving> = Teardown<'w, 'w, 'w, TestPlatform, D, Mux<'w>>;
 
 /// What `serve` returned: the exit, with the shut-down owner's parts for [`Served::Ended`] or the kept owner and
 /// its blockers for [`Served::Kept`].
-pub(crate) struct TestServed<'w> {
+pub(crate) struct TestServed<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) exit: Exit,
-    pub(crate) teardown: TestTeardown<'w>,
+    pub(crate) teardown: TestTeardown<'w, D>,
 }
 
-impl<'w> Stage<'w> {
+impl<'w, D: crate::storage::Disk> Stage<'w, D> {
     /// `serve` over the stage's owner: `script` runs before each round with the round number and may set `stop`.
     pub(crate) fn serve(
         &mut self,
         script: impl FnMut(&Rounds<'w>, u64, &AtomicBool),
-        mut duties: impl FnMut(&mut TestOwner<'w>, u64),
-    ) -> TestServed<'w> {
+        mut duties: impl FnMut(&mut TestOwner<'w, D>, u64),
+    ) -> TestServed<'w, D> {
         self.serve_until(script, |owner, now| {
             duties(owner, now);
             None
@@ -671,8 +735,8 @@ impl<'w> Stage<'w> {
     pub(crate) fn serve_until(
         &mut self,
         mut script: impl FnMut(&Rounds<'w>, u64, &AtomicBool),
-        duties: impl FnMut(&mut TestOwner<'w>, u64) -> Option<Exit>,
-    ) -> (TestServed<'w>, String) {
+        duties: impl FnMut(&mut TestOwner<'w, D>, u64) -> Option<Exit>,
+    ) -> (TestServed<'w, D>, String) {
         let stop = AtomicBool::new(false);
         let rounds = &self.rounds;
         let served = serve(
@@ -701,7 +765,7 @@ impl<'w> Stage<'w> {
     }
 
     /// `teardown` of `owner` over the stage's rounds.
-    fn teardown(&self, owner: TestOwner<'w>) -> TestTeardown<'w> {
+    fn teardown(&self, owner: TestOwner<'w, D>) -> TestTeardown<'w, D> {
         teardown(
             &HostGate::qualified(),
             owner,

@@ -743,7 +743,7 @@ fn refused_flip(
     name: &str,
 ) -> Result<(), &'static str> {
     let request = |volume| {
-        Retirement::new(volume, Role::Active, target, Trigger::Activation)
+        Retirement::new(own.shard, volume, Role::Active, target, Trigger::Activation)
             .expect("a retiring trigger")
     };
     if request(own.active).admit(own) != Ok(Admitted::Flip) {
@@ -1023,7 +1023,7 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
             assert_eq!(state(c), State::Withdrawn, "planted {planted}");
             let observed = c.turn;
             let ended = c.finish(world, &mut get);
-            assert_eq!(get.bytes, early, "the GET's end holds no byte");
+            assert_eq!(get.bytes, early, "no byte surfaced behind the observation");
             let judged = surfaced_none(&early);
             if planted {
                 assert_eq!(

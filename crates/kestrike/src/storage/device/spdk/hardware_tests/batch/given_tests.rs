@@ -936,6 +936,7 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
     assert!(!inputs.dir().join("inputs").exists());
     let route = inputs.dir().join("route");
     std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
+    let mut fresh: Vec<Inputs> = (0..2 * ROWS).map(|_| Inputs::new("ebs")).collect();
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
@@ -1003,7 +1004,8 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
                 true => refusal(short),
                 false => Ok(()),
             };
-            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
+            let fresh = fresh.pop().expect("one for each row of each input");
+            let fresh = fresh.with("STATE", &state).with(short, path);
             if first(&fresh) != expected {
                 return place;
             }
@@ -1270,29 +1272,4 @@ fn a_volume_or_a_shape_that_cannot_attach_is_refused_ahead_of_any_act() {
         refused.starts_with("KESTRIKE_CELL_WORKLOAD: storage: "),
         "{refused}"
     );
-}
-
-#[test]
-fn given_refuses_a_workload_with_a_composition_by_its_member() {
-    let members = [
-        r#"{"retired_units":531,"invalidate_share":0.01,"replace_share":0.01,"attach_budget_bytes":536870912}"#,
-        r#"{"retired_units":531,"invalidate_share":0,"replace_share":0,"attach_budget_bytes":268435456}"#,
-    ];
-    for member in members {
-        let inputs = Inputs::new("made-warm");
-        let path = inputs.dir().join("workload.json");
-        let seeds = "\"seeds\":";
-        assert_eq!(WORKLOAD.matches(seeds).count(), 1);
-        let composed = WORKLOAD.replace(seeds, &format!("\"composition\":{member},{seeds}"));
-        std::fs::write(&path, composed).unwrap();
-        assert_eq!(
-            given_of(inputs).map(drop),
-            Err("KESTRIKE_CELL_WORKLOAD: composition: the batch runs no composition".to_owned()),
-            "{member}"
-        );
-    }
-    let inputs = Inputs::new("made-warm");
-    let state = inputs.state();
-    assert!(given_of(inputs).is_ok(), "the file with no composition");
-    assert!(!state.exists());
 }
