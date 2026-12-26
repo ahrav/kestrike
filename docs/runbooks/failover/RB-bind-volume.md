@@ -2436,8 +2436,10 @@ What the read does not see:
 - **Effect:** REVERSIBLE. The step reads, and it makes at most one release, by step 3's Rollback: the release
   returns the controller to `nvme`, and a new bind from step 1 returns it to `vfio-pci`. Its reads change
   nothing.
-- **Precondition:** step 3's bind printed `bound` and exited 0 on the present boot of `{bind_host}`, and an
-  owner's attach of the bound volume then refused, whatever its refusal. The services stay stopped through this
+- **Precondition:** an owner's attach of the volume refused on the present boot of `{bind_host}`, behind a bind
+  of `{bind_state_dir}`, whatever its refusal. That alone opens the step, and a custody notice is
+  routed on it at once. A release needs step 3's verified result as well, as the Action states: `bound` and
+  exit 0 clear no stop that step 3 set. The services stay stopped through this
   step, and no new bind and no further attach of the owner is started while it runs.
 - **Target proof:** the owner's operator names the process that printed the refusal, by its PID and its start
   time, and the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
@@ -2468,14 +2470,22 @@ What the read does not see:
   owner process of the shard on `{bind_host}` as custody. Third, the owner's operator's confirmation of both:
   that the refused attach returned to its caller, through a path that detached the controller or ahead of any
   connect, and that the owner's process then ended by its own exit, with no owner process of the shard running
-  on `{bind_host}`. The release is run only where the refusal is `ExtendedReportUnsupported`, or one whose item
-  of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does, where neither
+  on `{bind_host}`. A release needs step 3's verified result for this binding as well: on the present boot
+  the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
+  the lines of step 3's Expected invariant for this volume and this address, no item of step 3's Deviation
+  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. `bound` and exit 0
+  do not show it: where the inspector could not read the record or show each of its devices, step 3 released
+  nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
+  it finds there. The release is run only where the refusal is `ExtendedReportUnsupported`, or one whose item
+  of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does, where step
+  3's verified result stands, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
   of a lock's holder, and where the confirmation came within `{bind_wait}`: apply the Entry conditions' rule
   right before it, as step 3's Rollback states, and run
   `kestrike-bind --release --state-dir {bind_state_dir}`, with the same `--other-state-dir` arguments as the
   bind.
-- **Expected invariant:** neither read of the owner's lines holds a custody notice, the second read shows no
+- **Expected invariant:** step 3's verified result stands for this binding, neither read of the owner's lines
+  holds a custody notice, the second read shows no
   owner process of the shard, the owner's operator confirms both within `{bind_wait}`, and the release prints
   `released` and exits 0.
 - **Timeout:** `{bind_wait}`, on the operator's clock, twice: from the print of the refusal to the second read
@@ -2496,7 +2506,14 @@ What the read does not see:
     whose item of step 3's Deviation sends its release here: this step makes no release for it. Escalate to
     `{escalation_owner}` with the owner's lines; a line of `kestrike-soak` that names its own act is followed
     as its section states (The soak's inputs, refusals and verdict).
-  - No custody notice and no owner process, a refusal this step makes a release for, and no confirmation of
+  - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
+    result does not stand for this binding: its read of the record and its devices was not made on the present
+    boot or printed other lines than the Expected invariant's, an item of step 3's Deviation stands open, or
+    a bind or a release of `{bind_state_dir}` ran since that read. Run no release, start no new bind, leave
+    the bind and every process as they are, and escalate to `{escalation_owner}` with what is in hand: the
+    owner's lines, the reads of this step and what step 3 recorded.
+  - No custody notice and no owner process, a refusal this step makes a release for, step 3's verified result,
+    and no confirmation of
     both within `{bind_wait}`: the owner's process ended by a panic or was killed, the owner recorded a stop
     as unproven, the owner attaches outside the wrapper that holds custody (`attach_or_hold`), as a case of
     the hardware lane does, the detach is not known, or the word did not come. Run no release, start no new
