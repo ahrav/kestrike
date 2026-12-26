@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 1 |
+| Revision | 2 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record of the shard (`store-unread`), a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -82,7 +82,7 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 - **Precondition:** step 1's row.
 - **Target proof:** the row's `shard`, `blocker` and `class`, from one document.
 - **Action:** take the first line of the table below that fits the row: the blocker first, then the state, then the
-  class. The attempts are the `attempts:` line of `kestrike-record 'shard#<shard>'`
+  alarm `owner-lost-unfenced`, then the class. The attempts are the `attempts:` line of `kestrike-record 'shard#<shard>'`
   ([reading a store record](README.md#reading-a-store-record)). A blocker that the table leaves out says why the shard
   has no standby: take the class for what holds the owner, and
   [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. Where such a blocker is `LossUnconfirmed` or
@@ -109,6 +109,7 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 | Blocker `DeviceFailureHold` | The device refused the owner's recovery | [RB-hold-device](RB-hold-device.md#a-device-hold) |
 | Blocker `SelfSuspect` | The standby suspects itself and takes nothing over | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
 | State `Replacing` | A replacement is under way | [RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement) |
+| Any class, where the row `owner-lost-unfenced` stands for the zone too | A shard's owner reads lost ahead of its generation's fence of coverage page 0, and no host takes that shard. That row names the cause and fires earlier: this page fires for any shard that nobody has served for 1,083 s at the default configuration | [Step U1 of RB-route-ownership](RB-route-ownership.md#step-u1-record-the-reading-and-escalate) |
 | Class `Blocked` | The owner parked, or holds | [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) |
 | Class `Recovering` | The owner starts or recovers and does not reach service | [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering) |
 | Class `Withdrawn` | The owner withdrew and nobody followed | [RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) |
