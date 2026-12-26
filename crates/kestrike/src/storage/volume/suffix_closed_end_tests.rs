@@ -40,7 +40,7 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
 };
@@ -563,7 +563,7 @@ impl Stage {
             margin: 1,
         };
         let mut client = client(&self.records);
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut client,
             &mut possible,
             (read, own),
