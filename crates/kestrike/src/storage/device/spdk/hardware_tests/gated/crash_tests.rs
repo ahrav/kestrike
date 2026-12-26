@@ -11949,11 +11949,10 @@ fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_
 }
 
 /// The cell's connection runs the hook of `called` once for a request that it wrote whole, ahead of that request's
-/// reply, and runs none for a call that wrote no request; in everything else `called` is `call`. The owner's end
-/// here counts a request once it read it whole, answers the first one only behind the hook's run, and leaves
-/// behind the second one with no reply. Behind that failed reply, whether `call` or `called` awaited it, the
-/// connection refuses a later call ahead of its write, in its words for a channel that failed on an earlier
-/// operation.
+/// reply, and runs none for a call that wrote no request. The owner's end here counts a request once it read it
+/// whole, answers the first one only behind the hook's run, and leaves behind the second one with no reply. Behind
+/// that failed reply, whether `call` or `called` awaited it, the connection refuses a later call ahead of its
+/// write, in its words for a channel that failed on an earlier operation.
 #[test]
 fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind_a_failed_reply_as_a_plain_call_does()
  {
