@@ -2036,8 +2036,8 @@ fn a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_l
 /// frame name, its phase, and whether the case holds the cell, as its other side would, while that frame
 /// comes, so that the cell refuses it. Behind each frame the case takes what the cell holds. The child then
 /// exits with `code`, and the case takes from the cell once more behind the second start, whose child
-/// writes no frame. Returns the first child's incarnation, what the cell held behind each frame, and what
-/// it held behind the exit.
+/// writes no frame. The record's `end` line of the first child is held to that exit status. Returns the
+/// first child's incarnation, what the cell held behind each frame, and what it held behind the exit.
 fn exited_behind(
     tag: &str,
     last: &[(&'static str, Phase, bool)],
@@ -2075,6 +2075,10 @@ fn exited_behind(
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
     assert_eq!(said, "");
+    // The history's premise: the first child ended by the exit status the case named.
+    let label = word(exited(i32::from(code), None).label);
+    let end = format!("end 1 exit={code} label={label}");
+    assert!(stage.told().contains(&end), "{end}: {:#?}", stage.record());
     let (took, behind) = read.into_inner().unwrap();
     (run_of(&stage.starts()[0]), took, behind)
 }
