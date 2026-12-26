@@ -846,7 +846,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   such units each, so the capacity passes where `Size` times 262,144, less `units`, is 2 or more: for a `Size`
   of 4, where 1,048,576 less `units` is 2 or more. The rule's other checks read the layout alone
   (`Layout::check_created`), and the receipt's issue write followed them (`create_at` in
-  `failover/reconcile.rs`). A reply whose capacity leaves fewer than 2 by that count, a tag `Value` that differs
+  `failover/reconcile.rs`). One of them is the delta region's floor of six blocks, and a receipt that a build older than that floor issued can hold a layout below it, over which the spare's owner opens no mutation suffix: where the tag's `units`, less 9 and less `slots` times `slot_units`, is below 6, stop exit B as well. A reply whose capacity leaves fewer than 2 by that count, a tag `Value` that differs
   from that text, several such tags or none, an item of `Tags` that shows no `Key` or an empty one, and a read that
   fails or shows no `Size`, stop exit B: retain the active volume and escalate to
   `{escalation_owner}` with the receipt and the reply. `flip_for` reads no listing and no tag, so this check is
