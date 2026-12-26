@@ -304,6 +304,24 @@
       "reference": "Duties::builders, the test build's reading of the capture policy, the roll cap, the request intake and the status link the duties hold; LIMITS: the record holds which builders the duties were built through, and no behavior of a roll, a request or a capture pass, which the records of those duties hold"
     },
     {
+      "id": "a-each-step-ahead-of-the-marked-step-has-its-record",
+      "property": "P15",
+      "transition": "bash scripts/tool.sh activation-records check over a step record of RB-activation and the runbook at a commit",
+      "invariant": "under the strict check each step ahead of the marked step stands once in the record, closed, with an evidence entry of one of the two forms, and a step that is absent or reads part or open is refused by its number; with --partial a pass prints partial whatever the record holds, so a partial record never prints a full pass. LIMITS: the tool resolves no run, no decision and no commit that an entry cites",
+      "job": "workspace",
+      "tests": [
+        "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
+      ],
+      "controls": [
+        {
+          "test": "activation_records::a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check",
+          "violation": "step 7 is absent, and the strict check takes each step ahead of step 9 closed"
+        }
+      ],
+      "reference": "the fixture runbook's step headings and the members removed from the fixture record, held against the tool's exit status and lines as a caller reads them"
+    },
+    {
       "id": "a-failed-reset-or-reinitialize-stage-starts-no-later-stage",
       "property": "a-failed-reset-or-reinitialize-stage-starts-no-later-stage",
       "transition": "a pending reset reclaimed over a port whose function reset fails with ENODEV or whose re-initialization fails with ENOMEM, with a proven or an unproven second stop, and with a stall in the failing stage that expires the watchdog",
@@ -1143,6 +1161,24 @@
       "controls": [],
       "no_control": "the failing form of a_lost_volume_refuses_a_ready_fills_publication is the stored plant r06-lost-publication, a patch no crate compiles, which removes the lost-volume refusal from WritableFill::publish and names that test as its proof; under the same patch the lost arm of a_lost_volume_refuses_an_unready_fills_publication_as_lost reads Incomplete and that test fails; the rule's history control is lp1-ready-fill-judged-as-published of the net world tests, whose judgment is handed a publication in place of the owner's answer and fails through the rule text a ready fill was published on a lost volume; that control fails the history's judgment and is no failing form of either test",
       "reference": "in the ready fill's test, the shard report, read ahead of the publication and behind its refusal, and the key's snapshot behind it, against the module documentation of crates/kestrike/src/storage/publication.rs: ahead of binding the record or taking the shard gate, publication refuses Lost for a lost volume of the fill's own storage, for a ready record and for an unready one, and leaves the index unchanged, and it refuses another storage's volume as ForeignVolume first, which neither test of this record asserts; the histories of crates/kestrike/src/net/world_tests/histories/lost_publications.rs judge whether a lost volume published a ready fill in the scripted single-owner world; verification/plants/r06-lost-publication"
+    },
+    {
+      "id": "a-marked-step-carries-no-agent-signature",
+      "property": "P15",
+      "transition": "bash scripts/tool.sh activation-records check over a step record of RB-activation and the runbook at a commit",
+      "invariant": "a signer of the marked step's member passes only as one of two different persons whom the operator file lists for the role slots of the marked step's Action item, so an agent's name is refused by name, and with no operator file every signer is refused; a step ahead of the marked step that holds a signature member is refused; a pass credits no signature. LIMITS: the cases show the checker's rules over fixture records and over the checkout's runbook, and nothing of a real record, which lives outside the repository",
+      "job": "workspace",
+      "tests": [
+        "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
+        "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file"
+      ],
+      "controls": [
+        {
+          "test": "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
+          "violation": "is no person the operator file {file} lists for a role slot of the step's Action item"
+        }
+      ],
+      "reference": "the names of the fixture runbook's Action item and the signers written into each fixture record, held against the tool's exit status and lines as a caller reads them"
     },
     {
       "id": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
@@ -12890,6 +12926,28 @@
       "reference": "a unit-by-unit free model and an ordered set of runs, replayed beside the allocator"
     },
     {
+      "id": "installs-that-differ-in-their-prefix-alone-have-one-header-digest",
+      "property": "P-E7.1; P-E7.2; P-E7.3",
+      "transition": "native/install.sh record and the spdk-sys build script compare the header digest of an install with the digest of the record the install selects",
+      "invariant": "the header digest is taken with the quoted lead of a path at the install's prefix replaced by the same lead at the record's prefix, so two installs whose headers differ in their prefix alone have one digest and both are accepted against one record, unless an install's prefix is also the lead of a path that a header holds as a fixed literal, which the replacement rewrites as well, so that the install is refused against a record taken at another prefix; an install at its record's own prefix digests as its raw bytes; an install whose headers differ in a byte outside the quoted lead of a path at its prefix is refused, and one whose include root or whose record's include root gives no prefix is compared by its raw bytes and refused where they differ. LIMITS: no cited case runs the build script's own comparison of the two digests",
+      "job": "workspace",
+      "tests": [
+        "rust_lane_native::two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record",
+        "rust_lane_native::an_install_at_its_record_s_prefix_digests_as_its_raw_bytes",
+        "rust_lane_native::an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused",
+        "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
+        "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
+        "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule"
+      ],
+      "controls": [
+        {
+          "test": "rust_lane_native::negative_control_a_digest_of_the_raw_bytes_is_refused_at_the_second_prefix",
+          "violation": "install.sh record refused the install at the second prefix"
+        }
+      ],
+      "reference": "the checkout's native/header-digest.sh and native/install.sh record over stand-in installs under two prefixes, against a digest the case computes from the installs' files (the SHA-256 of each header's path, a NUL byte and its bytes, with the quoted lead replaced); for the prefix rule, the record's prefix, or none, written in each row of the case's table, held against prefixes of native/select.rs and the word digest-prefixes of the tool native-install; the control plants a digest script that drops the option and hashes the raw bytes, and the case's assertion on the exit of install.sh record at the second prefix fails behind the run at the record's own prefix, which passes"
+    },
+    {
       "id": "iommu-mapping-covers-the-whole-arena",
       "property": "iommu-mapping-covers-the-whole-arena",
       "transition": "ArenaRegistration::map in IOMMU mode over heap-backed arenas of one and of three backing pages, then a second map and the undo",
@@ -17419,6 +17477,29 @@
         }
       ],
       "reference": "the simulated disk's accepted-command capture and byte image; bounds from the tests' own constants"
+    },
+    {
+      "id": "payload-joins-leave-a-longer-segment-a-bounded-wait",
+      "property": "payload-write-joins",
+      "transition": "a local fill's four-unit segment offered through Owner::receive_fill between owner turns at a write_join of two units, on the simulated disk, behind the runs that short local fills of one two-unit segment each open, the segment first offered behind a poll that spent its whole write allowance on those runs: with no PUT, under one write command a turn with one and with two short fills an interval and under two write commands a turn with two and with three, each interval of eight offering the short fills ahead of the segment up to the first one refused, which the next interval offers first; under one write command a turn, the segment's fill aborted, and revoked by an invalidation and kept live, while the segment holds the claim behind one waiting run; and, under one write command a turn, an upload of one fragment of a peer below its share, of 1,000 bytes, whose segment joins a run, and of a fragment's 8,192 bytes, whose segment is longer than the join, the fragment arriving while the local segment holds the claim behind three waiting runs; and, on a volume with no owner, whose turns a case starts by Volume::begin_write_turn: a three-unit segment refused behind a run that waits with the turn's one command spent, followed in a turn of two commands by a segment that opens a run, a segment adjacent to it, two segments that each need a new run and the three-unit segment again; two three-unit segments refused in turn behind one waiting run, the second submitted first in the next turn, and the first one's own command refused by a full device queue and then accepted; a five-unit set whose one-unit tail waits in a run and whose four-unit header is refused behind it, the tail's run then ended unwritten by the device's refusal of its range; and a three-unit segment refused behind a run that a full device queue keeps in a turn of two commands, followed by two segments that each need a new run",
+      "invariant": "under an owner turn's write allowance, a segment longer than write_join that Volume::write_at refuses TableFull behind waiting runs while Volume::turn_write_room is zero gives its write set the claim on the next run opening, unless a claim stands, so a second such segment refused meanwhile takes none; while the claim stands a segment that joins no open run is refused TableFull where turn_write_room is zero, at each such offer, and opens its run where the turn's allowance has a command left beyond the waiting runs, and a segment that joins an open run is accepted at a turn_write_room of zero; the claim ends when the device accepts a command of its own set, a command that the device queue refuses and another set's accepted command leaving it standing, and it stands no longer once its fill has ended or was revoked, or a flush has saved a refusal on its set, which the next call that reads the claim finds in the fill's attempt record and in the set's record; so the flush ahead of the holder's segment submits every run opened behind the claim, and with no PUT the holder's segment is submitted at its first offer behind ceil(R / PutConfig::commands) polls of its refusal, R being the runs that waited at the refusal, in the cases' scene, where the device accepts every submit, the volume has write room for the segment at that offer and each offer's budget pays its command: within 1 poll behind 1 run and within 3 polls behind 3 runs under one command a turn, within 1 poll behind 2 runs and within 2 polls behind 4 runs under two, and no sooner than 3 polls behind 3 runs; every poll of those cases submits at most the turn's write commands; the bound is the holder's alone: a longer segment refused while another set holds the claim takes the claim at a later refusal, behind that claim's end, and the claim keeps no write slot, so where write room binds, a run opened within the turn's allowance can take the slot the holder's segment needs; behind the holder's submit the short fills open a run in every interval again, past the turn's allowance; behind the abort of the holder's fill, and behind its revocation while the fill is live, the short fill that the claim refused opens its run at its next offer, and so does a segment behind a refusal that a flush saved on the holder's set, the holder's header then taking that refusal; a longer segment refused with a command of the turn's allowance left beyond the waiting runs takes no claim, which is the only state a PUT's segment is refused in, a PUT taking a command within turn_write_room alone; an upload whose fragment arrives while a local fill's segment holds the claim behind three waiting runs takes its write command in the fourth turn behind the fragment, behind the three turns that submit those runs one a turn, its segment opening a run with the command that turn has left or going out as its own command, each of those four turns submitting one write command, and the holder's segment is submitted at its first offer behind that turn, with no short fill's run ahead of it; while a PUT of a peer below its share records a wait for a command in every turn, Owner::receive_fill refuses the holder's offers ahead of the volume, and the count of polls above does not hold",
+      "job": "workspace",
+      "tests": [
+        "net::fill_claim_tests::a_longer_segment_refused_behind_open_runs_is_submitted_within_the_polls_its_waiting_runs_take",
+        "net::fill_claim_tests::a_claim_ends_when_its_fill_is_aborted_or_revoked",
+        "net::fill_claim_tests::an_upload_takes_its_command_ahead_of_a_longer_segment_that_holds_the_claim",
+        "storage::volume::write_join_tests::claims::a_claim_refuses_a_run_past_the_turn_s_allowance_and_admits_a_join_and_a_run_within_it",
+        "storage::volume::write_join_tests::claims::a_second_longer_segment_neither_takes_nor_ends_the_claim_and_a_refused_submit_keeps_it",
+        "storage::volume::write_join_tests::claims::a_refusal_that_a_flush_saves_on_the_claim_s_set_ends_the_claim",
+        "storage::volume::write_join_tests::claims::a_longer_segment_refused_with_a_command_of_the_allowance_left_takes_no_claim"
+      ],
+      "controls": [
+        {
+          "test": "net::fill_claim_tests::negative_control_a_bound_one_poll_short_fails_for_three_waiting_runs",
+          "violation": "1 write commands a turn, 2 short fills an interval: refused behind 3 waiting runs, the segment is submitted within 2 polls; its submit came Some(3) polls behind the refusal"
+        }
+      ],
+      "reference": "the contracts of Volume::write_at, its join and Volume::turn_write_room in crates/kestrike/src/storage/volume/write.rs and of Owner::receive_fill in crates/kestrike/src/net/owner.rs, the volume's count of submitted writes against the cases' own count of the runs their short fills opened, each fill's write progress, the simulated device's accepted write ranges, the PUT report's count of write commands and the upload's replies; the bound is the claim's rule worked by hand for each scene"
     },
     {
       "id": "payload-joins-stay-within-the-join-and-fail-every-member",
@@ -27620,6 +27701,23 @@
         }
       ],
       "reference": "oracles::successive_verdict and hosts::expected read the built report's deposed log and its scenario; the deposed log's values are those the live cell's run logs on roots 1 and 2"
+    },
+    {
+      "id": "the-ebs-volume-host-requirement-stands-where-a-host-reads-it",
+      "property": "P-E8.1; P-E8.2",
+      "transition": "a change of the crate documentation of kestrike or of the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md",
+      "invariant": "the crate documentation of kestrike, in the paragraph that lists what a host runs with, and the row Entry conditions of docs/runbooks/failover/RB-bind-volume.md each state that an owner's volume of kind ebs is a Multi-Attach io2 volume, with the mechanism (the kind's ownership rests on NVMe reservations, and its attach requires the extended form of the Reservation Report, which a controller offers where bit 0 of CTRATT is set), the error ExtendedReportUnsupported, and the two types the attach so refuses, a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear; the runbook's row also states that the bind does not judge the volume type",
+      "job": "workspace",
+      "tests": [
+        "readiness_words::walking::every_word_row_of_the_tables_holds"
+      ],
+      "controls": [
+        {
+          "test": "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",
+          "violation": "absent from the region"
+        }
+      ],
+      "reference": "the marks of crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json, written apart from both texts and read through the table reader's cuts; at the first commit of the change that adds the rows, which holds them without the statement, the walking case fails with one line for each mark of each row; LIMITS: the cited control shows that the walk reports a word that left its region and plants nothing on these rows; a row removed or weakened together with its text fails no cited case"
     },
     {
       "id": "the-pointer-rule-admits-a-link-that-resolves-and-refuses-the-others-by-name",
