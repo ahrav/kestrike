@@ -732,20 +732,43 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
-/// A refusal is an error that reads as one sentence about the file, a sentence a variant, and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it.
+/// A refusal is an error that reads as one sentence about the file and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it, also for a well-formed value the read refuses; an `Io` of kind `InvalidData` that carries no cause reads by the four states the read refuses under that kind; a `Boot` says that two texts differ.
 ///
-/// The case rejects a text that prints a variant's name, and one that reads a file of another boot as one of another instance.
+/// The case rejects a text that prints a variant's name, one that reads a file of another boot as one of another instance or as written during another boot, one that says of a refused well-formed value only that its field is malformed, and one that prints an `InvalidData` as an error of the operating system.
 #[test]
 fn a_refusal_reads_as_one_sentence_about_the_file() {
     let unread = std::io::Error::from_raw_os_error(libc::ENOENT);
+    // A group MAC is well formed, and the read refuses it: the refusal is the read's own, of the encoder's text of a client's record with that one line replaced.
+    let _live = Live::enter();
+    let dir = scratch("one-sentence");
+    let path = dir.join("mappings");
+    let (_, client) = &layouts()[0];
+    client.write(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let group = replaced_once(
+        &text,
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+    );
+    fs::write(&path, group).unwrap();
+    let refused_value = Mappings::read(&path).expect_err("a group MAC names no one station");
+    fs::remove_dir_all(dir).unwrap();
     let rows = [
         (
             format!("the file cannot be read: {unread}"),
             MappingsError::Io(unread),
         ),
         (
-            "the file's `eni.mtu` is missing, repeated, unknown or malformed".to_owned(),
+            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8".to_owned(),
+            MappingsError::Io(std::io::ErrorKind::InvalidData.into()),
+        ),
+        (
+            "the file's `eni.mtu` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
             MappingsError::Format("eni.mtu"),
+        ),
+        (
+            "the file's `eni.mac` is missing, repeated, unknown or malformed, or holds a value this read refuses".to_owned(),
+            refused_value,
         ),
         (
             "the file holds no line of the format this build reads and writes".to_owned(),
@@ -756,7 +779,8 @@ fn a_refusal_reads_as_one_sentence_about_the_file() {
             MappingsError::Instance,
         ),
         (
-            "the file was written during another boot".to_owned(),
+            "the boot identity the record names differs from the one this host reads now"
+                .to_owned(),
             MappingsError::Boot,
         ),
     ];

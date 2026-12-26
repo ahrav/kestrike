@@ -1929,15 +1929,17 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
-        // The typed refusal carries the hosted start's own sentence of the file, behind the file's path.
+        // The typed refusal carries the hosted start's own sentence of the file, behind the file's path: the binder's sentence behind a file of another instance, and the clause of the program's own line behind one of another boot.
         let typed = match instance {
-            true => "the file was written on another instance",
-            false => "the file was written during another boot",
+            true => {
+                "the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device"
+            }
+            false => {
+                "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them"
+            }
         };
         let file = "/var/lib/kestrike/client/mappings";
-        let typed = format!(
-            "Config(Mappings(\"\\\"{file}\\\": {typed}; `kestrike-bind` writes this file when it binds this host's network device\"))"
-        );
+        let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
         let failed = match instance {
             true => format!(
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
@@ -3993,13 +3995,13 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
     let read = format!(
-        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
+        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed, or holds a value this read refuses"
     );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     for (from, to, field) in REFUSED_VALUES {
         written_with(&entry, from, to);
         let read = format!(
-            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed"
+            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses"
         );
         assert_eq!(admit().map(drop), Err(read), "{field}");
     }

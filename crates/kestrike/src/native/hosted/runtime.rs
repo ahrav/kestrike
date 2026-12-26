@@ -379,7 +379,7 @@ impl Drop for StarterHold {
     }
 }
 
-/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `: the release ran to its end; or it is held at a stage, and the process keeps the memory that release kept for its life while the call leaves it free to end. The second holds by THE FUNCTION IS STOPPED WHERE A START ENDS: a refusal or a report that returns speaks of a call that did not enter native initialization or whose function's bus mastering read off, and a start or a stop that cannot show that does not return, so no line tells a process to stay alive.
+/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `: the release ran to its end; or it is held at a stage, and the process keeps the memory that release kept for its life while the call leaves it free to end. The second holds by THE FUNCTION IS STOPPED WHERE A START ENDS: a refusal or a report that returns speaks of a call that did not enter native initialization or whose function's bus mastering read off, and a start or a stop that cannot show that does not return, so no line tells a process to stay alive. A starter that pays the hold itself, by its half of [`starter_hold`], gets the refusal or the report back also where the function stays in reach: it parks where that half drops, and it prints no line of this text.
 fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>) -> fmt::Result {
     match release {
         Ok(_) => f.write_str("release ran to its end"),
@@ -871,17 +871,20 @@ where
     })
 }
 
-/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read or decode, and one written on another instance or during another boot. Each of those is a state of the file, and a bind into a directory that holds no record writes a current one.
+/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read or decode, and one written on another instance. Each of those is a state of the file, and a bind into a directory that holds no record writes a current one.
 const BIND_WRITES: &str =
     "`kestrike-bind` writes this file when it binds this host's network device";
 
-/// A refusal of an inventory, the claim's or the bring-up's, as the text behind the file's path. The check of the running host names one of three states. The file was written on another instance, or during another boot: each reads as the mappings' own sentence of it, with the sentence on the program that writes the file. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
+/// The clause behind the line of a file whose record names another boot identity than the one the host reads now, in the start's refusal and in the client program's own line of it alike. The line names no program that writes the file: whether this host may release or bind is the runbook's to say, by its entry conditions, and the line clears neither.
+pub(super) const CLEARS_NOTHING: &str = "this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them";
+
+/// A refusal of an inventory, the claim's or the bring-up's, as the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
 pub(super) fn unheld(error: &DataplaneError) -> String {
     match error {
         DataplaneError::Inventory("instance") => {
             format!("{}; {BIND_WRITES}", MappingsError::Instance)
         }
-        DataplaneError::Inventory("boot") => format!("{}; {BIND_WRITES}", MappingsError::Boot),
+        DataplaneError::Inventory("boot") => format!("{}; {CLEARS_NOTHING}", MappingsError::Boot),
         DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read, so the file cannot be held to this host and this boot".to_owned(),
         other => format!("{other:?}"),
     }

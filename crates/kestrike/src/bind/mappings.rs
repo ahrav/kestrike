@@ -583,22 +583,32 @@ pub enum MappingsError {
     Boot,
 }
 
-/// The refusal as one sentence about the file, a sentence a variant. The sentence names no path: a caller that prints it writes the file's path ahead of it. A `Format` names what the reader found wrong as the reader names it: a field by its key, and `device`, `line` and `key` for a file that records no device, a line with no `=` and a key outside the format. The binder's `state directory`, for a state directory replaced under a bind, names no part of a file, and the binder prints it by no sentence of this text.
+/// The refusal as one sentence about the file. The sentence names no path: a caller that prints it writes the file's path ahead of it, and the hosted start and the client program both print a refused file by it. An `Io` of kind `InvalidData` is no error of the operating system: where it carries the held directory's cause, that the file stands on another mount than its directory or that a mount could not be read, it reads by that cause, and otherwise by the four states of a file the read refuses under that kind; a caller whose own rule of the file's owner and mode refused it says so itself, ahead of this sentence, as both starts do. A `Format` names what the reader found wrong as the reader names it: a field by its key, also where the field is well formed and the read refuses its value, and `device`, `line` and `key` for a file that records no device, a line with no `=` and a key outside the format. A `Boot` says what the check compares, two texts, and not which boot came first. The binder's `state directory`, for a state directory replaced under a bind, names no part of a file, and the binder prints it by no sentence of this text.
 impl std::fmt::Display for MappingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Io(error) if error.kind() == io::ErrorKind::InvalidData => {
+                match super::Misplaced::of(error) {
+                    Some(cause) => write!(f, "the file cannot be read: {cause}"),
+                    None => f.write_str(
+                        "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8",
+                    ),
+                }
+            }
             Self::Io(error) => write!(f, "the file cannot be read: {error}"),
             Self::Format(field) => {
                 write!(
                     f,
-                    "the file's `{field}` is missing, repeated, unknown or malformed"
+                    "the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses"
                 )
             }
             Self::Version => {
                 f.write_str("the file holds no line of the format this build reads and writes")
             }
             Self::Instance => f.write_str("the file was written on another instance"),
-            Self::Boot => f.write_str("the file was written during another boot"),
+            Self::Boot => f.write_str(
+                "the boot identity the record names differs from the one this host reads now",
+            ),
         }
     }
 }

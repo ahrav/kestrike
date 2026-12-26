@@ -4360,9 +4360,9 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     );
 }
 
-/// A refusal of an inventory by the check of the running host reads as a sentence behind the file's path, in each of its three states: a file written on another instance, one written during another boot, and a running host whose own boot ID cannot be read. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
+/// A refusal of an inventory by the check of the running host reads as a sentence behind the file's path, in each of its three states: a file written on another instance, a file whose record names another boot identity than the host reads now, and a running host whose own boot ID cannot be read. The first names the program that writes the file; the second says that the line clears no release and no bind and names no program; the third stands alone. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
 ///
-/// The case rejects a start that prints the check's error by its `Debug` form, one that reads an unreadable host as a file of another boot, and one that names the file in none of the three.
+/// The case rejects a start that prints the check's error by its `Debug` form, one that reads an unreadable host as a file of another boot, one that tells the reader of a file of another boot that `kestrike-bind` writes the file, and one that names the file in none of the three.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4380,15 +4380,21 @@ fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_senten
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
     let stale = [
-        (other, "the file was written on another instance"),
-        (earlier, "the file was written during another boot"),
+        (
+            other,
+            format!("the file was written on another instance; {BIND_WRITES}"),
+        ),
+        (
+            earlier,
+            "the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them".to_owned(),
+        ),
     ];
     for (inventory, sentence) in stale {
         let written = inventory.write(&file);
         written.expect("the case writes its own inventory");
         assert_eq!(
             mappings_line(scene.public(bound.config()).0),
-            format!("mappings: {file:?}: {sentence}; {BIND_WRITES}")
+            format!("mappings: {file:?}: {sentence}")
         );
     }
     let written = mappings(false).write(&file);
@@ -4427,7 +4433,7 @@ const KEPT: &str = ": the process keeps the memory that release kept for its lif
 ///
 /// The case rejects a line that leaves out the stage's cause, a line whose ending turns on the stages that ran ahead of the hold or on the stages' times, which a caller may take, a line that tells a process to stay alive behind a refusal that returned, and a start that names the stage's refusal as its source, which a printer of the chain would print twice.
 #[test]
-fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process_owes() {
+fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_how_its_release_ended() {
     let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
         data_cap: 24,
         boxes: 16,
@@ -4947,9 +4953,11 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let bytes: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, bytes).expect("the case's own entry");
-    // A file refused for a field reads as the mappings' own sentence of that field, with the sentence on the program that writes the file: a file that records no device, and each value the read refuses.
+    // A file refused for a field reads as the mappings' own sentence of that field, with the sentence on the program that writes the file: a file that records no device, and each well-formed value the read refuses.
     let field = |field: &str| {
-        format!("the file's `{field}` is missing, repeated, unknown or malformed; {BIND_WRITES}")
+        format!(
+            "the file's `{field}` is missing, repeated, unknown or malformed, or holds a value this read refuses; {BIND_WRITES}"
+        )
     };
     refused("neither device", &field("device"));
     for (from, to, named) in REFUSED_VALUES {

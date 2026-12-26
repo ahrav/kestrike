@@ -1888,29 +1888,6 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
-pub(crate) fn file_fault(error: &MappingsError) -> String {
-    match error {
-        MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            match Misplaced::of(error) {
-                Some(cause) => format!("the file cannot be read: {cause}"),
-                None => "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
-                    .to_owned(),
-            }
-        }
-        MappingsError::Io(error) => format!("the file cannot be read: {error}"),
-        MappingsError::Format(field) => {
-            format!("the file's `{field}` is missing, repeated, unknown or malformed")
-        }
-        MappingsError::Version => {
-            "the file holds no line of the format this build reads and writes".to_owned()
-        }
-        MappingsError::Instance => "the file was written on another instance".to_owned(),
-        MappingsError::Boot => {
-            "the boot identity the record names differs from the one this host reads now".to_owned()
-        }
-    }
-}
-
 fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
@@ -1922,16 +1899,14 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
         *said == format!("{file:?}: {words}")
     };
     if told("instance") {
-        let written = file_fault(&MappingsError::Instance);
+        let written = MappingsError::Instance;
         return Some(format!(
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
     if told("boot") {
-        let differs = file_fault(&MappingsError::Boot);
-        return Some(format!(
-            "the mappings: {file:?}: {differs}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
-        ));
+        let (differs, clears) = (MappingsError::Boot, runtime::CLEARS_NOTHING);
+        return Some(format!("the mappings: {file:?}: {differs}; {clears}: "));
     }
     told("host").then(|| {
         format!(
@@ -2511,8 +2486,7 @@ pub(crate) fn admitted_on(
             "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
         ));
     }
-    let mappings =
-        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
+    let mappings = mappings.map_err(|error| format!("the mappings: {named:?}: {error}"))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
