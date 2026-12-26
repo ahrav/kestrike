@@ -49,9 +49,17 @@ impl Snapshot {
     ///
     /// # Errors
     ///
-    /// A message when `text` carries a `format` other than [`FORMAT`], or
-    /// is no JSON of the snapshot shape.
+    /// A message when `text` holds nothing but white space, carries a
+    /// `format` other than [`FORMAT`], or is no JSON of the snapshot shape.
+    /// An empty `text` is what a redirect of a `campaign status` that
+    /// failed leaves in a file, and its message says that it is empty,
+    /// where the JSON reader's names an end of input at column 0.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Err(
+                "status is empty: a `campaign status` that fails prints no snapshot".to_owned(),
+            );
+        }
         #[derive(Deserialize)]
         struct Format {
             format: u64,
@@ -614,6 +622,19 @@ mod tests {
         assert!(error.contains("format 2 is unsupported"), "{error}");
         let error = Snapshot::parse("[").unwrap_err();
         assert!(error.contains("not a format-1 snapshot"), "{error}");
+    }
+
+    /// `campaign status .. > snap.json` leaves an empty file where the
+    /// command fails. The JSON reader's message for it, `EOF while parsing a
+    /// value at line 1 column 0`, names no empty file.
+    #[test]
+    fn parse_names_a_status_of_no_bytes_or_of_white_space_as_empty() {
+        for text in ["", " \n"] {
+            assert_eq!(
+                Snapshot::parse(text).unwrap_err(),
+                "status is empty: a `campaign status` that fails prints no snapshot"
+            );
+        }
     }
 
     #[test]
