@@ -33,9 +33,9 @@ use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::metadata::{Metadata, cells, root_area_len};
 use super::read::{
-    Ahead, Aheads, Command, ControlRefusal, Extent, Grant, JoinedRefusal, KeyRead, KeyReadError,
-    MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
-    Sequence, Stage, ValidatedChunk,
+    Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
+    KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
+    ReadStatus, Sequence, Stage, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -202,6 +202,7 @@ pub struct VolumeReport {
     pub following_failed: u64,
     /// Following reads whose terminal the volume applied, on every outcome.
     pub following_ended: u64,
+    pub holder_refused: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
@@ -1039,7 +1040,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Err(refusal) => return refuse(refusal, lease),
         };
         let right = lease.into_read_right();
-        self.begin(&request, buffer, deadline, Some(right))
+        self.begin(&request, buffer, deadline, Some(right), None)
             .map_err(|refusal| ReadRefused {
                 refusal,
                 lease: None,
@@ -1062,7 +1063,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         deadline: u64,
     ) -> Result<ReadOp, KeyReadError> {
         let prepared = PreparedLookup::scalar(self.storage, key);
-        self.read_key_prepared(registration, &prepared, retries, budget, deadline)
+        self.read_key_prepared(registration, &prepared, None, retries, budget, deadline)
     }
 
     /// [`read_key`](Self::read_key) of `prepared`'s key, its lookup starting from the route preparation derived for it when `prepared` carries one; the route chooses where the search starts, and the lookup validates and reserves as an unrouted one does.
@@ -1074,6 +1075,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         registration: &mut Registration<'s, P>,
         prepared: &PreparedLookup<'s, P>,
+        holder: Option<Holder>,
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
@@ -1084,7 +1086,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = registration
             .lookup_right_prepared(prepared, retries, budget)
             .map_err(KeyReadError::Lookup)?;
-        self.read_right(prepared.key(), right, deadline)
+        self.read_right(prepared.key(), right, holder, deadline)
             .map_err(KeyReadError::Read)
     }
 
@@ -1103,7 +1105,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         registration: &mut Registration<'s, P>,
         prepared: &PreparedLookup<'s, P>,
-        max_observers: u64,
+        (holder, max_observers): (Option<Holder>, u64),
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
@@ -1120,7 +1122,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             })?;
         match sought {
             Sought::Hit(right) => self
-                .read_right(prepared.key(), right, deadline)
+                .read_right(prepared.key(), right, holder, deadline)
                 .map(KeyRead::Started)
                 .map_err(KeyReadError::Read),
             Sought::Joined(follower) => Ok(KeyRead::Joined(follower)),
@@ -1167,6 +1169,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn read_joined(
         &mut self,
         follower: FillFollower<'s, P>,
+        holder: Option<Holder>,
         tries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
@@ -1178,7 +1181,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = follower
             .acquire_right(tries, budget)
             .map_err(|(follower, error)| JoinedRefusal::Follower(follower, error))?;
-        self.read_right(&key, right, deadline)
+        self.read_right(&key, right, holder, deadline)
             .map_err(JoinedRefusal::Read)
     }
 
@@ -1189,16 +1192,36 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         key: &Key,
         right: ReadRight<'s, P>,
+        holder: Option<Holder>,
         deadline: u64,
     ) -> Result<ReadOp, ReadRefusal> {
         self.admission()?;
         let Some(pool) = self.storage.live_pool() else {
             return Err(ReadRefusal::Closed);
         };
+        if let Some(holder) = holder
+            && self.holder_full(pool, holder, right.id())
+        {
+            self.report.holder_refused += 1;
+            return Err(ReadRefusal::HolderRights);
+        }
         let request = Self::request(pool, right.id(), key);
         // `right` drops on a refusal here, releasing the lookup's right.
         let buffer = self.admit(&request)?;
-        self.begin(&request, buffer, deadline, Some(right.into_id()))
+        self.begin(&request, buffer, deadline, Some(right.into_id()), holder)
+    }
+
+    fn holder_full(&self, pool: &Pool, holder: Holder, id: AllocationId) -> bool {
+        let cap = pool.image.holder_rights;
+        let counted = pool.records()[id.slot().0].ident.load(Ordering::Relaxed);
+        if super::super::word::refs(counted) <= cap {
+            return false;
+        }
+        let held = (0..self.reads.high_water())
+            .filter_map(|slot| self.reads.slot(slot))
+            .filter(|read| read.holder == Holder::stored(Some(holder)) && read.right == Some(id))
+            .count();
+        held >= cap
     }
 
     /// The raw read of the object `id` names, taken for `key`; a right on `id` keeps the object's extents from returning, so the locator, an extent or a sequence handle, is the object's.
@@ -1227,7 +1250,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ) -> Result<ReadOp, ReadRefusal> {
         self.admission()?;
         let buffer = self.admit(request)?;
-        self.begin(request, buffer, deadline, None)
+        self.begin(request, buffer, deadline, None, None)
     }
 
     /// `is_lost` returns `true` if the table's admission is `Lost` or the volume previously observed that admission. An unwind during a tick, `close`, or a loss query also leaves the volume lost.
@@ -1297,6 +1320,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         buffer: Buffer<'a>,
         deadline: u64,
         right: Option<AllocationId>,
+        holder: Option<Holder>,
     ) -> Result<ReadOp, ReadRefusal> {
         // A sequence's first locator comes from its block at the first command's submit; until then the extent fields are zero.
         let sequence = match Held::decode(request.locator) {
@@ -1343,6 +1367,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             stage: Stage::Next,
             ahead: Aheads::new(),
             right,
+            holder: Holder::stored(holder),
             sequence,
         };
         let Ok((slot, generation)) = self.reads.insert(record) else {

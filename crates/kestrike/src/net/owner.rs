@@ -39,9 +39,9 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, JoinError,
-    JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform, Preparation,
-    PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
+    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
+    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
+    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
     ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
@@ -3715,6 +3715,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         };
         let (max_observers, cap) = self.parked.limit(peer);
+        let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
@@ -3722,14 +3723,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.volume.read_or_join_prepared(
                 registration,
                 prepared,
-                max_observers,
+                (holder, max_observers),
                 retries,
                 &mut work,
                 deadline_us,
             )
         } else {
             self.volume
-                .read_key_prepared(registration, prepared, retries, &mut work, deadline_us)
+                .read_key_prepared(
+                    registration,
+                    prepared,
+                    holder,
+                    retries,
+                    &mut work,
+                    deadline_us,
+                )
                 .map(KeyRead::Started)
         };
         let status = match started {
@@ -3924,10 +3932,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
-                    match self
-                        .volume
-                        .read_joined(follower, retries, &mut work, deadline_us)
-                    {
+                    match self.volume.read_joined(
+                        follower,
+                        Holder::new(peer.0),
+                        retries,
+                        &mut work,
+                        deadline_us,
+                    ) {
                         Ok(op) => {
                             self.parked.woke(id);
                             self.serve.restart_progress(&mut self.requests, id, now_us);
@@ -5770,6 +5781,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Closed => Status::Closed,
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
+        ReadRefusal::HolderRights => Status::ObjectPressure,
     };
     (status, false)
 }

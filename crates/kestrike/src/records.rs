@@ -136,6 +136,11 @@ impl<T> Records<T> {
         (current == generation).then_some(value)
     }
 
+    #[inline]
+    pub(crate) fn slot(&self, slot: u32) -> Option<&T> {
+        self.entries.get(slot as usize)?.value.as_ref()
+    }
+
     /// The generation of the live record in `slot`, if one is there.
     #[inline]
     pub(crate) fn generation_of(&self, slot: u32) -> Option<u64> {

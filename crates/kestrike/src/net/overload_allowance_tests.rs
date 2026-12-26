@@ -5,10 +5,13 @@ use crate::storage::owner_fixture::{Shape, storage_apart};
 use crate::storage::{CacheVersion, DomainReport, WorkBudget};
 
 use super::adapters::FRAGMENT;
+use super::fetch::Outcome;
+use super::frame::Status;
 use super::owner::OwnerConfig;
 use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::put_tests::{SOURCES, Scene, scene_built};
 use super::requests::RequestId;
+use super::serve::PressureRefusals;
 use super::session::Caps;
 use super::upload::{PrepareRefused, UploadOutcome};
 
@@ -229,6 +232,57 @@ fn a_reader_of_gets_and_acks_alone_keeps_no_upload_refused_across_the_refreshes_
                 ),
                 "two replaced versions stand apart under two open GETs, with R of the {} free units kept",
                 domain.free_units
+            );
+        },
+    );
+}
+
+#[test]
+fn one_peers_open_gets_past_the_cap_refuse_that_peer_and_no_other_get_of_the_key() {
+    let owner = OwnerConfig {
+        request_slots: 8,
+        peer_requests: 4,
+        ..OWNER
+    };
+    let storage = storage_apart(POOL, owner.request_slots, LONG, (1, 1, 1), 3);
+    let client = client_config(0);
+    scene_built(
+        storage,
+        (owner, true),
+        client,
+        SOURCES,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            upload(&mut scene, HOT, &payload(LONG, 31)).expect("the hot object published");
+            let gets = [0; 3].map(|_| open_get(&mut scene));
+            for _ in 0..12 {
+                turn(&mut scene);
+            }
+            let ends = gets.map(|get| scene.clients[READER].outcome(get));
+            assert_eq!(
+                ends,
+                [None, None, Some(Outcome::Pressure(Status::ObjectPressure))],
+                "the peer's third GET of the key meets the cap of two of its three rights"
+            );
+            let (volume, serve) = (scene.owner.volume_report(), scene.owner.serve_report());
+            assert_eq!(
+                (volume.holder_refused, serve.refused_pressure),
+                (1, PressureRefusals::default()),
+                "the cap's own count moves and no cause of request pressure does"
+            );
+            let now = scene.turn * 100;
+            let other = scene.clients[0].get(key(HOT), 0, 1 << 20, now, 100_000);
+            let other = other.expect("the other peer's GET of the key");
+            let end = (0..400).find_map(|_| {
+                turn(&mut scene);
+                while scene.clients[0].take(other).is_some() {}
+                scene.clients[0].outcome(other)
+            });
+            assert_eq!(
+                (end, opened(&scene, &gets)),
+                (Some(Outcome::Complete), 2),
+                "the other peer reads the key while the capped peer's two GETs stay open"
             );
         },
     );

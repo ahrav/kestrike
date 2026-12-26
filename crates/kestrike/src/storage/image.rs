@@ -461,6 +461,7 @@ pub(crate) struct PoolImage {
     pub retired_limit: u64,
     pub apart_limit: u64,
     pub read_limit: u64,
+    pub holder_rights: usize,
 }
 
 impl PoolImage {
@@ -500,6 +501,8 @@ impl PoolImage {
             read_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.read_units),
+            holder_rights: config.object_rights()
+                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
         })
     }
 

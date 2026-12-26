@@ -306,7 +306,7 @@ pub(crate) use helpers_tests::{Bomb, Dropped};
 pub(crate) use read::RawRead;
 pub(crate) use read::ReadSpan;
 pub use read::{
-    ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
+    ControlRefusal, Grant, Holder, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
 pub(crate) use read::{JoinedRefusal, KeyRead};

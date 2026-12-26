@@ -25,6 +25,20 @@ use super::super::record::{
     window_crc,
 };
 
+/// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Holder(u16);
+
+impl Holder {
+    pub fn new(id: u16) -> Option<Self> {
+        (id != u16::MAX).then_some(Self(id))
+    }
+
+    pub(super) fn stored(holder: Option<Self>) -> u16 {
+        holder.map_or(u16::MAX, |holder| holder.0)
+    }
+}
+
 /// A live read operation: a slot in the volume's operation array and the generation that slot had when the operation began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReadOp {
@@ -54,6 +68,7 @@ pub enum ReadRefusal {
     OpsExhausted,
     /// The lease is over another storage's object.
     ForeignLease,
+    HolderRights,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.
@@ -339,6 +354,7 @@ pub(super) struct ReadRecord<'a> {
     /// The object whose count holds this operation's right, released when the record frees.
     /// `None` marks a raw read, built only under `cfg(test)` by `read_raw`, whose caller keeps the extent; [`Volume::read`](super::Volume::read) stores its record with the right already taken.
     pub(super) right: Option<AllocationId>,
+    pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
 }
