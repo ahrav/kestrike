@@ -1759,6 +1759,7 @@ fn every_client_path_allocates_nothing() {
     let oversize = client
         .fetch(SESSION, [7; 32], 0, 100, 0, 1_000_000)
         .unwrap();
+    client.poll(0, 4, |_| true);
     client.start(
         SESSION,
         &Header {
