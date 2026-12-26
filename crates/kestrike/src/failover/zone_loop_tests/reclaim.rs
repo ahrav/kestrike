@@ -5728,6 +5728,42 @@ fn a_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach
     assert_eq!(detaches(&cell), [first]);
 }
 
+/// DETACH-LISTED: a `Relisted` witness that binds another instance than the surveyed gone entry waits `Moved`.
+#[test]
+fn a_relisted_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach() {
+    let (mut cell, lost) = lost_standby(true);
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .push_back(DetachFault::Lingers);
+    let before = detaches(&cell).len();
+    let seen = run(&mut cell, 200, |cell| detaches(cell).len() > before);
+    let detached = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(cell.now_us < detached + cell.bounds.config().detach_settle_us);
+    let (seq, kind) = (cell.volume(1).latest(lost))
+        .map(|(seq, entry)| (seq, entry.kind))
+        .unwrap();
+    assert_eq!(kind, EventKind::Gone);
+    let (first, other) = (instance(lost.get()), instance(9));
+    let bind = |cell: &Cell, to: InstanceId| {
+        plant_volume(cell, 1, |held| {
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = Some(to);
+        });
+    };
+    cell.fixture.world.attach(volume(1), other);
+    bind(&cell, other);
+    let survey = cell.survey();
+    bind(&cell, first);
+    let outcome = outcome_of(&cell.actuate(&survey), detaching);
+    assert_eq!(
+        (outcome.verdict, outcome.reclaim),
+        (Verdict::Wait(Reason::Moved), None)
+    );
+    assert_eq!(detaches(&cell)[before..], [first]);
+}
+
 #[test]
 fn the_first_clean_listing_is_kept_at_the_settle_time_after_the_last_requests_tick_by_its_survey_time()
  {
