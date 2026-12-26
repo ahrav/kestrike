@@ -2061,6 +2061,28 @@ fn the_listing_and_the_admission_weigh_a_direct_cfg_alike() {
     assert_eq!(compiled, (true, true));
 }
 
+#[test]
+fn a_test_behind_the_negation_of_its_package_s_sanitizer_flag_is_compiled_by_both_readers() {
+    use super::lane::{Build, Mode, SANITIZED};
+
+    let scratch = Scratch::new("lane-sanitized");
+    let source = scratch.0.join("lib.rs");
+    for (krate, flag) in SANITIZED {
+        let run = format!("#[cfg(not({flag}))]\n#[test]\n");
+        for arch in Arch::LANE {
+            let mode = Mode::Plain;
+            let listed = attributes_hold(&run, arch).ok();
+            let admitted = Build { arch, mode }.compiles(krate, &run);
+            assert_eq!((listed, admitted), (Some(true), Some(true)), "{flag}");
+        }
+        let text = format!("{run}fn kept() {{}}\n#[cfg({flag})]\n#[test]\nfn dropped() {{}}\n");
+        let root = LaneRoot::new(&text, &scratch.0, &source);
+        let compiles = |test: &str| both(|arch| root.lane_compiles(test, arch, false));
+        assert_eq!(compiles("kept"), (true, true), "{flag}");
+        assert_eq!(compiles("dropped"), (false, false), "{flag}");
+    }
+}
+
 /// U+200E and U+200F are white space to the Rust lexer and to no pattern of the two gates.
 /// A run that names a `cfg` and holds one of them in its code is read by neither gate: the
 /// listing's is a fault that names the marks and the admission's gives no answer, where a

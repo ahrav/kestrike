@@ -53,13 +53,15 @@ impl Arch {
 
 /// The options the lane's test build sets or leaves unset: the dev profile with its debug
 /// assertions, outside Miri and loom, on a target of the Unix family.
-pub(super) const LANE_OPTIONS: [(&str, bool); 6] = [
+pub(super) const LANE_OPTIONS: [(&str, bool); 8] = [
     ("test", true),
     ("debug_assertions", true),
     ("miri", false),
     ("loom", false),
     ("unix", true),
     ("windows", false),
+    ("kestrike_asan", false),
+    ("spdk_sys_asan", false),
 ];
 
 /// The values of each key-value option on a 64-bit Linux host of either architecture, whose
