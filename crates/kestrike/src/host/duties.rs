@@ -8,8 +8,9 @@
 //! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
 //! bound, or one over another metadata prefix. It also stops there when the tenure's attach loaded no checkpoint and
 //! the view's shard record names one (LOAD-BEFORE-CHAIN). A later view whose layout differs from the one the set was
-//! built under also stops it, as does a view that returns the open of such a tenure to its Confirm when its shard
-//! record names a checkpoint that no Publish of the tenure wrote.
+//! built under also stops it, as does a later view of such a tenure that the duties would take for their read,
+//! to return the open to its Confirm or while the open stands `Opened`, when its shard record names a checkpoint
+//! that no Publish of the tenure wrote.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
@@ -166,11 +167,12 @@
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
 //!   over a record that names no checkpoint, and that View stops on a record that names none and holds a suffix.
-//!   A View that returns the open of such a tenure to its Confirm, after a failed write, passes only over a record
-//!   that names no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at that
-//!   Publish's completion; a View adopted while the open stands `Opened` is not held to this guard. An Open that
-//!   follows an acknowledged Publish with no View between runs over the record that Publish returned. So a
-//!   checkpoint its later Opens run over is its own. The guard reads the record's checkpoint and not its ancestry.
+//!   A later View of such a tenure becomes the duties' read, to return the open to its Confirm after a failed write
+//!   or as the base of the next shard-record write while the open stands `Opened`, only over a record that names
+//!   no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at the completion of a
+//!   Publish that was acknowledged or may have committed. An Open that follows an acknowledged Publish with no View
+//!   between runs over the record that Publish returned. So a checkpoint its later shard-record writes run over is
+//!   its own. The guard reads the record's checkpoint and not its ancestry.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -485,7 +487,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     unsettled: Option<Unsettled>,
     /// The checkpoint names this tenure's own Publishes wrote that the shard record may still name: the name of the
     /// last acknowledged Publish, and of each Publish since that ended in a store error and may have committed. The
-    /// completion of a Publish is its one writer, and the guard of a later View its one reader (LOAD-BEFORE-CHAIN).
+    /// completion of a Publish is its one writer, and `names_own`, the guard of a later View, its one reader
+    /// (LOAD-BEFORE-CHAIN).
     wrote: Vec<NamedCheckpoint>,
     quarantine: Gauge,
     step_at: u64,
@@ -1120,10 +1123,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (_, Some(shard)) if self.open == Open::Opened && names => {
                 let judged = (self.read.as_ref()).map(|held| self.judge(held, &shard));
                 match judged {
-                    None if self.reconciles(&shard) => self.read = Some(shard),
-                    None | Some(Judged::Foreign) => self.open = Open::Stopped,
-                    Some(Judged::Base) => self.read = Some(shard),
                     Some(Judged::Stale) => {}
+                    None if !self.reconciles(&shard) => self.open = Open::Stopped,
+                    Some(Judged::Foreign) => self.open = Open::Stopped,
+                    // LOAD-BEFORE-CHAIN: the record becomes the duties' read, the base of their next shard-record
+                    // write, only where it names a checkpoint the tenure may run over.
+                    None | Some(Judged::Base) => match self.names_own(owner, shard.value()) {
+                        true => self.read = Some(shard),
+                        false => self.open = Open::Stopped,
+                    },
                 }
             }
             _ => {}
@@ -1164,6 +1172,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// LOAD-BEFORE-CHAIN for a View behind the set's build: whether `record` names a checkpoint the tenure may run
+    /// over. A tenure with a warm layout passes every record here. A tenure whose attach loaded no checkpoint passes
+    /// a record that names none or one a Publish of the tenure wrote, by the whole name the duties kept in `wrote`;
+    /// the session and the capture the record states decide nothing.
+    fn names_own<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+    ) -> bool {
+        owner.warm_layout().is_some()
+            || (record.checkpoint).is_none_or(|named| self.wrote.contains(&named))
+    }
+
     /// The duties build the set once, from the first View that returns both reads. The Confirm writes back the
     /// viewed value, so the committed record names the slot the set holds, as [`PossiblyNamed::new`] requires, and
     /// the first reservation follows that Confirm. A View after a failed write keeps the set, so an own write of
@@ -1198,15 +1219,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
-            // LOAD-BEFORE-CHAIN: a tenure whose attach loaded no checkpoint passes a later View only over a record
-            // that names no checkpoint or one this tenure's own Publish wrote. The whole name is compared with the
-            // names the duties kept; the session and the capture a record states decide nothing here.
-            Set::Here(possible) => {
-                let named = record.checkpoint;
-                *possible.layout() == layout
-                    && (owner.warm_layout().is_some()
-                        || named.is_none_or(|named| self.wrote.contains(&named)))
-            }
+            Set::Here(possible) => *possible.layout() == layout && self.names_own(owner, record),
             Set::Unbuilt => match owner.warm_layout() {
                 Some(loaded) => loaded == layout,
                 // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
