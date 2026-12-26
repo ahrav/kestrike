@@ -6824,6 +6824,8 @@ mod unread_shards {
 mod unjudged_volumes {
     use super::unread_shards::{History, Shown, fires, sealed};
 
+    const NONE: [u64; 0] = [];
+
     #[test]
     fn a_volume_in_state_error_with_no_status_value_pages_at_its_second_listing() {
         let history = History {
@@ -6845,6 +6847,90 @@ mod unjudged_volumes {
             assert_eq!(part.volumes, [3, 0, 1, 0], "tick {}", part.tick);
         }
         assert_eq!(fires("volume-lost", &parts), [22]);
+        assert_eq!(fires("volume-unjudged", &parts), NONE);
+    }
+
+    #[test]
+    fn a_volume_the_listing_omits_raises_volume_unjudged_at_its_36th_status_and_no_page() {
+        let history = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: None,
+            unread: None,
+        };
+        let parts = sealed("omitted", &history);
+        assert!(
+            parts
+                .iter()
+                .all(|part| part.flags.store && part.flags.volumes)
+        );
+        assert_eq!(parts[19].volumes, [4, 0, 0, 0]);
+        for part in &parts[20..] {
+            assert_eq!(part.volumes, [3, 0, 0, 1], "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+        assert_eq!(fires("volume-lost", &parts), NONE);
+    }
+
+    #[test]
+    fn a_status_value_that_arrives_within_35_statuses_raises_no_ticket_and_the_36th_raises_one() {
+        let cases: [(usize, Vec<u64>); 3] = [(50, vec![]), (55, vec![]), (56, vec![56])];
+        for (last, fired) in cases {
+            let history = History {
+                ticks: 70,
+                shown: vec![(2, 21, Some(last), Shown::Unvalued)],
+                unlisted: None,
+                unread: None,
+            };
+            let parts = sealed(&format!("unvalued-{last}"), &history);
+            for part in &parts {
+                let unknown = u32::from((21..=last as u64).contains(&part.tick));
+                assert_eq!(part.volumes, [4 - unknown, 0, 0, unknown], "{last}");
+            }
+            assert_eq!(fires("volume-unjudged", &parts), fired, "{last}");
+            assert_eq!(fires("volume-lost", &parts), NONE, "{last}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_lost_volume_ends_the_page_s_firing_and_raises_volume_unjudged_36_statuses_on() {
+        let history = History {
+            ticks: 110,
+            shown: vec![
+                (2, 21, Some(60), Shown::Error),
+                (2, 61, None, Shown::Omitted),
+            ],
+            unlisted: None,
+            unread: None,
+        };
+        let parts = sealed("deleted", &history);
+        for part in &parts[21..60] {
+            assert_eq!(part.volumes, [3, 0, 1, 0], "tick {}", part.tick);
+        }
+        for part in &parts[60..] {
+            assert_eq!(part.volumes, [3, 0, 0, 1], "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-lost", &parts), [22]);
+        assert_eq!(fires("volume-unjudged", &parts), [96]);
+    }
+
+    #[test]
+    fn a_volume_listing_that_fails_counts_every_volume_unknown_and_raises_no_volume_unjudged() {
+        let history = History {
+            ticks: 90,
+            shown: Vec::new(),
+            unlisted: Some((21, 70)),
+            unread: None,
+        };
+        let parts = sealed("unlisted", &history);
+        for part in &parts {
+            let failed = (21..=70).contains(&part.tick);
+            let flags = (part.flags.volumes, part.flags.store);
+            assert_eq!(flags, (!failed, true), "tick {}", part.tick);
+            let unknown = if failed { 4 } else { 0 };
+            assert_eq!(part.volumes[3], unknown, "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), NONE);
     }
 }
 
