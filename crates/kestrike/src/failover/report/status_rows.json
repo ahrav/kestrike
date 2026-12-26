@@ -256,5 +256,11 @@
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"StandbySilent\") | .shard`",
     "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
+  },
+  {
+    "id": "owner-lost-unfenced",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard",
+    "first_act": "decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation"
   }
 ]
