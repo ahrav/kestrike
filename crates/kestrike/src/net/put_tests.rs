@@ -127,6 +127,30 @@ pub(super) fn start_on<'s, 'a, 'm>(
         .map_err(|(refused, budget)| (refused.error, budget))
 }
 
+pub(super) fn start_keyed<'s, 'a, 'm>(
+    device: Device<'s, 'a>,
+    storage: &'s Storage<TestPlatform>,
+    receive: &'m PacketPool<'a>,
+    ends: Vec<LinkEnd<'a>>,
+    (config, keys): (OwnerConfig, Keys<'_>),
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+) -> Started<'s, 'a, 'm> {
+    let Device { volume, control } = device;
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let mut budget = EngineBudget::new(1 << 28);
+    let transport = Mux::new(ends);
+    match Owner::start_with_nonce(config, bundle, keys, transport, receive, &mut budget, nonce) {
+        Ok(owner) => Ok((owner, control)),
+        Err(refused) => Err((refused.error, budget)),
+    }
+}
+
 /// `start_refusing` returns the refused bundle and transport so callers can retry startup.
 fn start_refusing<'s, 'a, 'm>(
     device: Device<'s, 'a>,

@@ -12,13 +12,16 @@ use crate::net::client::{ClientConfig, ClientError, SessionState};
 use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
-    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed, slots_stand,
+    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
+    Slot, Standing, key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
 use crate::net::link::{LinkEnd, Net, network};
 use crate::net::memory::sources;
+use crate::net::owner_tenure_tests::{
+    install_deposed_view_of, install_retired_view_of, install_view_of,
+};
 use crate::net::owner_tests::{
     Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
 };
@@ -112,6 +115,17 @@ fn owners_of(
     homes: usize,
     body: impl FnOnce(Owners<'_>),
 ) {
+    owners_under(POLICY, table, seed, slots, (endpoints, homes), body);
+}
+
+fn owners_under(
+    policy: SessionPolicy,
+    table: u32,
+    seed: u64,
+    slots: &[Slot<'_>],
+    (endpoints, homes): (usize, usize),
+    body: impl FnOnce(Owners<'_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
@@ -171,6 +185,7 @@ fn owners_of(
         entries: table,
         slots,
         key_function: key_number,
+        policy,
         ..config()
     };
     let mut drawn = 0;
@@ -3370,4 +3385,84 @@ fn negative_control_a_key_function_of_a_changed_byte_order_leaves_the_stored_vec
 #[test]
 fn the_key_functions_base_is_the_cluster_profiles_base() {
     assert_eq!(KEY_NUMBER_BASE, crate::net::world_tests::cluster::KEY_BASE);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Former {
+    Gone,
+    RetainedVolume,
+    RetiredVolume,
+}
+
+const HOSTED: SessionPolicy = SessionPolicy {
+    silence_floor_us: crate::native::hosted::SILENCE_FLOOR_US,
+    ..POLICY
+};
+
+fn a_handoff_to_the_standby_s_host(former: Former, asks: bool) -> (u64, u64, u64) {
+    let _planted = (!asks).then(|| plant(Plant::NoQuestion));
+    let mut read = None;
+    let slots = &a_pair_and_one()[..1];
+    owners_under(HOSTED, ENTRIES, 0x7A51, slots, (2, 2), |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(0));
+        let now = scene.now();
+        install_view_of(scene.cells[0].owner.as_mut().expect("the owner"), now);
+        let stored = scene.put(key(100), 1, b"ahead of the handoff");
+        assert_eq!(
+            (stored.outcome, stored.endpoint),
+            (Outcome::Published, Some(0))
+        );
+        scene.until(8_000, "the standby's third opening fails", |scene| {
+            scene.driver.record_of(1).failed >= 3 && down(scene, 1).is_some()
+        });
+        scene.launch(1, (SHARDS[0], 2, 0));
+        let now = scene.now();
+        let cell = &mut scene.cells[0];
+        match former {
+            Former::Gone => {
+                cell.coverage = None;
+                drop((cell.owner.take(), cell.control.take()));
+            }
+            Former::RetainedVolume => {
+                install_deposed_view_of(cell.owner.as_mut().expect("the owner"), now);
+            }
+            Former::RetiredVolume => {
+                install_retired_view_of(cell.owner.as_mut().expect("the owner"), now);
+            }
+        }
+        let (handed, asked) = (scene.turn, scene.driver.questions());
+        let mut first_ended = None;
+        while scene.turn < handed + 30_000 {
+            let id = scene.submit(key(100), Request::Get, &[], 2_000_000);
+            let ended = scene.end(id, 21_000);
+            first_ended.get_or_insert(scene.turn - 1 - handed);
+            if ended.endpoint == Some(1) {
+                read = Some((
+                    first_ended.unwrap_or_default(),
+                    scene.turn - 1 - handed,
+                    scene.driver.questions() - asked,
+                ));
+                return;
+            }
+        }
+    });
+    read.expect("the standby answers a get within 30,000 rounds")
+}
+
+#[test]
+fn a_handoff_to_a_standby_s_host_is_learned_at_the_standby_s_next_opening_and_sooner_only_from_a_retired_volume_s_holder()
+ {
+    let formers = [Former::Gone, Former::RetainedVolume, Former::RetiredVolume];
+    let measured = formers
+        .map(|former| [false, true].map(|asks| a_handoff_to_the_standby_s_host(former, asks)));
+    assert_eq!(
+        measured,
+        [
+            [(1003, 1006, 0), (1003, 1006, 4)],
+            [(1003, 1006, 0), (1003, 1006, 4)],
+            [(1003, 1006, 0), (91, 346, 1)],
+        ],
+        "rounds from the handoff to the end of the get out at it and to the standby's first answer, and the questions sent, with the question off and with it, where the former owner is gone, answers over a volume its successor kept, and answers over a retired volume"
+    );
 }
