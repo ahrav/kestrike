@@ -140,16 +140,16 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
-  - No client withdrew and the unit does not run: it reads `failed` after exit 2 or 4, `inactive` after a
+  - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126, `inactive` after a
     stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
     another exit status or a signal (`Restart=always`,
-    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` only on an enabled unit or on
     one that ended `failed`; for a unit that is not enabled and reads `inactive (dead)` with no status, read
     the journal's `Main process exited, code=exited, status=<n>/<NAME>` line of its last run, whose
     `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
-    4 and carry no cause. By the last
+    4 and carry no cause; an exit 126 reads `status=126/n/a` there. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that step R1 of this runbook recorded and still holds stays stopped, whatever its exit status
       reads: a unit that step stopped, one it stopped between two runs, and one it found stopped and left as it
@@ -208,7 +208,11 @@
       ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
       with the line, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
       step 2 only where the hosts' entries or the provider's check show an outage.
-    - Every other stopped state has a cause of its own. Follow
+    - Every other stopped state has a cause of its own. Exit 126 with the line
+      `kestrike-reconciler: refused: this host's CPU lacks ...` is one: the executable was built for a CPU
+      with features that this host's CPU lacks, the run ended ahead of any request to the store, and the
+      remedy is the service on a host whose CPU has those features, or an executable built for this host's
+      CPU. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 only where the hosts' entries or the provider's check show an outage.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
@@ -393,7 +397,7 @@ this client's watermark and one record disagree, which a watermark file from ano
 is not shown closed.
 
 The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3
-(`RestartPreventExitStatus=2 3 4`). No code reopens the fleet over a restored store: the reopen claim has
+(`RestartPreventExitStatus=2 3 4 126`). No code reopens the fleet over a restored store: the reopen claim has
 no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 
 This runbook does not cover a reopening: a restored shard record stands at the generation and `E` of its
@@ -461,7 +465,7 @@ of each shard's generation above every generation issued before the restore.
   `active`, `activating` or `reloading` before this step's first stop, but only if the unit's status and journal
   show that stop ended a run, or an automatic start the unit had pending (`Restart=always` leaves the unit
   `activating` between two runs). If they show the unit's last run ended with exit 1 (if that stop reached the
-  run), 2, 3 or 4, leave the unit stopped (for 3 take this step's Deviation); if they cannot distinguish those
+  run), 2, 3, 4 or 126, leave the unit stopped (for 3 take this step's Deviation); if they cannot distinguish those
   outcomes, leave it stopped, record which outcome is unknown and escalate to `{escalation_store}` with each
   record of step R1 that was read. The rollback starts such a unit only
   where step R1's evidence, read as [step 1](#step-1-confirm-the-outage) reads it and immediately ahead of the
@@ -483,7 +487,7 @@ of each shard's generation above every generation issued before the restore.
   stays as it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a
   listed `start` or `restart` job for that unit. On that showing, use this step's state and jobs reads, the
   unit's status and its journal. If the run that was stopping at the listing exited 3 or 4, or a run that
-  started behind the listing ended by itself before the stop or exited 2, 3 or 4, record that run's exit and
+  started behind the listing ended by itself before the stop or exited 2, 3, 4 or 126, record that run's exit and
   leave the unit stopped; for 3 take this step's Deviation. If the unit is not shown stopped, give no start
   and take the Deviation. If the reads cannot account for the listed job, the exit of the run that was
   stopping at the listing and every run started behind the listing, leave the unit stopped, record which
@@ -494,7 +498,7 @@ of each shard's generation above every generation issued before the restore.
   `activating`, but only if the planned restore did not take place, `describe-table` still shows the `TableId`
   this run recorded and the read of step R1's evidence immediately ahead of the start shows the unit free of
   every other run's hold. For the unit's own return, `Restart=always`, the 75-second wait and the exception for
-  exits 2, 3 and 4 do not tell the responder what jobs the list shows in the stop phase or during the wait. If
+  exits 2, 3, 4 and 126 do not tell the responder what jobs the list shows in the stop phase or during the wait. If
   the `deactivating` unit's list showed no such job or could not be read, a return is not shown; on that
   record, as on `inactive` or `failed`, the rollback gives no start even where a stop of this step ended a run
   that started behind the record. On a detected entry there is
