@@ -115,7 +115,25 @@
 //!   it under its locks, ahead of the removal, and leaves it and the records
 //!   as they are. So it is with the socket's staging name, `requests.new`:
 //!   what an earlier start left of its bind there goes, and any other entry
-//!   under that name refuses the start, unchanged. A start
+//!   under that name refuses the start, unchanged. Ahead of these checks,
+//!   of the removal and of its sweep of the records' staging names, which
+//!   removes a whole or empty file at `ready.tmp` or `end.tmp`, a start
+//!   reads the state directory's end record under its locks, as `check`
+//!   and `stop` read it. A whole end record whose release held is the
+//!   durable word of an unresolved stop, and its only word where the start
+//!   parked behind its attempt at that record, since such a start prints
+//!   no `END` line: the start is refused with one line that names the
+//!   record's run and the stage, and the `end` record, the `ready` record
+//!   and their staged files stand as they are. So no start removes an end
+//!   record that names a held release, and that record stands until a
+//!   person removes it. The locks the refused start took ahead of the read
+//!   can have made the lock file or set its mode, and their acquisition
+//!   swept the bind's staging names, as for every start. No other reading
+//!   refuses: an end record that reads as none, no end record, a whole one
+//!   whose release ran to its end and a `ready` record with no end record
+//!   go on to the sweep and the removal. The read is of the published
+//!   record alone, so a start still sweeps a whole staged end record,
+//!   whatever its `held` reads. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -2401,7 +2419,10 @@ fn stoppable() -> std::io::Result<()> {
 ///
 /// Why the start cannot run, as a line for the error stream: among them
 /// the line of mappings that are no client's inventory, which record a
-/// storage controller, as an owner's do, or no network interface. The
+/// storage controller, as an owner's do, or no network interface, and the
+/// line of a state directory whose whole end record names a held release,
+/// which stands under the locks and ahead of the sweep and the removal and
+/// leaves both records and their staged files as they are. The
 /// locks the refused start took are given back as this returns, ahead of
 /// that line.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
@@ -2463,6 +2484,17 @@ pub(crate) fn admitted_on(
     };
     let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    // RECORDS: a whole end record whose release held is the durable word of an unresolved stop, and its only word where the start parked behind its attempt at that record and so printed no `END` line. The sweep and the removal below would take it with its staged file, so a start that reads one is refused here, under its locks, with both records and their staged files as they stand. An end record that reads as none goes on to the removal.
+    if let Ok(end) = End::read(state, trusted)
+        && end.held != "none"
+    {
+        let (held, rest) = clipped(&end.held, SHOWN);
+        return Err(format!(
+            "the state directory: its end record names run={}, whose release held at {}{rest}: that stop is unresolved, and a start begins here only once that record is gone",
+            end.run,
+            held.escape_debug()
+        ));
+    }
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);

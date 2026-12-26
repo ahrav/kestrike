@@ -5587,6 +5587,85 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
     );
 }
 
+/// RECORDS: a start refuses a state directory whose whole end record names a held release, under its locks and ahead of its sweep and its removal. The refusal is one line that names the record's run and the stage, and the `end` record, the `ready` record and the staged files `end.tmp` and `ready.tmp`, which an admitted start's sweep removes, stand byte for byte. The same directory with the end record of a release that ran to its end admits the start, which sweeps the staged files and removes both records. So does a `ready` record with no end record, which every kill of a served client leaves, and so does a held end record cut behind its `held` pair, which holds no verdict and reads as none.
+///
+/// The case rejects a start that removes the records without reading the end record, a refusal that stands behind the sweep or behind the removal, a refusal whose line names no stage, a start that refuses a `ready` record alone, and one that takes the `held` pair of a record its reader refuses.
+#[test]
+fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
+    let [(_, ready), (_, end)] = published_records();
+    let freed = String::from_utf8(end).unwrap();
+    assert!(
+        freed.contains("\nheld=none\n") && freed.ends_with("\nok=true\n"),
+        "the premise, a release that ran to its end: {freed}"
+    );
+    let held = freed
+        .replacen("\nheld=none\n", "\nheld=PortStop\n", 1)
+        .replacen("\nok=true\n", "\nok=false\n", 1);
+    // The held record cut behind its `held` pair: it names the stage and holds no verdict.
+    let pair = "\nheld=PortStop\n";
+    let cut = &held[..held.find(pair).unwrap() + pair.len()];
+    let named = format!(
+        "the state directory: its end record names run={RUN}, whose release held at PortStop: that stop is \
+         unresolved, and a start begins here only once that record is gone"
+    );
+    // Each row: what it holds, its end record, where one stands, whether a staged file of each record stands beside the two, and the start's answer.
+    let rows = [
+        ("a held release", Some(&held[..]), true, Err(named)),
+        (
+            "a release that ran to its end",
+            Some(&freed[..]),
+            true,
+            Ok(()),
+        ),
+        ("a ready record alone", None, false, Ok(())),
+        (
+            "a held record cut behind its held pair",
+            Some(cut),
+            false,
+            Ok(()),
+        ),
+    ];
+    // Each kept file by its name with its text, so a failure names the file that went or changed.
+    let kept = |state: &Path| -> Vec<(String, String)> {
+        let files = kept_files(state).into_iter();
+        files
+            .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
+            .collect()
+    };
+    for (what, end, staged, answer) in rows {
+        let client = Client::new("serve", false);
+        mappings(false)
+            .write(&client.bound.join("mappings"))
+            .unwrap();
+        // A `Client` plants an earlier start's records, which these replace, each at a mode a reader takes under any umask.
+        std::fs::remove_file(client.state.join("end")).unwrap();
+        let records = [("ready", Some(&ready[..])), ("end", end.map(str::as_bytes))];
+        for (name, bytes) in records {
+            let Some(bytes) = bytes else { continue };
+            let record = client.state.join(name);
+            std::fs::write(&record, bytes).unwrap();
+            std::fs::set_permissions(&record, Permissions::from_mode(0o600)).unwrap();
+        }
+        if staged {
+            // A whole staged end record and an empty staged ready record: an admitted start's sweep removes both.
+            let whole = end.expect("a row with staged files holds an end record");
+            staged_record(&client.state.join("end.tmp"), whole.as_bytes());
+            staged_record(&client.state.join("ready.tmp"), b"");
+        }
+        let stood = kept(&client.state);
+        let admitted = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+        let left = kept(&client.state);
+        assert_eq!(admitted, answer, "{what}");
+        match answer {
+            Err(_) => assert_eq!(
+                left, stood,
+                "{what}: the records and their staged files stand"
+            ),
+            Ok(()) => assert_eq!(left, Vec::new(), "{what}: the admitted start's removal"),
+        }
+    }
+}
+
 #[test]
 fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader_s_differs() {
     let client = Client::new("serve", false);
