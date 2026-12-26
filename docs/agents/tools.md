@@ -4002,9 +4002,10 @@ projection and to a refusal with none of Cargo's output.
 ## The raw measure tools
 
 `measure-tape`, `measure-judge` and `measure-raw` share the module
-`crates/kestrike-tools/src/measure/`. Each tool's usage text, which a usage fault prints on standard
-error, states its inputs, its refusals and its exit codes. This section lists the commands and
-states how to read their lines.
+`crates/kestrike-tools/src/measure/`. Each tool's usage text, which `--help` prints on standard
+output with exit 0, states its inputs, its refusals and its exit codes. A usage fault prints its
+cause in one line and the usage lines of its subcommand on standard error, with exit 2. This
+section lists the commands and states how to read their lines.
 
 | Command | What it does |
 | --- | --- |

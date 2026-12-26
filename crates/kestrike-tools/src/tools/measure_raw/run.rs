@@ -60,8 +60,10 @@ const SHOWN_MAX_BYTES: usize = 64;
 pub(super) const PREFILL_GIB_PER_S: u64 = 4;
 
 pub(super) const USAGE: &str = "usage: measure-raw
+       measure-raw --help
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
-measure-judge fio over the receipt that run published. The command takes no argument and reads
+measure-judge fio over the receipt that run published. --help prints this text on standard
+output and exits 0. With no argument the command reads
 these variables, each UTF-8:
   KESTRIKE_CELL_RUN       the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CLASS     baseline, noise, characterization or candidate
@@ -368,8 +370,8 @@ recorded and no process of the run alive. Exit 1 for a refusal, with standard ou
 and where the lines are not written whole inside the limit or a signal is recorded by the
 write's return: standard output may then hold none of the lines, part of them or all of them,
 and cell-record states exit 0. Exit 2 for a command line of another form or a variable that is
-unset or of another form, with this text, and on a target other than 64-bit Linux on x86-64 or
-aarch64, where the command is not built, with one line.
+unset or of another form, with its cause and the usage lines, and on a target other than 64-bit
+Linux on x86-64 or aarch64, where the command is not built, with one line.
 The command makes no cell-unstopped and no bind.lock.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1429,8 +1431,18 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let inputs = match input::admit(os, arch, args, read) {
         Ok(inputs) => Arc::new(inputs),
+        Err(_) if input::helps(os, arch, args) => {
+            return match writeln!(io::stdout(), "{USAGE}") {
+                Ok(()) => 0,
+                Err(error) => {
+                    let reason = format!("the usage text is not written whole: {error}");
+                    said(format!("{NAME}: {reason}\n"), None);
+                    1
+                }
+            };
+        }
         Err(reason) => {
-            said(format!("{NAME}: {reason}\n{USAGE}\n"), None);
+            said(input::fault(NAME, USAGE, args, &reason), None);
             return 2;
         }
     };

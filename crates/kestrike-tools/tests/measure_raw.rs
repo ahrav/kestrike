@@ -1144,7 +1144,7 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "an unset variable",
             |cell| cell.unset("KESTRIKE_CELL_LIMIT_S"),
             2,
-            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n",
+            "measure-raw: KESTRIKE_CELL_LIMIT_S is unset\nusage: measure-raw\n       measure-raw --help\n",
         ),
         (
             "a limit of the reserve alone",
@@ -1196,10 +1196,20 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         }
     }
     let cell = Cell::new();
-    let run = cell.run(&["--help"]);
+    let run = cell.run(&["--help", "--help"]);
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-    assert!(stderr(&run).starts_with("measure-raw: the command takes no argument\nusage: "));
+    let fault = "measure-raw: the command takes no argument\nusage: measure-raw --help\n";
+    assert_eq!(stderr(&run), fault);
     assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    let run = cell.run(&["--help"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stderr(&run), "");
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    let opening = "usage: measure-raw\n       measure-raw --help\nOne raw-mode measure of a cell";
+    assert!(text.starts_with(opening), "{text}");
+    let closing = "The command makes no cell-unstopped and no bind.lock.\n";
+    assert!(text.ends_with(closing), "{text}");
+    assert!(cell.state().is_empty() && !cell.started_fio());
 }
 
 #[test]

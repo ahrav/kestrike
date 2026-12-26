@@ -26,6 +26,9 @@ const FILE_MAX_BYTES: u64 = 1 << 20;
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
        measure-tape fio-job --workload FILE
        measure-tape fio-shape-job --workload FILE --shape FILE --devices FILE
+       measure-tape --help
+--help prints this text on standard output and exits 0. A usage fault prints its cause and the
+usage lines of its subcommand on standard error.
 A workload, shape or devices file is read up to 1 MiB; a larger file is refused with exit 1.
 Exit 0 once the tape is written whole. Exit 1 for a workload file refused or unread and for a seed
 outside the file's seeds, with standard output empty. Exit 2 for a usage fault or a target other
@@ -112,8 +115,17 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         arguments,
     ) {
         Ok(found) => found,
+        Err(_) if input::helps(std::env::consts::OS, std::env::consts::ARCH, args) => {
+            return match writeln!(io::stdout(), "{USAGE}") {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(err, "{NAME}: the usage text is not written whole: {error}");
+                    3
+                }
+            };
+        }
         Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            let _ = write!(err, "{}", input::fault(NAME, USAGE, args, &reason));
             return 2;
         }
     };
