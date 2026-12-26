@@ -509,8 +509,8 @@ free of a `0x8005` root.
   carries no evidence of the old one (`Gate::verified` reads evidence by release id): send it for the first color
   of its color order that a host the file lists for the zone short of `retired` holds. A color ahead of that one
   is passed over only where `{directory_file}` lists no host of it short of `retired` and no shard's recorded
-  owner is a host of it, by a whole read of the shard records; once the id is installed, a color that the zone
-  lacks is sent in its turn as a planned empty wave and read `Done`. Sent for a later color it reads `Refused`
+  owner is a host of it, by a whole read of the shard records; once the id is installed, a color that meets the
+  same two conditions is sent in its turn as a planned empty wave and read `Done`. Sent for a later color it reads `Refused`
   with `order` while a host of an earlier color owns
   a shard, and over each color its wave restarts again each host that owns a shard and whose shards' records each name a
   standby, the hosts the old id already moved included. The authorization names this zone,
@@ -548,13 +548,16 @@ free of a `0x8005` root.
   `TBD - BLOCKS EXECUTION`. Where that evidence cannot be shown, withhold the send and take the end below. One
   edit of the directory leaves such a read in force: an edit by
   [RB-zone-hold](RB-zone-hold.md) step 1 in which the `version` and `zone_hold` alone differ, a set as well as a
-  clear. The line that `kestrike-reconciler check --candidate` prints for that edit shows it: behind `admits it:`
-  it holds two phrases and no other, `version N -> N+1`, where N is the `directory_version` in force for the
-  read, and `zone_hold true -> false` or `zone_hold false -> true`
-  ([the reconciler guide](../../agents/reconciler.md#commands) lists the phrases). The controller records that
-  line and, once a document reads the new `directory_version`, that version as the one in force for the read,
-  with the shard list as recorded. Every other edit of the directory ends the read, and so does an edit whose
-  line the controller's record does not hold. The rule holds for each read of this runbook and of
+  clear. The proof is taken behind that edit's rename and under its directory lock. The line that
+  `kestrike-reconciler check` prints with `{directory_file}` as its candidate and the edit's kept copy as
+  `--prior` holds, behind `admits it:`, two phrases and no other, `version N -> N+1`, where N is the
+  `directory_version` in force for the read, and `zone_hold true -> false` or `zone_hold false -> true`
+  ([the reconciler guide](../../agents/reconciler.md#commands) lists the phrases), and a document reads the new
+  `directory_version` ahead of the lock's release. The controller records that line and that document, and the
+  new version as the one in force for the read, with the shard list as recorded. Every other edit of the
+  directory ends the read, and so does an edit whose check ran ahead of its rename alone, whose admission no
+  document shows, or whose line the controller's record does not hold. The proof covers no writer that ignores
+  that lock. The rule holds for each read of this runbook and of
   [RB-wave](RB-wave.md) that records a `directory_version`, ahead of a `Rollback`, a `Start`, a `Resume` and a
   host's move outside the gate. If a pre-send check
   fails, withhold the pending send and take this end: record the check and why it failed. This end goes on in two cases, whatever the outcome of an earlier send reads at the controller: a wave of this rollback's release is installed, by a `Rollback` or by a `Start`, or a `Rollback` or a `Start` of that release sent earlier has no decision read. A command with no decision read counts as waiting in the loop's queue (`ZoneLoop::command`), and the next deploy phase can install its wave (`Gate::start`), so this end, its Timeout and its Evidence name that wave an installed wave as well. A send that `ZoneLoop::command` refused, with the refusal recorded for that send, was never queued and is no such command ([RB-emergency-stop](RB-emergency-stop.md) step 2's Precondition). A record of the controller's sends that cannot rule such a command out counts as one with no decision read: the record writes no `Start` ahead of its call ([RB-wave](RB-wave.md) step 3), and the proof that it holds every send is `TBD - BLOCKS EXECUTION` (O-12). A failed check other than the format comparison record check of the descriptor this send carries reads the earlier artifact and no release id: a wave of another release id toward the same target digest, and a `Rollback` or a `Start` of such a release with no decision read, take this end as this release's do. The installed wave goes on past that end: stop its dispatch at once
@@ -608,7 +611,7 @@ free of a `0x8005` root.
   stop standing. The
   read of a command's decision is `TBD - BLOCKS EXECUTION` (the Verification row): while a decision is
   unread or the document's run is unproved the exit is not shown, the block stands and the escalation stays
-  open. Where each `Rollback` and each `Start` sent before the stop reads `Refused` or holds a recorded refusal by `ZoneLoop::command`, on a record shown to hold every send, and the gate holds no wave of any release, the exit's reading of `observed_us` has no `until_us` to meet: the exit is then shown by those decisions and by the readback that the gate holds no wave, which is `TBD - BLOCKS EXECUTION` (`status.json` prints `state` and `reason` alone), with the dispatch stop standing. Record them in the place of the wave's end; RB-emergency-stop then goes on from its step 2. Where the gate holds a wave of another release, the exit stays the reading of the end of the authorization the gate holds. From that reading the gate
+  open. Where each `Rollback` and each `Start` sent before the stop reads `Refused` or holds a recorded refusal by `ZoneLoop::command`, on a record shown to hold every send, and the gate holds no wave of any release, the exit's reading of `observed_us` has no `until_us` to meet: the exit is then shown by those decisions and by the readback that the gate holds no wave: `Idle` with `NoWave` in a document behind the deciding phase shows it, and under any other pair, which a hold, a halt or an unreleased handoff gives, that readback is `TBD - BLOCKS EXECUTION` (`status.json` prints `state` and `reason` alone), with the dispatch stop standing. Record them in the place of the wave's end; RB-emergency-stop then goes on from its step 2. Where the gate holds a wave of another release, the exit stays the reading of the end of the authorization the gate holds. From that reading the gate
   admits no restart of the release and delivers none, and the wave counts as stopped for the hold below:
   record that it ran to its authorization's end and was not suspended or, where a readback of the
   suspension exists, that readback with its time, keep the escalation open, and go on in RB-emergency-stop
@@ -703,9 +706,10 @@ free of a `0x8005` root.
   every check of this Action has passed. The send: `TBD - BLOCKS EXECUTION`. The rollback is
   `Command::Rollback { release, authorization }` through `ZoneLoop::command`, and the renewal that the
   Precondition gives to a `Start` is `Command::Start { release, authorization }` with the held release and the
-  held color. The controller writes the command it sends, a `Rollback` or that `Start`, into its record of the
+  held color. The controller writes a `Rollback` into its record of the
   loop's calls ahead of that call, and a gap in that record's sends reads as
-  an unknown cause of a lost gate ([RB-wave](RB-wave.md) step 3).
+  an unknown cause of a lost gate ([RB-wave](RB-wave.md) step 3). The record writes no `Start` ahead of its call,
+  the renewing `Start` included, so a renewal with no decision read counts as queued.
 - **Expected invariant:** the command's decision reads `Refused` with `digest` or `incompatible` and the rollback
   admits nothing, or it reads `Accepted` and the tick that took the command runs the wave (`Gate::tick`,
   `Gate::advance`

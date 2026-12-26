@@ -158,11 +158,18 @@ const ON_SOME: &str = "arm on `Some(..)`";
 /// the command word: the program's name, the path of the function's source file from the top, and the
 /// function's name. [`programs`] refuses an entry by its name where its file is not read or no free function
 /// of that name lists a command word there, so a function that is renamed or gone fails the checkout case.
-const ELSEWHERE: &[(&str, &str, &str)] = &[(
-    "kestrike-client",
-    "crates/kestrike/src/native/hosted.rs",
-    "parse",
-)];
+const ELSEWHERE: &[(&str, &str, &str)] = &[
+    (
+        "kestrike-client",
+        "crates/kestrike/src/native/hosted.rs",
+        "parse",
+    ),
+    (
+        "kestrike-reconciler",
+        "crates/kestrike-reconciler/src/cli.rs",
+        "parse",
+    ),
+];
 
 /// The command words of the match arms a source file holds.
 #[derive(Default)]
