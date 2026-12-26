@@ -2569,9 +2569,9 @@ struct Held {
 /// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
 /// and `fn main` whose body is the one call `name::main()` with no argument, and nothing else.
 /// Each delimiter is held to its kind: the attribute's square brackets, the parentheses of the
-/// parameters and of the call's empty argument list, and the braces of the body. Between the
-/// parameters and the body stands nothing, or `->` and a type that holds neither `;` nor a
-/// brace group among its own entries, so the last brace group is the body of `main`.
+/// parameters and of the call's argument list, each with no token inside, and the braces of
+/// the body. Between the parameters and the body stands nothing, `-> ()` with nothing in its
+/// parentheses, or `-> std::process::ExitCode`, token for token.
 fn forwards(text: &str, tokens: &Tokens) -> bool {
     let word = |entry: &Entry| match bracket(entry) {
         Some(Bracket::Parenthesis) => "()",
@@ -2588,10 +2588,16 @@ fn forwards(text: &str, tokens: &Tokens) -> bool {
     let ["#", "[]", "mod", name, ";", "fn", "main", "()", result @ ..] = signature else {
         return false;
     };
+    let empty = |at: usize| direct_entries(tokens, Some(top[at].0)).is_empty();
+    let returned = match result {
+        [] | ["->", "std", "::", "process", "::", "ExitCode"] => true,
+        ["->", "()"] => empty(9),
+        _ => false,
+    };
     let call = direct_entries(tokens, top.last().map(|(body, _)| *body));
     let called: Vec<&str> = call.iter().map(|(_, entry)| word(entry)).collect();
-    matches!(result, [] | ["->", _, ..])
-        && !result.iter().any(|word| matches!(*word, ";" | "{}"))
+    empty(7)
+        && returned
         && matches!(called.as_slice(), [module, "::", "main", "()"] if module == name)
         && call
             .last()

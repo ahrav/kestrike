@@ -576,9 +576,11 @@ before `=` or an `include!`. One binary root is exempt from that last
 construct and from the construct of a target outside
 `crates/kestrike/src`: a file directly in `crates/kestrike/src/bin`
 whose top, doc comments aside, holds `#[path = "FILE"] mod name;` with
-no other attribute and no visibility, and `fn main` whose body is the
-one call `name::main()`, with empty parentheses, and nothing else; a
-return type of `main` holds no brace group of its own. The exemption
+no other attribute and no visibility, and `fn main()` with no parameter
+whose body is the one call `name::main()`, with empty parentheses, and
+nothing else; `main` states no return type, `-> ()` or
+`-> std::process::ExitCode`, and nothing else stands between its
+parameters and its body. The exemption
 holds while the check, on each run, follows that declaration through
 every file it reaches and finds no load that returns into
 `crates/kestrike/src`. A
