@@ -538,6 +538,7 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
     assert_eq!(anew.len(), 1, "the tick at 82 publishes");
     assert!(
         !valid(&w, &anew[0], 82),
+        "a lower attempt count at 42: the wait starts again at 82"
     );
 }
 
@@ -599,7 +600,11 @@ fn a_tick_budget_of_one_starts_the_wait_at_the_owner_s_first_publication() {
 #[test]
 fn a_reboot_ends_a_declared_nomination_s_wait() {
     let mut w = declared(&[at(2)], bounds());
-    assert_eq!(declaring(&mut w, 30, 4).len(), 1, "the tick at 40 publishes");
+    assert_eq!(
+        declaring(&mut w, 30, 4).len(),
+        1,
+        "the tick at 40 publishes"
+    );
     let rebooted = |sequence: u64| {
         let header = Header {
             healthy: false,
@@ -632,7 +637,11 @@ fn a_reboot_ends_a_declared_nomination_s_wait() {
 fn a_tick_that_returns_a_repair_demand_starts_the_wait_of_a_nomination_that_reads_declared_again() {
     let others = [12, 14, 23];
     let mut records = vec![at(2)];
-    records.extend((2..).zip(others).map(|(shard, owner)| record(shard, owner, 2)));
+    records.extend(
+        (2..)
+            .zip(others)
+            .map(|(shard, owner)| record(shard, owner, 2)),
+    );
     let mut w = watch_with(&records, bounds());
     let mut first = None;
     for from in (0..=100).step_by(10) {
