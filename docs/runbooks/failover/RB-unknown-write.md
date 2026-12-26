@@ -508,8 +508,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     While it still names that successor owner on the same active volume and generation, watch its entry at the
     tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation;
     for a different role follow step 3 on the new record. Keep any earlier takeover evidence as read.
-    After a bump that held, the writer's latched entry can stand beside it until its agent's sync lists the
-    moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
+    Where the writer's restart ended held and handed its host a final status, as at a bump of unknown
+    outcome or at its coverage fence behind its bump, the writer's latched entry can stand beside it
+    until its agent's sync lists the moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
