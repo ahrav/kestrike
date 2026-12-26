@@ -429,6 +429,87 @@ fn a_reclaimed_entry_bound_to_an_instance_a_live_host_holds_through_the_director
     }
 }
 
+#[test]
+fn an_entry_on_an_instance_a_live_host_holds_through_the_directory_stops_no_later_detach_of_its_shard()
+ {
+    for kind in [EventKind::Ended, EventKind::Gone] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        let record = cell.shard(1);
+        let standby = record.standby.unwrap();
+        let named = [record.owner, standby];
+        let mut free = (1..=6).map(host).filter(|held| !named.contains(held));
+        let (first, later) = (free.next().unwrap(), free.next().unwrap());
+        let (shared, own) = (instance(standby.get()), instance(later.get()));
+        plant_volume(&cell, 1, |held| {
+            let at = held.live(standby).unwrap();
+            let standing = held.events.iter_mut().find(|entry| entry.seq == at);
+            standing.unwrap().instance = None;
+            for (of, kind, bound) in [(first, kind, shared), (later, EventKind::Ended, own)] {
+                held.push(EventKind::Attach, of, ERA).unwrap();
+                let entry = held.events.last_mut().unwrap();
+                (entry.kind, entry.instance) = (kind, Some(bound));
+            }
+        });
+        cell.fixture.world.attach(volume(1), own);
+        run(&mut cell, 200, |cell| gone(cell, 1, later));
+        assert_eq!(detaches(&cell), [own], "{kind:?}");
+        let left = cell
+            .volume(1)
+            .latest_entry(first)
+            .map(|(_, entry)| entry.kind);
+        assert_eq!(left, Some(kind), "{kind:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_detach_step_asks_none_where_a_live_host_took_the_instance_behind_the_survey() {
+    for kind in [EventKind::Ended, EventKind::Gone] {
+        for taken in [true, false] {
+            let row = format!("{kind:?}, taken {taken}");
+            let mut cell = Cell::new(6, 1);
+            cell.fixture.waiting = true;
+            cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+            let record = cell.shard(1);
+            let named = [Some(record.owner), record.standby];
+            let mut free = (1..=6)
+                .map(host)
+                .filter(|&held| !named.contains(&Some(held)));
+            let (reclaimed, taker) = (free.next().unwrap(), free.next().unwrap());
+            let bound = instance(taker.get());
+            plant_volume(&cell, 1, |held| {
+                held.push(EventKind::Attach, reclaimed, ERA).unwrap();
+                let entry = held.events.last_mut().unwrap();
+                (entry.kind, entry.instance) = (kind, Some(bound));
+            });
+            cell.fixture.world.attach(volume(1), bound);
+            let survey = cell.survey();
+            let detach = Step::Detach {
+                shard: record.shard,
+                host: reclaimed,
+            };
+            assert!(survey.plan().steps.contains(&detach), "{row}");
+            if taken {
+                plant_volume(&cell, 1, |held| {
+                    held.push(EventKind::Attach, taker, ERA).unwrap();
+                });
+                assert!(cell.volume(1).bound_by_lookup(taker), "{row}");
+            }
+            let outcomes = cell.actuate(&survey);
+            let line = outcomes.iter().find(|outcome| outcome.step == detach);
+            let (verdict, asked) = match taken {
+                true => (Verdict::Wait(Reason::Moved), vec![]),
+                false => (Verdict::Advance, vec![bound]),
+            };
+            assert_eq!(line.map(|outcome| outcome.verdict), Some(verdict), "{row}");
+            assert_eq!(detaches(&cell), asked, "{row}");
+            cell.clean();
+        }
+    }
+}
+
 fn recording(of: Host) -> impl Fn(&Step) -> bool {
     move |step| matches!(*step, Step::RecordAttach { host, .. } if host == of)
 }
@@ -1078,7 +1159,7 @@ fn reclaim_converged(cell: &Cell, lost: Host, commits: usize) -> Result<(), Stri
 #[test]
 fn a_crash_at_every_reclaim_effect_with_a_second_loop_releases_the_entry_once() {
     let mut config = config_of(8);
-    config.detach_settle_us = 130 * S;
+    config.detach_settle_us = 140 * S;
     let bounds = config.validate().unwrap();
     let prepared = |bounds: &crate::failover::zone_loop::config::ZoneBounds| {
         let mut cell = Cell::with(4, 1, true, bounds.clone());
@@ -1163,6 +1244,68 @@ fn a_detach_that_lists_late_is_requested_again_after_the_settle_time_and_release
     assert!(reclaims[3].0 - reclaims[2].0 >= settle, "{reclaims:?}");
     assert!(reclaims[4].0 - reclaims[3].0 >= 2 * settle, "{reclaims:?}");
     assert_eq!(detaches(&cell).len(), 3);
+    cell.clean();
+}
+
+#[test]
+fn a_repeat_detach_follows_the_return_of_the_last_request_by_the_settle_time() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.fixture.world.faults.detach.extend([
+        DetachFault::Lingers,
+        DetachFault::Unknown { detached: false },
+        DetachFault::Unknown { detached: true },
+    ]);
+    cell.lose(lost.get());
+    cell.call_us = S;
+    let seen = run(&mut cell, 300, |cell| gone(cell, 1, lost));
+    let reclaims = reclaims_of(&seen, lost);
+    let expected = [
+        Reclaim::Ended,
+        Reclaim::DetachRequested,
+        Reclaim::DetachUnknown,
+        Reclaim::DetachUnknown,
+        Reclaim::Gone,
+    ];
+    assert_eq!(kinds(&reclaims), expected);
+    let settle = cell.bounds.config().detach_settle_us;
+    assert!(reclaims[2].0 - reclaims[1].0 > settle, "{reclaims:?}");
+    assert!(reclaims[3].0 - reclaims[2].0 > settle, "{reclaims:?}");
+    cell.clean();
+}
+
+#[test]
+fn a_release_s_second_listing_follows_the_survey_behind_its_first_listing_by_the_settle_time() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    let config = cell.bounds.config();
+    let (settle, tick) = (config.detach_settle_us, config.tick_us);
+    cell.lag_us = tick / 2;
+    let mut seen = Vec::new();
+    let mut dated = None;
+    for _ in 0..200 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        if dated.is_none() && !cell.zone.clean.is_empty() {
+            cell.now_us += 2 * tick;
+            dated = Some((at, cell.now_us));
+        }
+        if gone(&cell, 1, lost) {
+            break;
+        }
+    }
+    let reclaims = reclaims_of(&seen, lost);
+    let expected = [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone];
+    assert_eq!(kinds(&reclaims), expected);
+    let (detached, released) = (reclaims[1].0, reclaims[2].0);
+    let (first, next) = dated.unwrap();
+    assert_eq!(first, detached + tick + settle, "{reclaims:?}");
+    assert_eq!(next, first + 3 * tick);
+    assert_eq!(released, next + settle, "{reclaims:?}");
     cell.clean();
 }
 
@@ -3277,7 +3420,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
     cell.silent.extend([high, low, other].map(Host::get));
     let observation = cell.survey().observation().clone();
     let stuck: BTreeSet<(VolumeId, u32)> = entries.into_iter().collect();
-    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
     let context = Context {
         bounds: &cell.bounds,
         now_us: cell.now_us,

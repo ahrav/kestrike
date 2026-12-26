@@ -818,10 +818,10 @@ fn listed_last(
     peers: &[Peer],
     own: InstanceId,
     newest: impl FnOnce() -> Result<Vec<String>, Unlisted>,
-) -> Result<(), ReconcileError> {
+) -> Result<Vec<String>, ReconcileError> {
     let newest = newest().map_err(|Unlisted| ReconcileError::Unlisted)?;
     let clear = recorded(held, peers, &newest, own) && !shows_marked(held, newest.iter());
-    clear.then_some(()).ok_or(ReconcileError::Conflict)
+    clear.then_some(newest).ok_or(ReconcileError::Conflict)
 }
 
 /// The takeover fence checks ATTACH-OUTSIDE-DESIRED-STATE against the attachment listing for `held`'s volume.
@@ -1503,6 +1503,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// (SPARE-CLOSES-ATTACH).
     /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
     /// (BIND-LISTED).
+    /// `record_standby` returns [`ReconcileError::Conflict`] when the [`Attach::reserving`] result differs from
+    /// [`Attach::Open`], or when the owner has no live attach and `attach_fits` returns false.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1579,10 +1581,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         host: Host,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Readiness, StoreError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        Ok(standing(&mut self.client, tenure.value(), read.value(), host)? == Standing::Serving)
+        let (tenure, held) = (tenure.value(), read.value());
+        if !records_admit_standby(tenure, held, host) {
+            return Ok(Readiness::Refused);
+        }
+        let fence = page_fence(&mut self.client, tenure.shard)?;
+        Ok(Readiness::of(fence, tenure))
     }
 
     /// A successful call ends only the attach identified by `seq`, even if `host` later reattaches to `volume`: a
@@ -2260,7 +2267,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let both = [first.instances, second.instances];
         let next = mark_successor(held, (witness.standby, host), instance, peers, &both)
             .ok_or(ReconcileError::Conflict)?;
-        listed_last(held, peers, instance, newest)?;
+        let newest = listed_last(held, peers, instance, newest)?;
+        if standby_awaited(held, witness.standby, &newest) {
+            return Err(ReconcileError::Stale);
+        }
         self.client.replace(&read, next)?;
         Ok(())
     }
@@ -4016,7 +4026,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.storable()
 }
 
-fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
+pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
     shared(record)?;
     if record.active != volume {
         return Err(ReconcileError::Conflict);
@@ -4255,6 +4265,34 @@ pub(crate) fn records_admit_standby(tenure: &ShardRecord, held: &VolumeRecord, h
     standby_tenure(tenure, held.volume, host) && owner_recorded(held, tenure)
 }
 
+/// `Readiness` distinguishes a refusal by the shard and volume records from a failed fence check after those
+/// records admit the standby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readiness {
+    /// The records admit the standby, and the coverage page 0 fence check succeeds.
+    Ready,
+    /// The records admit the standby, and coverage page 0 holds a zero fence or an activated session's fence of an
+    /// earlier generation. The value is [`Target::of`] the shard record the call read.
+    Unfenced(Target),
+    /// The records admit the standby, and coverage page 0 holds any other fence value.
+    Unjudged,
+    /// The records refuse the standby, and the call returns ahead of the page read.
+    Refused,
+}
+
+impl Readiness {
+    fn of(fence: u64, tenure: &ShardRecord) -> Self {
+        let earlier = Session::is_activated(fence) && fence >> 32 < tenure.generation.get();
+        if fences(fence, tenure) {
+            Self::Ready
+        } else if fence == 0 || earlier {
+            Self::Unfenced(Target::of(tenure))
+        } else {
+            Self::Unjudged
+        }
+    }
+}
+
 /// `standing` returns [`Standing::SingleReach`] for `Instance` or `Attached` reach. For `Shared` reach, it checks
 /// `serving` only if `tenure` passes STANDBY-TENURE for `held.volume` and `host`.
 fn standing<S: Store, L: WatermarkLog>(
@@ -4324,12 +4362,19 @@ fn serving<S: Store, L: WatermarkLog>(
     if !owner_recorded(held, tenure) {
         return Ok(false);
     }
-    let fence = client
-        .read::<CoveragePage>(Key::Page(tenure.shard, 0))?
-        .value()
-        .fence;
-    let generation = tenure.generation.get();
-    Ok(fence >> 32 == generation && Session::is_activated(fence))
+    Ok(fences(page_fence(client, tenure.shard)?, tenure))
+}
+
+fn page_fence<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    shard: Shard,
+) -> Result<u64, StoreError> {
+    let page = client.read::<CoveragePage>(Key::Page(shard, 0))?;
+    Ok(page.value().fence)
+}
+
+fn fences(fence: u64, tenure: &ShardRecord) -> bool {
+    fence >> 32 == tenure.generation.get() && Session::is_activated(fence)
 }
 
 /// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and
@@ -4600,6 +4645,11 @@ pub(crate) fn standby_listed(
     let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
     read && (shows(bound.or_else(looked_up)) || !shows(own))
+}
+
+pub(crate) fn standby_awaited(held: &VolumeRecord, standby: Host, listing: &[String]) -> bool {
+    let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
+    bound.is_some_and(|bound| omits(listing, Some(bound)))
 }
 
 pub(crate) fn bindable(
