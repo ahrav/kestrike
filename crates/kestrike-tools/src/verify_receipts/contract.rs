@@ -23,9 +23,9 @@ use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
-use super::register::{Files, register_rows, try_strict_json};
+use super::register::{Files, try_strict_json};
 use super::report::Refusal;
-use super::shared::{Crash, READ_LIMIT};
+use super::shared::{Crash, READ_LIMIT, nonblank};
 use crate::environ::{Environ, get, remove, set};
 use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
@@ -54,12 +54,17 @@ fn beside(byte: Option<&u8>) -> bool {
     byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
+/// `names_record` requires a nonblank `changed` string for either kind of match.
 /// `names_record` returns `true` when the `property_action` of `row` is an object whose `reference`
 /// equals `name` by [`python::equal`]. Otherwise it returns whether the `changed` text of `row`
 /// holds `name` at a code point boundary with no ASCII letter, ASCII digit or `-` in the byte
 /// before the match or in the byte after it.
 #[must_use]
 pub fn names_record(row: &Object, name: &Text) -> bool {
+    let Some(Value::String(changed)) = row.get("changed").filter(|changed| nonblank(changed))
+    else {
+        return false;
+    };
     let named = Value::String(name.clone());
     if let Some(Value::Object(action)) = row.get("property_action")
         && action
@@ -68,9 +73,6 @@ pub fn names_record(row: &Object, name: &Text) -> bool {
     {
         return true;
     }
-    let Some(Value::String(changed)) = row.get("changed") else {
-        return false;
-    };
     let (changed, name) = (changed.as_bytes(), name.as_bytes());
     let starts = |at: usize| changed.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
     (0..=changed.len().saturating_sub(name.len())).any(|at| {
@@ -469,15 +471,14 @@ pub struct Compared {
 }
 
 /// `contract_command` returns no refusal, null report members and the notice when `base` is
-/// `None`. With a base it reads [`base_contract`], reads the register `verification/intake` under
-/// `top` through [`register_rows`] with a sink that drops each refusal, and returns the refusals
-/// and changes of [`contract_judgment`] with the commit compared. `fuzz` names the fuzz lanes of
+/// `None`. With a base, `contract_command` calls [`base_contract`] and returns the refusals
+/// and changes from [`contract_judgment`] for the caller's register snapshot `rows`, along with the compared commit. `fuzz` names the fuzz lanes of
 /// the tree's inventory, under which the shape rule judges the records of `catalog`; the base's
 /// records are judged under the base's own.
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`register_rows`]
+/// `contract_command` propagates a [`Fault`] from [`base_contract`]
 /// and from [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
@@ -485,6 +486,7 @@ pub fn contract_command(
     base: Option<&OsStr>,
     environ: &Environ,
     fuzz: &[Text],
+    rows: &Files,
 ) -> Result<Compared, Fault> {
     let mut extra = Object::new();
     let Some(base) = base else {
@@ -497,9 +499,7 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {})?;
-    let (refusals, changes) =
-        contract_judgment(catalog, &rows, &base.invariants, &base.rows, fuzz)?;
+    let (refusals, changes) = contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
     let changes = changes
         .into_iter()
         .map(|change| {

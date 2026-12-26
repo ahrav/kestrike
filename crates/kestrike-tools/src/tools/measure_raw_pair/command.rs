@@ -96,13 +96,16 @@ their section's classes in order, hold no more rows in flight than their depth a
 or behind saturation_s than their depth, and start no row behind the first such end, since a raw case
 starts a row only on a turn that begins inside saturation_s; a rate part of the volume whose last row starts
 at or behind saturation_s holds exactly its depth of rows that end there, since the raw volume case's turn
-that starts a row leaves the depth in flight ahead of its one pick of completions, and the wire's parts are
-held from above alone; the rows of a part stand
+that starts a row leaves the depth in flight ahead of its one pick of completions; a rate part of the
+volume that holds a row holds its depth of rows or more, none of them ended ahead of the start of the
+depth-th, since the raw volume case starts the depth's rows ahead of the part's first pick of completions;
+the wire's parts are held from above alone; the rows of a part stand
 in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a
 row of the wire is ok where it ends less than a second behind its start and lost from a second on. That the
 span fits the device, and that the queue the driver granted, which can be shorter than the one the case
 asks for, holds the objects, stays the raw volume case's rule: the header names neither the device's bytes
-nor the granted queue. A line
+nor the granted queue. That a rate part kept its depth of rows in flight over its first saturation_s stays
+its raw case's rule as well: of the volume's the reader holds the first rows and the last alone. A line
 of a file holds at most 4096 bytes and a part at most 33554432 rows. A rate part holds fewer rows than the
 storage its raw case reserves for a part, since a case ends a rate part that filled it: 300000 rows for
 each second of saturation_s and 33554432 at the most, or the open part's rows where those are more, or, on

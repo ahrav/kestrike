@@ -89,6 +89,12 @@ mod early_end;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
+#[path = "incarnation_drop_record_tests.rs"]
+mod drop_record;
+
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -381,6 +387,8 @@ struct Drive<'d> {
     opens_refuse: Option<Refusing>,
     /// The run the incarnation is announced with.
     run: Run,
+    /// The volume's recovery status that the caller hands the incarnation ([`Composition::recovery`]).
+    recovery: RecoveryStatus,
     /// The holder of the incarnation's inputs, whose volume the open line names.
     holder: Holder,
     /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
@@ -467,6 +475,7 @@ impl Drive<'_> {
             twice: false,
             opens_refuse: None,
             run: run(2),
+            recovery: RecoveryStatus::NO_ATTEMPT,
             holder: *inputs().holder(),
             beside: false,
             vet: Box::new(admitted),
@@ -730,6 +739,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         twice,
         opens_refuse,
         run: announced,
+        recovery,
         holder,
         beside,
         vet,
@@ -750,7 +760,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
-    let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+    let (mut refusals, mut status) = (Refusals::default(), recovery);
     let volume = stored();
     if closed {
         volume.close();
@@ -2494,6 +2504,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             holder: *inputs.holder(),
             shard: inputs.shard(),
             run: run(2),
+            ended: None,
             status: &link.status,
             recovery: status,
             tries: 1,
@@ -5630,7 +5641,11 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
-    assert_eq!((held.reads, held.connects), (1, 1));
+    assert_eq!(
+        (held.reads, held.connects),
+        (2, 1),
+        "a held restart reads the clock once more, for the status it hands over"
+    );
 }
 
 /// A role read that unwinds, in the store or in its watermark log, ends the incarnation through its one exit,
@@ -8666,9 +8681,10 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
             seen: Some((admission.writer.boot, admission.sequence)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let mut gate = Gate::new(fixture::bounds());
-        gate.rebuild([action], [], [], None, zone.now_us).unwrap();
+        gate.rebuild([action], [], None, zone.now_us).unwrap();
         zone.later(1);
         let mut view = zone.observation();
         let owner = view.hosts.iter_mut().find(|fact| fact.host == own);

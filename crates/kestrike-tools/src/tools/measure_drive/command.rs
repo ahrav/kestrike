@@ -90,7 +90,18 @@ workload file it derives the cap of each throughput row, as its usage states; a 
 reads the client's port alone and not the owner's. The driver writes the rows of a
 phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
-the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
+the stand-in that is concurrency * 1,000 * saturation_s rows. The saturation admits at most
+33,554,432 requests, a working value: a run whose span is still open at that count takes the
+decisions of the requests it has admitted and stops with no closing line, which is exit 1, so a
+dry run closes only where concurrency * 1,000 * saturation_s is at most that count. The load
+stops the run with a failed line where the fills of one body size that ended refused or failed,
+times 1,000, pass the fills the tape plans for that size, a working value as well; the stand-in
+fails no fill. At each 65,536 fills of the load that have ended the driver writes one line of
+progress to standard error. In the steady phase each turn offers every call that waits for
+admission again, so under a backlog the driver's own turn grows with the queue; lag_us, which
+measure-pair states in its record, is the largest lateness of a steady GET's first offer behind
+its intended send, and no measure of a turn's time, of the offers a call took or of a call's
+wait for a slot. The samples file is created with the
 mode 0644 at most, so that no group and no other account can write it.
 Behind a run that closed, dry syncs the data of the samples file it created, reads that file
 from its start through the handle it holds, whatever entry the path of --samples names by then,

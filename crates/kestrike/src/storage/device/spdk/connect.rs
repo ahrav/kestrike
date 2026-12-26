@@ -7,8 +7,8 @@
 //! stage attached its controller ahead of the records connects through the installs of the `withheld` module, which
 //! attach nothing and answer the same [`Connected`].
 //!
-//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
-//! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
+//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped`,
+//! takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
@@ -108,7 +108,9 @@ pub fn ready<N: Native>(
 /// the unmapped registration the driver leases. The caller reads `record` through the `lock` the restart's
 /// `LocalSource` reads, and it must be the record the restart checks at its step 2: the same binding and pair. The
 /// fencer's host-ID step compares the host ID alone, and the attach checks the record's instance and volume against
-/// the mappings file, which must be current for the host's instance and boot.
+/// the mappings file, which must be current for the host's instance and boot. The attach then refuses a device entry
+/// whose recorded identity, recorded namespace ID or recorded geometry the driver's rules refuse, each ahead of the
+/// device lock and the native connect.
 ///
 /// Between the attach and [`ready`], [`SpdkDisk::ready`] must report the controller enabled and ready.
 ///
@@ -183,7 +185,10 @@ impl FreshAdmission {
 /// In this order: `SpdkAttachError::Config` for an invalid `config`;
 /// `SpdkAttachError::Authority(AdmissionError::Binding)` for a shared `reach`; `SpdkAttachError::Authority` with the
 /// admission's refusal; `SpdkAttachError::Authority(AdmissionError::Binding)` when the mapping's reach differs from
-/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of zero.
+/// the `reach` argument; `SpdkAttachError::Identity(IdentityPart::Namespace)` for a mapped namespace ID of 0 or
+/// 0xFFFFFFFF; `SpdkAttachError::Identity` with the part of the recorded identity that `recorded_identity` refuses;
+/// `SpdkAttachError::AlreadyAttached` when a driver of this process holds the mapped address;
+/// `SpdkAttachError::KernelBinding` when the mapped address is not bound to `vfio-pci`.
 pub fn admit_fresh(
     host: &Host,
     lock: &OwnerLock,
@@ -204,6 +209,9 @@ pub fn admit_fresh(
     let mapped = authority.mapped();
     super::disk::single_entry(mapped, reach)?;
     super::checks::recorded_identity(mapped).map_err(SpdkAttachError::Identity)?;
+    if !super::checks::recorded_geometry(mapped) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
+    }
     if super::disk::address_attached(&mapped.bdf) {
         return Err(SpdkAttachError::AlreadyAttached);
     }
@@ -468,10 +476,16 @@ fn unregistered_within<'a>(
 
 pub(crate) const TEARDOWN: Duration = Duration::from_secs(30);
 
+pub(crate) const TEARDOWN_EXPIRED: &str = "the teardown watchdog expired";
+
+fn unstarted(error: std::io::Error) -> String {
+    format!("watchdog: {error}")
+}
+
 /// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
 /// indefinitely when it drops the watchdog.
 pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
-    parking_watchdog(TEARDOWN, "the teardown watchdog expired")
+    parking_watchdog(TEARDOWN, TEARDOWN_EXPIRED)
 }
 
 /// Arms a watchdog of `deadline` over [`Park`], which parks the watchdog's worker behind the notice `expired` when
@@ -484,23 +498,18 @@ pub(crate) fn parking_watchdog(
     deadline: Duration,
     expired: &'static str,
 ) -> Result<Watchdog, String> {
-    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(|error| format!("watchdog: {error}"))
-}
-
-pub(crate) fn teardown_reserved() -> Result<Reserved, String> {
-    parking_reserved(TEARDOWN, "the teardown watchdog expired")
+    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(unstarted)
 }
 
 pub(crate) fn parking_reserved(
     deadline: Duration,
     expired: &'static str,
 ) -> Result<Reserved, String> {
-    Watchdog::reserve(deadline, Arc::new(Park(expired)))
-        .map_err(|error| format!("watchdog: {error}"))
+    Watchdog::reserve(deadline, Arc::new(Park(expired))).map_err(unstarted)
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table
-/// ended, within `patience`, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
+/// ended, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
 /// after `patience` parks the thread with the table, its buffers and `registration` held, since a command the
 /// controller still owns may write its buffer.
 ///
@@ -541,11 +550,13 @@ impl Supervisor for Park {
     }
 }
 
+/// `deadline` is the attach phase's watchdog.
 pub(crate) struct Within<'a> {
     pub(crate) deadline: &'a Watchdog,
     pub(crate) claim: &'a mut Option<DeviceLock>,
 }
 
+/// `admit` parks the calling thread when `deadline` has expired.
 pub(crate) fn admit(deadline: &Watchdog, late: &str) {
     if deadline.due() {
         hold(late);

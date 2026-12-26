@@ -152,37 +152,47 @@ fn a_temporary_directory_that_takes_no_file_leaves_the_binary_its_end_and_a_row_
             "printf '%s %s' \"${PEAK_RSS_OWN-unset}\" \"${PEAK_RSS_RUNNER-unset}\"; exit 7",
         ],
     );
-    cmd.env("TMPDIR", dir.0.join("absent"))
+    let absent = dir.0.join("absent");
+    cmd.env("TMPDIR", &absent)
         .env("PEAK_RSS_OWN", "an outer runner's file")
         .env("PEAK_RSS_RUNNER", "1");
     let out = run(cmd);
     assert_eq!(out.status.code(), Some(7), "{out:?}");
     assert_eq!(out.stdout, b"unset unset");
-    let said = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        said.starts_with("peak-rss: no file for the binary's own peak: ") && said.ends_with('\n'),
-        "{said}"
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        format!(
+            "peak-rss: no file for the binary's own peak: '{}': No such file or directory\n",
+            absent.display()
+        )
     );
-    assert_eq!(said.lines().count(), 1, "{said}");
     let rows = own_record(&dir.0);
     assert_eq!(rows.len(), 1);
     assert_eq!((&*rows[0].1, rows[0].3), ("exit 7", None));
 }
 
 #[test]
-fn an_empty_or_relative_temporary_directory_names_the_binary_an_absolute_file() {
+fn a_relative_an_empty_and_a_process_relative_temporary_directory_name_the_binary_one_directory() {
     let dir = files();
     fs::create_dir(dir.0.join("scratch")).unwrap();
-    let writer = "#!/bin/sh\ncd / || exit 9\ncase $PEAK_RSS_OWN in /*) ;; *) exit 8 ;; esac\n\
+    let writer = "#!/bin/sh\ncd / || exit 9\nmade=${PEAK_RSS_OWN%/own}\nprintf '%s\\n' \"${made%/*}\"\n\
                   /usr/bin/awk '/^VmHWM:/{print $2}' \"/proc/$$/status\" > \"$PEAK_RSS_OWN\"\n";
     executable(&dir.0.join("net_unit-0123abcd"), writer);
-    let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
-    cmd.env("TMPDIR", "scratch");
-    outcome(&run(cmd), 0, b"");
-    let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
-    cmd.env("TMPDIR", "");
-    outcome(&run(cmd), 0, b"");
+    let scratch = fs::canonicalize(&dir.0).unwrap().join("scratch");
+    let default = fs::canonicalize("/tmp").unwrap();
+    for (named, used) in [
+        ("scratch", &scratch),
+        ("", &default),
+        ("/proc/self/cwd/scratch", &scratch),
+    ] {
+        let mut cmd = command(&dir.0, &["run", "net_unit-0123abcd"]);
+        cmd.env("TMPDIR", named);
+        let mut line = used.as_os_str().as_bytes().to_vec();
+        line.push(b'\n');
+        outcome(&run(cmd), 0, &line);
+    }
     let rows = own_record(&dir.0);
-    assert!(rows[0].3.is_some() && rows[1].3.is_some(), "{rows:?}");
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.3.is_some()), "{rows:?}");
     assert_eq!(fs::read_dir(dir.0.join("scratch")).unwrap().count(), 0);
 }
