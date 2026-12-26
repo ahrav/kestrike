@@ -1135,7 +1135,7 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   that a FILL below `Live` takes; the entry reads a
   publication due until then, and the row `publication-stuck` fires where that Publish stays away, as behind a
   store that does not answer. A tenure whose capture start is refused for every later turn, or for want of a free
-  checkpoint slot, while that Publish is owed ends with a rerun (the duties' capture start): the next
+  checkpoint slot, while that Publish is owed and no roll or accepted restart runs ends with a rerun (the duties' capture start): the next
   incarnation reads the slot again and holds no slot quarantined. No rule of this tree bounds the count of such
   reruns in a row; each spends one attempt of the shard record and its tenure fires `retention-damage` again. Each
   such tenure reserves a suffix in the record's chain, which only a Publish shortens: once the chain holds
