@@ -4528,6 +4528,56 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
+    for through_the_lock in [false, true] {
+        let at = format!("an entry gone ahead of the unlink, through the lock: {through_the_lock}");
+        local.hold(&own).unwrap();
+        fs::write(&path, planted).unwrap();
+        let mut gone = Some(path.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: vec![],
+            reached: vec![],
+            observe: Box::new(move |step| {
+                if step == RecordStep::Unlink
+                    && let Some(gone) = gone.take()
+                {
+                    fs::remove_file(gone).unwrap();
+                }
+            }),
+        }));
+        let released = match through_the_lock {
+            true => setup.lock.release_held(&own),
+            false => local.release_hold(&own),
+        };
+        let script = SCRIPT.take().unwrap();
+        let steps: Vec<_> = script
+            .reached
+            .into_iter()
+            .map(|reached| reached.0)
+            .collect();
+        assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
+        assert_eq!(hold_files(&setup), 1, "{at}: the hold stands");
+        assert_eq!(
+            LocalRecord::decode(&fs::read(&path).unwrap()),
+            Ok(own.clone()),
+            "{at}: the release wrote the hold back with its record"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+        let unlinked = [
+            RecordStep::Probe,
+            RecordStep::DirectoryOpen,
+            RecordStep::Unlink,
+            RecordStep::Probe,
+        ];
+        assert_eq!(
+            steps,
+            [&unlinked[..], &WRITE[..]].concat(),
+            "{at}: the kernel's unlink finds no entry, the probe reads the name absent, and the write-back runs"
+        );
+        assert_eq!(local.held(&own), Ok(true), "{at}");
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+        assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
+        assert_eq!(local.held(&own), Ok(false), "{at}");
+    }
     // If the staged write-back fails before its rename, the exclusively created hold remains at the hold path; if it
     // fails after the rename, the renamed hold remains there.
     for second in WRITE {
@@ -6137,6 +6187,39 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
         [(Ok(owner), Ok(owner)), (refused, refused)],
         "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
          the state directory's owner"
+    );
+}
+
+#[test]
+fn the_authority_rule_refuses_an_ancestor_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        root.uid(),
+        0,
+        "the premise: root owns /, an ancestor of the state directory"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the state directory's own owner reads as the overflow user ID 0, so the walk of its ancestors decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(0)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) of a state directory of another user than root, with \
+         the overflow user ID no file carries, then with 0, the owner of / above it"
     );
 }
 

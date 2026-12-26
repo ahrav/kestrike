@@ -26,7 +26,7 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
     self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
 };
-use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
+use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, mappings, written_with};
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
@@ -40,6 +40,10 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
+
+mod judged_directory;
+mod two_mounts;
+mod unread_causes;
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
@@ -322,6 +326,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
+    table: Option<Option<String>>,
 }
 
 impl Scene {
@@ -473,6 +479,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
         }
@@ -1909,30 +1916,40 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
     other.instance = "i-0fffffffffffffff0".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
-    for (step, stale) in [("serve", &other), ("start-fail", &earlier)] {
+    let rows = [
+        ("serve", &other, true),
+        ("start-fail", &earlier, false),
+        ("serve", &earlier, false),
+        ("start-fail", &other, true),
+    ];
+    for (step, stale, instance) in rows {
         let state = scratch("stale");
         let (kind, start) = start_of(step, &state, ROUTED);
         let two = [free(10), free(10)];
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
-        let typed = match step {
-            "serve" => "Inventory(\\\"instance\\\")",
-            _ => "Inventory(\\\"boot\\\")",
+        let typed = match instance {
+            true => "Inventory(\\\"instance\\\")",
+            false => "Inventory(\\\"boot\\\")",
         };
         let file = "/var/lib/kestrike/client/mappings";
         let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
-        let failed = match step {
-            "serve" => format!(
+        let failed = match instance {
+            true => format!(
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
-            _ => format!(
-                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
+            false => format!(
+                "the start failed: the mappings: \"{file}\": the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        let said = shown.said.first().expect("the failed start's line");
-        assert_eq!(said, &failed, "{step}");
+        let unmet = match step {
+            "serve" => "the start ended otherwise than at 0: ready went unreported",
+            _ => "the start ended otherwise than at 0: the start did not fail at its stations",
+        };
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{step}");
         for command in ["--release", "bind again"] {
+            let said = shown.said.concat();
             assert!(!said.contains(command), "{step}: {said}");
         }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
@@ -1945,6 +1962,45 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(facts, expected, "{step}");
         let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
+    let file = "/var/lib/kestrike/client/mappings";
+    let failed = format!(
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+    );
+    let unmet = "the start ended otherwise than at 0: ready went unreported";
+    let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
+    for table in tables.into_iter().chain([None]) {
+        let state = scratch("unidentified");
+        let (kind, start) = start_of("serve", &state, ROUTED);
+        let two = [free(10), free(10)];
+        let what = format!("{table:?}");
+        let scene = Arc::new(Scene {
+            table: Some(table),
+            ..Scene::default()
+        });
+        let planted = (None, None);
+        let held = held(&state);
+        let shown = run_scene(
+            &scene,
+            (kind, &start),
+            &held,
+            &mappings(false),
+            planted,
+            &two,
+            true,
+        );
+        assert!(!shown.ok && !shown.reported, "{what}");
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{what}");
+        assert_eq!(shown.reads, [(0, 0), (0, 0)], "{what}: no stage called");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -2044,6 +2100,36 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
         "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
     ];
     assert_eq!(facts, expected);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A `serve` whose recovery worker cannot start publishes no ready record:
+/// the burst stage's own check refuses the start ahead of its body, so its
+/// ready step does not run, the release runs to its end behind the port's
+/// proven stop, nothing asks for containment, and the end record names the
+/// burst as the stage that failed.
+///
+/// The case rejects a start that takes a watch with no worker: it comes
+/// up, publishes the ready record and runs its ready step.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_recovery_worker_cannot_start_publishes_no_ready_and_fails_at_its_burst() {
+    let state = scratch("no-recovery-worker");
+    let counts = no_share(free(10), free(6), free(10));
+    let script = (None, Some(Plant::NoRecoveryWorker));
+    let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+    assert!(
+        !state.join("ready").exists(),
+        "a refused start publishes no ready record"
+    );
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(failed_and_held(&state), ["Burst", "none", "false"]);
+    assert_eq!(value(&record(&state, "end"), "ready"), "false");
+    let stopped = (shown.function, shown.clears, shown.contained);
+    assert_eq!(stopped, (Some(QUIET), 0, 0), "the port's own stop alone");
     let _ = std::fs::remove_dir_all(&state);
 }
 

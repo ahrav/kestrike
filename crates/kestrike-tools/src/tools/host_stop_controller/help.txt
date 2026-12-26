@@ -84,8 +84,10 @@ The snapshot directory, written by the store's reader:
      the directory itself, as `DIR/../operator.json`, passes. The rule exists for a link or another entry that the
      judge refuses there, which the operator removes; a path through `records/` or `injection/` is refused as well
      and is named again without them; one of those paths longer than the 4095 bytes the system opens, refused ahead
-     of the comparison; one of those paths that cannot be resolved; a snapshot path or alarm name with a
-     control character or no UTF-8 form.
+     of the comparison; one of those paths, or the evidence directory's own, that cannot be resolved, which includes
+     one with a component whose lookup fails for another cause than a missing entry or an entry below a file, as
+     for a directory that may not be searched and where its links lead past the 4095 bytes of one lookup; a snapshot
+     path or alarm name with a control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
   3. Refuse a malformed, stale or inconsistent snapshot, a cut before the package's baseline window starts (the judge
@@ -137,9 +139,10 @@ ignored at start): it attempts `abort.json` {cause, guardrail, time, detail}, th
 was sent, one was sent and answered, or one may have left with its outcome unknown and the call's failure, and ending
 with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text this run prints, and then
 `stopped.json` when the stop was shown, `abort.json` counts as written and no `stopped.json` of this run counts yet. The
-abort mark's `time` is the wall reading at the abort; once a stop request counts as sent it is the later of that
-reading and the time `stop.json` holds plus the monotonic seconds since that time's check, so a wall clock set back
-behind the stop call dates the mark no earlier than the call's start on the clock of `stop.json`'s time. While the
+abort mark's `time` is the wall reading at the abort; once the check whose time `stop.json` holds has passed, it is the
+later of that reading and that time plus the monotonic seconds since the check, so a wall clock set back behind that
+check dates the mark no earlier than `stop.json`'s time, and one set back behind the stop call no earlier than the
+call's start on the clock of `stop.json`'s time. While the
 wall clock reads before the mark's time, `restore` refuses a review as dated before the abort or after its own start. A
 write of either mark that fails is named on standard error, as unwritten, as standing with its durability unknown or as
 a mark that may stand, and the run still exits 1, so exit 1 alone does not say which
@@ -183,7 +186,8 @@ not show this stop read from the request's time to restore's start; with no abor
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
 missing, mismatched or future `--reviewed`, or one inside DIR in either of the two forms step 1 of `run` compares, as
 its path is written and made absolute by its text or once it is resolved with its links, or one whose path as written
-leads through an entry below DIR, as step 1 refuses it, or is longer than 4095 bytes; and a wrong caller. It reads
+leads through an entry below DIR, as step 1 refuses it, or is longer than 4095 bytes, or cannot be resolved, as step 1
+refuses it; and a wrong caller. It reads
 `stopped.json` before
 `abort.json`, since the abort path writes `abort.json` first. The reviewed record is the operator's {abort_sha256,
 steps, reviewer, time}, kept outside DIR, since the judge admits no file outside its layout: GD-2's restoration steps as
@@ -208,22 +212,23 @@ the refusal ends with that reason and no form. Where `collected.json` stands, `r
 does and refuses any
 evidence the judge's `read_evidence` refuses of the directory as it stands, and a `package.json` other than the
 approval's: a seal that leaves out a collected file, `coverage.json` or a standing mark, one that names a file that is
-missing, a sealed file of other bytes, and a file outside the layout among them; from there it takes `stopped.json` and
-`abort.json`, and whether each stands, from the bytes that read held to the seal, and reads neither by name again; it
+missing, a sealed file of other bytes, and a file outside the layout among them; it
 refuses where that read holds other bytes for `stop.json` than the file `restore` read before its lock, or holds no
-`stop.json`, so the request it checks the two marks against is the sealed one; it
-then writes the restoration with its
-true time and exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the
-judge's `must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge
-refuses the
-evidence while the unsealed mark stands. It then requires the caller as `run` does and polls the target's status for up
+`stop.json`, so the request it checks the two marks against is the sealed one; it refuses where that read holds a
+`restoration.json`, as it refuses one that a lookup by name finds; from there it takes `stopped.json` and
+`abort.json`, and whether each stands, from the bytes that read held to the seal, and reads neither by name again.
+It then requires the caller as `run` does and polls the target's status for up
 to `deadline_seconds` until a read dated at or after restore's start shows it running with the instance and system
 checks `ok` and the target's record, read after that read, dates its return. The record's `LaunchTime` L is the time of
 the instance's last launch on AWS's clock, so on this clock the launch lies within SKEW_SECONDS of L. `restore` writes
 `restoration.json` {instance, state, time, reviewed_sha256}: `time` the later of L - SKEW_SECONDS, the earliest time at
 which the target may have run again, and the latest time among the stop request, the stopped report and the abort mark,
 which the judge requires it to reach; `reviewed_sha256` the SHA-256 of the reviewed record's bytes after an abort and
-null otherwise. A record dates no return when it is unread, reads a state other than `running`, names no `LaunchTime` in
+null otherwise. Where `collected.json` stands, `restore` writes the restoration with its true time behind that poll
+and then exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the judge's
+`must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge refuses
+the evidence while the unsealed mark stands. A record dates no return when it is unread, reads a state other than
+`running`, names no `LaunchTime` in
 the form the calls paragraph states, dates the launch more than SKEW_SECONDS before the stopped report (it shows no
 start after the stop) or more than SKEW_SECONDS after the ready read. The poll then goes on, and at its bound `restore`
 exits 1 with no mark and says that the evidence is not to be judged as it stands, since the judge reads the whole run
@@ -247,7 +252,8 @@ the second `LaunchTime` leaves out, then run `restore` again. A stop call that e
 service for a
 missing permission among them, reads as a request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from them, and so takes no failed stop call as
-proof that the request had no effect. Where the call's child exited above 0, that run prints `the stop request's
+proof that the request had no effect. Where the call's child exited above 0, and neither a signal that stands when
+the call returns nor a deadline passed by then ends the run there, that run prints `the stop request's
 outcome is unknown: ec2 stop-instances exited <code>: <the end of standard error>; the polls decide` and goes on to
 its polls. Where they show no stop within the effect timeout, and no guardrail, signal or deadline ends the run
 first, the run aborts with cause `stop-not-shown`, and an abort mark written after such a call opens its detail
