@@ -37,9 +37,11 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// The route read and the route commands of a replay of an ENI's network
 /// state, in a release and in a failed bind's rollback, run under the
 /// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
-/// holds to its return. An implementation starts and waits for no other
-/// replay of that host from the runs it is asked for: that replay would
-/// wait for the lock its caller holds.
+/// holds to its return, and so do the runs of a bind's last capture of an
+/// ENI and the driver writes of that ENI's move. An implementation starts
+/// and waits for no other replay of that host, and for no other bind of
+/// an ENI on it, from the runs and the writes it is asked for: that
+/// replay or bind would wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///
@@ -882,6 +884,11 @@ impl Host {
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| self.shown_text(entry, ID_BYTES))
+    }
+
+    pub fn shown_instance(&self) -> Option<String> {
+        let entry = self.sys.join("devices/virtual/dmi/id/board_asset_tag");
+        Self::read_within(self.kernel(&entry).ok()?, ID_BYTES)
     }
 
     fn instance_and_boot_by(
