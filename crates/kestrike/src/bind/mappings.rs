@@ -1781,18 +1781,16 @@ impl Mappings {
         Self::parse_under(text, false)
     }
 
-    /// `read_in` resolves `name` relative to the held directory even if its path now names a different
-    /// directory.
-    pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
-        Self::read_in_where(directory, name, |_| true)
-    }
-
-    /// [`read_in`](Self::read_in) where `accept` admits the metadata of the file the read opened: the bytes
-    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then.
+    /// Reads the record at the entry `name` of `directory`, resolved relative to the held directory even if
+    /// its path now names a different directory, where `accept` admits the metadata of the file the read
+    /// opened: the bytes decoded are those of the descriptor `accept` judged, whatever file the entry names
+    /// by then.
     ///
     /// # Errors
     ///
-    /// The errors of [`read_in`](Self::read_in), and `Io` of kind `InvalidData` for metadata `accept` refuses.
+    /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
+    /// non-regular, oversized or non-UTF-8 file and for metadata `accept` refuses, then the parse errors of
+    /// [`read`](Self::read).
     pub(crate) fn read_in_where(
         directory: &HeldDirectory,
         name: &OsStr,

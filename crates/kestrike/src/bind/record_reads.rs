@@ -145,7 +145,7 @@ pub fn record_reads(
             );
         }
     };
-    let trusted = |entry: &fs::Metadata| owners.admits(entry.uid()) && entry.mode() & 0o022 == 0;
+    let trusted = |entry: &fs::Metadata| owners.admits_entry(entry).is_ok();
     let held = match HeldDirectory::open(dir) {
         Ok(held) => held,
         Err(error) => {

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1681,6 +1681,20 @@ What the read does not see:
     operation has ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no
     bind or release of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the
     refusal stays, escalate to `{escalation_owner}` with the output.
+  - `kestrike-bind: Untrusted { path: "<path>", fault: <check> }`: the entry at `<path>` failed the state
+    directory's rule where the tool would read a mappings record, and the tool refused before any device write.
+    The rule's walk judges the owner, the mode and the file system type of a directory and of each entry on the
+    way to it (`Trusted::canonical` in `bind/binder.rs`), and the rule judges the owner and the mode of a
+    mappings record on the file the read opened (`Trusted::admits_entry`). For a bind,
+    `<path>` is an `--other-state-dir`, an entry on the way to it, or the mappings record in it; a release holds
+    the record of `{bind_state_dir}` to the rule as well. `<check>` is `Owner(<uid>)` or `Overflow(<uid>)` for an
+    owner other than root, `Writable(<mode>)` for an entry that its group or other users can write, with the mode
+    in octal, `FileSystem(<type>)` for a file system type outside the tool's list, and `Unread` or `Unresolved`
+    for an entry or a path the tool could not read. A record that another user can write shows no device as free
+    and names no device to restore, so the tool decides nothing from it. Where the command gave a path that is no
+    other owner's state directory, run step 2 and this step again with the other owner's state directory in its
+    place. Otherwise change no entry at or above `<path>`, run no bind and no release again, and escalate to
+    `{escalation_owner}` with the output.
   - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. The first is the lock of
     `{bind_state_dir}`, the file `bind.lock` in that directory, which a bind and a release take ahead of their
     checks of the devices and of every driver write: a bind or a release of this owner that still runs holds it,

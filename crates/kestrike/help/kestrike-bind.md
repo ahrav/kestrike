@@ -119,6 +119,16 @@ Each `--other-state-dir` names another owner's state directory on this
 host; a bind or release of a device its mappings file records refuses
 before any driver write or record change. A read error on such a
 mappings file also fails the bind or release before any driver write.
+The tool reads such a file only where the state directory's rule admits
+it: root owns the directory, each entry on the way to it and the
+mappings file, and neither group nor others can write them; the
+directory and each entry on the way to it stand on a local file system
+type. A directory or a file that fails the rule
+fails the bind or release before any driver write, with `Untrusted` and
+the entry's path: a record that another user can write shows no device
+as free. A release holds the mappings file of its own state directory to
+the same rule of owner and mode, and restores nothing from a file that
+fails it.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
@@ -726,7 +736,9 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); a record of another
+no directory (`Mappings(Format("state directory"))`); a mappings record,
+an `--other-state-dir` or an entry on the way to it that fails the state
+directory's rule (`Untrusted { .. }`); a record of another
 format than this build writes (`Mappings(Version)`), at a release and,
 for the record of an `--other-state-dir`, at a bind as well; a record of
 another instance or of another boot at a release (`Mappings(Instance)`,
@@ -820,6 +832,15 @@ these codes:
   `--other-state-dir` records the device at that address.
 - `RecordChanged { state_dir: .. }`: a lookup of that
   `--other-state-dir`'s record found an entry, and its read found none.
+- `Untrusted { path: .., fault: .. }`: the entry at that path failed the
+  state directory's rule at a read of a mappings record. The path names
+  the record of a release's own state directory, an `--other-state-dir`,
+  an entry on the way to it, or the record in it. `fault` names the
+  check: `Owner(<uid>)` or `Overflow(<uid>)` for an owner the tool does
+  not admit, `Writable(<mode>)`, in octal, for write permission of group
+  or others, `FileSystem(<type>)`, in hexadecimal, for a file system type
+  outside the tool's list, and `Unread` or `Unresolved` for an entry or a
+  path the tool could not read.
 - `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
   with no words on a volume where the bind names an ENI alone.
 - `Request`: an ENI bind names more than 65,535 peers. A bind that names

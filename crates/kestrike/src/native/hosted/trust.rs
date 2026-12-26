@@ -98,7 +98,7 @@ pub(super) fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
 /// `trusted` admits owns and no other user can write: the rule the
 /// directories are held to, for the file a start takes its facts from.
 pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
-    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+    trusted.admits_entry(entry).is_ok()
 }
 
 /// `held_by` formats `entry`'s owner and mode for an access-rejection message.

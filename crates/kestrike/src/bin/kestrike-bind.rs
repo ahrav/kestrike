@@ -23,8 +23,9 @@ use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
     EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
     ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    SysfsKernel, Untrusted, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir,
+    serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -253,6 +254,74 @@ const FRESH: &str = "name a --state-dir that root alone owns and can write, and 
 
 const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
 
+/// The check that the entry `at` failed of the state directory's rule, for each fault whose cause reads
+/// alike wherever the entry stands. `None` for a path that does not resolve or leads through `/proc`.
+fn fault_cause(at: &str, fault: PathFault) -> Option<String> {
+    Some(match fault {
+        PathFault::Owner(uid) => {
+            format!("{at} is owned by user {uid}, and the tool admits root alone")
+        }
+        PathFault::Overflow(uid) => format!(
+            "{at} reads as owned by user {uid}, the overflow user ID, which the kernel reports \
+             for an owner outside this user namespace's mapping and for an account that holds \
+             that ID"
+        ),
+        PathFault::Writable(mode) => {
+            format!("{at} grants its group or other users write permission (mode {mode:04o})")
+        }
+        PathFault::FileSystem(kind) => format!(
+            "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
+             ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
+        ),
+        PathFault::Unread => {
+            format!("{at} could not be opened, or its file system type or metadata read")
+        }
+        PathFault::Unresolved | PathFault::Proc => return None,
+    })
+}
+
+/// The slip of an entry that a bind's or a release's read of a mappings file refused under the state
+/// directory's rule: the release's own record, an `--other-state-dir`, an entry on the way to it, or
+/// the mappings record in it.
+fn untrusted_slip(refused: &Untrusted, arguments: &Arguments) -> Option<Slip> {
+    let path = refused.path.display();
+    let record = arguments.record();
+    let own = refused.path == mappings_path(&arguments.state_dir);
+    let recorded = |other: &PathBuf| mappings_path(other) == refused.path;
+    let at = if own {
+        format!("the record {path}")
+    } else if arguments.others.iter().any(recorded) {
+        format!("the mappings record {path} of an --other-state-dir")
+    } else if arguments.others.contains(&refused.path) {
+        format!("the --other-state-dir {path}")
+    } else {
+        format!("{path}, on the way to an --other-state-dir,")
+    };
+    let cause = match refused.fault {
+        PathFault::Unresolved => format!(
+            "the path of an --other-state-dir does not resolve at {path}: its canonical form, \
+             the current directory or a link's target could not be read, or it passes more \
+             links than the kernel follows"
+        ),
+        fault => fault_cause(&at, fault)?,
+    };
+    let remedy = match own {
+        true => left_in_place(&record),
+        false => format!(
+            "give each --other-state-dir the state directory that another owner's bind was \
+             made with, where the command named another path; where it named that directory, \
+             {ESCALATE}, and change no entry of that directory or on the way to it"
+        ),
+    };
+    Slip::of(
+        format!(
+            "{cause}; a mappings record that another user can have written names no device to \
+             restore and shows no device as free"
+        ),
+        remedy,
+    )
+}
+
 fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
     let named = match release {
         true => HELD,
@@ -276,33 +345,19 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         )
     };
     match refusal.fault() {
-        StateDirFault::Untrusted(PathFault::Owner(uid)) => Slip::of(
-            format!("{at} is owned by user {uid}, and the tool admits root alone"),
-            planted(&format!("user {uid}")),
-        ),
-        StateDirFault::Untrusted(PathFault::Overflow(uid)) => Slip::of(
-            format!(
-                "{at} reads as owned by user {uid}, the overflow user ID, which the kernel reports \
-                 for an owner outside this user namespace's mapping and for an account that holds \
-                 that ID"
-            ),
+        StateDirFault::Untrusted(fault @ PathFault::Owner(uid)) => {
+            Slip::of(fault_cause(&at, *fault)?, planted(&format!("user {uid}")))
+        }
+        StateDirFault::Untrusted(fault @ PathFault::Overflow(_)) => Slip::of(
+            fault_cause(&at, *fault)?,
             format!("run kestrike-bind as root of the host's own user namespace, or {named}"),
         ),
-        StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
-            format!("{at} grants its group or other users write permission (mode {mode:04o})"),
-            planted("another user"),
-        ),
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => Slip::of(
-            format!(
-                "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
-                 ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
-            ),
-            named,
-        ),
-        StateDirFault::Untrusted(PathFault::Unread) => Slip::of(
-            format!("{at} could not be opened, or its file system type or metadata read"),
-            named,
-        ),
+        StateDirFault::Untrusted(fault @ PathFault::Writable(_)) => {
+            Slip::of(fault_cause(&at, *fault)?, planted("another user"))
+        }
+        StateDirFault::Untrusted(fault @ (PathFault::FileSystem(_) | PathFault::Unread)) => {
+            Slip::of(fault_cause(&at, *fault)?, named)
+        }
         StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
             format!(
                 "the path of the state directory {dir} does not resolve at {path}: its canonical \
@@ -898,6 +953,7 @@ fn bind_slip(
         BindError::Mappings(error @ (MappingsError::Version | MappingsError::Instance)) => {
             record_slip(error, arguments)
         }
+        BindError::Untrusted(refused) => untrusted_slip(refused, arguments),
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
@@ -917,7 +973,6 @@ fn bind_slip(
         | BindError::Mappings(_)
         | BindError::Lock(_)
         | BindError::OtherOwner { .. }
-        | BindError::Untrusted(_)
         | BindError::RecordChanged { .. }
         | BindError::Changed
         | BindError::Group
@@ -3190,6 +3245,94 @@ mod tests {
         }
     }
 
+    /// The print of an entry the state directory's rule refused at a bind's or a release's read of a
+    /// mappings record. The first line names the entry and its check, with a mode in octal. The cause
+    /// says where the entry stands: the release's own record, an `--other-state-dir`, its record, or an
+    /// entry on the way to it. The remedy names no change of an entry another user can have written.
+    #[test]
+    fn an_untrusted_entry_names_where_it_stands_its_check_and_no_change_of_it() {
+        let untrusted = |path: &str, fault| {
+            BindError::Untrusted(Untrusted {
+                path: path.into(),
+                fault,
+            })
+        };
+        let others = ["--other-state-dir", "/run/b"];
+        let planted = "a mappings record that another user can have written names no device to \
+                       restore and shows no device as free";
+        let own = untrusted("/run/kb/mappings", PathFault::Writable(0o666));
+        let own = bind_lines(&own, &release_request(&others), None);
+        assert_slip(
+            &own,
+            "kestrike-bind: Untrusted { path: \"/run/kb/mappings\", fault: Writable(0o666) }",
+            &[
+                "the record /run/kb/mappings grants its group or other users write permission \
+                 (mode 0666)",
+                planted,
+            ],
+            &[
+                "where the binding meant belongs to another directory, give that one as --state-dir",
+                "escalate with this output to the owner of the host's bindings",
+                "leave the record /run/kb/mappings in place",
+            ],
+        );
+        let named = "give each --other-state-dir the state directory that another owner's bind was \
+                     made with, where the command named another path; where it named that \
+                     directory, escalate with this output to the owner of the host's bindings, and \
+                     change no entry of that directory or on the way to it";
+        let rows: [(&str, PathFault, &str, &str); 5] = [
+            (
+                "/run/b/mappings",
+                PathFault::Writable(0o664),
+                "Writable(0o664)",
+                "the mappings record /run/b/mappings of an --other-state-dir grants its group or \
+                 other users write permission (mode 0664)",
+            ),
+            (
+                "/run/b",
+                PathFault::Writable(0o770),
+                "Writable(0o770)",
+                "the --other-state-dir /run/b grants its group or other users write permission \
+                 (mode 0770)",
+            ),
+            (
+                "/run",
+                PathFault::Owner(1000),
+                "Owner(1000)",
+                "/run, on the way to an --other-state-dir, is owned by user 1000, and the tool \
+                 admits root alone",
+            ),
+            (
+                "/run/b",
+                PathFault::FileSystem(0x6969),
+                "FileSystem(0x6969)",
+                "the --other-state-dir /run/b stands on a file system of type 0x6969",
+            ),
+            (
+                "/run/b/link",
+                PathFault::Unresolved,
+                "Unresolved",
+                "the path of an --other-state-dir does not resolve at /run/b/link",
+            ),
+        ];
+        for (path, fault, shown, cause) in rows {
+            let first = format!("kestrike-bind: Untrusted {{ path: {path:?}, fault: {shown} }}");
+            for request in [bind_request(&others), release_request(&others)] {
+                let lines = bind_lines(&untrusted(path, fault), &request, None);
+                assert_slip(&lines, &first, &[cause, planted], &[named]);
+                for word in ["remove", "delete", "rm ", "unlink", "chmod", "chown"] {
+                    assert!(!lines[2].contains(word), "{word}: {lines:#?}");
+                }
+            }
+        }
+        let proc = untrusted("/proc/1/root", PathFault::Proc);
+        assert_eq!(
+            bind_lines(&proc, &bind_request(&others), None),
+            ["kestrike-bind: Untrusted { path: \"/proc/1/root\", fault: Proc }"],
+            "a check no read of a mappings record makes carries no cause"
+        );
+    }
+
     #[test]
     fn an_identity_refusal_names_the_volume_kind_or_serial_to_correct() {
         let bind = bind_request(&[]);
@@ -3757,7 +3900,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 47] = [
+    const NAMED: [(&str, &str); 48] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -3820,13 +3963,14 @@ mod tests {
             "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
             "; device now DeviceState { bdf: ",
         ),
+        ("`Untrusted {", "Untrusted { path: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
         match error {
             BindError::Lock(_) => Ok(0),
             BindError::OtherOwner { .. } => Ok(1),
-            BindError::Untrusted(_) => Err("no bind and no release returns it"),
+            BindError::Untrusted(_) => Ok(47),
             BindError::RecordChanged { .. } => Ok(2),
             BindError::AlreadyBound { .. } => Ok(3),
             BindError::Request => Ok(4),
@@ -4001,6 +4145,10 @@ mod tests {
             BindError::VfioGroup("node"),
             step_of(Some(io::ErrorKind::NotFound.into())),
             step_of(None),
+            BindError::Untrusted(Untrusted {
+                path: "/run/b/mappings".into(),
+                fault: PathFault::Writable(0o666),
+            }),
         ]
         .into_iter()
         .chain(identity.map(BindError::Identity))

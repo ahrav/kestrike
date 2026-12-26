@@ -16,6 +16,16 @@
 //! when a given other owner's record names one of the devices, before it
 //! restores anything.
 //!
+//! ONE RULE OF OWNER AND MODE: a bind and a release decide from a mappings
+//! file only where the state directory's rule admits it. A release reads its
+//! own record, and a bind and a release each other owner's, on a descriptor
+//! whose metadata `Trusted::admits_entry` judged: root or the binder's user
+//! owns the file, and neither group nor others can write it. Another owner's
+//! directory passes the rule's walk of its path first. An entry that fails
+//! ends the call with `Untrusted` ahead of every driver write: a file that
+//! another user can write names no device to restore and shows no device as
+//! free.
+//!
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
 //! it decoded under the owner lock, taken in the call that decoded them, and
@@ -100,7 +110,8 @@ pub struct BindRequest<'r> {
     pub posture: VfioPosture,
     pub wc: &'r WcManifest,
     /// The state directories of this host's other owners; a device their
-    /// mappings files record refuses.
+    /// mappings files record refuses, and so does a directory, or a mappings
+    /// file in it, that the state directory's rule refuses.
     pub others: &'r [PathBuf],
 }
 
@@ -181,6 +192,8 @@ pub enum BindError {
     /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock, and carries [`LockOwnerRefusal`](super::LockOwnerRefusal) where the owner lock's file has another owner than the state directory; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
     /// The host's route-step lock (`RouteStepLock` in `lock.rs`) never answers as `Lock`: it waits for its holder,
     /// and an acquisition of it that fails is a [`Step`](Self::Step) of `network`.
+    /// `Lock` also carries the error of the overflow user ID's read where a bind or a release reads the state
+    /// directory's rule behind the owner lock.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
@@ -541,8 +554,20 @@ impl Trusted {
     }
 }
 
-/// `PathFault` names the check an entry on the way to a state directory
-/// failed.
+/// The `accept` of a judged read of a mappings file under `trusted`'s rule of owner and mode: it admits
+/// the opened file's metadata, or notes in `fault` the check the file failed. `fault` stays `None` where
+/// the rule admits the file and where the read ends ahead of the rule, as at an entry that is no regular
+/// file.
+fn ruled(trusted: Trusted, fault: &mut Option<PathFault>) -> impl FnOnce(&fs::Metadata) -> bool {
+    move |entry| {
+        *fault = trusted.admits_entry(entry).err();
+        fault.is_none()
+    }
+}
+
+/// `PathFault` names the check an entry failed of the state directory's rule:
+/// an entry on the way to a state directory, or a mappings file a bind or a
+/// release would decide from, which fails by its owner or its mode alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathFault {
     /// The walk failed to open the entry, determine its file system type, or
@@ -814,6 +839,16 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 }
 
 impl<K: Kernel> Binder<K> {
+    /// The state directory's rule for the binder's user. A bind and a release each read it once, so one
+    /// reading of the overflow user ID judges every entry of the call.
+    ///
+    /// # Errors
+    ///
+    /// `Lock` with the error of the overflow user ID's read, as the owner lock returns it for the same file.
+    fn trusted(&self) -> Result<Trusted, BindError> {
+        Trusted::read(self.owner).map_err(BindError::Lock)
+    }
+
     fn state(&self, bdf: &str) -> DeviceState {
         DeviceState {
             bdf: bdf.to_owned(),
@@ -1072,6 +1107,9 @@ impl<K: Kernel> Binder<K> {
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
     /// record finds an entry and its read returns `NotFound`,
+    /// `Untrusted` with the entry when a directory of `request.others`, an
+    /// entry on the way to it or the mappings file in it fails the state
+    /// directory's rule under the binder's user,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
     /// or when, around a read that finds no record in a directory of
@@ -1247,8 +1285,9 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
+        let trusted = self.trusted()?;
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(&lock, &bdfs, request.others)
+            self.check_unrecorded(&lock, &bdfs, request.others, trusted)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -1408,6 +1447,13 @@ impl<K: Kernel> Binder<K> {
     /// that the binder's state path names in the locked directory's place
     /// is consulted as another owner's.
     ///
+    /// ONE RULE OF OWNER AND MODE: ahead of that skip and of every lookup of the record, each directory of
+    /// `others` passes the walk of `trusted`, which judges the directory and every entry on the way to it, so a
+    /// path that another user can redirect names no directory to skip. The record is then read on the held
+    /// directory under `trusted`'s rule on the file the read opened. The check refuses with `Untrusted` and the
+    /// entry the walk refused, or the directory's path as given joined with the record's name for a file the
+    /// rule refused.
+    ///
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
@@ -1417,6 +1463,7 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         bdfs: &[&str],
         others: &[PathBuf],
+        trusted: Trusted,
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
@@ -1432,13 +1479,20 @@ impl<K: Kernel> Binder<K> {
                     Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
                     _ => io(error),
                 })?;
+            trusted.canonical(state_dir).map_err(BindError::Untrusted)?;
             if held.is(&own).map_err(io)? {
                 continue;
             }
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let mappings = match Mappings::read_in(&held, name) {
+            let mut fault = None;
+            let read = Mappings::read_in_where(&held, name, ruled(trusted, &mut fault));
+            if let Some(fault) = fault {
+                let refused = Untrusted::at(&mappings_path(state_dir), fault);
+                return Err(BindError::Untrusted(refused));
+            }
+            let mappings = match read {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     match ahead {
@@ -1962,7 +2016,13 @@ impl<K: Kernel> Binder<K> {
     /// records a recorded device, checked once every lock is held and before
     /// any `NotRecorded` check; `RecordChanged` with the entry of `others`
     /// when, in that check, a lookup of another owner's record finds an
-    /// entry and its read returns `NotFound`; `Mappings` for an unreadable
+    /// entry and its read returns `NotFound`; `Untrusted` with the record's
+    /// path, behind the owner lock and ahead of every check of the record,
+    /// the host and the devices, when the release's own mappings file fails
+    /// the state directory's rule of owner and mode under the binder's user,
+    /// and with the entry when, in the check of the other owners' records, a
+    /// directory of `others`, an entry on the way to it or the mappings file
+    /// in it fails the rule; `Mappings` for an unreadable
     /// or malformed file, a file of another format version, or a file
     /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
@@ -2053,9 +2113,16 @@ impl<K: Kernel> Binder<K> {
         others: &[PathBuf],
         lock: OwnerLock,
     ) -> Result<(Released, String), BindError> {
-        let (mappings, record_sha256) =
-            checkpoint::step("readRecord", "", || lock.mappings_digested())
-                .map_err(BindError::Mappings)?;
+        let trusted = self.trusted()?;
+        let mut fault = None;
+        let read = checkpoint::step("readRecord", "", || {
+            lock.mappings_digested(ruled(trusted, &mut fault))
+        });
+        if let Some(fault) = fault {
+            let refused = Untrusted::at(&mappings_path(&self.state_dir), fault);
+            return Err(BindError::Untrusted(refused));
+        }
+        let (mappings, record_sha256) = read.map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let earlier = match mappings.check_current(&instance, &boot) {
             Ok(()) => false,
@@ -2095,7 +2162,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &bdfs, others)
+            self.check_unrecorded(&lock, &bdfs, others, trusted)
         })?;
         let released = match earlier {
             true => {
