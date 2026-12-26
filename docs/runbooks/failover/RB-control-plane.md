@@ -1100,6 +1100,19 @@
     the open kept a staging entry and could not read the `watermark` beside it, which shows neither damage
     nor another build's file. Move, remove and restore nothing and run no `init`; keep the unit stopped and
     escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `Input/output error (os error 5)` alone behind the path: a read or a write in the state directory
+    failed, the open's read of the `watermark` among them, and the line names no file and shows no damage.
+    Move, remove and restore nothing and run
+    no `init`; keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with a line that names a format version of the `watermark`, as
+    ``the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
+    does with no kept staging entry and as
+    ``the file `watermark` states format version <found>, this build reads versions 2 and 3`` does behind one:
+    the file's header states a version that this build does not read, which shows nothing of the rest of the
+    file. Keep the `watermark` and each kept staging entry in place, restore no copy over it, run no `init`
+    and keep the unit stopped. The build that wrote the file reads it or names its damage
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
+    escalate to `{escalation_owner}` with the journal's line.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
