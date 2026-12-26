@@ -994,6 +994,117 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
     }
 }
 
+/// `suffix_step` judges the layout the hook publishes for `tenure` before the capture mutex attempt. For `bound`, the step samples the unused log, applies the published `BlockWrite` to its packer, and returns the clear signal while preserving the store request count. For `other` or an unbound layout, the step returns `Layout` and preserves the log. In the control row, the step returns the original read and `None` for the signals.
+#[test]
+fn a_store_step_that_an_attach_publishes_inside_judges_the_layout_that_attach_bound() {
+    use super::{Own, named, restart_tests};
+    use crate::failover::records::Ancestry;
+    use crate::storage::capture::AHEAD_OF_SUFFIX_LOCK;
+    use crate::storage::checkpoint::{SuffixBounds, SuffixDue, suffix_step};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::JournalWords;
+    use crate::storage::volume::warm::sim_tests::{SUFFIX_LIMITS, predecessor_session};
+    let (bound, other) = layouts();
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: blocks(&bound),
+        margin: 8,
+    };
+    let record = StoreKey::Shard(shard());
+    let rows: [(&str, Option<Option<Layout>>); 4] = [
+        ("the attach binds the set's layout", Some(Some(bound))),
+        ("the attach binds another layout", Some(Some(other))),
+        ("the attach binds no layout", Some(None)),
+        ("no attach publishes", None),
+    ];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (name, published) in rows {
+            let arm = format!("{write:?}, {name}");
+            let storage = storage(1);
+            let records = restart_tests::store(
+                ShardRecord {
+                    checkpoint: Some(named()),
+                    cut: 4,
+                    ancestry: Ancestry::new(&[mine]).unwrap(),
+                    ..restart_tests::shard_record(4)
+                },
+                restart_tests::volume_record(),
+            );
+            let mut host = client(&records);
+            let mut possible = PossiblyNamed::new(tenure, bound, Some(named()));
+            let read = host.read::<ShardRecord>(record).unwrap();
+            let own = Own::of(read.value());
+            let words = storage.pool().journal_words();
+            assert_eq!(
+                (words.attachment(), storage.admits_layout(&bound)),
+                (None, false),
+                "{arm}: premise: the words hold no verdict when the step starts"
+            );
+            // Inspecting `suffix` through the capture guard preserves the unused log's packer.
+            let whole = || format!("{:?}", storage.pool().capture_lock().unwrap().suffix);
+            let packer = || storage.pool().capture_lock().unwrap().suffix.block_write();
+            let requests = || records.0.borrow().requests(&record);
+            let before = (whole(), packer(), requests());
+            if let Some(layout) = published {
+                let publish = move |words: &JournalWords| {
+                    let publication = words.claim().expect("the words' first claim");
+                    publication.publish(tenure, layout, write);
+                };
+                AHEAD_OF_SUFFIX_LOCK.with(|ahead| *ahead.borrow_mut() = Some(Box::new(publish)));
+            }
+            let (stepped, due) = suffix_step(
+                &mut host,
+                &mut possible,
+                (read.clone(), own),
+                &storage,
+                bounds,
+                &mut Default::default(),
+            );
+            assert!(
+                AHEAD_OF_SUFFIX_LOCK.with(|ahead| ahead.borrow().is_none()),
+                "{arm}: the step ran the publication ahead of its try of the mutex"
+            );
+            assert_eq!(
+                (words.attachment(), storage.admits_layout(&bound)),
+                (
+                    published.map(|_| (write, Some(tenure))),
+                    published == Some(Some(bound))
+                ),
+                "{arm}: the words behind the step"
+            );
+            let stepped =
+                stepped.map(|read| (read.version(), read.value().ancestry.as_slice().to_vec()));
+            let unchanged = Ok((read.version(), vec![mine]));
+            assert_eq!(requests() - before.2, 0, "{arm}: no store request");
+            match published {
+                Some(Some(layout)) if layout == bound => assert_eq!(
+                    (stepped, due, packer()),
+                    (unchanged, Some(SuffixDue::default()), write),
+                    "{arm}: the step samples the unused log under the layout the attach bound"
+                ),
+                Some(_) => assert_eq!(
+                    (stepped, due, whole(), packer()),
+                    (Err(WriteRefused::Layout), None, before.0, before.1),
+                    "{arm}: the step refuses the layout and leaves the log and its packer"
+                ),
+                None => assert_eq!(
+                    (stepped, due, whole(), packer()),
+                    (unchanged, None, before.0, before.1),
+                    "{arm}: a step on a storage with no verdict samples nothing"
+                ),
+            }
+        }
+    }
+}
+
 #[test]
 fn an_opening_refused_for_its_layout_leaves_an_unused_logs_packer_as_the_guard_read_it() {
     use super::{Own, named, restart_tests};

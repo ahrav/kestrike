@@ -173,9 +173,11 @@ impl<'w> Host<'w> {
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
     ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
-        Host::over((store, &registry, media), storage).run(|brought, _, _, given| {
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.run(|brought, _, _, given| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
@@ -197,11 +199,13 @@ impl<'w> Host<'w> {
     pub(crate) fn cold<R>(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
+        clock: Box<dyn PhysicalClock>,
         covered: &[[u8; 32]],
         served: impl FnOnce() -> R,
     ) -> (bool, Readiness, u64, Vec<bool>, R) {
         let registry = own_holds();
-        Host::over((store, &registry, media), storage).run(|brought, _, _, given| {
+        let host = Host::over((store, &registry, media), storage).clocked(clock);
+        host.run(|brought, _, _, given| {
             let Ok(owner) = brought else {
                 panic!("the start ended short of an owner");
             };

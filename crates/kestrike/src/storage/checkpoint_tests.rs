@@ -4880,11 +4880,17 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
             continue;
         }
         let batch = batch_replay_from((&layout, &limits), &entries, (cut, &ancestry), &bytes);
-        let expected = canon(guarded_load(
-            batch.entries.clone(),
-            limits,
-            &EngineBudget::unlimited(),
-        ));
+        let guarded = guarded_load(batch.entries.clone(), limits, &EngineBudget::unlimited());
+        let expected = canon(match guarded {
+            GuardedLoad::Cold {
+                entries,
+                refusal: LoadRefusal::Units,
+            } => {
+                refusals.insert("Units".to_string());
+                GuardedLoad::Warm(entries)
+            }
+            guarded => guarded,
+        });
         if let GuardedLoad::Cold { refusal, .. } = &expected {
             refusals.insert(format!("{refusal:?}"));
         }
@@ -4942,7 +4948,7 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     for refusal in ["Entries", "Units"] {
         assert!(
             refusals.contains(refusal),
-            "no final set is refused {refusal}: {refusals:?}"
+            "no final set fails the batch guard's {refusal}: {refusals:?}"
         );
     }
     assert!(
