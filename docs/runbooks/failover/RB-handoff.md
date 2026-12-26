@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -120,7 +120,8 @@
   `{directory_lock}` with no edit made under it, and only where no submission of this run is unaccounted for
   (step 2): an enrollment that waits for a new attach under the operator's zone hold needs the hold's clear,
   which takes that lock ([RB-zone-hold](RB-zone-hold.md) step 1). Start step 1 again
-  under a fresh lock. A fresh report of the owner host or of the target that names no
+  under a fresh lock. Where the target is still not proven at that runbook's review interval, record the wait
+  and escalate to `{escalation_owner}`. A fresh report of the owner host or of the target that names no
   `build.digest`: stop here, release `{directory_lock}` with no edit made under it, and escalate to
   `{escalation_owner}` with the host and its report's `writer.boot`. The gate refuses the handoff `stale` while
   that report stands (step 2's Deviation), and a process reads its executable once, so a later report of the
