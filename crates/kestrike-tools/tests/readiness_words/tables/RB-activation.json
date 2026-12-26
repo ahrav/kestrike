@@ -557,7 +557,7 @@
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "crates/kestrike/src/storage/store/client.rs",
    "region": [{"after": "pub(crate) fn may_commit(&self) -> bool {"}, {"before": "\n    }\n"}],
-   "count": {"Self::Unknown | Self::Log | Self::Regression(_) => true,": 1}},
+   "count": {"Self::Unknown | Self::Throttled | Self::Log | Self::Regression(_) => true,": 1}},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9"}],

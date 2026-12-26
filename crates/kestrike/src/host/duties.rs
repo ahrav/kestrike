@@ -285,6 +285,16 @@ enum Judged {
 /// The longest view period, half the availability withhold's `W_US`.
 pub const VIEW_US: u64 = W_US / 2;
 
+/// At `row >= THROTTLE_STEPS + 1`, [`throttle_hold`] returns `view_us.max(1)`.
+const THROTTLE_STEPS: u32 = 5;
+
+/// `throttle_hold` returns `(view_us >> THROTTLE_STEPS).max(1)` for `row <= 1`. Each row from `2` through
+/// `THROTTLE_STEPS + 1` reduces the shift by one bit; the shift stays zero thereafter.
+fn throttle_hold(view_us: u64, row: u32) -> u64 {
+    let halvings = THROTTLE_STEPS.saturating_sub(row.saturating_sub(1));
+    (view_us >> halvings).max(1)
+}
+
 /// The assumed attachment-listing period.
 pub const LISTING_US: u64 = 60_000_000;
 
@@ -490,9 +500,17 @@ pub struct Duties<'l, S, L, P: Platform> {
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
     page_after: Option<u16>,
-    /// An unresolved write in the last adopted page job limits the next page job to at most one request.
+    /// An unresolved reply in the last adopted page job, or a throttled reply in a job whose replies were all
+    /// throttled or unresolved, limits the next page job to one request.
     page_single: bool,
     page_at: u64,
+    /// The pages whose last write the store throttled, in reply order.
+    page_waiting: Vec<u16>,
+    /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
+    page_until: Vec<u64>,
+    /// `page_misses` counts adopted page jobs with at least one throttled reply and only throttled or unresolved
+    /// replies since the last `Next`, `Rebased`, or `Done` reply.
+    page_misses: u32,
     acknowledged: Vec<CoverageEntry>,
     capture: Option<capture::Capture>,
     /// The last view read a shard record that names this tenure.
@@ -623,6 +641,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_after: None,
             page_single: false,
             page_at: 0,
+            page_waiting: Vec::new(),
+            page_until: Vec::new(),
+            page_misses: 0,
             acknowledged: Vec::new(),
             capture: None,
             viewed_tenure: false,
@@ -803,8 +824,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut requests = std::mem::take(&mut self.page_next);
         requests.retain(|request| owner.cover_continues(request));
         let most = if self.page_single { 1 } else { AT_ONCE };
+        let ended = self.page_until.partition_point(|&until| until <= now);
+        self.page_until.drain(..ended);
+        self.page_waiting.drain(..ended);
         while requests.len() < most {
-            match owner.cover_begin(self.page_after, now) {
+            match owner.cover_begin_past(self.page_after, &self.page_waiting, now) {
                 Ok(Some(request)) => {
                     self.page_after = Some(request.page());
                     requests.push(request);
@@ -1012,15 +1036,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::Page { replies } => {
                 self.paging = false;
                 self.page_single = false;
+                let view_us = self.periods.view_us;
+                let (mut throttled, mut answered) = (false, false);
                 let mut replies = replies.into_iter();
                 while let Some(reply) = replies.next() {
+                    let page = reply.page();
                     match owner.cover_end(reply, &mut self.acknowledged, now) {
-                        Ok(Cover::Next(request)) => self.page_next.push(request),
+                        Ok(Cover::Next(request)) => {
+                            answered = true;
+                            self.page_next.push(request);
+                        }
                         Ok(Cover::Unresolved) => {
-                            self.page_at = now.saturating_add(self.periods.view_us);
+                            self.page_at = now.saturating_add(view_us);
                             self.page_single = true;
                         }
-                        Ok(Cover::Rebased | Cover::Done) => {}
+                        Ok(Cover::Throttled) => {
+                            throttled = true;
+                            self.page_waiting.push(page);
+                            self.page_until
+                                .push(now.saturating_add(throttle_hold(view_us, 1)));
+                        }
+                        Ok(Cover::Rebased | Cover::Done) => answered = true,
                         Err(_) => {
                             for left in replies.as_slice() {
                                 owner.cover_evidence(left, now);
@@ -1028,6 +1064,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                             return withdrawn(owner);
                         }
                     }
+                }
+                if answered {
+                    self.page_misses = 0;
+                } else if throttled {
+                    self.page_misses = self.page_misses.saturating_add(1);
+                    let hold = throttle_hold(view_us, self.page_misses);
+                    self.page_at = self.page_at.max(now.saturating_add(hold));
+                    self.page_single = true;
                 }
             }
             #[cfg(test)]

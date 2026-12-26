@@ -493,7 +493,7 @@
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "crates/kestrike/src/storage/store/client.rs",
    "region": [{"after": "pub(crate) fn may_commit(&self) -> bool {"}, {"before": "\n    }\n"}],
-   "count": {"Self::Unknown | Self::Log | Self::Regression(_) => true,": 1}},
+   "count": {"Self::Unknown | Self::Throttled | Self::Log | Self::Regression(_) => true,": 1}},
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [{"after": "pub(super) fn wrote("}, {"before": "\n    }\n"}],
