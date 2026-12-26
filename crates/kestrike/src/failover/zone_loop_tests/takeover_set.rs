@@ -344,6 +344,94 @@ fn a_displaced_host_whose_end_has_no_instance_to_bind_alarms_binding_and_fence_f
 }
 
 #[test]
+fn a_displaced_host_whose_row_its_report_contradicts_keeps_the_owner_attached_under_the_fence_s_alarm()
+ {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    let seq = planted(&cell, third, EventKind::Attach, None);
+    cell.fixture.stated.insert(third.get(), instance(99));
+    let end = |host: Host| Step::End {
+        shard: shard(1),
+        host,
+        fenced: true,
+    };
+    let own = cell.volume(1).live(owner);
+    let (start, bound) = (cell.now_us, cell.bounds.fence_us());
+    let tick = cell.bounds.config().tick_us;
+    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    let plan = survey.plan();
+    assert!(!plan.steps.contains(&end(owner)), "{:?}", plan.steps);
+    assert!(!plan.steps.contains(&end(third)), "{:?}", plan.steps);
+    assert!(plan.awaited.contains(&end(owner)), "{:?}", plan.awaited);
+    assert!(
+        plan.mismatched.contains(&end(third)),
+        "{:?}",
+        plan.mismatched
+    );
+    let seen = past_the_bound(&mut cell, standby);
+    let outcomes = || seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(!outcomes().any(advanced_end(owner)));
+    assert!(!outcomes().any(advanced_end(third)));
+    let named =
+        |of: &Outcome| of.step == end(third) && of.verdict == Verdict::Alarm(Reason::RowMismatch);
+    assert!(outcomes().any(named), "no line names the third host's End");
+    let fence = first_at(&seen, alarmed(owner, Reason::Fence));
+    let fence = fence.expect("the owner's Fence alarm");
+    assert!(fence + tick >= start + bound, "{fence} from {start}");
+    assert!(fence <= start + bound + 3 * tick, "{fence} from {start}");
+    let held = cell.volume(1);
+    assert_eq!((held.live(owner), held.live(third)), (own, Some(seq)));
+    assert_eq!(held.event(seq).unwrap().instance, None);
+    assert_eq!(detach_calls(&cell, owner), 0);
+    cell.fixture
+        .stated
+        .insert(third.get(), instance(third.get()));
+    let ended = |cell: &Cell| cell.volume(1).live(owner).is_none();
+    let seen = run(&mut cell, Some(standby), TICKS, ended);
+    assert!(first_at(&seen, advanced_end(owner)).is_some());
+}
+
+#[test]
+fn a_standby_that_states_a_marked_host_s_listed_instance_keeps_the_owner_attached_until_the_listing_omits_it()
+ {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    planted(&cell, third, EventKind::Ended, Some(third));
+    plant_volume(&cell, 1, |held| {
+        held.push(EventKind::Detach, third, ERA).unwrap();
+    });
+    let shown = instance(third.get());
+    let marked = cell.volume(1).marked(third).map(|(_, bound)| bound);
+    assert_eq!(marked, Some(shown));
+    attachments(&mut cell).push(shown.as_str().to_owned());
+    cell.fixture.stated.insert(standby.get(), shown);
+    let end = Step::End {
+        shard: shard(1),
+        host: owner,
+        fenced: true,
+    };
+    let (own, mut awaited) = (cell.volume(1).live(owner), 0);
+    for _ in 0..40 {
+        let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        let plan = survey.plan();
+        assert!(!plan.steps.contains(&end), "{:?}", plan.steps);
+        assert!(!outcomes.iter().any(advanced_end(owner)), "{outcomes:?}");
+        awaited += usize::from(plan.awaited.contains(&end));
+    }
+    assert!(awaited >= 30, "{awaited} surveys name the owner's wait");
+    assert_eq!(cell.volume(1).live(owner), own);
+    assert_eq!(detach_calls(&cell, owner), 0);
+    let listed = cell.listed(1);
+    assert!(listed.iter().any(|id| id == shown.as_str()), "{listed:?}");
+    attachments(&mut cell).retain(|id| id != shown.as_str());
+    let ended = |cell: &Cell| cell.volume(1).live(owner).is_none();
+    let seen = run(&mut cell, Some(standby), TICKS, ended);
+    assert!(first_at(&seen, advanced_end(owner)).is_some());
+}
+
+#[test]
 fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
     for row in [
         "an ended entry with no instance",
@@ -540,6 +628,71 @@ fn an_unenrolled_displaced_host_ends_under_the_fence_and_is_released_to_gone() {
     assert_eq!(detach_calls(&cell, third), 1);
     assert_eq!(held.fenced_beside(standby), Ok(()));
     cell.clean();
+}
+
+#[test]
+fn a_gone_mark_refused_at_its_newest_listing_under_a_statement_returns_its_write_and_keeps_its_first_listing()
+ {
+    let (mut cell, _, standby) = marked_owner();
+    let third = free_host(&cell, &[]);
+    let fourth = free_host(&cell, &[third]);
+    let seq = planted(&cell, third, EventKind::Ended, Some(third));
+    planted(&cell, fourth, EventKind::Ended, None);
+    cell.fixture.stated.insert(fourth.get(), instance(99));
+    let active = cell.shard(1).active;
+    let kept = (shard(1), active, seq);
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: third,
+    };
+    let read = |outcomes: &[Outcome]| {
+        let mut found = outcomes.iter().filter(|of| of.step == release);
+        found.next().map(|of| of.verdict)
+    };
+    let first_kept = |cell: &Cell| cell.zone.clean.contains_key(&kept);
+    let seen = run(&mut cell, Some(standby), TICKS, first_kept);
+    assert!(cell.zone.clean.contains_key(&kept), "no first listing");
+    let first = seen.last().unwrap().0;
+    let settle = cell.bounds.config().detach_settle_us;
+    while cell.now_us < first + settle {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert_eq!(read(&outcomes), Some(Verdict::Wait(Reason::Settling)));
+    }
+    let entry = nomination(&cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let view = survey.observation().zone.as_ref().ok().unwrap();
+    let stating = view.hosts.iter().find(|view| view.entry.host == fourth);
+    assert_eq!(stating.unwrap().stated, Some(instance(99)));
+    let plan = survey.plan();
+    assert!(plan.steps.contains(&release), "{:?}", plan.steps);
+    assert!(!plan.mismatched.contains(&release), "{:?}", plan.mismatched);
+    cell.fixture.world.attach(active, instance(fourth.get()));
+    let before = cell.volume(1);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let refused = Some(Verdict::Alarm(Reason::RowMismatch));
+    assert_eq!(read(&outcomes), refused, "{outcomes:?}");
+    assert_eq!(cell.volume(1), before, "a write under the statement");
+    let tried = cell.zone.tried.iter().any(|(step, ..)| *step == release);
+    assert!(!tried, "the refused step kept its write");
+    assert!(cell.zone.clean.contains_key(&kept), "the first listing");
+    let (held, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert!(!held.plan().steps.contains(&release));
+    assert!(held.plan().mismatched.contains(&release));
+    assert_eq!(read(&outcomes), refused, "{outcomes:?}");
+    assert_eq!(cell.volume(1), before);
+    assert!(cell.zone.clean.contains_key(&kept));
+    cell.fixture
+        .stated
+        .insert(fourth.get(), instance(fourth.get()));
+    let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(read(&outcomes), Some(Verdict::Advance), "{outcomes:?}");
+    let held = cell.volume(1);
+    let latest = held.latest_entry(third).map(|(at, entry)| (at, entry.kind));
+    assert_eq!(latest, Some((seq, EventKind::Gone)));
 }
 
 #[test]
