@@ -1391,7 +1391,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
        and the reading is no wider than the contract's maximum uncertainty; a synchronized system clock or a
        running daemon alone is not that check.
 
-    No production command prints a reading of the shipped reader with its bounds (the soak's receipt prints the
+    No production command prints an owner reader's reading with its bounds (the soak's receipt prints the
     reader's trust, `clock_trust`, and no bounds). The probe's command of the three reads is the word
     `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, which makes them in one run on one host
     and prints its own reader's reading with its bounds;
