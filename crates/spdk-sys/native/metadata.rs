@@ -315,8 +315,7 @@ enum Token<'a> {
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
 /// check here; the build script stages a copy of one that stands in the
-/// library directory where it hands on the install's digest, and with no
-/// measure of the lane it names the install's prefix as a rerun input.
+/// library directory where it hands on the install's digest.
 fn classify(token: &str) -> Result<Token<'_>, String> {
     let (lib, by_path) = match token {
         "-pthread" | "-Wl,--as-needed" | "-Wl,--export-dynamic" => return Ok(Token::Ignored),

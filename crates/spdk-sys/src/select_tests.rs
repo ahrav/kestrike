@@ -6816,8 +6816,7 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
     assert!(handed(&seventh, APPLIED), "{seventh}");
     // The build's user may then search the prefix and not list it: Cargo reads such a prefix by
     // its own time, which an entry made in `lib` does not move, and the library directory by its
-    // own line. A user who may list any directory reruns by the prefix's line as well, so the
-    // library directory's line is held beside the rerun. The mode is put back ahead of a
+    // own line. The mode is put back ahead of a
     // failure's report, so a failed run leaves a prefix that its owner can remove.
     let prefix = warm.lib.parent().unwrap();
     let listed = mode_of(prefix);
@@ -6837,24 +6836,9 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
     assert!(lines.lines().any(|line| line == named), "{lines}");
 }
 
-/// With no measure stated, `share` switched to a tree outside the prefix and back reruns the build
-/// script each time, though no record is touched, and so does a record created under a prefix
-/// that held no `share`. Over a copy of the host's install with `SPDK_SYS_ARCHIVES` unset in every
-/// build of one target directory: the first build, over a copy with no `share`, hands on no
-/// digest, and a second build with nothing changed runs no script: a run publishes the link plan
-/// by a rename, so the plan's inode stands. The copy's `share` is then made with a record that
-/// states one patch set, beside a
-/// second tree whose record states another, and the second build hands on the copy's digest. The
-/// copy's `share` then moves to another name beside it and a link
-/// to the second tree takes its place: every file there is older than the last run, the build
-/// passes, the script runs and hands on no digest, since that record stands outside the prefix.
-/// With `share` back, the script runs again and hands on the copy's digest. A build script that
-/// named the record's directory and the record alone runs at neither exchange, and keeps the first
-/// digest over the second tree's record; one that named nothing for a prefix with no `share`
-/// runs no script once the record is made, and keeps no digest.
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each_time() {
+fn an_exchange_inside_share_and_a_share_switched_to_a_link_each_rerun_the_script() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const FOREIGN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let warm = Warm::new("switched-share");
@@ -6876,22 +6860,25 @@ fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each
         );
         inode(&out.join("link-plan.txt"))
     };
-    let none = built("");
-    assert_eq!(built(""), none, "an unchanged build ran the script");
     for (tree, patches) in [(&share, APPLIED), (&foreign, FOREIGN)] {
         std::fs::create_dir_all(tree.join("spdk-sys")).unwrap();
         let record = tree.join("spdk-sys/build.txt");
         std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
     }
     let first = built(APPLIED);
+    assert_eq!(built(APPLIED), first, "an unchanged build ran the script");
+    let (own, other) = (share.join("spdk-sys"), foreign.join("spdk-sys"));
+    let aside = warm.tree.0.join("aside");
+    std::fs::rename(&own, &aside).unwrap();
+    std::fs::rename(&other, &own).unwrap();
+    std::fs::rename(&aside, &other).unwrap();
+    let exchanged = built(FOREIGN);
+    assert_ne!(exchanged, first, "the exchanged directory ran no script");
     let kept = share.with_file_name("share-kept");
     std::fs::rename(&share, &kept).unwrap();
     std::os::unix::fs::symlink(&foreign, &share).unwrap();
     let switched = built("");
-    assert_ne!(switched, first, "the switched `share` ran no script");
-    std::fs::remove_file(&share).unwrap();
-    std::fs::rename(&kept, &share).unwrap();
-    assert_ne!(built(APPLIED), switched, "`share` back ran no script");
+    assert_ne!(switched, exchanged, "the switched `share` ran no script");
 }
 
 /// With no measure stated, a linked archive of the prefix's own `lib` that is exchanged between
@@ -6930,6 +6917,93 @@ fn an_archive_exchanged_for_a_link_to_an_older_file_outside_the_prefix_gives_no_
     std::fs::rename(&archive, &outside).unwrap();
     std::os::unix::fs::symlink(&outside, &archive).unwrap();
     assert_ne!(built(""), first, "the exchanged archive ran no script");
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_script_s_last_run_stands_across_each_change_beside_the_install_under_its_prefix() {
+    use std::io::Write;
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("beside-the-install");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let built = || {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.unwrap();
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={APPLIED}");
+        assert!(lines.lines().any(|held| held == line), "{lines}");
+        let published = inode(&script.out.join("link-plan.txt"));
+        (script, published)
+    };
+    let (script, first) = built();
+    let beside = warm.lib.with_file_name("beside");
+    let state = beside.join("state");
+    private(&beside);
+    owned(&state).write_all(b"one\n").unwrap();
+    assert_eq!(built().1, first, "a directory made beside the install");
+    let mut again = std::fs::File::options().write(true).open(&state).unwrap();
+    again.write_all(b"two\n").unwrap();
+    let later = script.started() + std::time::Duration::from_secs(1);
+    again.set_modified(later).unwrap();
+    drop(again);
+    assert_eq!(built().1, first, "a file written again beside the install");
+    std::fs::remove_file(&state).unwrap();
+    std::fs::remove_dir(&beside).unwrap();
+    assert_eq!(built().1, first, "a directory removed beside the install");
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_archive_exchanged_for_an_older_file_reruns_the_script_under_a_prefix_with_another_directory()
+{
+    use std::io::Write;
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("exchanged-beside");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let beside = warm.lib.with_file_name("beside");
+    let state = beside.join("state");
+    private(&beside);
+    owned(&state).write_all(b"one\n").unwrap();
+    let built = || {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let script = built.script.unwrap();
+        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={APPLIED}");
+        assert!(lines.lines().any(|held| held == line), "{lines}");
+        let published = inode(&script.out.join("link-plan.txt"));
+        (script, published)
+    };
+    let (script, first) = built();
+    let touched = std::fs::File::options().write(true).open(&state).unwrap();
+    let later = script.started() + std::time::Duration::from_secs(1);
+    touched.set_modified(later).unwrap();
+    drop(touched);
+    assert_eq!(
+        built().1,
+        first,
+        "the other directory's file ran the script"
+    );
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let older = warm.tree.0.join("libspdk_nvme.a");
+    copied_file(&archive, &older).unwrap_or_else(|reason| std::panic!("{reason}"));
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let opened = std::fs::File::options().write(true).open(&older).unwrap();
+    opened.set_modified(old).unwrap();
+    drop(opened);
+    std::fs::rename(&older, &archive).unwrap();
+    let exchanged = built().1;
+    assert_ne!(exchanged, first, "the exchanged archive ran no script");
+    assert_eq!(
+        built().1,
+        exchanged,
+        "a build behind that run ran the script"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]

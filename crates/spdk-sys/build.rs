@@ -33,8 +33,7 @@
 //! brings. Where the install holds no such directory at
 //! the build's run and holds `share`, the build names `share`, so it reads a
 //! record that is created later; an install
-//! that holds no `share` either names no such input where the lane states
-//! its measure. The build hands the
+//! that holds no `share` either names no such input. The build hands the
 //! digest on only where the record describes the linked archives: where the
 //! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
 //! SHA-256 of the record's `Archive: ` lines is that value, and with the
@@ -70,12 +69,7 @@
 //! does not stand, and no name stands on two of the lines. The build names the install's library directory as a
 //! rerun input, with the variable set and unset, so an entry made, removed
 //! or exchanged in that directory reruns the script at the next build; a
-//! file rewritten in place under its old time reruns nothing. With the
-//! variable unset it names the install's prefix as well: Cargo scans a
-//! prefix that the build's user may list, so an entry made, removed or
-//! exchanged in `share` or in the prefix itself then reruns the script,
-//! and reads a prefix that the user may search and not list by the
-//! prefix's own time alone. On a host other than Linux on AArch64 or x86-64,
+//! file rewritten in place under its old time reruns nothing. On a host other than Linux on AArch64 or x86-64,
 //! and on one whose C library is musl, the build
 //! opens no file beneath a directory, and an install gives no digest. The prefix
 //! is resolved once, ahead of the record's read, and the directory at the
@@ -248,7 +242,7 @@ fn main() {
     // `share` above it, so that a record created there later reruns the script. Cargo scans a named
     // directory, with all it holds, at each build. With the lane's measure stated the script names no
     // directory above `share` but the library directory, which it names below under either state;
-    // with none stated it names the prefix there as well. A record that keeps an older time is
+    // with none stated it names `share` there as well. A record that keeps an older time is
     // read at the script's next rerun: one written in place and set back to its old time, and one
     // made unreadable. One exchanged by a rename moves its directory's time and reruns the script.
     // The record is read in the one arm that names it as
@@ -338,18 +332,14 @@ fn main() {
     // above reads at this run alone. So that directory is named to Cargo under either state of
     // the lane's measure: a directory's own time moves when an entry in it is made, removed or
     // exchanged, whatever the entry's time, and the next build reruns the script. A file that is
-    // rewritten in place under its old time moves no named time and reruns nothing. Where the
-    // lane states no measure, no changed value reruns the script for `share` or the record's
-    // directory switched to a tree of older files either, so the prefix is named there as well;
-    // Cargo scans a prefix that the build's user may list whole, and reads one that the user may
-    // search and not list by the prefix's own time.
+    // rewritten in place under its old time moves no named time and reruns nothing.
     println!("cargo::rerun-if-changed={}", libdir.display());
+    // When `stated` is false and the record directory has a parent, Cargo watches that parent
+    // (`share`) to detect replacement of the record directory.
     if !stated {
-        let prefix = record
-            .as_deref()
-            .and_then(|held| Path::new(held).ancestors().nth(2));
-        if let Some(prefix) = prefix {
-            println!("cargo::rerun-if-changed={}", prefix.display());
+        let share = directory.and_then(|standing| Path::new(standing).parent());
+        if let Some(share) = share {
+            println!("cargo::rerun-if-changed={}", share.display());
         }
     }
     // Under either, the archive of a bare name that stands in the library directory as a regular
