@@ -1417,8 +1417,11 @@ fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
 
 #[test]
 fn the_status_end_takes_no_blocking_write_once_its_first_line_feed_stands() {
+    own_proc();
     let case = Case::new();
-    let words = ["3", "4", "sleep", "30"];
+    let pid = case.path("pid");
+    let lines = "echo $$ > \"$1\"; exec sleep 30";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, true, Stdio::null());
     let read = hold.read_within(PROMPT, |bytes| !bytes.is_empty());
     assert_eq!(
@@ -1433,6 +1436,8 @@ fn the_status_end_takes_no_blocking_write_once_its_first_line_feed_stands() {
         flags != -1 && flags & libc::O_NONBLOCK != 0,
         "a write of the tool to its status end can block: its flags are {flags:#o}"
     );
+    // A stop inside the launch kills the child, and the tool then answers 125.
+    hold.handed(&case, "pid");
     hold.stop();
     assert_eq!(hold.line_within(PROMPT).as_deref(), Some("143\n"));
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
