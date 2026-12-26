@@ -2658,12 +2658,12 @@ impl Drop for WatchedAdmission {
 }
 
 /// The calls of the two closures a case lent a single-reach fencer: the connects and the admissions.
-type Calls = Rc<std::cell::Cell<(u32, u32)>>;
+pub(super) type Calls = Rc<std::cell::Cell<(u32, u32)>>;
 
 /// The two closures a case lends a single-reach fencer, each over a watched capture that unwinds as it drops
 /// where its flag of `unwinds` is set: a connector that returns `disk` connected as `own`, and an admission
 /// that passes where `admits` and returns an invalid configuration otherwise. Each call of either is counted.
-fn lent<'a>(
+pub(super) fn lent<'a>(
     watch: &super::recover_tests::Watch,
     (connector_unwinds, admission_unwinds): (bool, bool),
     (disk, own): (SimDisk, crate::failover::evidence::Pair),

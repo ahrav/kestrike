@@ -471,6 +471,8 @@ labels! {
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
     /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
     /// reads as a same-host restart.
+    /// An incarnation that refuses a single-reach record ahead of its sequence labels the attempt `Restart` or `Fresh`
+    /// by its role.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 

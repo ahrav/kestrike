@@ -980,9 +980,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let fenced = "Fencer::new(gate,connect,inputs.limits(),arena,steps)";
     assert_eq!(incarnation.matches(fenced).count(), 2);
     assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
-    let alone = "Fencer::single_reach(gate,&mapped,(connect,admit),arena)";
-    assert_eq!(incarnation.matches(alone).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::try_single_reach(").count(), 1);
+    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 0);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));

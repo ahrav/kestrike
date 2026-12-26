@@ -272,11 +272,29 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// the host's recovery drops them as LENT-DROPS of [`host`](crate::host) states, and [`Fencer::release`]
     /// contains nothing.
     pub fn single_reach(
+        gate: &HostGate,
+        mapped: &NvmeBinding,
+        lent: (C, Admit<'a>),
+        arena: &'a BufferArena<P>,
+    ) -> Result<Self, SingleReachCheck> {
+        let fencer = match Self::try_single_reach(gate, mapped, lent, arena) {
+            Ok(fencer) => fencer,
+            Err((check, connect, admit)) => {
+                let _ = contain(move || drop(connect));
+                let _ = contain(move || drop(admit));
+                return Err(check);
+            }
+        };
+        Ok(fencer)
+    }
+
+    /// As [`Fencer::single_reach`], except that a refusal returns `connect` and `admit` for the caller to drop.
+    pub(super) fn try_single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
-    ) -> Result<Self, SingleReachCheck> {
+    ) -> Result<Self, (SingleReachCheck, C, Admit<'a>)> {
         let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
             Some(Mechanism::SingleReach) if attaches_kind(mapped.kind, mapped.pci) => None,
             Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
@@ -286,11 +304,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             _ => Some(SingleReachCheck::Statement(Statement::Neither)),
         };
         if let Some(check) = refused {
-            // The check is saved ahead of the two drops, each in a boundary of its own: a drop that unwinds
-            // reaches neither the other closure nor the check.
-            let _ = contain(move || drop(connect));
-            let _ = contain(move || drop(admit));
-            return Err(check);
+            return Err((check, connect, admit));
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
         Ok(Self {

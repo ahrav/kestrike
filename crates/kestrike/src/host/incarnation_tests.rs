@@ -5361,6 +5361,7 @@ enum Ends {
     /// Behind a restart that met the name at step 1: the park takes its parked status at the one role read it
     /// judges, its first.
     Named,
+    Reach,
 }
 
 /// A park whose first role read ends it passes no period. The caller's stop moves the shard record, so the
@@ -5374,6 +5375,8 @@ enum Ends {
 /// read returned it nothing: it publishes nothing. No status comes back unpublished in any row.
 #[test]
 fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no_period() {
+    use crate::failover::single_reach::SingleReachCheck;
+    use crate::failover::single_reach::tests::single;
     let (shard, holder) = (inputs().shard(), *inputs().holder());
     let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
@@ -5381,6 +5384,8 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
         ended: Some(Label::Retired),
         ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
     };
+    let of_reach = unheld_park::reach_parked(&holder, run(2), RecoveryKind::Fresh);
+    let reach = Refusal::SingleReach(SingleReachCheck::Reach(Reach::Attached));
     // Whether the log's write unwinds, where it otherwise fails; the park; and what the cell holds behind it.
     let rows = [
         (true, Ends::Retired, None),
@@ -5389,6 +5394,8 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
         (false, Ends::Foreign, Some(parked)),
         (true, Ends::Named, None),
         (false, Ends::Named, None),
+        (true, Ends::Reach, Some(of_reach)),
+        (false, Ends::Reach, Some(of_reach)),
     ];
     for (unwinds, park, published) in rows {
         let world = match park {
@@ -5408,6 +5415,11 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
                 }
             }
             Ends::Named => World::warm(false),
+            Ends::Reach => {
+                let world = World::fresh();
+                rewrite(&world.store, |record| single(record, Reach::Attached));
+                world
+            }
         };
         let (link, log) = (Rc::new(Link::default()), MemLog::default());
         let (armed, store, lands) = (log.clone(), world.store.clone(), world.store.clone());
@@ -5452,6 +5464,7 @@ fn a_park_whose_first_role_read_unwinds_or_fails_on_a_withdrawn_client_passes_no
                 );
             }
             Ends::Retired | Ends::Foreign => assert_eq!(ending.exit, Exit::Retired, "{row:?}"),
+            Ends::Reach => assert_eq!(ending.exit, Exit::Refused(reach.clone()), "{row:?}"),
         }
         assert_eq!(ending.left, Some(Exit::Rerun(left)), "{row:?}");
         assert_eq!(ran.events, ["told", "stop"], "{row:?}: no period passed");
@@ -6374,6 +6387,7 @@ fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
 /// connect. The refusal stands ahead of the lookup of the peers, which a refused role does not ask: under a
 /// lookup that unwinds, over volume records that hold another host's attach to ask it about, each record ends
 /// in the same refusal.
+/// `started_under` hands `single: None` and a bare closure, so `begin` refuses each single-reach record.
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -6845,6 +6859,7 @@ enum Lands {
 /// where the shard record names another host owner by that read, written the same way: the name stands on a
 /// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
 /// host's agent counts, so the host reads healthy.
+/// `NameBehindReach` expects `reach_parked` with `RecoveryKind::Restart` in all four turns.
 #[test]
 fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -7778,6 +7793,8 @@ enum Stamp {
 /// shard's name on the volume.
 /// The park returns `Rerun::RoleChanged` on its first later successful read satisfying
 /// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, including when the role is `Role::Retired`.
+///
+/// For `Unserved::Reach`, all four turns observe the parked refusal entry and the park ends with `Exit::Stopped`.
 #[test]
 fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone()
  {

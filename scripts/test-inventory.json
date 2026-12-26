@@ -2845,6 +2845,7 @@
             "host::incarnation::tests::single_reach::a_record_and_a_device_of_two_reaches_are_refused_ahead_of_every_write_and_of_the_connect",
             "host::incarnation::tests::single_reach::a_mapped_entry_that_names_another_volume_is_refused_ahead_of_every_write_and_of_the_connect",
             "host::incarnation::tests::single_reach::a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing_written",
+            "host::incarnation::tests::single_reach::an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the_caller_s_status",
             "host::incarnation::tests::single_reach::a_retired_role_keeps_its_exit_beside_a_device_the_build_attaches_no_kind_of",
             "host::incarnation::tests::single_reach::each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_report",
             "host::incarnation::tests::single_reach::negative_control_a_park_that_publishes_nothing_fails_the_entry_s_rule",
