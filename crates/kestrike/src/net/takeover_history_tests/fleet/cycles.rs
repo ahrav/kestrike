@@ -2655,4 +2655,36 @@ mod tests {
         undropped.cycles.reconciler_crashes -= 1;
         assert_eq!(hosts::expected(&undropped), Verdict::Unrun(CYCLE_ROUNDS));
     }
+
+    /// A cold attach of the drawn cycles takes one capture pass, at its open, so no timed pass rolls its tenure.
+    /// Root 392 of the `large` layout, over the sixteen kinds this case names for itself, loses the volume of shard
+    /// 14 in round 1, whose replacement attaches cold, and the other zone in round 14. The run earns credit beside an
+    /// equal replay, and no tenure's duties end at a roll. Under the timed passes that a cold attach of another
+    /// scenario keeps, the replacement's first tenure fills its three checkpoint slots and rolls at its fourth
+    /// capture start, which the roll's exit shows whatever the outage covers; where the other zone's loss covers
+    /// the commits of the restart's open, the zone rule fails the run.
+    #[test]
+    fn a_cold_attach_of_the_drawn_cycles_starts_no_roll_and_root_392_keeps_its_credit() {
+        use crate::host::{Exit, Rerun};
+        let drawn = Kinds::ELEVEN
+            .with(Kind::LinkDrop)
+            .with(Kind::VolumeImpair)
+            .with(Kind::VolumeLoss)
+            .with(Kind::ReconcilerCrash)
+            .with(Kind::RestartUnknown);
+        let config = Config {
+            drawn,
+            ..Config::large(392)
+        };
+        let report = credited_run(config).unwrap_or_else(|why| panic!("{why}"));
+        let rounds = &report.cycles.kinds;
+        assert_eq!(rounds.first(), Some(&(Kind::VolumeLoss, 13)), "{rounds:?}");
+        assert_eq!(rounds.get(13), Some(&(Kind::ZoneLoss, 1)), "{rounds:?}");
+        assert_eq!(report.volumes.cold, [14], "the replacement attached cold");
+        let planned = Exit::Rerun(Rerun::Planned);
+        let rolled: Vec<_> = (report.duties.exits.iter())
+            .filter(|(_, _, exit, _)| *exit == planned)
+            .collect();
+        assert!(rolled.is_empty(), "a tenure rolled: {rolled:?}");
+    }
 }
