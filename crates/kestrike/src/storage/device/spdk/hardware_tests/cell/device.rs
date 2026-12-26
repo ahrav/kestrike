@@ -248,6 +248,11 @@ fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuth
     Ok(tenancy(lock, drawn)?.authority)
 }
 
+pub(crate) fn untaken(said: &str) -> Refused {
+    noted("store", &said);
+    Refused::store(said)
+}
+
 /// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
 ///
 /// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
@@ -257,10 +262,7 @@ fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, 
         return Err(Refused::new("store"));
     }
     drawable(lock).map_err(|_| Refused::new("store"))?;
-    let taken = queued.take(lock).map_err(|error| {
-        noted("store", &error);
-        Refused::new("store")
-    })?;
+    let taken = queued.take(lock).map_err(|error| untaken(&error))?;
     match store_absent(&super::binding::held_state(lock)) {
         Ok(false) => Ok(taken),
         Ok(true) => {

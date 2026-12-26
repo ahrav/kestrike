@@ -1752,6 +1752,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
         "#[cfg(test)]letprobed={",
         "let(given,volume)=((base,exercise.event),binder.stated_volume());",
         "super::replace::succeeded(probed,given,volume,lock,&replaced)};",
+        "#[cfg(test)]letprobed=super::returned::readmitted(probed,(base,exercise.event),&replaced);",
         "probed});",
         "#[cfg(test)]ifletSome((exit,reason))=replaced.take(){returnexited(exit,&reason);}",
     );

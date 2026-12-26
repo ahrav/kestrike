@@ -635,9 +635,8 @@ impl Stood {
 /// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
 pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
 
-/// The fixture owner uses the label for `MetadataOutcome::StaleSession` as its return reason code.
 fn fixture_returned(code: &str) -> bool {
-    code == label(&MetadataOutcome::StaleSession)
+    code == label(&MetadataOutcome::StaleSession) || code == super::returned::SUPERSEDED
 }
 
 /// `Order` states what the ledger shows of a refused open that rule 5 passes.
@@ -693,7 +692,6 @@ fn refills(ledger: &Ledger, written: usize) -> bool {
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
-#[cfg(test)]
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }

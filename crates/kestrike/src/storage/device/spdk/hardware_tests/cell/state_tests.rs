@@ -966,6 +966,7 @@ fn outside_the_start_form(path: &str) -> bool {
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
+            | "returned_tests/act.rs"
     ) || path.starts_with("binding/")
 }
 
