@@ -7,6 +7,8 @@
 //! - MARKED-DEVICE: `damage` writes only through the block node whose numbers are the exercise's namespace's and
 //!   whose serial is the state directory's, and only behind a read of the marker in the node's last block that
 //!   names the marker the command was given. The unit it writes ends inside the exercise's bytes, below that block.
+//!   The open of the node is exclusive, as the product's bind opens it: the kernel refuses it while a mount, a swap
+//!   area or another holder claims the disk or one of its partitions.
 //! - ONE-UNIT: a run writes one unit of 4,096 bytes, once, under the state directory's owner lock and with no unit
 //!   of the cycle active. The unit passed the product's reader ahead of the write. A refusal ahead of the write
 //!   leaves the volume and the state directory's records as they stood.
@@ -391,9 +393,9 @@ impl Volume {
         Self { file, buffer, at }
     }
 
-    /// `opened` opens the kernel's node `namespace` of `host` for reads and writes with direct I/O, following no
-    /// link, and admits the opened file only as the volume `serial`, as [`node`] admits one. That node takes no
-    /// byte to read: its admission alone is asked.
+    /// `opened` opens the kernel's node `namespace` of `host` for reads and writes with direct I/O and an exclusive
+    /// claim, following no link, and admits the opened file only as the volume `serial`, as [`node`] admits one.
+    /// That node takes no byte to read: its admission alone is asked.
     pub(super) fn opened(host: &Host, namespace: &str, serial: &str) -> Result<Self, String> {
         let kept = Arc::new(OnceLock::new());
         let keep = Arc::clone(&kept);
@@ -401,7 +403,7 @@ impl Volume {
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .custom_flags(libc::O_DIRECT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(path)?;
             let meta = keep.get_or_init(|| file).metadata()?;
             Ok(Found {
