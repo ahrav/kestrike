@@ -3261,7 +3261,7 @@ fn a_restart_is_deliverable_only_while_its_own_host_reports_its_build() {
     );
 }
 
-fn only_color_a(id: u64) -> Command {
+pub(super) fn only_color_a(id: u64) -> Command {
     let mut only = release(id, NEW);
     only.colors = vec![A];
     start(A, only)

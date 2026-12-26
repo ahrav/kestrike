@@ -266,7 +266,8 @@ pub(super) fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_vo
         let decided = tick(&mut gate, &mut world, commands);
         let named = matches!(listing, Refused | Unread);
         let refused = Decision::Refused(Reason::Inventory);
-        assert_eq!(decided.decisions[0] == refused, named, "{listing:?}");
+        let removal = if named { refused } else { Decision::Accepted };
+        assert_eq!(decided.decisions[0], removal, "{listing:?}");
         assert_eq!(decided.decisions[1] == refused, named, "{listing:?}");
         assert_eq!(decided.admitted.len(), usize::from(!named), "{listing:?}");
         assert_eq!(kept_shards(&gate) == [2], named, "{listing:?}");

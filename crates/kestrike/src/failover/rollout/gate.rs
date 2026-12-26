@@ -1417,8 +1417,7 @@ struct Began {
 
 /// `Listed` maps a named volume to the attachments that `ListedVolume::attachments_of` returns for its listing rows.
 /// A volume has an entry only where that call returns `Some`.
-/// `None` represents an unavailable listing; `Some` with an empty map represents a listing with zero readable named volumes.
-type Listed = Option<BTreeMap<VolumeId, Vec<String>>>;
+type Listed = BTreeMap<VolumeId, Vec<String>>;
 
 /// `Names` pairs the names of one view with the [`Listed`] attachments of their volumes for the admission checks.
 #[derive(Clone, Copy)]
@@ -4598,9 +4597,7 @@ impl Gate {
                 let ids = ListedVolume::attachments_of(observation.volumes?, volume)?;
                 Some((volume, ids.to_vec()))
             };
-            let listed = observation
-                .volumes
-                .map(|_| pairs.iter().filter_map(read).collect());
+            let listed: Listed = pairs.iter().filter_map(read).collect();
             (pairs, OnceLock::from(listed))
         });
         #[cfg(test)]
@@ -4897,7 +4894,7 @@ fn attached(names: Names<'_>, instance: InstanceId, report: &HostReport) -> bool
     };
     let open = (names.pairs.iter().map(|&(_, volume)| volume)).filter(|&volume| !settled(volume));
     open.into_iter().any(|volume| {
-        let ids = (names.listed().as_ref()).and_then(|listed| listed.get(&volume));
+        let ids = names.listed().get(&volume);
         ids.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
     })
 }
@@ -4907,14 +4904,15 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
     super::tests::listing_read();
     let named: BTreeSet<VolumeId> = names.iter().map(|&(_, volume)| volume).collect();
     let mut rows: BTreeMap<VolumeId, Vec<ListedVolume>> = BTreeMap::new();
-    for row in volumes?.iter().filter(|row| named.contains(&row.volume)) {
+    let listed = volumes.into_iter().flatten();
+    for row in listed.filter(|row| named.contains(&row.volume)) {
         rows.entry(row.volume).or_default().push(row.clone());
     }
     let read = |(volume, rows): (VolumeId, Vec<ListedVolume>)| {
         let ids = ListedVolume::attachments_of(&rows, volume)?;
         Some((volume, ids.to_vec()))
     };
-    Some(rows.into_iter().filter_map(read).collect())
+    rows.into_iter().filter_map(read).collect()
 }
 
 /// Whether the build of `digest` and the release's target each read every format version the other writes.

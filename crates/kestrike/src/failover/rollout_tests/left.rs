@@ -2,7 +2,7 @@ use super::abandoned::{
     abandoned_handoff, cancel_resumed, owner_recovering_past_the_tenure, record_past_the_tenure,
 };
 use super::handover::successor;
-use super::rules::handoff;
+use super::rules::{handoff, only_color_a};
 use super::*;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::ShardGeneration;
@@ -140,6 +140,49 @@ fn a_row_with_no_end_of_its_request_stays_past_its_tenure() {
 }
 
 #[test]
+fn a_row_stays_on_a_tick_that_lists_its_shard_and_holds_no_record_of_it() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    let abandon = Command::Abandon { id: action.id };
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    tick(&mut gate, &mut world, Vec::new());
+    record_past_the_tenure(&mut world, &action);
+    world.unread.push(shard(1));
+    for _ in 0..2 {
+        let copy = answer(&mut gate, &mut world, abandon.clone());
+        assert_eq!(copy, (Decision::Accepted, None));
+    }
+    world.unread.clear();
+    assert_eq!(answer(&mut gate, &mut world, abandon), UNKNOWN);
+}
+
+#[test]
+fn a_later_rebuild_whose_log_names_a_row_that_left_restores_it_and_no_copy_of_it_leaves() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    let abandon = Command::Abandon { id: action.id };
+    cancel_resumed(&mut world, &action);
+    world.later(20);
+    tick(&mut gate, &mut world, Vec::new());
+    record_past_the_tenure(&mut world, &action);
+    assert_eq!(answer(&mut gate, &mut world, abandon.clone()), UNKNOWN);
+    assert_eq!(gate.rebuild([action], [], None, world.now_us), Ok(()));
+    let restored: Vec<ExitOperation> = gate.unreleased().map(|row| row.id).collect();
+    assert_eq!(restored, [action.id]);
+    world.later(1);
+    let observation = world.observation();
+    gate.tick(&observation, Vec::new());
+    assert_eq!(
+        gate.deliverable(action.id, &observation),
+        Err(Reason::Moved)
+    );
+    assert_eq!(
+        answer(&mut gate, &mut world, abandon.clone()),
+        (Decision::Accepted, None)
+    );
+    assert_eq!(answer(&mut gate, &mut world, abandon), UNKNOWN);
+}
+
+#[test]
 fn a_row_stays_one_spacing_behind_its_admission() {
     let spacing = 500;
     let mut world = World::new();
@@ -161,12 +204,6 @@ fn a_row_stays_one_spacing_behind_its_admission() {
     assert_eq!(behind.decisions, [Decision::Refused(Reason::Moved)]);
 }
 
-fn only_color_a(id: u64) -> Command {
-    let mut only = release(id, NEW);
-    only.colors = vec![A];
-    start(A, only)
-}
-
 #[test]
 fn an_abandoned_canary_stays_until_another_release_is_installed() {
     let mut world = solo();
@@ -178,7 +215,10 @@ fn an_abandoned_canary_stays_until_another_release_is_installed() {
     cancel_resumed(&mut world, &canary);
     world.later(20);
     tick(&mut gate, &mut world, Vec::new());
-    record_past_the_tenure(&mut world, &canary);
+    let record = world.records.get_mut(&canary.shard.0).unwrap();
+    record.generation = ShardGeneration::new(record.generation.get() + 1).unwrap();
+    let record = *record;
+    world.entries.insert(record.shard, serving_entry(&record));
     for _ in 0..3 {
         let copy = answer(&mut gate, &mut world, abandon.clone());
         assert_eq!(copy, (Decision::Accepted, None));
