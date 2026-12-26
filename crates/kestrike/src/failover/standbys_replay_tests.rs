@@ -955,7 +955,7 @@ impl Replay<'_> {
                         target,
                         &report,
                         known,
-                        |_, host| lost(host),
+                        |_, _, host| lost(host),
                     );
                     if let Ok(slot) = &reserved {
                         *out.lock().unwrap() = Some(*slot);
@@ -997,7 +997,7 @@ impl Replay<'_> {
                         zone,
                         shard,
                         held,
-                        |_, host| lost(host),
+                        |_, _, host| lost(host),
                     ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),

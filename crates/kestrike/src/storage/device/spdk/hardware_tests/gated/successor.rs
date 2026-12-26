@@ -521,7 +521,7 @@ impl Taking {
             target,
             &candidate,
             |_| None,
-            |_, _| false,
+            |_, _, _| false,
         );
         let slot = self.act("reserve", slot)?;
         let designated = steps.designate(gate, &slot, holder.volume);
@@ -649,6 +649,7 @@ impl Taking {
                 connect,
                 arena,
                 clock,
+                single: None,
             },
             Box::new(BootClock::default()),
             &mut recovery,

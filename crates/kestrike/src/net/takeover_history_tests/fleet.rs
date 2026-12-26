@@ -1564,7 +1564,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage";
+    b"fleet-v118-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1872,6 +1872,7 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<Activation>,
+    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2892,6 +2893,7 @@ struct Cell {
     recoveries: Vec<Recovered>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
+    looks: Vec<(Tenure, u64)>,
     /// Each tenure that attached, a load that did not open included.
     charges: Vec<Charge>,
     blockers: Vec<String>,
@@ -3194,6 +3196,7 @@ impl Cell {
             pages: record.pages.get(),
             recoveries: Vec::new(),
             unserved: Vec::new(),
+            looks: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
             blocked: false,
@@ -3454,6 +3457,15 @@ impl Cell {
         let item = store.current(&Key::Volume(record.active));
         let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
         own && volume.is_some_and(|volume| volume.marked(record.owner).is_some())
+    }
+
+    pub(super) fn look(&mut self, tenure: Tenure) {
+        let active = self.record_read().active;
+        let store = self.world.records.0.borrow();
+        let stored = store.current(&Key::Volume(active));
+        let version = stored.map_or(0, |item| item.version.get());
+        drop(store);
+        self.looks.push((tenure, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -4272,6 +4284,10 @@ struct Fleet<'c> {
     kept_owner: bool,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
+    /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
+    /// [`Fleet::rising_at`] lists zero bring-ups for [`waves::APART`]. A GET of the cell's recovery sweep can be in
+    /// flight on that tick.
+    restart_in_sweep: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
     /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
@@ -4521,6 +4537,7 @@ impl<'c> Fleet<'c> {
             witness_hold: None,
             kept_owner: false,
             park_unpublished: false,
+            restart_in_sweep: false,
             held_witness: None,
             held_read: None,
             actor_turns: 0,
@@ -6505,6 +6522,12 @@ impl<'c> Fleet<'c> {
         let volume_histories = self.volume_histories();
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
+        let looks: Vec<_> = (self.cells.iter())
+            .flat_map(|cell| {
+                let shard = cell.placement.shard;
+                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+            })
+            .collect();
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host, ended)| (self.cells[at].placement.shard, tenure, host, ended))
             .collect();
@@ -6595,6 +6618,7 @@ impl<'c> Fleet<'c> {
             volume_histories,
             pair_reads: Vec::new(),
             activations,
+            looks,
             volumes: self.volumes(),
             censuses,
             census_entries: (1..=self.config.shape.zones)

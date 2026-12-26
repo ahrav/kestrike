@@ -3959,7 +3959,7 @@ pub(crate) fn try_designate_fresh_host(
             crate::storage::store_tests::target_now(store, shard()),
             &roomy(d_host()),
             |_| None,
-            |_, h| h != d_host(),
+            |_, _, h| h != d_host(),
         )
         .unwrap();
     assert_eq!(slot.target(), Target::of(&shard_now(store)));
@@ -5642,7 +5642,7 @@ fn negative_control_a_volume_first_step_1_strands_the_shard() {
                 crate::storage::store_tests::target_now(&store, shard()),
                 &roomy(d_host()),
                 |_| None,
-                |_, h| h != d_host(),
+                |_, _, h| h != d_host(),
             )
             .unwrap();
         assert_eq!(
