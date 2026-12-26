@@ -892,6 +892,7 @@ mod survey {
             released: false,
             fence: None,
             cause: crate::failover::loss::Cause::Loss,
+            judged: None,
         }
     }
 }

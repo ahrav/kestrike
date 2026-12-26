@@ -64,6 +64,7 @@ pub(crate) fn receipt() -> Receipt {
         held: false,
         released: false,
         fence: None,
+        judged: None,
         cause: crate::failover::loss::Cause::Loss,
     }
 }
@@ -293,6 +294,85 @@ fn the_receipt_codec_and_successor_rule() {
         ..base.clone()
     };
     assert_eq!(other.succeeds(&base), Err(SuccessorRule::Identity));
+}
+
+/// The fixed bytes test `Receipt::encode` and `Receipt::decode` independently against the stored layout of format 1
+/// and of format 2. A round trip passes if `Receipt::encode` and `Receipt::decode` agree on the same incorrect
+/// layout.
+#[test]
+fn a_receipt_encodes_its_stored_bytes() {
+    const NAMESPACE: [u8; 16] = [
+        0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e,
+        0x7f,
+    ];
+    let held = Receipt {
+        request: Request {
+            namespace: Namespace::new(NAMESPACE).unwrap(),
+            shard: Shard::new(0x0102_0304).unwrap(),
+            generation: ShardGeneration::new(0x1112_1314).unwrap(),
+        },
+        layout: Layout {
+            units: 0x3132_3334_3536_3738,
+            slots: 0x4142_4344,
+            slot_units: 0x5152_5354,
+            entries: 0x6162_6364,
+        },
+        attempt: 0x2122_2324,
+        phase: created("vol-0123456789abcdef0"),
+        held: true,
+        released: false,
+        fence: None,
+        judged: None,
+        cause: Cause::Loss,
+    };
+    let stored = |format: u8, held: u8, released: u8| {
+        [
+            &b"RPLC"[..],
+            &[0, format],
+            &NAMESPACE,
+            &[0x01, 0x02, 0x03, 0x04],
+            &[0x11, 0x12, 0x13, 0x14],
+            &[0x21, 0x22, 0x23, 0x24],
+            &[0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38],
+            &[0x41, 0x42, 0x43, 0x44],
+            &[0x51, 0x52, 0x53, 0x54],
+            &[0x61, 0x62, 0x63, 0x64],
+            &[2, held, released],
+            &[21],
+            b"vol-0123456789abcdef0",
+        ]
+        .concat()
+    };
+    assert_eq!(stored(1, 1, 0).len(), RECEIPT_LEN);
+    assert_eq!(held.encode(), stored(1, 1, 0));
+    assert_eq!(Receipt::decode(&stored(1, 1, 0)), Ok(held.clone()));
+    let released = Receipt {
+        held: false,
+        released: true,
+        ..held.clone()
+    };
+    assert_eq!(released.encode(), stored(1, 0, 1));
+    assert_eq!(Receipt::decode(&stored(1, 0, 1)), Ok(released));
+
+    let marked = Receipt {
+        fence: Some(FenceMark {
+            volume: VolumeId::new("vol-0fedcba9876543210").unwrap(),
+            streak: 0x8182_8384,
+            origin_us: 0x9192_9394_9596_9798,
+        }),
+        ..held
+    };
+    let stored_marked = [
+        &stored(2, 1, 0)[..],
+        &[21],
+        b"vol-0fedcba9876543210",
+        &[0x81, 0x82, 0x83, 0x84],
+        &[0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98],
+    ]
+    .concat();
+    assert_eq!(stored_marked.len(), RECEIPT_FENCE_LEN);
+    assert_eq!(marked.encode(), stored_marked);
+    assert_eq!(Receipt::decode(&stored_marked), Ok(marked));
 }
 
 /// A zero attempt alone refuses `Field` and a held byte of 2 alone refuses `Flag`. The attempt lies before the held
@@ -1011,6 +1091,204 @@ fn a_fence_marked_receipt_encodes_format_two_and_keeps_its_mark_for_its_attempt(
     }
 }
 
+pub(crate) fn judged(owner: u64, attempts: u32, committed: bool) -> JudgedTenure {
+    JudgedTenure {
+        owner: Host::new(owner).unwrap(),
+        attempts,
+        committed,
+    }
+}
+
+fn format_three(phase: u8, volume: &[u8; 22], attempts: [u8; 4], label: u8) -> Vec<u8> {
+    let fields: [&[u8]; 15] = [
+        b"RPLC",
+        &[0, 3],
+        &[0x5a; 16],
+        &[0, 0, 0, 7],
+        &[0, 0, 0, 4],
+        &[0, 0, 0, 2],
+        &[0, 0, 0, 0, 0, 1, 0, 2],
+        &[0, 0, 0, 16],
+        &[0, 0, 0, 3],
+        &[0, 0, 1, 5],
+        &[phase, 0, 1],
+        volume,
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+        &attempts,
+        &[label],
+    ];
+    fields.concat()
+}
+
+const NO_VOLUME: [u8; 22] = [0; 22];
+const MADE: [u8; 22] = *b"\x06vol-0c\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+#[test]
+fn the_hand_written_bytes_of_a_format_three_receipt_decode_to_its_judged_tenure_and_encode_back() {
+    let phases = [
+        (0, &NO_VOLUME, Phase::Open),
+        (1, &NO_VOLUME, Phase::Issued),
+        (2, &MADE, created("vol-0c")),
+    ];
+    let tenures = [
+        ([0, 0, 0, 0], 0, 0, false),
+        ([0, 0, 1, 4], 1, 260, true),
+        ([0x7f, 0xff, 0xff, 0xfe], 0, 2_147_483_646, false),
+        ([0x7f, 0xff, 0xff, 0xfe], 1, 2_147_483_646, true),
+    ];
+    for (tag, volume, phase) in phases {
+        for (attempts, label, count, committed) in tenures {
+            let bytes = format_three(tag, volume, attempts, label);
+            assert_eq!(bytes.len(), 92);
+            let expected = Receipt {
+                request: Request {
+                    namespace: Namespace::new([0x5a; 16]).unwrap(),
+                    shard: Shard::new(7).unwrap(),
+                    generation: ShardGeneration::new(4).unwrap(),
+                },
+                layout: Layout {
+                    units: 65_538,
+                    slots: 16,
+                    slot_units: 3,
+                    entries: 261,
+                },
+                attempt: 2,
+                phase,
+                held: false,
+                released: true,
+                fence: None,
+                judged: Some(judged(0x0102_0304_0506_0708, count, committed)),
+                cause: Cause::Loss,
+            };
+            assert_eq!(Receipt::decode(&bytes).as_ref(), Ok(&expected));
+            assert_eq!(expected.encode(), bytes, "{expected:?}");
+        }
+    }
+}
+
+#[test]
+fn a_format_three_receipt_refuses_every_other_length_and_version_and_each_tenure_no_record_holds() {
+    let bytes = format_three(2, &MADE, [0, 0, 0, 4], 1);
+    assert!(Receipt::decode(&bytes).is_ok());
+    for length in (0..=200).filter(|&length| length != 92) {
+        let mut resized = bytes.clone();
+        resized.resize(length, 0);
+        let refusal = match length {
+            79 | 113 | 129 => CodecError::Version,
+            _ => CodecError::Length,
+        };
+        assert_eq!(Receipt::decode(&resized), Err(refusal), "{length} bytes");
+    }
+    let patched = |at: usize, with: &[u8]| {
+        let mut bytes = bytes.clone();
+        bytes[at..at + with.len()].copy_from_slice(with);
+        Receipt::decode(&bytes).map(drop)
+    };
+    for version in [0, 1, 2, 4] {
+        assert_eq!(patched(4, &[0, version]), Err(CodecError::Version));
+    }
+    for (name, at, with, refusal) in [
+        ("owner 0", 79, &[0; 8][..], CodecError::Field),
+        (
+            "attempt 2^31 - 1",
+            87,
+            &[0x7f, 0xff, 0xff, 0xff],
+            CodecError::Field,
+        ),
+        ("attempt 2^32 - 1", 87, &[0xff; 4], CodecError::Field),
+        ("label 2", 91, &[2], CodecError::Flag),
+        ("label 255", 91, &[255], CodecError::Flag),
+    ] {
+        assert_eq!(patched(at, with), Err(refusal), "{name}");
+    }
+}
+
+#[test]
+fn a_stored_judged_tenure_stays_through_its_generation_under_its_owner_at_no_lower_attempt() {
+    let base = Receipt {
+        phase: created("vol-0c"),
+        ..receipt()
+    };
+    let with = |tenure| Receipt {
+        judged: Some(tenure),
+        ..base.clone()
+    };
+    let raised = |receipt: Receipt| Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..receipt
+    };
+    let later = |receipt: Receipt| Receipt {
+        request: Request {
+            generation: ShardGeneration::new(base.request.generation.get() + 1).unwrap(),
+            ..base.request
+        },
+        ..receipt
+    };
+    let fenced = |receipt: Receipt| Receipt {
+        fence: Some(FenceMark {
+            volume: VolumeId::new("vol-a1").unwrap(),
+            streak: 3,
+            origin_us: 1,
+        }),
+        ..receipt
+    };
+    let stored = with(judged(11, 4, true));
+    for (case, next, prior) in [
+        ("a first tenure", &stored, &base),
+        ("the same tenure", &stored, &stored),
+        ("a higher attempt", &with(judged(11, 5, true)), &stored),
+        ("another label", &with(judged(11, 4, false)), &stored),
+        ("a raise that keeps it", &raised(stored.clone()), &stored),
+        (
+            "a raise at a higher attempt",
+            &raised(with(judged(11, 5, false))),
+            &stored,
+        ),
+        (
+            "a later generation without one",
+            &later(base.clone()),
+            &stored,
+        ),
+        (
+            "a later generation at another owner",
+            &later(with(judged(12, 0, false))),
+            &stored,
+        ),
+    ] {
+        assert_eq!(next.succeeds(prior), Ok(()), "{case}");
+    }
+    for (case, next, prior) in [
+        ("a lower attempt", &with(judged(11, 3, true)), &stored),
+        ("another owner", &with(judged(12, 4, true)), &stored),
+        (
+            "another owner at a higher attempt",
+            &with(judged(12, 5, true)),
+            &stored,
+        ),
+        ("a dropped tenure", &base, &stored),
+        ("a raise that drops it", &raised(base.clone()), &stored),
+        (
+            "a raise at a lower attempt",
+            &raised(with(judged(11, 3, true))),
+            &stored,
+        ),
+        ("a fence mark beside it", &fenced(stored.clone()), &stored),
+        (
+            "a tenure beside a stored fence mark",
+            &fenced(stored.clone()),
+            &fenced(base.clone()),
+        ),
+        (
+            "both marks at a later generation",
+            &later(fenced(stored.clone())),
+            &base,
+        ),
+    ] {
+        assert_eq!(next.succeeds(prior), Err(SuccessorRule::State), "{case}");
+    }
+}
+
 fn exit(run: u32) -> Cause {
     Cause::OwnerLostUnfenced {
         owner: Host::new(11).unwrap(),
@@ -1073,7 +1351,7 @@ fn only_a_lost_owner_of_an_unserved_shared_record_starts_the_exit() {
 }
 
 #[test]
-fn a_receipt_of_the_exit_encodes_format_three_with_its_owner_attempts_and_run() {
+fn a_receipt_of_the_exit_encodes_format_four_with_its_owner_attempts_and_run() {
     let base = Receipt {
         phase: created("vol-0c"),
         ..receipt()
@@ -1085,7 +1363,7 @@ fn a_receipt_of_the_exit_encodes_format_three_with_its_owner_attempts_and_run() 
     let bytes = caused.encode();
     assert_eq!(RECEIPT_CAUSE_LEN, RECEIPT_FENCE_LEN + 16);
     assert_eq!(bytes.len(), RECEIPT_CAUSE_LEN);
-    assert_eq!(bytes[4..6], [0, 3]);
+    assert_eq!(bytes[4..6], [0, 4]);
     assert_eq!(bytes[6..RECEIPT_LEN], base.encode()[6..]);
     assert!(
         bytes[RECEIPT_LEN..RECEIPT_FENCE_LEN]

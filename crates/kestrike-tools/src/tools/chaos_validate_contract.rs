@@ -399,7 +399,7 @@ static SHORT: AtomicBool = AtomicBool::new(false);
 
 /// `reserve` maps [`ROOM`] bytes for a stage whose refused allocation the tool reports with a
 /// result it must allocate for, as a judge files the receipt of a judge fault. At the first
-/// allocation the system refuses while the mapping stands, the allocator
+/// refused allocation on a thread outside [`unyielding`] while the mapping stands, the allocator
 /// unmaps it, records the refusal for [`short`] and retries the allocation once. If the retry
 /// fails, an armed allocator ends the process according to the installed record and an
 /// unarmed allocator returns null. If the mapping fails, the decision proceeds.

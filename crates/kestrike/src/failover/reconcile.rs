@@ -2894,8 +2894,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             let (request, hold) = match loss::unfenced(record, HostEvidence::Lost, hold || run > 1)
             {
                 Decision::Provision(request) => (request, false),
-                Decision::Hold(Some(request)) => (request, true),
-                Decision::Hold(None) => return Err(ReconcileError::Exhausted),
+                Decision::Hold(held) => (held.ok_or(ReconcileError::Exhausted)?, true),
                 Decision::Retain => return Ok(None),
             };
             Ok(Some((request, hold, cause, Some(read))))
@@ -2964,6 +2963,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         released: false,
                         fence: None,
                         cause,
+                        judged: None,
                     }
                 }
             };
@@ -4259,7 +4259,7 @@ pub(crate) struct SpareJudged<'r> {
 /// The writes of one case of [`Reconciler::retire_spare`], in the order [`Reconciler::retire_judged`] issues them.
 #[expect(
     clippy::large_enum_variant,
-    reason = "one plan is built for one retirement step and moved once"
+    reason = "a retirement step builds one plan and moves it once"
 )]
 enum SparePlan {
     /// Case 1: When the volume record is at or past retired, the step issues the settling shard write. A named

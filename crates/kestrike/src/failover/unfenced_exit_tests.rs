@@ -18,9 +18,7 @@ use super::fresh::tests::{
 use super::fresh::{Activated, Check, Device, FENCE_ROUNDS, LocalRecords, Refusals, Refused};
 use super::identity::{Exhid, Key as ReservationKey};
 use super::loss::tests::{Plant, with_plant};
-use super::loss::{
-    Cause, Phase, RECEIPT_CAUSE_VERSION, RECEIPT_WRITE_MAX, Receipt, Request, WriterHeld,
-};
+use super::loss::{Cause, Phase, Receipt, Request, WriterHeld};
 use super::poll::Holder;
 use super::reconcile::{
     Displacement, Fence, Flip, OperatorRelease, PageZero, ReconcileError, Reconciler, Settle,
@@ -108,6 +106,7 @@ fn completed() -> Shared {
         held: false,
         released: false,
         fence: None,
+        judged: None,
         cause: Cause::Loss,
     };
     seed.create(Key::Replacement(shard()), made).unwrap();
@@ -125,8 +124,8 @@ fn receipt_now(store: &Shared) -> Read<Receipt> {
     client(store).read(Key::Replacement(shard())).unwrap()
 }
 
-fn replaced() -> (Shared, WriterHeld) {
-    let raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+fn replaced() -> (Shared, Option<WriterHeld>) {
+    let raised = (!super::loss::causes_written()).then(WriterHeld::caused);
     let store = completed();
     let open = start(&store)
         .unwrap()
@@ -758,12 +757,12 @@ fn the_exit_starts_only_where_the_receipt_writer_s_limit_reaches_its_format() {
     let unwritten = ReconcileError::Store(StoreError::Successor(SuccessorRule::State));
     let store = completed();
     let before = (receipt_now(&store), versions(&store));
-    for limit in [RECEIPT_WRITE_MAX, RECEIPT_CAUSE_VERSION - 1] {
-        let _held = WriterHeld::at(limit);
+    for marks in [false, true] {
+        let _held = (!marks).then(WriterHeld::set);
         assert_eq!(start(&store), Err(unwritten));
         assert_eq!((receipt_now(&store), versions(&store)), before);
     }
-    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let _raised = WriterHeld::caused();
     let started = start(&store).unwrap().unwrap();
     let cause = Cause::OwnerLostUnfenced {
         owner: shard_record(0).owner,
@@ -848,7 +847,7 @@ fn page_0_reads_by_its_fence_and_an_earlier_generation_s_seal_is_no_fence_of_thi
 
 #[test]
 fn the_seal_refuses_a_replacement_whose_receipt_states_a_volume_loss() {
-    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let _raised = WriterHeld::caused();
     let store = completed();
     let record = shard_record(0);
     let made = receipt_now(&store);
@@ -957,7 +956,7 @@ fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
 
 #[test]
 fn a_start_writes_at_the_receipt_it_judged_and_latches_no_receipt_that_moved_behind_it() {
-    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let _raised = WriterHeld::caused();
     let store = completed();
     let inner = store.clone();
     let hook = hooked(&store, page_key(), Point::AfterRead, move || {

@@ -741,6 +741,7 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 released: true,
                 fence: None,
                 cause: crate::failover::loss::Cause::Loss,
+                judged: None,
             };
             client.create(Key::Replacement(shard(3)), ahead).unwrap();
         } else {

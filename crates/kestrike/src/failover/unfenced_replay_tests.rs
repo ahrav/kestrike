@@ -192,13 +192,17 @@ fn played(states: &[Value], side: &Rc<RefCell<Side>>) -> Box<dyn FnOnce()> {
 fn replay(case: &str, trace: Value) -> Result<(), String> {
     let states = states(case, trace);
     let (store, _raised) = replaced();
-    let mut seed = client(&store);
-    let page = seed.read::<CoveragePage>(page_key()).unwrap();
+    use crate::storage::store::{Tracked, Write};
     let uncovered = CoveragePage {
         entries: encode_entries(&[]),
-        ..page.value().clone()
+        ..page_now(&store)
     };
-    seed.replace(&page, uncovered).unwrap();
+    let expect = store.0.borrow().current(&page_key()).unwrap().version;
+    let value = uncovered.encoded(&page_key()).unwrap();
+    let planted = store
+        .clone()
+        .write(&page_key(), &Write::Exact { expect, value });
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
     let base = (
         versions(&store)[1],
         states[0]["ex"]["page"]["ver"].as_u64().unwrap(),

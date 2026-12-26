@@ -469,6 +469,7 @@ fn token_of(s: u64, attempt: u64) -> Result<String, String> {
         released: false,
         fence: None,
         cause: crate::failover::loss::Cause::Loss,
+        judged: None,
     };
     Ok(receipt.token())
 }

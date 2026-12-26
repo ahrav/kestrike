@@ -8788,8 +8788,8 @@ fn exit_scene(
 }
 
 fn exit_bounds() -> (ZoneBounds, crate::failover::loss::WriterHeld) {
-    use crate::failover::loss::{RECEIPT_CAUSE_VERSION, WriterHeld};
-    let raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    use crate::failover::loss::WriterHeld;
+    let raised = WriterHeld::caused();
     let bounds = bounds_with(|config| {
         config.replacements_inflight_max = 1;
         config.unfenced_exit = Some(crate::failover::reconcile::OperatorRelease::diagnosed());

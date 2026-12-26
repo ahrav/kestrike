@@ -128,10 +128,17 @@ Compound values can share a line. Collections print a count and item lines:
 - a replacement receipt: `shard`, `generation`, `namespace`, `layout`,
   `attempt`, `phase` (open, issued, or created with its volume), `held`,
   `released`, `fence` (the loss fence's mark: the volume it displaces, the
-  run of complete views and the settle origin), `cause` (loss, or
-  owner-lost-unfenced with the owner the loop read lost, its attempt
-  counter and the run of generations in a row so replaced) and `token`,
-  the create request's token.
+  run of complete views and the settle origin, or none), `judged` (the
+  tenure whose device was judged lost, at the shard and the generation
+  before the receipt's: its owner, its attempt counter and its label,
+  committed, or uncommitted for a pending label and for no label; none
+  stands for no judged tenure), `cause` (loss, or owner-lost-unfenced
+  with the owner the loop read lost, its attempt counter and the run of
+  generations in a row so replaced) and `token`, the create request's
+  token. Format 1 carries neither mark and the cause loss, format 2
+  carries the fence's mark, format 3 carries the judged tenure, and
+  format 4 carries the cause owner-lost-unfenced with the fence's mark
+  where one stands.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
@@ -156,8 +163,9 @@ Exit status:
 
 The decoder's refusal is one of five words. Length: the value is shorter or
 longer than its layout, or holds more events, pairs or suffixes than its
-cap; the length of a shard record and of a volume record selects its
-format, so a value of a length this build does not know reads Length.
+cap; the length of a shard record, a volume record or a replacement receipt
+selects its layout, so a value of a length this build does not know reads
+Length.
 Magic: the first four bytes are not the kind's. Version: the format behind
 the magic is not the one the decoder reads for that value, or a volume
 record stands in format 3 where format 2 expresses it. Flag: a flag or

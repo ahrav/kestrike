@@ -18,6 +18,8 @@
 //!   generation it keeps its layout, never lowers its attempt and never clears its release mark; within one attempt
 //!   it never moves its phase backward and keeps a recorded volume. A higher attempt of the same generation may open
 //!   without the previous attempt's volume and later record another.
+//! - JUDGED-TENURE: within one generation, a prior `judged` requires a next `judged` with the same `owner` and equal or
+//!   higher `attempts`.
 //! - Authorized hold release: within one generation the hold clears exactly in the write that first marks the
 //!   receipt released.
 //! - RETIRE-UNDER-NAMED-SHARD and NAME-UNDER-NAMED-SHARD, the judgment alone: `belongs` admits exactly a volume
@@ -46,8 +48,8 @@
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{
-        Cause, Decision, Evidence, FenceMark, Health, Phase, Receipt, Request, decide,
-        single_reach, unfenced,
+        Cause, Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Receipt, Request,
+        decide, single_reach, unfenced,
     };
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
@@ -637,6 +639,11 @@ mod verification {
                 streak: kani::any(),
                 origin_us: kani::any(),
             }),
+            judged: kani::any::<bool>().then(|| JudgedTenure {
+                owner: host(),
+                attempts: kani::any(),
+                committed: kani::any(),
+            }),
             cause: match kani::any::<bool>() {
                 false => Cause::Loss,
                 true => Cause::OwnerLostUnfenced {
@@ -666,7 +673,8 @@ mod verification {
             (Some(mark), Phase::Created(made)) => mark.volume != made,
             (Some(_), Phase::Open | Phase::Issued) => false,
         };
-        if later.generation.get() < earlier.generation.get() || !mark_valid {
+        let one_mark = next.fence.is_none() || next.judged.is_none();
+        if later.generation.get() < earlier.generation.get() || !mark_valid || !one_mark {
             return Err(SuccessorRule::State);
         }
         if later.generation.get() > earlier.generation.get() {
@@ -698,6 +706,13 @@ mod verification {
         let mark_kept = prior.fence.is_none() || next.fence == prior.fence;
         let attempt_kept = next.attempt > prior.attempt
             || (next.attempt == prior.attempt && phase_kept && mark_kept);
+        let tenure_kept = match (prior.judged, next.judged) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(stored), Some(kept)) => {
+                kept.owner == stored.owner && kept.attempts >= stored.attempts
+            }
+        };
         let release_kept = next.released || !prior.released;
         let first_release = next.released && !prior.released;
         let unheld = prior.held && !next.held;
@@ -710,7 +725,7 @@ mod verification {
             && !prior.held
             && !next.held
             && !next.released;
-        if attempt_kept && (kept || ended) {
+        if attempt_kept && tenure_kept && (kept || ended) {
             Ok(())
         } else {
             Err(SuccessorRule::State)
@@ -721,6 +736,8 @@ mod verification {
     /// successor of the same generation keeps the release mark, clears a hold only in the write that marks the
     /// receipt released, and keeps a recorded volume of its attempt. Bounds: one loop-free call of `succeeds` at the
     /// default unwinding.
+    /// When `prior.judged` is present, the proof asserts that an admitted successor of the same generation carries a
+    /// `judged` with the same `owner` and equal or higher `attempts`.
     #[kani::proof]
     fn a_receipt_moves_forward_and_drops_its_hold_only_in_its_release() {
         let prior = receipt();
@@ -733,6 +750,8 @@ mod verification {
         let same_attempt = same && next.attempt == prior.attempt;
         let release_valid = next.released || !prior.released;
         let hold_valid = (prior.held && !next.held) == (next.released && !prior.released);
+        let unmarked = |receipt: &Receipt| receipt.fence.is_none() && receipt.judged.is_none();
+        let marks_valid = unmarked(&prior) && unmarked(&next);
         kani::cover!(admitted.is_ok() && same && prior.held && !next.held);
         kani::cover!(admitted.is_ok() && same && prior.held && next.held);
         // A higher attempt opens without the previous attempt's volume, or records another one.
@@ -756,6 +775,7 @@ mod verification {
         kani::cover!(
             admitted == Err(SuccessorRule::State)
                 && same_attempt
+                && marks_valid
                 && next.layout == prior.layout
                 && next.phase == prior.phase
                 && prior.held
@@ -772,6 +792,7 @@ mod verification {
         kani::cover!(
             admitted == Err(SuccessorRule::State)
                 && same_attempt
+                && marks_valid
                 && next.layout == prior.layout
                 && release_valid
                 && hold_valid
@@ -802,6 +823,11 @@ mod verification {
             }
             if prior.fence.is_some() && next.attempt == prior.attempt {
                 assert_eq!(next.fence, prior.fence);
+            }
+            if let Some(stored) = prior.judged {
+                assert!(next.judged.is_some_and(|kept| {
+                    kept.owner == stored.owner && kept.attempts >= stored.attempts
+                }));
             }
         }
         let later = next.request.generation > prior.request.generation;

@@ -1,5 +1,5 @@
 use crate::failover::loss::tests::{Plant, with_plant};
-use crate::failover::loss::{Cause, Health, Phase, RECEIPT_CAUSE_VERSION, Receipt, WriterHeld};
+use crate::failover::loss::{Cause, Health, Phase, Receipt, WriterHeld};
 use crate::failover::reconcile::{
     OperatorRelease, PageZero, ReconcileError, Reconciler, StandbyGate,
 };
@@ -40,10 +40,7 @@ fn released() -> ZoneBounds {
 }
 
 fn open() -> (WriterHeld, PageZeroGranted) {
-    (
-        WriterHeld::at(RECEIPT_CAUSE_VERSION),
-        PageZeroGranted::set(),
-    )
+    (WriterHeld::caused(), PageZeroGranted::set())
 }
 
 fn replace(cell: &mut Cell, number: u32) -> ShardRecord {
@@ -208,13 +205,13 @@ fn the_exit_stays_closed_without_its_release_its_receipt_format_or_its_page_gran
         let (mut cell, named) = unfenced_zone(bounds());
         idle(&mut cell, &named);
     }
-    for limit in [RECEIPT_CAUSE_VERSION - 2, RECEIPT_CAUSE_VERSION - 1] {
+    for marks in [false, true] {
         let _granted = PageZeroGranted::set();
-        let _held = WriterHeld::at(limit);
+        let _held = (!marks).then(WriterHeld::set);
         let (mut cell, named) = unfenced_zone(released());
         idle(&mut cell, &named);
     }
-    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let _raised = WriterHeld::caused();
     let (mut cell, named) = unfenced_zone(released());
     let fenced = page_fence(&cell, 1);
     until(&mut cell, Replaced::Named);

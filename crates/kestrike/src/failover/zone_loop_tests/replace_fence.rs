@@ -1952,6 +1952,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                 released: true,
                 fence: None,
                 cause: crate::failover::loss::Cause::Loss,
+                judged: None,
             };
             let key = Key::Replacement(shard(1));
             let stored = reconciler_client(cell.store()).create(key, receipt);
