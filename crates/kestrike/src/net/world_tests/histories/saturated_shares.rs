@@ -141,7 +141,7 @@ const LATER_SETTLED: &str = "the later GET ended exact or refused";
 /// Applies `peer_exact`'s check to the other peer's GET only while both saturating reads remain
 /// pending on the device at the judge step.
 fn peer_exact_beside_held(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let held = world.history.held.len() >= 2 && commands_pending(world);
+    let held = reads_held(world, now) && commands_pending(world);
     if premised(world, held, STILL_HELD) == 0 {
         return 0;
     }
@@ -348,60 +348,60 @@ const PAST_PREMISE: &[&str] = &[NEVER_ARMED, NOTHING_HELD, PAST_ISSUED];
 
 pub(super) const SATURATED_SHARES: [History; 6] = [
     control(
-        history(
+        four_slots(history(
             "ss1-get-beside-a-saturated-share",
             &SATURATED,
             SATURATED_WITNESSES,
             H4,
             Expect::Pass,
-        ),
+        )),
         PREMISE,
     ),
-    history(
+    four_slots(history(
         "ss1-get-beside-an-open-share",
         &UNSATURATED,
         UNSATURATED_WITNESSES,
         UNSATURATED_JUDGED,
         Expect::Pass,
-    ),
+    )),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-peer-late",
             &UNSATURATED_PEER_LATE,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Progress, RULE),
-        ),
+        )),
         UNSATURATED_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-get-read-as-refused",
             &UNSATURATED_FIRST_REFUSED,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Progress, RULE),
-        ),
+        )),
         UNSATURATED_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-get-beside-a-drained-share",
             &DRAINED,
             SATURATED_WITNESSES,
             H4,
             Expect::Unsuccessful(STILL_HELD),
-        ),
+        )),
         PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "ss1-open-share-get-past-read-as-missing",
             &UNSATURATED_PAST_MISSING,
             UNSATURATED_WITNESSES,
             UNSATURATED_JUDGED,
             Expect::Violation(Obligation::Resources, HEALED_INEXACT),
-        ),
+        )),
         PAST_PREMISE,
     ),
 ];
@@ -442,7 +442,16 @@ fn trader_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<RequestId> {
     Some(id)
 }
 
+/// The GET client's setup GET ended at the client or left its table.
+fn setup_ended(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let setup = world.scene.template_id(1);
+    let client = &world.scene.clients[1];
+    active_get(world, now) && (client.outcome(setup).is_some() || client.get_wire(setup).is_none())
+}
+
 fn first_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let setup = world.scene.template_id(1);
+    let _ = world.scene.clients[1].retire(setup);
     trader_get(world, now).map_or(STAY, |_| 1)
 }
 
@@ -911,7 +920,7 @@ fn peer_wait_counted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 const WAITING: [Step; 10] = [
     step("arm", always, super::pressured_gets::arm_reads),
-    step("first-get", active_get, first_get),
+    step("first-get", setup_ended, first_get),
     step("first-read-held", read_held, mark_first_held),
     step("peer-get", active_put, waiting_peer_get),
     step("peer-read-waited", peer_read_started, peer_waited),

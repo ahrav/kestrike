@@ -49,8 +49,8 @@
 
 use super::super::super::frame::Kind;
 use super::super::super::rules::{Effect, Rule};
-use super::super::{OWNER, WAIT_US};
-use super::incidents::{a_get, a_over_decided, i7_rules_on, toward_client};
+use super::super::WAIT_US;
+use super::incidents::{a_get_in_a_drained_share, a_over_decided, i7_rules_on, toward_client};
 use super::*;
 
 /// The rule both histories judge.
@@ -121,7 +121,7 @@ fn upload_begun(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
 
 /// The premise of the first history: A's held GET and pending upload are its whole share.
 fn share_full(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let full = upload_pending(world) && charged(world, A) == OWNER.peer_requests;
+    let full = upload_pending(world) && charged(world, A) == world.plan.peer_share();
     premised(world, full, FULL)
 }
 
@@ -189,7 +189,7 @@ fn judge_capped(world: &mut Mixed<'_, '_, '_>, now: u64, outcome: Option<Outcome
         .ids
         .first()
         .is_some_and(|&held| world.scene.clients[A].outcome(held).is_none());
-    let full = first_live && upload_pending(world) && charged(world, A) == OWNER.peer_requests;
+    let full = first_live && upload_pending(world) && charged(world, A) == world.plan.peer_share();
     if premised(world, full, STAYED_FULL) == 0 {
         return 0;
     }
@@ -251,7 +251,7 @@ fn judge_b(
     if premised(world, live, B_LIVE) == 0 {
         return 0;
     }
-    let share = OWNER.peer_requests;
+    let share = world.plan.peer_share();
     let (a, b) = (charge(world, A), charge(world, B));
     let attempts = world.scene.owner.put_report().begun - world.history.begun;
     let a_within = if full {
@@ -302,7 +302,7 @@ fn a_idle(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 
 const CAPPED: [Step; 16] = [
     step("arm", always, arm),
-    step("a-get", active_put, a_get),
+    step("a-get", active_put, a_get_in_a_drained_share),
     step("a-read-held", read_held, mark_read_held),
     step("a-put-begin", active_put, put_begin),
     step("a-put-prepare", always, put_prepare),
@@ -419,86 +419,86 @@ const B_LATE_PREMISE: &[&str] = &[FULL, REFUSED_TYPED];
 
 pub(super) const FULL_SHARES: [History; 7] = [
     uploading(
-        history(
+        four_slots(history(
             "fs1-get-past-a-full-share",
             &CAPPED,
             CAPPED_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         1,
     ),
     uploading(
-        history(
+        four_slots(history(
             "fs1-get-inside-the-share",
             &ROOMY,
             ROOMY_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         1,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-get-capped-late",
                 &CAPPED_LATE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, OUTLIVED),
-            ),
+            )),
             1,
         ),
         LATE_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-b-uncharged",
                 &CAPPED_B_UNCHARGED,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, RETAINED),
-            ),
+            )),
             1,
         ),
         UNCHARGED_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-get-capped-read-complete",
                 &CAPPED_READ_COMPLETE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, UNTYPED),
-            ),
+            )),
             1,
         ),
         TYPED_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-b-late",
                 &CAPPED_B_LATE,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Progress, STARVED),
-            ),
+            )),
             1,
         ),
         B_LATE_PREMISE,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "fs1-wrong-peer",
                 &CAPPED_WRONG_PEER,
                 CAPPED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, MISCHARGED),
-            ),
+            )),
             1,
         ),
         UNCHARGED_PREMISE,

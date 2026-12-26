@@ -71,6 +71,9 @@ pub(super) fn arm_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// One of the two GETs that fill client 1's share. Each waits `3 * WAIT_US`, past the deadline of the
 /// GET issued beyond them, and completes once the history releases its read.
 fn saturate_long(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !share_left_two(world, 1, now) {
+        return STAY;
+    }
     match world.scene.clients[1].get(key(1), 0, 1 << 20, now, 3 * super::super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -296,38 +299,38 @@ const UNDECIDED_PREMISE: &[&str] = &[READS_HELD, DROP_ARMED, ISSUED, UNDECIDED];
 const UNTYPED_PREMISE: &[&str] = &[READS_HELD, OBSERVED, ISSUED, SATURATED];
 
 pub(super) const PRESSURED_GETS: [History; 4] = [
-    history(
+    four_slots(history(
         "pg1-get-refusals-dropped",
         &UNANSWERED,
         UNANSWERED_WITNESSES,
         JUDGED,
         Expect::Pass,
-    ),
-    history(
+    )),
+    four_slots(history(
         "pg1-get-refusal-delivered",
         &ANSWERED,
         ANSWERED_WITNESSES,
         JUDGED,
         Expect::Pass,
-    ),
+    )),
     control(
-        history(
+        four_slots(history(
             "pg1-get-undecided-past-deadline",
             &KEPT_PAST_DEADLINE,
             UNANSWERED_WITNESSES,
             JUDGED,
             Expect::Violation(Obligation::Resources, OUTLIVED),
-        ),
+        )),
         UNDECIDED_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "pg1-get-refusal-delivered-untyped",
             &ANSWERED_UNTYPED,
             ANSWERED_WITNESSES,
             JUDGED,
             Expect::Violation(Obligation::Resources, UNTYPED),
-        ),
+        )),
         UNTYPED_PREMISE,
     ),
 ];

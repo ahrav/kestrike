@@ -67,7 +67,8 @@ use super::super::super::frame::Kind;
 use super::super::super::namespace::WireSlot;
 use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::super::super::served;
-use super::super::{OWNER, WAIT_US};
+use super::super::WAIT_US;
+use super::incidents::share_refused;
 use super::*;
 
 /// The rule both histories judge.
@@ -125,9 +126,8 @@ fn hold_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 /// The owner charges the client its whole share, and the device holds both reads.
-fn share_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.scene.owner.peer_census(PEER).active >= OWNER.peer_requests
-        && world.history.held.len() >= OWNER.peer_requests as usize
+fn share_held(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    charged(world) >= world.plan.peer_share() && reads_held(world, now)
 }
 
 /// The client's GET past its full share. `rules` act on the client's link from here on.
@@ -187,7 +187,7 @@ fn third_get_prompt(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// The owner charges the client less than its share.
 fn share_room(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    charged(world) < OWNER.peer_requests
+    charged(world) < world.plan.peer_share()
 }
 
 /// A delayed ERROR contributes to the count at capture time, before delivery.
@@ -342,7 +342,7 @@ const READMITTED: [Step; 8] = [
     step("hold-reads", always, hold_reads),
     step("saturate", active_get, saturate),
     step("third-get", share_held, third_get_delayed),
-    step("release-reads", always, release_reads),
+    step("release-reads", share_refused, release_reads),
     step("room", share_room, note_room),
     step("third-refused", third_decided, third_refused_late),
     step("row", quiet, row_after_retransmission),
@@ -401,47 +401,47 @@ pub(super) const CHECKS: [(&str, Obligation); 1] = [(UNBOUND, Obligation::Resour
 
 pub(super) const REFUSED_GETS: [History; 4] = [
     getting(
-        history(
+        four_slots(history(
             "rf1-get-refused-then-retransmitted",
             &READMITTED,
             READMITTED_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         [0, 0],
     ),
     getting(
-        history(
+        four_slots(history(
             "rf1-get-refused-promptly",
             &PROMPTLY,
             PROMPTLY_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         [0, 0],
     ),
     control(
         getting(
-            history(
+            four_slots(history(
                 "rf1-get-refused-judged-as-readmitted",
                 &JUDGED_AS_READMITTED,
                 READMITTED_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, ADMITTED),
-            ),
+            )),
             [0, 0],
         ),
         &[REFUSED, RESENT],
     ),
     control(
         getting(
-            history(
+            four_slots(history(
                 "rf1-get-refused-judged-unsettled",
                 &JUDGED_UNSETTLED,
                 PROMPTLY_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, UNSETTLED),
-            ),
+            )),
             [0, 0],
         ),
         &[REFUSED, ONCE],

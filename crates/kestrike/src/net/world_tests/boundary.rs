@@ -83,14 +83,31 @@ fn unknown_then_decided(world: &Mixed<'_, '_, '_>) -> bool {
 const TINY_STEPS: [super::Step; 4] = [
     super::Step {
         name: "reserved-get",
-        ready: |world, _| world.put.as_ref().is_some_and(|put| put.prepared) && world.uploading(),
+        ready: |world, _| {
+            let setup = world.scene.template_id(0);
+            let client = &world.scene.clients[0];
+            (client.outcome(setup).is_some() || client.get_wire(setup).is_none())
+                && world.put.as_ref().is_some_and(|put| put.prepared)
+                && world.uploading()
+        },
         run: |world, now| {
+            let setup = world.scene.template_id(0);
+            let _ = world.scene.clients[0].retire(setup);
             world.history.hold_nic = true;
             match world.get(0, now) {
                 super::REFUSED => super::histories::STAY,
                 applied => applied,
             }
         },
+    },
+    super::Step {
+        name: "collect-reserved-get",
+        ready: |world, _| {
+            world.gets[0]
+                .as_ref()
+                .is_some_and(|get| world.scene.clients[0].outcome(get.id).is_some())
+        },
+        run: |world, _| world.read(0),
     },
     super::Step {
         name: "full-share-get",
@@ -119,15 +136,6 @@ const TINY_STEPS: [super::Step; 4] = [
             world.history.hold_nic = false;
             outcome
         },
-    },
-    super::Step {
-        name: "collect-reserved-get",
-        ready: |world, _| {
-            world.gets[0]
-                .as_ref()
-                .is_some_and(|get| world.scene.clients[0].outcome(get.id).is_some())
-        },
-        run: |world, _| world.read(0),
     },
 ];
 
@@ -160,6 +168,7 @@ pub(super) fn mixed_size_plan(commands: Option<usize>) -> Plan {
         object_len: LARGE_LEN,
         source_bytes: LARGE_LEN,
         put_commands: commands,
+        geometry: super::Geometry::FourSlots,
         ..UPLOAD_PLAN
     }
 }

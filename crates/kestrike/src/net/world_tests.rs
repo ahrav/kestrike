@@ -63,11 +63,11 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Draws, Faults, LinkLimits, TxRelease, UNBOUNDED};
 use super::observe::{Failure, FirstFailure, Lenses, Observer, Registry, boundary, conserved};
 use super::owner::{MAINTAIN_REST_US, OwnerConfig, OwnerRekeyError};
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, TestOwner, key, payload};
 use super::put_tests::{Drawn, Scene, Successor, scene_relaunching};
 use super::requests::RequestId;
 use super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
-use super::session::RekeyError;
+use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Label;
 
@@ -503,6 +503,10 @@ enum Geometry {
     /// report `BlockWrite::Sealed` for one block, from
     /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
     SealedWarm,
+    /// [`Geometry::Fixture`]'s storage with eight read operation records
+    /// and five read commands. The run's owner takes [`FOUR_SLOTS`] as
+    /// its base configuration.
+    FourSlots,
 }
 
 /// The metadata cap of [`Geometry::Sequenced`]: one extent's payload.
@@ -522,7 +526,8 @@ impl Geometry {
             | Self::SealedWarm
             | Self::WideUnit
             | Self::OneReadCommand
-            | Self::ThreeFills => (FIXTURE, CHUNK_LEN),
+            | Self::ThreeFills
+            | Self::FourSlots => (FIXTURE, CHUNK_LEN),
             Self::Scaled => (shape(256, 16), 2 * CHUNK_LEN),
             Self::Cramped => (shape(52, 2), CHUNK_LEN),
             Self::Sequenced => (shape(512, 8), CHUNK_LEN),
@@ -533,6 +538,7 @@ impl Geometry {
         use crate::storage::owner_fixture::{
             CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_prefixed_as,
             storage_reading_one_command, storage_shaped_as, storage_warm_as,
+            storage_with_read_share,
         };
         let (shape, chunk_len) = self.shape();
         match self {
@@ -546,6 +552,7 @@ impl Geometry {
             Self::OneReadCommand => storage_reading_one_command(shape, chunk_len),
             // `storage_filling` builds over the fixture's shape and chunk length.
             Self::ThreeFills => storage_filling(4, 3),
+            Self::FourSlots => storage_with_read_share(shape, chunk_len, 8, 5),
         }
     }
 }
@@ -618,7 +625,7 @@ struct Plan {
     /// Turns the run keeps taking once its goal holds.
     drain: u32,
     /// Live records one peer may hold at the owner, the owner's own share
-    /// when `None`.
+    /// when `None`. The owner's session slot cap stands at this share.
     share: Option<u32>,
     /// The uploading client's GETs read the resident object and are
     /// proposed only while its upload is prepared and undecided.
@@ -804,6 +811,19 @@ impl Plan {
 
     fn owner_batch(&self) -> u32 {
         self.batch.unwrap_or(OWNER.batch)
+    }
+
+    fn base(&self) -> OwnerConfig {
+        if self.geometry == Geometry::FourSlots {
+            FOUR_SLOTS
+        } else {
+            OWNER
+        }
+    }
+
+    /// One peer may hold up to `peer_share()` live records at the run's owner.
+    fn peer_share(&self) -> u32 {
+        self.share.unwrap_or(self.base().peer_requests)
     }
 
     /// Every budget is spent: each planned GET, upload, retry, session
@@ -1964,6 +1984,12 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         } else {
             self.read.clone()
         };
+        if let Some(decided) = self.gets[client]
+            .as_ref()
+            .filter(|get| get.outcome.is_some())
+        {
+            let _ = self.scene.clients[client].retire(decided.id);
+        }
         let Ok(id) = self.scene.clients[client].get(wanted.0, 0, 1 << 20, now, WAIT_US) else {
             return REFUSED;
         };
@@ -3239,8 +3265,14 @@ fn mixed_run(
     let mut ran = None;
     let mut puts = 0;
     let mut settle_accounts = None;
+    let base = plan.base();
+    let share = plan.peer_share();
     let config = OwnerConfig {
-        peer_requests: plan.share.unwrap_or(OWNER.peer_requests),
+        caps: Caps {
+            slots: share,
+            ..base.caps
+        },
+        peer_requests: share,
         maintain_work: if plan.manual_maintenance {
             0
         } else {
@@ -3252,7 +3284,7 @@ fn mixed_run(
             ..OWNER.put
         },
         follow: plan.follow.unwrap_or(OWNER.follow),
-        ..OWNER
+        ..base
     };
     let drawn = Drawn {
         nonces,
