@@ -1277,9 +1277,12 @@ first of these:
 A key that misses fails nothing: a point's session owes no fill. The report gains the member `point`:
 `word`, `kept`, `start`, `len`, `published` (the count of the publications ahead of the hold), `open`,
 `owed` (the keys the reuse read, those whose last ledger row is a fill), `hit`, `missing` and
-`invalidated`. At an invalidation's point `invalidated` states the pattern's first invalidation: `key`, `version`, `acknowledged` (the ledger holds its row) and `answer` (`miss` or
-`hit`, the check's first read of the key). Where it was acknowledged, a hit at a covered version is
-`check:2`; where it was not, either answer passes.
+`invalidated`. At an invalidation's point `invalidated` lists each removal that `cell-trip` states for the
+held block: `key` (the pattern's key of the removed bytes, null where the pattern has none), `version` (the
+removed version), `acknowledged` (the ledger holds the row of an INVALIDATE of that key at or above that
+version) and `answer` (`miss` or `hit`, the check's first read of the key, null where it read none). Where
+the INVALIDATE was acknowledged, a hit at a covered version is `check:2`; where it was not, either answer
+passes.
 
 A pass shows that a process was killed while the device kept its power, and that the next start opened
 warm and answered a recovered key with its bytes. It shows no torn command, no lost device cache and no

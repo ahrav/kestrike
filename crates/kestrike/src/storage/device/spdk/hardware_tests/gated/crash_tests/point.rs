@@ -336,6 +336,12 @@ fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit() {
         let act = cycle.acts.steps().nth(at).unwrap();
         assert!(written.lines.len() >= at, "{name}: {written:?}");
         let named = json!([act.key, act.version, written.lines.len() > at]);
+        assert_eq!(
+            removed.as_array().map(Vec::len),
+            Some(1),
+            "{name}: {removed}"
+        );
+        let removed = &removed[0];
         let members = ["key", "version", "acknowledged"].map(|member| removed[member].clone());
         assert_eq!(json!(members), named, "{name}: {removed}");
         let answer = removed["answer"].as_str();
@@ -568,6 +574,12 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
         });
         passed(exercise);
         let dir = exercise.base.state.as_path();
+        let described = &report_in(dir)["point"]["invalidated"];
+        let removal = json!([{ "key": gone.key, "version": gone.version, "acknowledged": true, "answer": "miss" }]);
+        assert_eq!(
+            *described, removal,
+            "the acknowledged invalidation of the held removal"
+        );
         std::fs::rename(dir.join(TRIP), dir.join("aside")).unwrap();
         let ahead = failed_with(exercise, |request, replied| match replied {
             Replied::Hit {
@@ -762,11 +774,21 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
         plants.map(|(key, version)| {
             let mut other = stated.clone();
             other.removed = vec![hold::Removed { key, version }];
-            planted(dir, TRIP, &other.line(), exercise)
+            let why = planted(dir, TRIP, &other.line(), exercise);
+            (why, report_in(dir)["point"]["invalidated"].clone())
         })
     });
     assert_eq!(second.open, Opened::Warm);
-    for why in reasons {
+    let described = [
+        json!([{ "key": null, "version": gone.version, "acknowledged": false, "answer": null }]),
+        json!([{ "key": later.key, "version": later.version, "acknowledged": false, "answer": "hit" }]),
+        json!([{ "key": gone.key, "version": gone.version + 1, "acknowledged": false, "answer": "miss" }]),
+    ];
+    for ((why, invalidated), described) in reasons.into_iter().zip(described) {
         assert!(why.contains("asked for"), "{why}");
+        assert_eq!(
+            invalidated, described,
+            "the report describes the held removal"
+        );
     }
 }

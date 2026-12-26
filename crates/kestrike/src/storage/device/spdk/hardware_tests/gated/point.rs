@@ -32,11 +32,12 @@ pub(super) struct Met {
     pub(super) removed: Vec<Removed>,
 }
 
-/// `Invalidated` identifies the first `Op::Invalidate` in `pattern.steps()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Invalidated {
-    pub(super) key: u64,
+    pub(super) key: Option<u64>,
+    pub(super) named: String,
     pub(super) version: u64,
+    pub(super) sent: bool,
     pub(super) acknowledged: bool,
     pub(super) answer: Option<&'static str>,
 }
@@ -131,19 +132,21 @@ pub(super) fn ruled(
     (interrupted, point, met): (u64, Instant, Result<Met, String>),
     opening: &Opening,
     (reused, refills): (Option<&Reused>, u64),
-    (invalidated, asked): (Option<Invalidated>, Result<(), String>),
+    invalidated: Option<Vec<Invalidated>>,
     (mut report, verdict): (Value, Result<Value, String>),
 ) -> (Value, Result<Value, String>) {
     let hits = reused.map(|reused| (reused.read, reused.exact, reused.missed.len()));
     let held = met.as_ref().ok();
-    let removed = invalidated.as_ref().map(|removed| {
+    let described = |removed: &Invalidated| {
         json!({
             "key": removed.key,
             "version": removed.version,
             "acknowledged": removed.acknowledged,
             "answer": removed.answer,
         })
-    });
+    };
+    let removed =
+        (invalidated.as_ref()).map(|removed| removed.iter().map(described).collect::<Vec<_>>());
     report["point"] = json!({
         "word": point.name(),
         "kept": held.map(|met| met.kept),
@@ -170,8 +173,13 @@ pub(super) fn ruled(
         if let Err(why) = &met {
             return Some(why.clone());
         }
-        if let Err(why) = &asked {
-            return Some(why.clone());
+        let unasked = |removed: &&Invalidated| !removed.sent;
+        if let Some(removed) = invalidated.iter().flatten().find(unasked) {
+            return Some(format!(
+                "the held block removes version {} of the key {}, which no invalidation that the \
+                 ledger shows sent asked for",
+                removed.version, removed.named
+            ));
         }
         if opening.open != Opened::Warm {
             return Some(format!(

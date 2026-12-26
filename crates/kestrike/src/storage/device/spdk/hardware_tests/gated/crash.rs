@@ -2618,16 +2618,15 @@ fn judged(
                 let judged = |line: &&Line| Some(line.session) == opening.session;
                 let refills = ledger.lines.iter().filter(judged).count() as u64;
                 let removal = [State::InvalidationWrite, State::InvalidationLanded];
-                let invalidated = (removal.contains(&point))
-                    .then(|| invalidated(&pattern, ledger, reads))
-                    .flatten();
-                let called = |met: &super::point::Met| called_for(&pattern, ledger, &met.removed);
-                let asked = met.as_ref().map_or(Ok(()), called);
+                let described =
+                    |met: &super::point::Met| invalidated(&pattern, ledger, reads, &met.removed);
+                let invalidated = (met.as_ref().ok()).filter(|_| removal.contains(&point));
+                let invalidated = invalidated.map(described);
                 super::point::ruled(
                     (latest.ordinal, point, met),
                     &opening,
                     (own.ok().flatten(), refills),
-                    (invalidated, asked),
+                    invalidated,
                     (report, verdict),
                 )
             }
@@ -2659,53 +2658,44 @@ fn judged(
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
-fn lacking(pattern: &Pattern, ledger: &Ledger) -> Option<usize> {
-    let lacking = unwritten(pattern, ledger)?;
-    pattern.steps().position(|step| step == lacking)
-}
-
-fn called_for(pattern: &Pattern, ledger: &Ledger, removed: &[Removed]) -> Result<(), String> {
-    let lacking = lacking(pattern, ledger);
-    let sent = |at: usize| lacking.is_none_or(|lacking| at <= lacking);
-    for removal in removed {
-        let by = |(at, act): (usize, super::super::cell::pattern::Act)| {
-            let named = act.op == Op::Invalidate && hex(&key_bytes(act.key)) == removal.key;
-            named && removal.version <= act.version && sent(at)
-        };
-        if !pattern.steps().enumerate().any(by) {
-            return Err(format!(
-                "the held block removes version {} of the key {}, which no invalidation that the \
-                 ledger shows sent asked for",
-                removal.version, removal.key
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// `invalidated` reads the pattern's first invalidation against `ledger` and the standing check's `reads`.
 fn invalidated(
     pattern: &Pattern,
     ledger: &Ledger,
     reads: &Reads,
-) -> Option<super::point::Invalidated> {
-    let at = pattern.steps().position(|act| act.op == Op::Invalidate)?;
-    let act = pattern.steps().nth(at)?;
-    let lacking = lacking(pattern, ledger);
-    let answer = match (
-        reads.missed.contains(&act.key),
-        reads.hit.contains(&act.key),
-    ) {
-        (true, _) => Some("miss"),
-        (false, true) => Some("hit"),
-        (false, false) => None,
+    removed: &[Removed],
+) -> Vec<super::point::Invalidated> {
+    let lacking = unwritten(pattern, ledger)
+        .and_then(|lacking| pattern.steps().position(|step| step == lacking));
+    let described = |removal: &Removed| {
+        let named = |key: u64| hex(&key_bytes(key)) == removal.key;
+        let key = pattern.steps().map(|act| act.key).find(|key| named(*key));
+        let asked: Vec<usize> = (pattern.steps().enumerate())
+            .filter(|(_, act)| act.op == Op::Invalidate && named(act.key))
+            .filter(|(_, act)| removal.version <= act.version)
+            .map(|(at, _)| at)
+            .collect();
+        let ahead = |within: bool| {
+            let reached = |at: &usize| {
+                lacking.is_none_or(|lacking| *at < lacking || within && *at == lacking)
+            };
+            asked.iter().any(reached)
+        };
+        let read = |key: &u64| (reads.missed.contains(key), reads.hit.contains(key));
+        let answer = match key.as_ref().map(read) {
+            Some((true, _)) => Some("miss"),
+            Some((false, true)) => Some("hit"),
+            Some((false, false)) | None => None,
+        };
+        super::point::Invalidated {
+            key,
+            named: removal.key.clone(),
+            version: removal.version,
+            sent: ahead(true),
+            acknowledged: ahead(false),
+            answer,
+        }
     };
-    Some(super::point::Invalidated {
-        key: act.key,
-        version: act.version,
-        acknowledged: lacking.is_none_or(|lacking| lacking > at),
-        answer,
-    })
+    removed.iter().map(described).collect()
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
