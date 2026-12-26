@@ -3068,7 +3068,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
                     outcome,
                     warm.cause,
                     volume.recovery.warm_droppable(),
-                    (warm.installed, warm.omitted),
+                    (warm.installed, warm.omitted, warm.expired),
                 )
             },
         )
@@ -3077,7 +3077,7 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
         MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
         Some(Clock),
         false,
-        (0, 0),
+        (0, 0, 0),
     );
     assert_eq!(
         (ended(&alive, true), ended(&lapsed, true)),
@@ -3090,13 +3090,13 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
             MetadataOutcome::Unloadable(LoadRefusal::Units),
             Some(Limit),
             true,
-            (0, 0)
+            (0, 0, 0)
         ),
         "under a trusted reading three restored units pass the two usable ones, ahead of any table write"
     );
     assert_eq!(
         ended(&lapsed, false),
-        (MetadataOutcome::Open, None, false, (2, 1)),
+        (MetadataOutcome::Open, None, false, (2, 0, 1)),
         "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
     );
     let past = (
@@ -3106,13 +3106,13 @@ fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens
     );
     assert_eq!(
         ended(&passing, false),
-        (past.0, past.1, past.2, (0, 0)),
+        (past.0, past.1, past.2, (0, 0, 0)),
         "an entry whose deadline lies inside the reading's bounds restores as an expired member and keeps its \
          unit, so three restored units pass the two usable ones"
     );
     assert_eq!(
         ended(&mixed, false),
-        (past.0, past.1, past.2, (0, 1)),
+        (past.0, past.1, past.2, (0, 0, 1)),
         "three restored units beside one omitted entry pass the two usable ones"
     );
 }
