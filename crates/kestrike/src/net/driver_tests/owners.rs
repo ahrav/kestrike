@@ -2476,6 +2476,45 @@ fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another
     });
 }
 
+/// A client's refusal for its spent request numbers is no refused send, and it stops no INVALIDATE offer of its turn. Slot 0 lists endpoints 0 and 1, and an owner stands at each under one tenure of the slot's shard, so both clients hold a session the slot's route admits. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Three invalidates of three keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client sends it: all three are admitted in that turn, their INVALIDATEs leave toward endpoint 1 under its client's first three request fields in submit order, none leaves toward endpoint 0, and endpoint 1's owner acknowledges each. A pass that takes the refusal for spent request numbers for the refused send that ends the endpoint's offers holds the second and the third at endpoint 0, unoffered to endpoint 1, and admits the first alone in that turn.
+#[test]
+fn each_invalidate_behind_one_refused_for_spent_request_numbers_is_offered_to_the_next_endpoint() {
+    owners(0x5BE3, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101, 102].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            ids.map(|id| scene.driver.admitted_us(id)),
+            [Some(now); 3],
+            "the next endpoint admits each in the turn that offers it"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(100), 1), (key(101), 2), (key(102), 3)],
+            "the three INVALIDATEs left toward the next endpoint in submit order under its client's first three request fields"
+        );
+        assert!(
+            scene.cells[0].invalidates.is_empty(),
+            "an INVALIDATE left toward the endpoint whose client had spent its request numbers"
+        );
+        for id in ids {
+            let ended = scene.end(id, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
+    });
+}
+
 /// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
 fn the_invalidate_behind_a_takeover(former: usize) {
     let standby = 1 - former;
