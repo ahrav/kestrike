@@ -491,6 +491,10 @@ impl Fleet<'_> {
         }
         self.crashes += 1;
         let member = self.cells[at].holder;
+        // A parked holder's process stays parked through the fault.
+        if self.parked_on(at).contains(&member) {
+            return self.open_loss(live, vec![at], super::hosts::Ends::Hosts);
+        }
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
@@ -964,12 +968,11 @@ impl Fleet<'_> {
         // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat.
         let serves = live[at].is_some() && self.cells[at].holder == member;
         let returns = self.returns.contains(&(at, member));
-        if self.hosts[member].up != Up::Running || serves || returns {
+        let parked = self.parked_on(at).contains(&member);
+        if self.hosts[member].up != Up::Running || serves || returns || parked {
             self.log.rerun_dropped += 1;
             return Ok(());
         }
-        // Under the plant a restart cell's queued rerun runs no incarnation. The plant changes the run where it
-        // drops a rerun the three tests above admit.
         if self.config.scenario.restart_cell().is_some()
             && self.config.planted(super::Plant::DroppedRerun)
         {
