@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -127,7 +127,7 @@ shard, and hears nothing of it while its clock stands still.
 
 | The row reads | What holds the shard | Open |
 | --- | --- | --- |
-| Blocker `ForeignVolume` | The active volume's record names another shard | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |
+| Blocker `ForeignVolume` | The active volume's record names another shard. No replacement is issued while that name stands, also where the row reads `Replacing` | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |
 | Blocker `RetirementRequested` | The owner asked for a retirement | [RB-retirement](RB-retirement.md#step-1-confirm-the-request) |
 | Blocker `CorrelatedHold` | A replacement waits for an operator's release | [RB-correlated-hold](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) |
 | Blocker `ReplacementExhausted` | No generation is left for a replacement | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
@@ -145,8 +145,8 @@ shard, and hears nothing of it while its clock stands still.
 | Class `Fresh`, attempts above 0, and `fence-foreign` or `fence-overdue` fired | The owner is lost and the fence ahead of the takeover stopped | Step F1 of [RB-retirement](RB-retirement.md#step-f1-find-what-stops-the-fence) |
 | Class `Fresh`, attempts above 0, and neither fired | The owner is lost and no takeover finished | [RB-blocker](RB-blocker.md#a-stopped-takeover) |
 | Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
-| Class `Served` with `unserved_past` true, and the owner's entry reads `entries.withheld` true | The owner withholds and answers every read as a miss | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
-| Class `Served` with `unserved_past` true, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
+| Class `Served` with `unserved_past` true, or with a number in `unserved_us` on the first document behind a start's warm-up, and the owner's entry reads `entries.withheld` true | The owner withholds and answers every read as a miss | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
+| Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
 | Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
 
 ### Step 3: Read a volume record that names another shard
@@ -159,7 +159,12 @@ shard, and hears nothing of it while its clock stands still.
   (`kestrike-record 'shard#<shard>'`), its active volume's record (`kestrike-record 'volume#<volume id>'`) and the
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
   volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
-  takeover over the volume, and no flip takes it as a spare.
+  takeover over the volume, and no flip takes it as a spare. Where the volume reads lost, the row reads `Replacing` and
+  no replacement goes on: each tick's step ends in `Step(ForeignVolume)`, which `zones.events.errors.foreign-volume`
+  counts, and it writes no receipt and creates no volume. A receipt that stood before stays as it is, and the row's
+  `phase` prints it. At `Issued` its create may have made a volume that no record names yet. At `Created` the row's
+  `volume` names one. Record either volume with the evidence: the loop neither uses nor retires it until the name is
+  corrected, and goes on from the receipt then.
 - **Expected invariant:** the pair stands. No create and no flip of this tree makes it: a create names the
   shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name
   it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). The generation change of a single-reach shard can leave

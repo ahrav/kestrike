@@ -546,6 +546,7 @@ pub(crate) mod single_reach {
             Self {
                 records: ShardRecords {
                     record,
+                    receipt_version: None,
                     active: crate::failover::records::VolumeRecord {
                         volume: record.active,
                         ..volume

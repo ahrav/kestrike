@@ -867,6 +867,7 @@ fn the_abandon_retires_the_one_volume_that_the_pending_receipt_records() {
 fn no_retirement_writes_beside_a_wide_single_reach_shard_record_and_none_removes_a_spare() {
     use super::attachments::Mismatch;
     use super::retire::{Retirement, Role, Target, Trigger};
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let gate = StandbyGate::qualified();
     let disk = successor("vol-0c");
     let store = world(Reach::Instance);
@@ -2275,10 +2276,12 @@ fn floor() -> u64 {
 
 #[test]
 fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_request() {
-    let units = floor();
-    let flat = Layout { units, ..layout() };
-    assert_eq!(flat.check_floor(), Ok(()));
-    starts_nothing(flat, LayoutRefusal::NoDeltaBlock { units });
+    let least = floor() + 6;
+    for units in [floor(), floor() + 5] {
+        let flat = Layout { units, ..layout() };
+        assert_eq!(flat.check_floor(), Ok(()));
+        starts_nothing(flat, LayoutRefusal::TooFewDeltaBlocks { units, least });
+    }
     let disk = successor("vol-0c");
     let store = world(Reach::Instance);
     created(&store, disk);
@@ -2296,13 +2299,13 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
 }
 
 #[test]
-fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
+fn the_step_starts_a_successor_whose_layout_holds_six_delta_blocks() {
     let store = world(Reach::Instance);
     let least = Layout {
-        units: floor() + 1,
+        units: floor() + 6,
         ..layout()
     };
-    assert_eq!(super::records::delta_blocks(&least), 1);
+    assert_eq!(super::records::delta_blocks(&least), 6);
     sized(&store, least);
     let gate = StandbyGate::qualified();
     let claimed = reconciler(&store).claim(&gate, shard(), &ended(&store));
@@ -2512,6 +2515,7 @@ fn an_unknown_attach_write_ends_the_step_unknown_and_a_rerun_returns_the_witness
 
 #[test]
 fn every_entry_refuses_a_format_7_shard_record_ahead_of_its_first_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let gate = StandbyGate::qualified();
     let disk = successor("vol-0c");
     for phase in [Phase::Open, Phase::Created(disk.volume)] {

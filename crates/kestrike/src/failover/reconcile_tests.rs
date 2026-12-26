@@ -44,6 +44,8 @@ pub(in crate::failover) mod replay_driver;
 mod settle;
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
+#[path = "reconcile_stated_tests.rs"]
+mod stated;
 
 fn vol(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -250,13 +252,14 @@ const RETIRE_SETTLE: usize = 3;
 /// retired-state write.
 const UNACTIVATED_RETIRE_WRITE: usize = 3;
 
-/// `retire_spare` of a named spare that no receipt records: volume read, shard read, receipt read, the removal, the
-/// retired-state write, then the settling write.
-const REMOVAL: usize = 3;
-const SPARE_RETIRE_WRITE: usize = 4;
-const SPARE_SETTLE: usize = 5;
+const REMOVAL: usize = 5;
+const SPARE_RETIRE_WRITE: usize = 6;
+const SPARE_SETTLE: usize = 7;
 /// `retire` of a volume already retired: volume read, shard read, then the settling write.
 const RETIRED_SETTLE: usize = 2;
+/// When the volume is already retired, `retire_spare` reads the volume and shard, then reads and writes the active volume
+/// before performing the settling shard write.
+const SPARE_RETIRED_SETTLE: usize = 4;
 const STANDBY_WRITE: usize = 3;
 
 /// Schedules `requests` passing requests and then `arm`, asserts that the step returns no witness, and returns
@@ -2616,7 +2619,7 @@ fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_m
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false,
+            |_, _| false,
         );
         let listed = store.0.borrow().current(&Key::Standbys(ZONE)).is_some();
         assert_eq!(listed, slot, "{free} free rows: {reserved:?}");
@@ -2640,10 +2643,11 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
     let other = InstanceId::new("i-0000000000000004e").unwrap();
     let shown = [other.as_str().to_owned()];
     for (gone, listing, admitted) in [
-        (other, None, false),
-        (other, Some(&shown[..]), false),
-        (other, Some(&[][..]), true),
-        (own, Some(&[][..]), false),
+        (Some(other), None, false),
+        (Some(other), Some(&shown[..]), false),
+        (Some(other), Some(&[][..]), true),
+        (Some(own), Some(&[][..]), true),
+        (None, Some(&[][..]), false),
     ] {
         let store = activated();
         bump(&store);
@@ -2653,7 +2657,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
             let entry = next.events.iter_mut().find(|event| event.seq == at);
             entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
             next.push(EventKind::Attach, host(78), ERA).unwrap();
-            next.events.last_mut().unwrap().instance = Some(gone);
+            next.events.last_mut().unwrap().instance = Some(gone.unwrap_or(other));
             next
         });
         for kind in [EventKind::Ended, EventKind::Gone] {
@@ -2666,6 +2670,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
         }
         edit_volume(&store, active, |held| {
             let mut next = held.clone();
+            (next.events).retain(|event| event.host != host(78) || gone.is_some());
             while next.events.len() < MAX_EVENTS - 1 {
                 next.push(EventKind::Detach, host(77), ERA).unwrap();
             }
@@ -2676,7 +2681,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
         let open = planned == Attach::Open;
         assert_eq!(
             open,
-            gone != own,
+            gone.is_some(),
             "{gone:?}: the plan reads the record alone"
         );
         let binding = crate::failover::reconcile::Binding {
@@ -3361,7 +3366,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -3445,7 +3450,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -4822,7 +4827,7 @@ fn slot_for(store: &Shared, candidate: u64) -> Slot {
             crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| h != host(candidate),
+            |_, h| h != host(candidate),
         )
         .unwrap()
 }
@@ -4884,7 +4889,7 @@ fn report_claims_change_no_reservation() {
             crate::storage::store_tests::target_now(store, sid()),
             &report,
             known,
-            |_| false,
+            |_, _| false,
         );
         assert_eq!(records(store), before, "no shard or volume write");
         (admitted, slot, census_held(store))
@@ -5045,7 +5050,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
                 crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(candidate)),
                 |_| None,
-                |h| h != host(candidate)
+                |_, h| h != host(candidate)
             ),
             Err(ReconcileError::Population(refusal)),
             "{candidate}"
@@ -5114,7 +5119,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
             crate::storage::store_tests::target_now(&unbumped, sid()),
             &roomy(host(first)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Ineligible))
     );
@@ -5192,7 +5197,7 @@ fn a_reserve_at_a_moved_target_refuses_stale_before_any_census_write() {
             target,
             &roomy(host(first)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let held = |store: &Shared| crate::storage::store_tests::target_now(store, sid());
@@ -5288,7 +5293,7 @@ fn a_stale_reconciler_cannot_replace_a_newer_designation() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| Some(h.get()) == lost,
+            |_, h| Some(h.get()) == lost,
         )
     };
     let first = reserve(x, None).unwrap();
@@ -5334,7 +5339,7 @@ fn a_reserved_host_whose_attach_failed_releases_its_slot_on_the_callers_evidence
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| Some(h.get()) == failed,
+            |_, h| Some(h.get()) == failed,
         )
     };
     let stranded = reserve(x, None).unwrap();
@@ -5416,7 +5421,7 @@ fn release_reads_the_shard_after_the_census() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, x));
@@ -5439,14 +5444,14 @@ fn release_drops_only_the_entry_its_caller_judged() {
     let other_target = entry_of(&store, first).unwrap();
     for judged in [other_host, other_target] {
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), judged, |_| false),
+            reconciler(&store).release(&gate, ZONE, sid(), judged, |_, _| false),
             Ok(true),
             "{judged:?}"
         );
         assert_eq!(census_held(&store).slot(sid()), Some(listed));
     }
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), listed, |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), listed, |_, _| false),
         Ok(false)
     );
     assert_eq!(census_held(&store).slot(sid()), None);
@@ -5967,7 +5972,7 @@ fn reserve_refuses_a_live_unenrolled_attach_at_a_full_pair_set() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(y)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let before = commits(&store, Key::Volume(active));
@@ -6006,7 +6011,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(x)),
             |_| None,
-            |h| h == host(y),
+            |_, h| h == host(y),
         )
         .unwrap();
     reconciler(&store)
@@ -6032,7 +6037,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(z)),
             |_| None,
-            gone
+            |_, host| gone(host)
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -6137,7 +6142,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let one = Population { cap: 1 };
     let absent = entry_of(&store, SPARE + 1).unwrap();
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), absent, |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), absent, |_, _| false),
         Ok(false),
         "an AZ with no census lists no shard"
     );
@@ -6151,7 +6156,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, sid()),
             &starved,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         Err(ReconcileError::Population(PopulationRefusal::Headroom))
     );
@@ -6176,7 +6181,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         condition
     );
@@ -6191,7 +6196,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         full
     );
@@ -6212,7 +6217,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
                 crate::storage::store_tests::target_now(&racing, third),
                 &roomy(host(SPARE + 3)),
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
             .unwrap();
     });
@@ -6227,7 +6232,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         condition
     );
@@ -6241,19 +6246,19 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         full
     );
     assert_eq!(census_held(&store).len(), 2);
 
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true),
         "a host with a live attach of the active volume keeps its entry across the bump"
     );
@@ -6280,19 +6285,19 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Err(ReconcileError::Store(StoreError::Refused(
             Refusal::Condition
         )))
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, SPARE + 1));
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(false)
     );
     let slot = loser
@@ -6305,7 +6310,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live,
+            |_, host| live(host),
         )
         .unwrap();
     assert_eq!((slot.shard(), slot.host()), (other, host(SPARE + 2)));
@@ -6334,7 +6339,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
                 crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(SPARE + 1)),
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
         };
         let slot = unknown_then_retry(&store, RESERVE_WRITE, arm, reserve).unwrap();
@@ -6348,7 +6353,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
         reconciler(&store).designate(&gate, &slot, active).unwrap();
         bump(&store);
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+            reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
             Ok(true),
             "{arm:?}"
         );
@@ -7016,8 +7021,14 @@ fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
     use crate::storage::PREFIX_UNIT_MAX;
     let gate = StandbyGate::qualified();
     let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let few = |units| LayoutRefusal::TooFewDeltaBlocks {
+        units,
+        least: floor + 6,
+    };
     let cases = [
-        (floor, LayoutRefusal::NoDeltaBlock { units: floor }),
+        (floor, few(floor)),
+        (floor + 1, few(floor + 1)),
+        (floor + 5, few(floor + 5)),
         (
             PREFIX_UNIT_MAX + 1,
             LayoutRefusal::TooWide {
@@ -7057,6 +7068,57 @@ fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
         assert_eq!(stored_receipt(&store), open, "{clause:?}");
         assert_eq!(commits(&store, Key::Replacement(sid())), 1, "{clause:?}");
     }
+    let least = Layout {
+        units: floor + 6,
+        ..layout()
+    };
+    let store = world();
+    bump(&store);
+    let started = receipt_of(&store, 0, least);
+    assert_eq!(started.value().layout, least);
+    let mut provider = Provisioner::default();
+    let created = create(&store, &mut provider).unwrap();
+    assert_eq!((provider.calls, created.value().layout), (1, least));
+}
+
+#[test]
+fn a_stored_volume_of_five_delta_blocks_is_read_and_its_loss_starts_and_creates_a_replacement() {
+    use crate::failover::records::{LayoutRefusal, delta_blocks, prefix_floor};
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let (five, six) = (floor + 5, floor + 6);
+    let narrow = Layout {
+        units: five,
+        ..layout()
+    };
+    let store = Shared::new();
+    provisioner(&store).create_shard(empty()).unwrap();
+    let mut step = reconciler(&store);
+    step.provision(record().active, narrow).unwrap();
+    step.record_attach(record().active, host(OWNER), ERA)
+        .unwrap();
+    let active = Key::Volume(record().active);
+    let read = client(&store).read::<VolumeRecord>(active).unwrap();
+    let stored = read.value().clone();
+    assert_eq!(stored.layout, narrow);
+    assert_eq!(delta_blocks(&read.value().layout), 5);
+    assert_eq!(read.value().layout.check_floor(), Ok(()));
+    let refused = LayoutRefusal::TooFewDeltaBlocks {
+        units: five,
+        least: six,
+    };
+    assert_eq!(read.value().layout.check_created(), Err(refused));
+    bump(&store);
+    let replacement = Layout {
+        units: six,
+        ..layout()
+    };
+    let started = receipt_of(&store, 0, replacement);
+    assert_eq!(started.value().layout, replacement);
+    let mut provider = Provisioner::default();
+    let created = create(&store, &mut provider).unwrap();
+    assert_eq!((provider.calls, created.value().layout), (1, replacement));
+    let kept = client(&store).read::<VolumeRecord>(active).unwrap();
+    assert_eq!(kept.value(), &stored);
 }
 
 /// `Provider::admits` runs ahead of the issue write. At `volume_units = units + 1` it reports
@@ -7187,73 +7249,81 @@ fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
 /// issue applies `Layout::check_created`.
 #[test]
 fn an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_issue() {
-    use crate::failover::records::prefix_floor;
+    use crate::failover::records::{LayoutRefusal, prefix_floor};
     let gate = StandbyGate::qualified();
     let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
-    let refused = Layout {
-        units: floor,
-        ..layout()
-    };
-    let clause = refused.check_created().unwrap_err();
-    let issued = Receipt {
-        layout: refused,
-        phase: Phase::Issued,
-        ..crate::failover::loss::tests::receipt()
-    };
-    let reopened = |attempt: u32| Receipt {
-        attempt,
-        phase: Phase::Open,
-        ..issued.clone()
-    };
+    for units in [floor, floor + 5] {
+        let refused = Layout { units, ..layout() };
+        let clause = LayoutRefusal::TooFewDeltaBlocks {
+            units,
+            least: floor + 6,
+        };
+        let issued = Receipt {
+            layout: refused,
+            phase: Phase::Issued,
+            ..crate::failover::loss::tests::receipt()
+        };
+        let reopened = |attempt: u32| Receipt {
+            attempt,
+            phase: Phase::Open,
+            ..issued.clone()
+        };
 
-    let store = world();
-    bump(&store);
-    client(&store)
-        .create(Key::Replacement(sid()), issued.clone())
-        .unwrap();
-    let mut failing = Provisioner {
-        failed: vec![issued.token()],
-        ..Provisioner::default()
-    };
-    assert_eq!(
-        create(&store, &mut failing),
-        Err(ReconcileError::Create(CreateError::Failed))
-    );
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(
-        create(&store, &mut failing),
-        Err(ReconcileError::Layout(clause)),
-        "the attempt a refused create reopened"
-    );
-    assert_eq!(failing.calls, 1);
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(commits(&store, Key::Replacement(sid())), 2);
+        let store = world();
+        bump(&store);
+        client(&store)
+            .create(Key::Replacement(sid()), issued.clone())
+            .unwrap();
+        let mut unseen = Provisioner::default();
+        assert_eq!(unseen.admits(&refused), Ok(()), "{units}: premise");
+        assert_eq!(
+            create(&store, &mut unseen),
+            Err(ReconcileError::Create(CreateError::Failed)),
+            "{units}: the issued token holds no volume"
+        );
+        assert_eq!((unseen.calls, unseen.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(
+            create(&store, &mut unseen),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the attempt an empty settling read reopened"
+        );
+        assert_eq!((unseen.calls, unseen.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 2, "{units}");
 
-    let store = world();
-    bump(&store);
-    client(&store)
-        .create(Key::Replacement(sid()), issued.clone())
-        .unwrap();
-    let mut provider = Provisioner::default();
-    assert_eq!(
-        create(&store, &mut provider).map(|made| made.value().volume),
-        Err(ReconcileError::Layout(clause)),
-        "the issued attempt's volume, whose layout the created rule refuses"
-    );
-    let observed = stored_receipt(&store);
-    let witness = retired(&store, observed.phase.volume().unwrap());
-    let next = reconciler(&store)
-        .abandon(&gate, sid(), &observed, &witness, 0)
-        .unwrap();
-    assert_eq!(next.value(), &reopened(2));
-    assert_eq!(
-        create(&store, &mut provider),
-        Err(ReconcileError::Layout(clause)),
-        "the attempt an abandon reopened"
-    );
-    assert_eq!(provider.calls, 1);
-    assert_eq!(stored_receipt(&store), reopened(2));
-    assert_eq!(commits(&store, Key::Replacement(sid())), 3);
+        let store = world();
+        bump(&store);
+        client(&store)
+            .create(Key::Replacement(sid()), issued.clone())
+            .unwrap();
+        let made = vol("vol-0c0");
+        let mut provider = Provisioner {
+            created: vec![(issued.token(), made)],
+            ..Provisioner::default()
+        };
+        assert_eq!(
+            create(&store, &mut provider).map(|made| made.value().volume),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the issued token's volume, whose layout the created rule refuses"
+        );
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
+        let observed = stored_receipt(&store);
+        assert_eq!(observed.phase, Phase::Created(made), "{units}");
+        let witness = retired(&store, made);
+        let next = reconciler(&store)
+            .abandon(&gate, sid(), &observed, &witness, 0)
+            .unwrap();
+        assert_eq!(next.value(), &reopened(2), "{units}");
+        assert_eq!(
+            create(&store, &mut provider),
+            Err(ReconcileError::Layout(clause)),
+            "{units}: the attempt an abandon reopened"
+        );
+        assert_eq!((provider.calls, provider.reads), (0, 1), "{units}");
+        assert_eq!(stored_receipt(&store), reopened(2), "{units}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 3, "{units}");
+    }
 }
 
 /// CORRELATED-HOLD latches. A loss beside another impaired volume writes a held receipt, and the create refuses
@@ -8867,11 +8937,6 @@ fn refuses_a_foreign_volume(
     );
 }
 
-/// Requires that `step` for `volume`, which the record of shard [`sid`] names in no role and whose own record
-/// names that shard, retires it under that shard in `reads` reads and two writes: the retired state, one commit of
-/// the volume record, and the settling write, one commit of the shard record. The reads are the volume record and
-/// the shard record, and for a volume short of active a third, of the shard's receipt. The record of shard
-/// `other` keeps its commit count.
 fn retires_its_own_volume(
     what: &str,
     store: &Shared,
@@ -8882,9 +8947,13 @@ fn retires_its_own_volume(
     let keys = [Key::Volume(volume), Key::Shard(sid()), Key::Shard(other)];
     let before = keys.map(|key| commits(store, key));
     assert_eq!(stored_volume(store, volume).shard, Some(sid()), "{what}");
+    let active = Key::Volume(stored_shard(store, sid()).active);
+    let passed = commits(store, active);
     let (result, requests) = retirement(step, store, sid(), volume);
+    let passed = commits(store, active) - passed;
     assert_eq!(result, Ok(()), "{what}: the step's result");
-    assert_eq!(requests, (reads, 2), "{what}: the step's reads and writes");
+    let made = (reads + passed, 2 + passed);
+    assert_eq!(requests, made, "{what}: the step's reads and writes");
     assert_eq!(
         stored_volume(store, volume).state,
         VolumeState::Retired,
@@ -9352,8 +9421,8 @@ fn retire_spare_refuses_a_named_spare_of_an_issued_create() {
     );
     assert_eq!(
         requests,
-        (3, 4),
-        "three reads, the receipt's fence and three writes"
+        (4, 5),
+        "four reads, the active volume's write-back, the receipt's fence and three writes"
     );
     assert_eq!(
         (stored_volume(&store, made).state, stored(&store).1.spare),
@@ -9371,7 +9440,7 @@ fn retire_spare_removes_a_fresh_named_spare_beside_an_issued_receipt() {
     assert_eq!(stored_receipt(&store).phase, Phase::Issued);
     let (result, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
     assert_eq!(result, Ok(()));
-    assert_eq!(requests, (3, 3));
+    assert_eq!(requests, (4, 4));
     assert_eq!(
         (stored_volume(&store, spare).state, stored(&store).1.spare),
         (VolumeState::Retired, None)
@@ -9446,9 +9515,9 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
         name_spare(&store, other, named, SPARE);
         assert_eq!(stored_volume(&store, unnamed).shard, None, "{state:?}");
         assert_eq!(stored_volume(&store, named).shard, Some(sid()), "{state:?}");
-        for (what, given, kept, volume) in [
-            ("names no shard, under shard 7", sid(), other, unnamed),
-            ("names shard 7, under shard 8", other, sid(), named),
+        for (what, given, kept, volume, writes) in [
+            ("names no shard, under shard 7", sid(), other, unnamed, 2),
+            ("names shard 7, under shard 8", other, sid(), named, 1),
         ] {
             let keys = [Key::Volume(volume), Key::Shard(given), Key::Shard(kept)];
             let before = keys.map(|key| commits(&store, key));
@@ -9457,8 +9526,8 @@ fn retire_spare_clears_a_retired_spare_whatever_shard_its_record_names() {
             assert_eq!(result, Ok(()), "{state:?}, {what}: the step's result");
             assert_eq!(
                 requests,
-                (2, 1),
-                "{state:?}, {what}: two reads and one write"
+                (3, writes),
+                "{state:?}, {what}: the settling write, behind that of a recorded active volume"
             );
             assert_eq!(
                 keys.map(|key| commits(&store, key)),
@@ -9494,7 +9563,7 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     });
     name_spare(&store, sid(), spare, SPARE);
     let held = stored_volume(&store, spare);
-    park(&store, RETIRED_SETTLE, Arm::Timeout { commit: true });
+    park(&store, SPARE_RETIRED_SETTLE, Arm::Timeout { commit: true });
     let (first, requests) = retirement(RETIRE_SPARE, &store, sid(), spare);
     assert_eq!(
         first,
@@ -9503,7 +9572,7 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     );
     assert_eq!(
         requests,
-        (2, 1),
+        (3, 2),
         "the call whose settling write lost its reply"
     );
     assert_eq!(stored(&store).1.spare, None, "the settling write committed");
@@ -9513,15 +9582,14 @@ fn a_retired_unnamed_spare_s_settling_write_is_not_replayed_after_a_lost_reply()
     assert_eq!(stored_volume(&store, spare), held, "the volume record");
 }
 
-/// [`Reconciler::judge_spare`] issues exactly three requests, all reads, when the shard record names the spare
-/// and the spare's volume record names the shard. [`Reconciler::retire_judged`] then issues only writes: three
-/// for a spare that the shard's receipt leaves unrecorded, and four for a spare that the receipt records as
-/// created, including one write to the receipt.
+/// [`Reconciler::judge_spare`] issues four reads when the shard record names the spare and the spare's volume record
+/// names the shard. [`Reconciler::retire_judged`] then issues four writes for a spare that the shard's receipt leaves
+/// unrecorded.
 #[test]
 fn judge_spare_writes_nothing_for_a_named_spare() {
     let unrecorded = {
         let (store, _) = spared();
-        (store, vol("vol-0b"), Target::of(&empty()), [1, 2, 0])
+        (store, vol("vol-0b"), Target::of(&empty()), [1, 2, 0, 1])
     };
     let recorded = {
         let store = world();
@@ -9537,7 +9605,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             .add_spare(sid(), target, &attached)
             .unwrap();
         assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
-        (store, made, target, [1, 2, 1])
+        (store, made, target, [1, 2, 1, 1])
     };
     for (store, spare, target, writes) in [unrecorded, recorded] {
         let request = drop_request(sid(), spare, target);
@@ -9545,6 +9613,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             Key::Volume(spare),
             Key::Shard(sid()),
             Key::Replacement(sid()),
+            Key::Volume(record().active),
         ];
         let before = keys.map(|key| commits(&store, key));
         let held = stored_volume(&store, spare);
@@ -9555,7 +9624,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
         let Ok(judged) = reconciler.judge_spare(sid(), &request) else {
             panic!("judge_spare refuses the spare {spare:?}");
         };
-        assert_eq!(requests.seen(), (3, 0), "judge_spare: three reads");
+        assert_eq!(requests.seen(), (4, 0), "judge_spare: four reads");
         assert_eq!(
             keys.map(|key| commits(&store, key)),
             before,
@@ -9572,7 +9641,7 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
         let made: usize = writes.iter().sum();
         assert_eq!(
             requests.seen(),
-            (3, made),
+            (4, made),
             "retire_judged: its writes and no read"
         );
         assert_eq!(
@@ -9580,7 +9649,8 @@ fn judge_spare_writes_nothing_for_a_named_spare() {
             [
                 before[0] + writes[0],
                 before[1] + writes[1],
-                before[2] + writes[2]
+                before[2] + writes[2],
+                before[3] + writes[3]
             ],
             "retire_judged"
         );
@@ -10191,9 +10261,13 @@ fn a_retirement_at_or_past_active_reads_no_receipt(step: RetireStep) {
         (displaced, 2),
     );
     let what = "a retired volume beside an issued receipt";
+    let active = Key::Volume(stored_shard(&store, sid()).active);
+    let passed = commits(&store, active);
     let (result, requests) = retirement(step, &store, sid(), displaced);
+    let passed = commits(&store, active) - passed;
     assert_eq!(result, Ok(()), "{what}: the step's result");
-    assert_eq!(requests, (2, 1), "{what}: two reads and the settling write");
+    let made = (2 + passed, 1 + passed);
+    assert_eq!(requests, made, "{what}: two reads and the settling write");
     assert_eq!(
         (
             stored_receipt(&store),
@@ -11177,6 +11251,15 @@ fn a_full_record_keeps_a_gone_entry_that_binds_no_instance() {
 
 #[test]
 fn a_full_record_sheds_a_gone_entry_whose_instance_a_live_entry_binds() {
+    a_full_record_sheds_a_gone_entry_of_the_owner_s_instance(true);
+}
+
+#[test]
+fn a_full_record_sheds_a_gone_entry_whose_instance_the_same_write_binds_to_a_live_entry() {
+    a_full_record_sheds_a_gone_entry_of_the_owner_s_instance(false);
+}
+
+fn a_full_record_sheds_a_gone_entry_of_the_owner_s_instance(bound: bool) {
     use crate::failover::records::MAX_EVENTS;
     let gate = StandbyGate::qualified();
     let active = record().active;
@@ -11194,6 +11277,7 @@ fn a_full_record_sheds_a_gone_entry_whose_instance_a_live_entry_binds() {
             held.events.last_mut().unwrap().kind = EventKind::Gone;
         }
     }
+    held.events.last_mut().unwrap().instance = bound.then_some(own);
     let pair = attach_pair(&held, OWNER);
     let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
     assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
@@ -11226,8 +11310,390 @@ fn a_full_record_sheds_a_gone_entry_whose_instance_a_live_entry_binds() {
         (MAX_EVENTS, MAX_EVENTS - 2)
     );
     assert_eq!(shed.event(0), None, "the oldest gone entry leaves");
-    assert_eq!(shed.event(live), held.event(live));
+    let live_bound = held.event(live).map(|entry| AttachmentEvent {
+        instance: Some(own),
+        ..*entry
+    });
+    assert_eq!(shed.event(live).copied(), live_bound);
     assert!(shed.live(host(newcomer)).is_some());
+}
+
+const STANDBY: u64 = SPARE + 40;
+
+fn full_behind_the_owner_s_gone_entry(
+    middle: &[(u64, crate::failover::attachments::InstanceId)],
+) -> VolumeRecord {
+    use crate::failover::records::MAX_EVENTS;
+    let own = owner_peer()[0].instance;
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+    for &(h, instance) in middle {
+        held.push(EventKind::Attach, host(h), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(instance));
+    }
+    held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(own);
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    held
+}
+
+fn fence_peers() -> [crate::failover::attachments::Peer; 2] {
+    use crate::failover::attachments::Peer;
+    use crate::failover::sim::instance_of_host;
+    let standby = Peer {
+        host: host(STANDBY),
+        instance: instance_of_host(host(STANDBY)),
+    };
+    [owner_peer()[0], standby]
+}
+
+fn fence_room(held: &VolumeRecord, listing: &[String], attached: bool) -> bool {
+    use crate::failover::reconcile::mark_room;
+    let peers = fence_peers();
+    let own = Some(peers[0].instance);
+    let mut shown = listing.to_vec();
+    if attached {
+        shown.push(peers[1].instance.as_str().to_owned());
+    }
+    mark_room(held, (host(STANDBY), host(OWNER)), own, &peers, &shown)
+}
+
+fn fence_room_behind(recorded: &VolumeRecord, listing: &[String]) -> bool {
+    fence_room(recorded, listing, false) && fence_room(recorded, listing, true)
+}
+
+fn record_the_standby(store: &Shared, listing: &[String]) -> Result<(), ReconcileError> {
+    let recorded = reconciler(store).record_standby(
+        &StandbyGate::qualified(),
+        sid(),
+        record().active,
+        host(STANDBY),
+        ERA,
+        &wide(),
+        &binding_of(STANDBY, &owner_peer(), Some(listing)),
+    );
+    recorded.map(drop)
+}
+
+#[test]
+fn a_full_record_s_shed_leaves_the_fence_the_owner_s_gone_entry_while_another_entry_can_go() {
+    let theirs = fence_peers()[1].instance;
+    let held = full_behind_the_owner_s_gone_entry(&[(STANDBY, theirs); 14]);
+    let (first, second) = (held.events[0].seq, held.events[1].seq);
+    let listing = [OWNER_INSTANCE.to_owned()];
+    assert!(fence_room(&held, &listing, false));
+    let store = seeded_with(held);
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let shed = stored_volume(&store, record().active);
+    assert!(shed.event(first).is_some(), "the owner's gone entry stays");
+    assert_eq!(
+        shed.event(second),
+        None,
+        "the standby's oldest gone entry leaves"
+    );
+    assert!(fence_room_behind(&shed, &listing));
+}
+
+#[test]
+fn a_full_record_whose_one_shed_is_the_owner_s_gone_entry_takes_it_from_the_fence() {
+    use crate::failover::sim::instance_of_host;
+    let other = |at: u64| (SPARE + at, instance_of_host(host(SPARE + at)));
+    let others: Vec<_> = (1..=14).map(other).collect();
+    let held = full_behind_the_owner_s_gone_entry(&others);
+    let first = held.events[0].seq;
+    let shown = others.iter().map(|(_, id)| id.as_str().to_owned());
+    let listing: Vec<String> = shown.chain([OWNER_INSTANCE.to_owned()]).collect();
+    assert!(fence_room(&held, &listing, false));
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let shed = stored_volume(&store, held.volume);
+    assert_eq!(shed.event(first), None, "the one entry the write may shed");
+    assert!(!fence_room(&shed, &listing, false));
+    let unlisted = &listing[1..];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, unlisted), Ok(()));
+    let shed = stored_volume(&store, held.volume);
+    assert_eq!(shed.event(first), None, "the owner's gone entry leaves");
+    let second = held.events[1].seq;
+    assert!(shed.event(second).is_some(), "the other host's entry stays");
+    assert!(fence_room_behind(&shed, unlisted));
+}
+
+#[test]
+fn a_first_record_removes_the_fewest_gone_entries_that_leave_the_owner_s_mark_its_row() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    use crate::failover::standbys::Closed;
+    use crate::storage::seeded::SplitMix64;
+    let own = owner_peer()[0].instance;
+    let theirs = fence_peers()[1].instance;
+    let third = instance_of_host(host(SPARE + 1));
+    let stray = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let pool = [own, third, stray];
+    let mut rng = SplitMix64::new(0x4513);
+    let mut draw = |bound: u64| rng.below(bound);
+    let (mut plain, mut extra, mut swapped, mut tight) = (0, 0, 0, 0);
+    let (mut refused, mut barred, mut unjudged) = (0, 0, 0);
+    for _ in 0..4000 {
+        let mut held = stored_volume(&activated(), record().active);
+        held.pairs.clear();
+        let (renewed, heavy) = (draw(2) == 0, draw(4));
+        let first = match renewed {
+            true => EventKind::Gone,
+            false => EventKind::Attach,
+        };
+        (held.events[0].kind, held.events[0].instance) = (first, Some(own));
+        let len = MAX_EVENTS - draw(3) as usize;
+        while held.events.len() + usize::from(renewed) < len {
+            let of = match draw(3) {
+                0 if renewed => OWNER,
+                0 | 1 => STANDBY,
+                _ => SPARE + 1,
+            };
+            held.push(EventKind::Attach, host(of), ERA).unwrap();
+            let entry = held.events.last_mut().unwrap();
+            (entry.kind, entry.instance) = match (of, draw(10)) {
+                (OWNER, _) => (EventKind::Gone, Some(own)),
+                (_, 0..=3) => (EventKind::Detach, None),
+                (_, at) if at + heavy >= 10 => (EventKind::Gone, Some(theirs)),
+                (_, at) => (EventKind::Gone, Some(pool[at as usize % 3])),
+            };
+        }
+        if renewed {
+            held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(own);
+        }
+        let pair = attach_pair(&held, OWNER);
+        let Ok(Some(held)) = held.enroll(host(OWNER), pair, &wide()) else {
+            continue;
+        };
+        if VolumeRecord::decode(&held.encode()) != Ok(held.clone()) {
+            continue;
+        }
+        let shown = [own, third, stray].into_iter().filter(|_| draw(2) == 0);
+        let listing: Vec<String> = shown.map(|id| id.as_str().to_owned()).collect();
+        let least = usize::from(held.events.len() == MAX_EVENTS);
+        let sheds = |record: &VolumeRecord, at: usize| {
+            let gone = record.events[at].instance.unwrap();
+            gone == own || listing.iter().all(|id| id != gone.as_str())
+        };
+        let candidates = |record: &VolumeRecord| -> Vec<u32> {
+            let removable = record.removable_gone(host(STANDBY));
+            let seqs = removable.filter(|&at| sheds(record, at));
+            seqs.map(|at| record.events[at].seq).collect()
+        };
+        let all = candidates(&held);
+        let store = seeded_with(held.clone());
+        if record_the_standby(&store, &listing).is_err() {
+            let bounds = wide();
+            let (tenure, entry) = (stored_shard(&store, sid()), (host(STANDBY), Some(theirs)));
+            let open = Closed::reserving(&held, &tenure, entry, &bounds).is_none();
+            assert!(
+                !open || (least == 1 && all.is_empty()),
+                "{held:?} {listing:?}"
+            );
+            refused += usize::from(open);
+            continue;
+        }
+        let after = stored_volume(&store, held.volume);
+        let pushed = *after.events.last().unwrap();
+        let fits = |set: &[u32]| {
+            let mut other = held.clone();
+            let leaves = |seq: &u32| {
+                let at = other.events.iter().position(|entry| entry.seq == *seq);
+                let free = candidates(&other).contains(seq);
+                at.filter(|_| free)
+                    .map(|at| other.events.remove(at))
+                    .is_some()
+            };
+            if !set.iter().all(leaves) {
+                return false;
+            }
+            other.next = after.next;
+            other.events.push(pushed);
+            fence_room_behind(&other, &listing)
+        };
+        let most = match all.len() > 10 {
+            true => 2,
+            false => all.len(),
+        };
+        let sized = (0u32..1 << all.len()).filter(|mask| mask.count_ones() as usize <= most);
+        let sets = sized.map(|mask| {
+            let chosen = (0..all.len()).filter(|at| mask & (1 << at) != 0);
+            chosen.map(|at| all[at]).collect::<Vec<u32>>()
+        });
+        let fewest = sets
+            .filter(|set| set.len() >= least && fits(set))
+            .map(|set| set.len())
+            .min();
+        let removed = held.events.len() + 1 - after.events.len();
+        barred += usize::from(!fence_room(&held, &listing, false));
+        let Some(fewest) = fewest else {
+            if most < all.len() {
+                unjudged += 1;
+                continue;
+            }
+            assert_eq!(removed, least, "{held:?} {listing:?}");
+            assert!(!fence_room_behind(&after, &listing));
+            tight += 1;
+            continue;
+        };
+        assert!(fence_room_behind(&after, &listing), "{held:?} {listing:?}");
+        assert_eq!(removed, fewest, "{held:?} {listing:?}");
+        plain += usize::from(fewest == least);
+        extra += usize::from(fewest > least);
+        swapped += usize::from(fewest == 1 && least == 1 && !fits(&all[..1]));
+    }
+    let counts = [plain, extra, swapped, tight, refused, barred, unjudged];
+    let [plain, extra, swapped, tight, refused, barred, unjudged] = counts;
+    assert!(plain > 2000 && extra > 30 && swapped > 5, "{counts:?}");
+    assert!(tight > 5 && refused > 0 && barred > 0, "{counts:?}");
+    assert!(unjudged < 20, "{counts:?}");
+}
+
+fn around_the_owner_s_attach(
+    ahead: &[(u64, crate::failover::attachments::InstanceId)],
+    behind: &[(u64, crate::failover::attachments::InstanceId)],
+) -> VolumeRecord {
+    let own = owner_peer()[0].instance;
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events.clear();
+    let gone = |held: &mut VolumeRecord, entries: &[(u64, _)]| {
+        for &(h, instance) in entries {
+            held.push(EventKind::Attach, host(h), ERA).unwrap();
+            let entry = held.events.last_mut().unwrap();
+            (entry.kind, entry.instance) = (EventKind::Gone, Some(instance));
+        }
+    };
+    gone(&mut held, ahead);
+    held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(own);
+    gone(&mut held, behind);
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    held
+}
+
+#[test]
+fn a_first_record_removes_each_gone_entry_the_owner_s_mark_needs_gone_and_no_more() {
+    use crate::failover::records::MAX_EVENTS;
+    let theirs = fence_peers()[1].instance;
+    let listing = [OWNER_INSTANCE.to_owned()];
+    for (ahead, behind, removed) in [(0, 14, 1), (15, 0, 2)] {
+        let held = around_the_owner_s_attach(
+            &[(STANDBY, theirs); 15][..ahead],
+            &[(STANDBY, theirs); 14][..behind],
+        );
+        assert_eq!(held.events.len(), ahead + behind + 1);
+        let store = seeded_with(held.clone());
+        assert_eq!(record_the_standby(&store, &listing), Ok(()));
+        let after = stored_volume(&store, held.volume);
+        assert_eq!(after.events.len(), MAX_EVENTS - 1, "{ahead} ahead");
+        assert!(fence_room_behind(&after, &listing), "{ahead} ahead");
+        let oldest = held
+            .events
+            .iter()
+            .filter(|entry| entry.host == host(STANDBY));
+        let left: Vec<u32> = oldest.take(removed).map(|entry| entry.seq).collect();
+        let stays = |seq: &u32| after.event(*seq).is_some();
+        assert!(!left.iter().any(stays), "{ahead} ahead: {after:?}");
+    }
+    let roomy = around_the_owner_s_attach(&[], &[(STANDBY, theirs); 13]);
+    let store = seeded_with(roomy.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, roomy.volume);
+    assert_eq!(after.events.len(), roomy.events.len() + 1);
+}
+
+/// FENCE-ROOM over a full record whose candidates exclude each other: the detach of a former host, its gone entry
+/// on an instance that nothing lists, the owner's enrolled attach, the former host's gone entry on the attaching
+/// standby's instance, a second enrolled attach and eleven bare detaches. The removal of the first gone entry leaves
+/// the former host's detach directly ahead of its other gone entry, which no write then removes, and the successor
+/// holds one row for the two marks. The removal of the second alone leaves the detach and the first gone entry at
+/// the head of the record, a row for each mark. The write removes the second.
+#[test]
+fn a_first_record_removes_the_one_gone_entry_that_leaves_two_marks_their_rows() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let theirs = fence_peers()[1].instance;
+    let (former, displaced, idle) = (SPARE + 1, SPARE + 2, SPARE + 3);
+    let second = instance_of_host(host(displaced));
+    let stray = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events.clear();
+    let entry = |held: &mut VolumeRecord, h: u64, kind: EventKind, instance| {
+        held.push(EventKind::Attach, host(h), ERA).unwrap();
+        let pushed = held.events.last_mut().unwrap();
+        (pushed.kind, pushed.instance) = (kind, instance);
+    };
+    entry(&mut held, former, EventKind::Detach, None);
+    entry(&mut held, former, EventKind::Gone, Some(stray));
+    entry(&mut held, OWNER, EventKind::Attach, Some(own));
+    entry(&mut held, former, EventKind::Gone, Some(theirs));
+    entry(&mut held, displaced, EventKind::Attach, Some(second));
+    for _ in 0..11 {
+        entry(&mut held, idle, EventKind::Detach, None);
+    }
+    for enrolled in [OWNER, displaced] {
+        let pair = attach_pair(&held, enrolled);
+        held = (held.enroll(host(enrolled), pair, &wide()).unwrap()).unwrap();
+    }
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let (on_stray, on_theirs) = (held.events[1].seq, held.events[3].seq);
+    let listing = [OWNER_INSTANCE.to_owned(), second.as_str().to_owned()];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, held.volume);
+    assert_eq!(after.events.len(), MAX_EVENTS);
+    assert!(
+        after.event(on_stray).is_some(),
+        "the first gone entry stays"
+    );
+    assert_eq!(after.event(on_theirs), None, "the second gone entry leaves");
+    assert!(fence_room_behind(&after, &listing));
+}
+
+#[test]
+fn a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_detach() {
+    use crate::failover::reconcile::relist_ready;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let bystander = SPARE + 1;
+    let stray = instance_of_host(host(bystander));
+    let ahead = [[(bystander, stray)].as_slice(), &[(OWNER, own); 14]].concat();
+    let held = around_the_owner_s_attach(&ahead, &[]);
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let (witness, redundant) = (held.events[0].seq, held.events[1].seq);
+    let listing = [OWNER_INSTANCE.to_owned()];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, held.volume);
+    assert!(
+        after.event(witness).is_some(),
+        "the bystander's entry stays"
+    );
+    assert_eq!(
+        after.event(redundant),
+        None,
+        "the owner's oldest gone entry"
+    );
+    assert_eq!(after.events.len(), MAX_EVENTS);
+    assert!(fence_room_behind(&after, &listing));
+    let relisted = relist_ready(&after, host(bystander), &fence_peers(), &[], &[]);
+    assert_eq!(relisted, Some((witness, stray)));
 }
 
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live
@@ -11577,6 +12043,7 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
                     seq,
                     rows,
                     &listing,
+                    &[],
                     crate::failover::reconcile::Judged::Exempt,
                 )
                 .map(drop);
@@ -11585,8 +12052,10 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
         }
     }
     let unnamed = [peer(third, third_instance)];
+    let tentative = ids(&[third_instance.as_str()]);
     for (listing, refusal) in [
         (ids(&[OWNER_INSTANCE]), ReconcileError::RowUnlisted),
+        (tentative, ReconcileError::RowUnlisted),
         (ids(&[]), ReconcileError::Conflict),
     ] {
         let store = activated();
@@ -11610,6 +12079,58 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             .map(drop);
         assert_eq!(recorded, Err(refusal), "{listing:?}");
         assert_eq!(stored_volume(&store, active), before, "{listing:?}");
+    }
+}
+
+#[test]
+fn a_standby_attach_reads_no_listed_instance_for_a_host_whose_newest_entry_is_gone() {
+    use crate::failover::attachments::{InstanceId, Peer};
+    let older = SPARE + 5;
+    let older_instance = InstanceId::new("i-0ddddddddddddddd0").unwrap();
+    let wrong = InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap();
+    let other = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let peer = |h: u64, instance| Peer {
+        host: host(h),
+        instance,
+    };
+    let rows = [peer(OWNER, wrong), peer(older, older_instance)];
+    let listing = [older_instance.as_str().to_owned()];
+    let cases = [
+        (None, Ok(())),
+        (Some(Some(other)), Err(ReconcileError::RowUnlisted)),
+        (Some(None), Err(ReconcileError::RowUnlisted)),
+    ];
+    for (gone, expected) in cases {
+        let mut seed = stored_volume(&activated(), record().active);
+        seed.push(EventKind::Attach, host(older), ERA);
+        seed.events.last_mut().unwrap().kind = EventKind::Ended;
+        if let Some(bound) = gone {
+            seed.push(EventKind::Attach, host(older), ERA);
+            let newest = seed.events.last_mut().unwrap();
+            (newest.kind, newest.instance) = (EventKind::Gone, bound);
+        }
+        assert_eq!(VolumeRecord::decode(&seed.encode()), Ok(seed.clone()));
+        let store = seeded_with(seed);
+        let before = stored_volume(&store, record().active);
+        let binding = binding_of(SPARE, &rows, Some(&listing));
+        let gate = StandbyGate::qualified();
+        let recorded = reconciler(&store)
+            .record_standby(
+                &gate,
+                sid(),
+                before.volume,
+                host(SPARE),
+                ERA,
+                &wide(),
+                &binding,
+            )
+            .map(drop);
+        assert_eq!(recorded, expected, "{gone:?}");
+        let held = stored_volume(&store, before.volume);
+        match expected {
+            Ok(()) => assert!(held.live(host(SPARE)).is_some()),
+            Err(_) => assert_eq!(held, before, "{gone:?}"),
+        }
     }
 }
 
@@ -11926,7 +12447,7 @@ fn detach_and_release(store: &Shared, h: u64) {
     let gate = StandbyGate::qualified();
     let active = record().active;
     let witness = reconciler(store)
-        .detachable(ZONE, &shard_held(store), active, host(h), &[])
+        .detachable(ZONE, &shard_held(store), active, host(h), &[], &[])
         .unwrap();
     let (seq, entry) = stored_volume(store, active)
         .latest(host(h))
@@ -11963,6 +12484,7 @@ fn detach_and_release(store: &Shared, h: u64) {
             &witness,
             &listings,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         )
@@ -12063,7 +12585,7 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     crate::failover::takeover::tests::designate(&store, None);
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true),
         "the census entry of a host whose attach is live stays"
     );
@@ -12123,7 +12645,7 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     );
     assert_eq!(commits(&store, Key::Volume(active)), written);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(false),
         "the ended host's entry leaves as a host with no live attach"
     );
@@ -12340,7 +12862,7 @@ fn a_designation_racing_the_end_is_reported_and_retires_nothing() {
             crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(fresh)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let control = standby_world(&[SPARE], &[SPARE]);
@@ -12638,6 +13160,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
                 seq,
                 &row(host(h), lookup),
                 &[],
+                &[],
                 crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop)
@@ -12679,7 +13202,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
     assert!(!held.bound_by_lookup(host(third)));
     assert!(held.instances_beside(host(OWNER)).any(|id| *id == own));
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(third), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(third), &[], &[])
         .unwrap();
     assert_eq!((witness.seq(), witness.instance()), (entry, own));
     assert_eq!(end(third, Some(third)), Ok(()));
@@ -12728,6 +13251,7 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
                 entry,
                 rows,
                 &ids(listing),
+                &[],
                 crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
@@ -12824,6 +13348,7 @@ fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_
                 entry,
                 &rows,
                 &listing,
+                &[],
                 crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
@@ -12871,6 +13396,7 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
                     seq,
                     &rows,
                     &listing,
+                    &[],
                     crate::failover::reconcile::Judged::Exempt,
                 )
                 .map(drop);
@@ -12933,6 +13459,7 @@ fn a_row_that_names_the_relisted_instance_of_another_host_s_gone_entry_binds_no_
                 entry,
                 &rows,
                 &listing,
+                &[],
                 crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
@@ -13077,6 +13604,7 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
                     seq,
                     &rows,
                     &listing,
+                    &[],
                     crate::failover::reconcile::Judged::Exempt,
                 )
                 .map(drop);
@@ -13194,6 +13722,7 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
                 entry,
                 rows,
                 &listing,
+                &[],
                 crate::failover::reconcile::Judged::Exempt,
             )
             .map(drop);
@@ -13235,7 +13764,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
     let before = commits(&store, Key::Volume(active));
 
     let witness =
-        reconciler(&store).detachable(ZONE, &shard_held(&store), active, host(third), &[]);
+        reconciler(&store).detachable(ZONE, &shard_held(&store), active, host(third), &[], &[]);
     assert_eq!(witness.map(drop), Err(ReconcileError::Conflict));
     let forged = Detachable::forged(ZONE, active, host(third), entry, own);
     let clean = |at: u64| Listing { at, instances: &[] };
@@ -13251,6 +13780,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         &two,
         timing,
         &[],
+        &[],
         || Err(crate::failover::attachments::Unlisted),
     );
     assert_eq!(released.map(drop), Err(ReconcileError::Conflict));
@@ -13264,6 +13794,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
             host(third),
             entry,
             &rows,
+            &[],
             &[],
             crate::failover::reconcile::Judged::Exempt,
         );
@@ -13457,6 +13988,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             host(of),
             entry,
             &row(host(of), Some(lookup)),
+            &[],
             &[],
             crate::failover::reconcile::Judged::Exempt,
         );
@@ -13799,6 +14331,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &settled,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -13815,7 +14348,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         .unwrap();
     assert_eq!(
         reconciler(&store)
-            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "the ended entry keeps its pair"
@@ -13830,6 +14363,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &settled,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -13838,7 +14372,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
     assert_eq!(commits(&store, Key::Volume(active)), pinned);
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
         .unwrap();
     assert_eq!(witness, early);
     let shown = vec![
@@ -13934,6 +14468,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
                 &listings,
                 settle,
                 &[],
+                &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
             Err(ReconcileError::Conflict),
@@ -13950,6 +14485,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -13961,6 +14497,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &witness,
             &listings,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         )
@@ -13981,6 +14518,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -13990,7 +14528,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         (
             "the detach witness of a gone entry",
             reconciler(&store)
-                .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+                .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
                 .map(drop),
         ),
         (
@@ -14051,6 +14589,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &listings,
             SETTLE,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
         Err(ReconcileError::Conflict),
@@ -14064,7 +14603,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
         Some(EventKind::Ended)
     );
     let fresh = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
         .unwrap();
     assert_eq!(fresh.instance(), witness.instance());
     assert!(fresh.seq() > witness.seq());
@@ -14082,6 +14621,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &mismatched,
             &listings,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14101,6 +14641,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &late,
             after,
             &[],
+            &[],
             || Err(crate::failover::attachments::Unlisted),
         )
         .unwrap();
@@ -14112,6 +14653,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &witness,
             &late,
             after,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14141,7 +14683,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             .unwrap();
         drop_ended_pair(&store, SPARE);
         let witness = reconciler(&store)
-            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
             .unwrap();
         let clean = owner_listing();
         let listings = [
@@ -14163,6 +14705,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
@@ -14186,6 +14729,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted),
             )
@@ -14214,7 +14758,7 @@ fn a_shared_instance_yields_no_detach_witness() {
     let store = seeded_with(held);
     assert_eq!(
         reconciler(&store)
-            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[], &[])
             .map(drop),
         Err(ReconcileError::Conflict)
     );
@@ -14230,14 +14774,14 @@ fn a_shared_instance_yields_no_detach_witness() {
     let store = seeded_with(held);
     assert_eq!(
         reconciler(&store)
-            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[], &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "another host's ended entry that keeps its pair binds the instance"
     );
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE + 1), &[], &[])
         .unwrap();
     assert_eq!(
         (witness.seq(), witness.instance()),
@@ -14262,7 +14806,7 @@ fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
     entry.unwrap().instance = None;
     let store = seeded_with(held.clone());
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
         .unwrap();
     let clean = owner_listing();
     let listings = [400, 700].map(|at| Listing {
@@ -14272,8 +14816,16 @@ fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
     let mark = |peers: &[Peer]| {
         let newest = || Err(crate::failover::attachments::Unlisted);
         let record = shard_held(&store);
-        reconciler(&store)
-            .release_attach(&gate, &record, &witness, &listings, SETTLE, peers, newest)
+        reconciler(&store).release_attach(
+            &gate,
+            &record,
+            &witness,
+            &listings,
+            SETTLE,
+            peers,
+            &[],
+            newest,
+        )
     };
     let row = |of: u64| Peer {
         host: host(of),
@@ -14310,7 +14862,15 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let witness = |held: VolumeRecord| {
         let store = seeded_with(held);
         reconciler(&store)
-            .relisted(ZONE, &shard_held(&store), active, host(SPARE), &[])
+            .relisted(
+                ZONE,
+                &shard_held(&store),
+                active,
+                host(SPARE),
+                &[],
+                &[],
+                &[],
+            )
             .map(|w| (w.seq(), w.instance()))
     };
     let gone = with(EventKind::Gone, None);
@@ -14332,7 +14892,15 @@ fn a_gone_entry_yields_a_relisted_witness_only_while_no_live_or_ended_entry_bind
     let store = seeded_with(base.clone());
     assert_eq!(
         reconciler(&store)
-            .relisted(ZONE, &shard_held(&store), active, host(SPARE + 9), &[])
+            .relisted(
+                ZONE,
+                &shard_held(&store),
+                active,
+                host(SPARE + 9),
+                &[],
+                &[],
+                &[]
+            )
             .map(drop),
         Err(ReconcileError::Conflict),
         "no entry"
@@ -14379,13 +14947,14 @@ fn an_instance_a_row_names_for_another_live_or_paired_host_takes_no_detach_witne
             false => Ok((seq, bound)),
         };
         let store = world(EventKind::Gone);
-        let relisted = reconciler(&store).relisted(ZONE, &shard_held(&store), active, own, &peers);
+        let relisted =
+            reconciler(&store).relisted(ZONE, &shard_held(&store), active, own, &peers, &[], &[]);
         let relisted = relisted.map(|witness| (witness.seq(), witness.instance()));
         assert_eq!(relisted, expected, "{row}: relisted");
 
         let store = world(EventKind::Ended);
         let detachable =
-            reconciler(&store).detachable(ZONE, &shard_held(&store), active, own, &peers);
+            reconciler(&store).detachable(ZONE, &shard_held(&store), active, own, &peers, &[]);
         let detachable = detachable.map(|witness| (witness.seq(), witness.instance()));
         assert_eq!(detachable, expected, "{row}: detachable");
     }
@@ -14536,7 +15105,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
         .unwrap();
     assert_eq!(
         reconciler(&store)
-            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+            .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
             .map(drop),
         Err(ReconcileError::Conflict),
         "a live attach has no detach witness"
@@ -14600,7 +15169,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
         ))
     );
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
         .unwrap();
     assert_eq!(witness.instance(), instance_of_host(host(SPARE)));
     let clean = owner_listing();
@@ -14620,6 +15189,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
                 }
             ],
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted)
         ),
@@ -14830,7 +15400,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
         )
         .unwrap();
     let witness = reconciler(&store)
-        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[])
+        .detachable(ZONE, &shard_held(&store), active, host(SPARE), &[], &[])
         .unwrap();
     let spare = instance_of_host(host(SPARE)).as_str().to_owned();
     let landed = vec![OWNER_INSTANCE.to_owned(), spare.clone()];
@@ -14866,6 +15436,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
                 &[],
                 || Err(crate::failover::attachments::Unlisted)
             ),
@@ -15139,7 +15710,7 @@ fn a_reservation_refuses_an_active_volume_whose_record_names_another_shard_befor
             target,
             &roomy(host(candidate)),
             |_| None,
-            |_| false,
+            |_, _| false,
         ))
         .map(|slot| (slot.target(), slot.host()));
         let reservation = match passes {
@@ -15287,12 +15858,13 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         end(&ended).unwrap();
         drop_ended_pair(&ended, SPARE);
         let witness = reconciler(&ended)
-            .detachable(ZONE, &shard_held(&ended), active, third, &[])
+            .detachable(ZONE, &shard_held(&ended), active, third, &[], &[])
             .unwrap();
         name_the_active_volume(&ended, named);
         let before = written(&ended);
         let again = end(&ended);
-        let given = reconciler(&ended).detachable(ZONE, &shard_held(&ended), active, third, &[]);
+        let given =
+            reconciler(&ended).detachable(ZONE, &shard_held(&ended), active, third, &[], &[]);
         let unreleased = written(&ended);
         let released = reconciler(&ended).release_attach(
             gate,
@@ -15300,6 +15872,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             &witness,
             &settled,
             SETTLE,
+            &[],
             &[],
             || Err(crate::failover::attachments::Unlisted),
         );
@@ -15330,7 +15903,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
         end(&gone).unwrap();
         drop_ended_pair(&gone, SPARE);
         let witness = reconciler(&gone)
-            .detachable(ZONE, &shard_held(&gone), active, third, &[])
+            .detachable(ZONE, &shard_held(&gone), active, third, &[], &[])
             .unwrap();
         reconciler(&gone)
             .release_attach(
@@ -15340,13 +15913,15 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
                 &settled,
                 SETTLE,
                 &[],
+                &[],
                 || Err(crate::failover::attachments::Unlisted),
             )
             .unwrap();
         name_the_active_volume(&gone, named);
         let before = written(&gone);
         let relisted =
-            (reconciler(&gone).relisted(ZONE, &shard_held(&gone), active, third, &[])).map(drop);
+            (reconciler(&gone).relisted(ZONE, &shard_held(&gone), active, third, &[], &[], &[]))
+                .map(drop);
         let expected = match passes {
             true => Ok(()),
             false => foreign,
@@ -15356,6 +15931,66 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             (expected, before),
             "naming {named:?}: the gone entry"
         );
+    }
+}
+
+#[test]
+fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
+    use crate::failover::reconcile::{UNREAD, shed_of};
+    let peers = fence_peers();
+    let theirs = peers[1].instance;
+    let held = around_the_owner_s_attach(&[(STANDBY, theirs); 15], &[]);
+    let entry = (host(STANDBY), Some(theirs));
+    let shard = record();
+    let fence = (&shard, true, &peers[..]);
+    let unread = shed_of(&held, entry, fence, Some(UNREAD));
+    assert_eq!(unread, Err(ReconcileError::Conflict));
+    let read = shed_of(&held, entry, fence, Some(&[]));
+    assert_eq!(read.map(|shed| shed.gone.len()), Ok(2), "control");
+}
+
+#[test]
+fn a_first_record_beside_a_pending_receipt_leaves_the_marks_their_rows_whichever_live_host_is_exempt()
+ {
+    use crate::failover::reconcile::SurveyedReceipt;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let (own, theirs) = (owner_peer()[0].instance, instance_of_host(host(STANDBY)));
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events[0].instance = Some(own);
+    held.push(EventKind::Attach, host(STANDBY), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(theirs);
+    for h in [OWNER, STANDBY] {
+        let pair = attach_pair(&held, h);
+        held = held.enroll(host(h), pair, &wide()).unwrap().unwrap();
+    }
+    for _ in 0..2 {
+        held.push(EventKind::Attach, host(78), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(theirs));
+    }
+    while held.events.len() < MAX_EVENTS - 1 {
+        held.push(EventKind::Detach, host(77), ERA).unwrap();
+    }
+    let listing = [own, theirs].map(|id| id.as_str().to_owned());
+    for (pends, left) in [(false, MAX_EVENTS), (true, MAX_EVENTS - 2)] {
+        let store = seeded_with(held.clone());
+        let mut steps = reconciler(&store);
+        let gate = StandbyGate::qualified();
+        let version = pends.then(|| {
+            let lost = (held.volume, Health::Lost);
+            let read = steps.replacement(&gate, sid(), lost, 0, layout());
+            read.unwrap().unwrap().version()
+        });
+        let entry = (sid(), held.volume, host(SPARE), ERA);
+        let peers = owner_peer();
+        let binding = binding_of(SPARE, &peers, Some(&listing));
+        let surveyed = Some((SurveyedReceipt(version), None));
+        let recorded = steps.record_standby_over(&gate, entry, &wide(), &binding, surveyed);
+        assert!(recorded.is_ok(), "pends {pends}: {recorded:?}");
+        let after = stored_volume(&store, held.volume);
+        assert_eq!(after.events.len(), left, "pends {pends}: {after:?}");
     }
 }
 
@@ -15507,9 +16142,12 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let third = host(SPARE);
-    let clean = owner_listing();
-    // The last listing a gone mark asks for where the owner holds no live attach: none is read here.
-    let unlisted = || Err(crate::failover::attachments::Unlisted);
+    let clean = vec![
+        crate::failover::sim::instance_of_host(host(OWNER))
+            .as_str()
+            .to_owned(),
+    ];
+    let last = || Ok(clean.clone());
     let settled = [400, 700].map(|at| Listing {
         at,
         instances: &clean,
@@ -15652,6 +16290,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
                 seq,
                 &peers,
                 &shown,
+                &[],
                 Judged::Exempt,
             );
             (ended.map(drop), writes(&sent))
@@ -15669,7 +16308,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         let ended = world(row, EventKind::Ended);
         let again = end(&ended);
         let (mut step, sent) = recorded(&ended, row);
-        let given = step.detachable(ZONE, &shard_held(&ended), active, third, &[]);
+        let given = step.detachable(ZONE, &shard_held(&ended), active, third, &[], &[]);
         let given = (given, writes(&sent));
         let instance = crate::failover::sim::instance_of_host(third);
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
@@ -15677,7 +16316,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             let (mut step, sent) = recorded(store, row);
             let held = shard_held(store);
             let released =
-                step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
+                step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], &[], last);
             (released, writes(&sent))
         };
         let released = release(&ended);
@@ -15710,12 +16349,12 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
         }
         let gone = world(row, EventKind::Gone);
         let (mut step, sent) = recorded(&gone, row);
-        let relisted = step.relisted(ZONE, &shard_held(&gone), active, third, &[]);
+        let relisted = step.relisted(ZONE, &shard_held(&gone), active, third, &[], &[], &[]);
         let relisted = (relisted.map(drop), writes(&sent));
         let witness = Detachable::forged(ZONE, active, third, seq, instance);
         let (mut step, sent) = recorded(&gone, row);
         let held = shard_held(&gone);
-        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], unlisted);
+        let retried = step.release_attach(gate, &held, &witness, &settled, SETTLE, &[], &[], last);
         let retried = (retried, writes(&sent));
         let expected = match exits {
             true => (Ok(()), vec![]),
@@ -15774,6 +16413,7 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
         seq,
         &[],
         &[],
+        &[],
         crate::failover::reconcile::Judged::Exempt,
     );
     assert_eq!(ended.map(drop), moved);
@@ -15784,7 +16424,11 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
     (reconciler(&ended).end_attach(gate, sid(), active, third, seq)).unwrap();
     stand_beside(&ended, Beside::Exit);
     name_the_active_volume(&ended, another_shard());
-    let clean = owner_listing();
+    let clean = vec![
+        crate::failover::sim::instance_of_host(host(OWNER))
+            .as_str()
+            .to_owned(),
+    ];
     let settled = [400, 700].map(|at| Listing {
         at,
         instances: &clean,
@@ -15800,11 +16444,103 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
         &settled,
         SETTLE,
         &[],
-        || Err(crate::failover::attachments::Unlisted),
+        &[],
+        || Ok(clean.clone()),
     );
     assert_eq!(released, moved);
     assert_eq!(commits(&ended, Key::Volume(active)), before + 1);
     assert_eq!(kind(&ended), Some(EventKind::Ended));
+}
+
+#[test]
+fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard() {
+    use crate::failover::attachments::Unlisted;
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let (third, marked) = (host(SPARE), host(SPARE + 1));
+    let world = |named: Option<Shard>| {
+        let store = standby_world(&[SPARE, SPARE + 1], &[SPARE + 1]);
+        let seq = latest_seq(&store, SPARE);
+        (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        edit_volume(&store, active, |held| ended(held, SPARE + 1));
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Detach, marked, ERA).unwrap();
+            next
+        });
+        let own = entry_of(&store, SPARE).unwrap();
+        let census = crate::failover::standbys::tests::listing(ZONE, sid(), own);
+        client(&store).create(Key::Standbys(ZONE), census).unwrap();
+        let other = ShardRecord {
+            shard: another_shard().unwrap(),
+            owner: marked,
+            standby: Some(host(OWNER)),
+            spare: None,
+            ..shard_held(&store)
+        };
+        crate::storage::store_tests::seed_shard(&store, other);
+        name_the_active_volume(&store, named);
+        let held = stored_volume(&store, active);
+        assert!(held.live(host(OWNER)).is_some() && held.marked(marked).is_some());
+        store
+    };
+    let clean = vec![instance_of_host(host(OWNER)).as_str().to_owned()];
+    let beside = |instance: &str| [clean.clone(), vec![instance.to_owned()]].concat();
+    let shows = beside(instance_of_host(marked).as_str());
+    let stray = beside(instance_of_host(host(SPARE + 9)).as_str());
+    let release = |store: &Shared, later: &[String], last: Result<Vec<String>, Unlisted>| {
+        let (seq, instance) = (latest_seq(store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let timed = [(400, &clean[..]), (700, later)];
+        let timed = timed.map(|(at, instances)| Listing { at, instances });
+        let before = commits(store, Key::Volume(active));
+        let mut listed = 0;
+        let newest = || {
+            listed += 1;
+            last
+        };
+        let held = shard_held(store);
+        let released = reconciler(store).release_attach(
+            gate,
+            &held,
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            newest,
+        );
+        let wrote = commits(store, Key::Volume(active)) - before;
+        let complete = stored_volume(store, active).fenced_beside(host(OWNER));
+        (released, listed, wrote, complete.is_ok())
+    };
+    let conflict = || Err(ReconcileError::Conflict);
+    for (row, later, last, expected) in [
+        ("marked, later", &shows, Ok(clean.clone()), (conflict(), 0)),
+        ("stray, later", &stray, Ok(clean.clone()), (conflict(), 0)),
+        ("marked, last", &clean, Ok(shows.clone()), (conflict(), 1)),
+        ("stray, last", &clean, Ok(stray.clone()), (conflict(), 1)),
+        (
+            "unlisted",
+            &clean,
+            Err(Unlisted),
+            (Err(ReconcileError::Unlisted), 1),
+        ),
+    ] {
+        let store = world(another_shard());
+        let (refused, listed) = expected;
+        let released = release(&store, later, last);
+        assert_eq!(released, (refused, listed, 0, false), "{row}");
+    }
+    let store = world(another_shard());
+    let released = release(&store, &clean, Ok(clean.clone()));
+    assert_eq!(released, (Ok(()), 1, 1, true), "a clean last listing");
+    for named in [None, Some(sid())] {
+        let store = world(named);
+        let released = release(&store, &shows, Err(Unlisted));
+        assert_eq!(released, (Ok(()), 0, 1, true), "the record names {named:?}");
+    }
 }
 
 /// The stated limit of the exit's reads: its census read and its read of the named shard's record stand on no
@@ -15833,10 +16569,11 @@ fn a_slot_of_the_named_shard_that_moves_onto_the_host_behind_the_exit_s_reads_me
     });
     let mut racing = Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     let judged = crate::failover::reconcile::Judged::Exempt;
-    let ended = racing.end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[], judged);
+    let ended =
+        racing.end_attach_bound(gate, ZONE, sid(), active, third, seq, &[], &[], &[], judged);
     assert_eq!(ended.map(drop), Ok(()));
     let kind = (stored_volume(&store, active).latest(third)).map(|(_, event)| event.kind);
     assert_eq!(kind, Some(EventKind::Ended));
-    let given = reconciler(&store).detachable(ZONE, &shard_held(&store), active, third, &[]);
+    let given = reconciler(&store).detachable(ZONE, &shard_held(&store), active, third, &[], &[]);
     assert_eq!(given, Err(ReconcileError::ForeignVolume));
 }

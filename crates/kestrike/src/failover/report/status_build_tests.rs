@@ -85,10 +85,13 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         report: report.map(std::sync::Arc::new),
         advanced_us: None,
         preceded_us: None,
+        unhealthy: 0,
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
         over_us: 0,
+        stated: None,
+        last_stated: None,
     }
 }
 
@@ -102,6 +105,7 @@ fn reported(number: u64, entries: Vec<VolumeEntry>) -> HostReport {
 /// the record's tenure.
 fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>) -> ShardRecords {
     ShardRecords {
+        receipt_version: None,
         record: ShardRecord {
             shard: shard(number),
             owner: host(11),
@@ -209,19 +213,32 @@ fn wide() -> Bounds {
 /// A survey state of shard 1 and its owner's accepted entries, beside the class they give.
 type ServingClass = (ShardState, Vec<(Host, VolumeEntry)>, Class);
 
-/// The table of serving classes, under a live owner whose report is fresh.
-fn serving_classes() -> [ServingClass; 7] {
+/// The table of serving classes, under a live owner whose report is fresh. The final entry of a bring-up held on a
+/// `collided` or a `metadata-failed` load reads `blocked`, as every entry of a held phase does: a builder that read
+/// it as no entry of its process would class the shard `silent`.
+fn serving_classes() -> [ServingClass; 9] {
+    use crate::failover::report::tests::held_unrefused;
     let withdrawn = owner_entry(1, |e| e.serving = Some(State::Withdrawn));
     let recovering = owner_entry(1, |e| {
         e.serving = None;
         e.phase = Some(Phase::Recovering);
     });
     let held = owner_entry(1, |e| e.phase = Some(Phase::Held));
+    let unrefused = |ending: Metadata| {
+        let (host, serving) = owner_entry(1, |_| {});
+        (host, held_unrefused(&serving, ending))
+    };
+    let (collided, failed) = (
+        unrefused(Metadata::Collided),
+        unrefused(Metadata::MetadataFailed),
+    );
     let serving = owner_entry(1, |_| {});
     [
         (ShardState::Protected, vec![withdrawn], Class::Withdrawn),
         (ShardState::Protected, vec![recovering], Class::Recovering),
         (ShardState::Protected, vec![held], Class::Blocked),
+        (ShardState::Protected, vec![collided], Class::Blocked),
+        (ShardState::Protected, vec![failed], Class::Blocked),
         (ShardState::Protected, vec![], Class::Silent),
         (ShardState::Initial, vec![], Class::Fresh),
         (ShardState::ReplacementHeld, vec![], Class::Cold),
@@ -575,6 +592,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
         (ShardState::StandbySilent, None),
+        (ShardState::StandbyUnhealthy, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),
@@ -1404,6 +1422,61 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         (0, 0),
         "an enrollment that holds the census slot reads enrolling past the target"
     );
+}
+
+#[test]
+fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
+    use crate::failover::loss::Phase;
+    use crate::failover::records::VolumeId;
+    let live = |number| host_view(number, HostEvidence::Live, Some(reported(number, vec![])));
+    let hosts = [live(12), live(13), live(15)];
+    let made = || VolumeId::new("vol-0c").unwrap();
+    let needs = |change: &dyn Fn(&mut ShardRecords)| {
+        let active = VolumeRecord {
+            volume: record().active,
+            ..v3()
+        };
+        let mut held = records(1, active, vec![]);
+        (held.record.owner, held.record.standby) = (host(12), Some(host(13)));
+        held.record.spare = Some((made(), host(12)));
+        held.receipt = Some(Receipt {
+            phase: Phase::Created(made()),
+            ..crate::failover::loss::tests::receipt()
+        });
+        held.judgement.health = Some(Health::Lost);
+        change(&mut held);
+        let shards = [(row(1, ShardState::Protected, None), Some(held))];
+        build(&hosts, &shards, &mut Memory::default(), &wide(), 5).needs
+    };
+    let phase = |held: &mut ShardRecords, phase, attempt| {
+        held.record.spare = None;
+        let receipt = held.receipt.as_mut().unwrap();
+        (receipt.phase, receipt.attempt) = (phase, attempt);
+    };
+    assert_eq!(needs(&|_| {}), [0, 0], "the attempt's flip serves the need");
+    let next = needs(&|held| phase(held, Phase::Open, 2));
+    assert_eq!(next, [0, 0], "the attempt behind one that detached");
+    for first in [Phase::Open, Phase::Issued] {
+        let counted = needs(&|held| phase(held, first, 1));
+        assert_eq!(counted, [1, 0], "no attempt has detached: {first:?}");
+    }
+    let held = needs(&|held| held.receipt.as_mut().unwrap().held = true);
+    assert_eq!(held, [1, 0], "a held attempt flips nothing");
+    let ended = needs(&|held| held.receipt = None);
+    assert_eq!(ended, [1, 0], "no attempt runs");
+    let healthy = needs(&|held| {
+        phase(held, Phase::Open, 2);
+        held.judgement.health = Some(Health::Available);
+    });
+    assert_eq!(healthy, [1, 0], "the shard enrolls beside the receipt");
+    let live = needs(&|held| {
+        let owner = held.record.owner;
+        let mut events = held.active.events.iter_mut();
+        let entry = events.find(|event| event.host == owner).unwrap();
+        entry.kind = EventKind::Ended;
+        held.record.standby = Some(host(16));
+    });
+    assert_eq!(live, [0, 1], "a need that no ended standby left");
 }
 
 /// A replacement receipt counts under its phase, open, issued or created, and as held while an operator hold stands,
@@ -2370,7 +2443,8 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
 fn a_next_lsn_past_the_limit_seals_at_the_limit() {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
     use crate::net::ownership::session_of;
-    const LIMIT: u64 = (1 << 32) - 1;
+    const LIMIT: u64 = (1 << 48) - 1;
+    const NARROW: u64 = (1 << 32) - 1;
     let session = session_of(u32::try_from(record().generation.get()).unwrap(), 2);
     let ending_at = |end: u64| {
         let mut records = records(5, v3(), vec![]);
@@ -2394,10 +2468,12 @@ fn a_next_lsn_past_the_limit_seals_at_the_limit() {
         [(row(5, ShardState::Protected, None), Some(records))]
     };
     for (end, used, why) in [
+        (NARROW, NARROW, "a chain that ends at 2^32 - 1"),
+        (NARROW + 1, NARROW + 1, "a chain that ends at 2^32"),
         (LIMIT - 1, LIMIT - 1, "a chain that ends below the limit"),
         (LIMIT, LIMIT, "a chain that ends at the limit"),
         (LIMIT + 1, LIMIT, "a chain that ends one past the limit"),
-        ((1 << 48) - 1, LIMIT, "a chain that ends at 2^48 - 1"),
+        (u64::MAX, LIMIT, "a chain that ends at 2^64 - 1"),
     ] {
         let part = build(&[], &ending_at(end), &mut Memory::default(), &wide(), 5);
         assert_eq!(part.budgets.lsn, known(used, LIMIT), "{why}");

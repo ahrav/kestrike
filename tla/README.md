@@ -355,7 +355,7 @@ grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
-under current authority. An ended fill drains until its own writes end. Device
+under current authority on a volume that is not lost. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
@@ -369,7 +369,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 
@@ -403,7 +403,7 @@ whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
 |---|---|
-| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict and current authority. |
+| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict, current authority and a volume that is not lost. |
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
@@ -429,7 +429,7 @@ after an accepted submit, a header-only publication, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, issue a
+authority or on a lost volume, hand off an unverified chunk or a chunk after `Done`, issue a
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a
@@ -1103,7 +1103,8 @@ of either loop outlast its tick, with no restart, no abandon and no wait
 ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
 pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
-no wait ahead of the fence (`LOSS_FENCE_LATE`). `loss-fence-turning` checks the
+no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
+`LfNoFlipBehindLateWitness`, which holds at that bound. `loss-fence-turning` checks the
 same bounds with the loss evidence turning (`LOSS_FENCE_TURNING`), the
 configuration under which the model's earlier origin on a moved read, that
 survey's time, violates `FlipBehindDetaches` in 27 states. The liveness pair
@@ -1297,14 +1298,15 @@ The model abstracts these things, and each bounds what a pass shows:
     its flip a further settle period: 310 and 610 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
-    `ZoneLoop::promote` reads the loop's clock (`LoopClock`) ahead of the
-    barrier and ahead of each request, and sends none from a tick on. A thread
+    `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the
+    barrier and ahead of each request, and sends none from a tick past its
+    survey's time on. A thread
     that stands still between that last read and the send is held by no check,
     and the request's one deadline starts just before its send
     (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).
-  - `Reconciler::barred_stands` rereads the receipt and the shard record, and
-    the displaced volume's record for a takeover's mark, ahead of each request,
-    and stops the batch where either version moved or the mark stands. A loop
+  - `Reconciler::barred_stands` rereads the receipt, the shard record and the
+    displaced volume's record ahead of each request, and stops the batch where
+    one of the three stands past the version the barrier wrote. A loop
     can settle over clean listings with no write of any of the three, so the
     reread passes until that loop's flip commits. At most one request of the
     paused batch goes out behind the commit, the one whose reread stood ahead
@@ -1530,12 +1532,25 @@ The model abstracts these things, and each bounds what a pass shows:
   request of tick 1 whose barrier stands at tick 0 falls inside it. A renewal
   with no moved shard read keeps its origin and can still flip at tick 3.
   `loss-fence-late`, to tick 4, reaches a flip behind the flipping loop's own
-  detach of tick 1, and none behind a detach of tick 2 or later.
+  detach of tick 1, and none behind a detach of tick 2 or later. It reaches no
+  flip whose fence read its witness later than its survey and behind another
+  loop's detach: the case checks `LfNoFlipBehindLateWitness`, whose ghost
+  `behind` records each such read, and the property holds to tick 4. The
+  pending origin puts the earliest such flip at tick 5. So the case shows
+  that no such flip stands inside that detach's settle by tick 4, and nothing
+  of a flip behind it.
 - A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
   made again over a moved version, takes no first listing until its loop's
   next survey raises the origin to that survey's time plus a tick (`Unkept`,
   `Fencing`'s `pending`). So its settle covers a witness read later than its
-  survey, behind another loop's detach. The other cases leave it out
+  survey, behind another loop's detach. A run of `loss-fence-late` to tick 5
+  reaches such a flip and keeps `Safety`; no lane holds it, since the loss
+  fence's cases already pass the lane's allowance on its runner class. The
+  configuration is the one the runner writes for `loss-fence-late`, with
+  `MaxTime = 5`: TLC reports `LfNoFlipBehindLateWitness` violated by a trace of
+  27 states whose last step is `Land`, and without that property it finds no
+  error in 9,085,804 distinct states (the tlaplus `v1.8.0` build of
+  2026-12-24). The other cases leave the pending origin out
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
   between the survey and its witness's read is outside every other case. No
@@ -1555,6 +1570,19 @@ The model abstracts these things, and each bounds what a pass shows:
   `barrier-skips-receipt` removes the version check and the held check
   together. A reread checks the versions alone, and a hold moves the
   receipt's.
+- The barrier of the code has a third write, which ends the entry of each host
+  but the owner that the step detaches, and each reread holds the displaced
+  record to the version of that write (`Reconciler::end_named`,
+  `Reconciler::barred_stands`). The model leaves both out. An ended entry stays
+  bound, so the third write changes nothing the model's listings or witnesses
+  compare. Where either check refuses, the code sends no request; the model
+  sends it, and a run in which that request takes no effect stands for the
+  code's. So the model's runs hold every order of the code's requests and
+  more. The order between that write and a takeover's mark is outside the
+  model, and `failover/zone_loop_tests/replace_closure.rs` runs it.
+- The withdrawal of an attempt over a volume that reads available again, and
+  the rejection of its replacement, have no step. The withdrawal makes the
+  writes of `Abandon`.
 - A same-volume takeover, the reach of the shard record and the volume's
   retirement behind the flip are outside the model; `End` changes no bound
   entry.

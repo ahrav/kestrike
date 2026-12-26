@@ -15,6 +15,7 @@ use crate::failover::zone_loop::disks::{DiskRecords, NoDisk};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{ShardView, Source, ZoneView};
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Survey, Zone};
+use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::status::Exposure;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::{Key, StoreError};
@@ -113,7 +114,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         stuck: &BTreeSet::new(),
         overdue: &BTreeSet::new(),
         silent: &BTreeSet::new(),
-        silenced: &BTreeSet::new(),
+        slots: &Slots::default(),
         units: &[],
         withheld: &BTreeMap::new(),
         unissued: &BTreeMap::new(),

@@ -118,6 +118,11 @@ impl Role {
     /// past the spacing. After a refresh it reads `clock` again and checks
     /// the credentials against that reading.
     ///
+    /// A refresh whose wait is zero under `deadline` fails as `TimedOut`
+    /// and leaves the last refresh's deadline and start in place: the
+    /// deadline check compares against that deadline and the spacing
+    /// check measures from that start.
+    ///
     /// # Errors
     ///
     /// `keys` returns the refresh's error kind, `InvalidData` for a fetched
@@ -144,9 +149,15 @@ impl Role {
         });
         let attempted = left.is_some() && (self.attempted == Some(deadline) || spaced);
         if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
-            self.attempted = Some(deadline);
-            self.begun = Some(now);
-            let refreshed = fetch(self.endpoint, deadline, left.is_some(), &self.helpers);
+            let start = Instant::now();
+            let wait = refresh_wait(deadline.saturating_duration_since(start), left.is_some());
+            let refreshed = if wait.is_zero() {
+                Err(io::ErrorKind::TimedOut)
+            } else {
+                self.attempted = Some(deadline);
+                self.begun = Some(now);
+                fetch(self.endpoint, start, wait, &self.helpers)
+            };
             now = clock.now();
             match refreshed.and_then(|held| {
                 if held.remaining(now).is_zero() {
@@ -193,15 +204,10 @@ impl Role {
 /// read's own error.
 fn fetch(
     endpoint: SocketAddr,
-    deadline: Instant,
-    held: bool,
+    start: Instant,
+    wait: Duration,
     helpers: &Workers,
 ) -> Result<Held, io::ErrorKind> {
-    let start = Instant::now();
-    let wait = refresh_wait(deadline.saturating_duration_since(start), held);
-    if wait.is_zero() {
-        return Err(io::ErrorKind::TimedOut);
-    }
     let cutoff = start + wait;
     let limits = Limits {
         io: wait,

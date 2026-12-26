@@ -1041,7 +1041,7 @@ pub(super) fn peer_flip(
     let mut peer = peer(cell);
     let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
-    let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
+    let witness = peer.displacement(&gate, shard(1), target, spare, &peers, &[])?;
     let listings = witness.emptied([S, 2 * S]);
     let timing = Settle {
         requested: 0,
@@ -3883,6 +3883,7 @@ fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let before = [cell.shard(1), cell.shard(3)];
     let owner = before[0].owner;
     assert_eq!(before[1].owner, owner);
@@ -4969,6 +4970,42 @@ fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_kn
     }
 }
 
+/// The final entry of a hold on a collided or metadata-failed load lists its volume as every entry of that volume
+/// does: beside a known attachment gauge, the second report of one boot that holds such an entry of the debt's
+/// volume ends the debt, and the first leaves it.
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_holds_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        requested(&mut cell);
+        let generation = cell.shard(1).generation.get();
+        let held = held_unrefused(&entry(first.as_str(), 1, generation, 1), ending);
+        let listing = |cell: &mut Cell| {
+            cell.survey_of(|at| match crate::failover::sim::host(at) == owner {
+                true => vec![held],
+                false => Vec::new(),
+            })
+        };
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, None)],
+            "{ending:?}: the first report"
+        );
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, Some(owner))],
+            "{ending:?}: the boot's second report"
+        );
+    }
+}
+
 #[test]
 fn a_named_spare_its_host_reports_owes_no_slot_on_the_surveys_behind_the_count() {
     use crate::failover::report::RecordedRole;
@@ -5309,7 +5346,7 @@ fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
 
 /// A healthy listed volume with a layout tag. `Some(host)` gives it a record that names shard 1 and holds
 /// `host`'s one attach event; `None` leaves it with no record.
-fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
+pub(super) fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
@@ -6331,6 +6368,7 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
 fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation() {
     let mut cell = Cell::with(2, 3, true, super::config::config_of(8).validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let lost = cell.shard(1);
     let standby = lost.standby.unwrap();
     let census = super::actuate::census_of(cell.store()).unwrap();
@@ -7045,7 +7083,9 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
     let (mut cell, lost) = lost_zone();
     let first = lost.active;
     for _ in 0..FLIP_TICKS {
-        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
         cell.tick();
         if flipped(&cell, &lost) {
             break;
@@ -7172,6 +7212,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
 
 #[test]
 fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for listed in [true, false] {
         let (mut cell, lost) = lost_zone();
         let first = lost.active;
@@ -7237,7 +7278,7 @@ fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volume
         if flipped(&cell, &lost) {
             break;
         }
-        if cell.shard(1).spare.is_some() {
+        if cell.zone.fence_kept(shard(1)).is_some() {
             fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
         }
         cell.tick();
@@ -7673,7 +7714,10 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 1) {
+            if !moved(&cell, 1) && cell.zone.fence_kept(shard(1)).is_none() {
+                *cell.hook.borrow_mut() = None;
+                *cell.after.borrow_mut() = None;
+            } else if !moved(&cell, 1) {
                 let first = Some(Key::Shard(shard(1)));
                 fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
@@ -8515,5 +8559,7 @@ mod attach_host;
 mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_foreign.rs"]
+mod foreign;
 #[path = "replace_stage.rs"]
 mod stage;

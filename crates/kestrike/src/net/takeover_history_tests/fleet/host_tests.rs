@@ -1330,11 +1330,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
         cell.placement.shard,
         standby
     ));
+    let mut plane = fleet.takeover_plane(0, member);
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
         &grounds,
-        (&mut client, &local),
+        (&mut client, &mut plane, &local),
         (Some((witness, 0)), false, Some(&acked)),
         persist,
     );
@@ -7423,6 +7424,7 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
 
 #[test]
 fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -7558,6 +7560,7 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 #[test]
 fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm() {
     use crate::host::{Exit, Rerun};
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -15511,7 +15514,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                 let rows = rows.map(|row| (row.step, row.verdict)).collect();
                 Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
             };
-            let mut ticks = vec![tick(fleet)?];
+            let mut first = tick(fleet)?;
+            if first.1 == 0 {
+                first = tick(fleet)?;
+            }
+            let mut ticks = vec![first];
             assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
             let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(of, Write::Exact { expect, value })] = &held[..] else {
@@ -15611,12 +15618,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));

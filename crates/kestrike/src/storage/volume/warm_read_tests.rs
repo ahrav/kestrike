@@ -2293,7 +2293,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         ..layout
     };
     let probe = large(usize::MAX / 2);
-    let guard = super::Planned::of(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
+    let guard = super::Planned::on(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
         .unwrap()
         .charges()
         .1;
@@ -2385,7 +2385,7 @@ fn every_slot_read_holds_a_window_charge_and_every_destination_job_a_guard_charg
         &fenced(&[]),
     )
     .unwrap();
-    let guard = super::Planned::of(&sourced(), (IO_UNIT as u32, BUFFER), &source)
+    let guard = super::Planned::on(&sourced(), (IO_UNIT as u32, BUFFER), &source)
         .unwrap()
         .charges()
         .1;
@@ -2642,7 +2642,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             )
             .unwrap()
         };
-        let envelope = super::Planned::of(
+        let envelope = super::Planned::on(
             &storage,
             (IO_UNIT as u32, BUFFER),
             &source(&authority(false).session).unwrap(),
@@ -2657,11 +2657,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             envelope + cells * command,
             "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
         );
-        let attach = |limit: usize| {
+        let spare = sourced();
+        let attach = |storage, limit: usize| {
             let (disk, control) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
             let mut budget = EngineBudget::new(limit);
             let attached = Volume::attach(
-                &storage,
+                storage,
                 &buffers,
                 disk,
                 ScriptedClock::trusted(),
@@ -2672,13 +2673,41 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             );
             (attached.map_err(|(error, _)| error), budget, control)
         };
-        let (refused, budget, _) = attach(expected - 1);
+        let cold = charge(false);
+        let (refused, budget, _) = attach(&spare, cold - 1);
         assert!(
             matches!(refused, Err(super::super::AttachError::Envelope(_))),
-            "a budget one byte short refuses"
+            "a budget one byte short of the cold plan refuses"
         );
         assert_eq!(budget.used(), 0, "a refused attach charges nothing");
-        let (attached, budget, control) = attach(expected);
+        let (held, budget, control) = attach(&spare, expected - 1);
+        let mut volume =
+            held.expect("a budget one byte short of the warm plan holds the cold plan");
+        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        assert_eq!(
+            (
+                budget.used(),
+                volume.budget.limit(),
+                volume.metadata.commands.len()
+            ),
+            (cold, 0, reads),
+            "the cold plan's charge and cells"
+        );
+        load(&mut volume, &control);
+        let refusal = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+        let warm = volume.recovery_report().warm;
+        assert_eq!(
+            (volume.metadata_outcome(), warm.cause, warm.cold_root),
+            (refusal, Some(LoadCause::Limit), true)
+        );
+        let past = super::tests::past_the_root_gate(&volume, &control);
+        assert_eq!(
+            (past, resident(&spare)),
+            (0, 0),
+            "no read past the root probes"
+        );
+        drop(volume);
+        let (attached, budget, control) = attach(&storage, expected);
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),
@@ -2710,7 +2739,7 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
     let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
     let planned = |covered: &[[u8; 32]]| {
         let source = WarmSource::new(&record, layout, &session, &fenced(covered)).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         (planned.envelope, source.coverage.heap_bytes())
     };
     let ((cold, bare), (held, tables)) = (planned(&[]), planned(&keys));
@@ -2720,6 +2749,64 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
         tables - bare,
         "the envelope grows by the bytes the copy's tables grew"
     );
+}
+
+#[test]
+fn an_attach_over_the_cold_plan_retains_the_source_with_an_empty_coverage() {
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    let buffers = arena_maintaining(4, 4096);
+    let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
+    let covered = fenced(&keys);
+    let (tables, bare) = (covered.heap_bytes(), fenced(&[]).heap_bytes());
+    assert!(
+        tables > bare,
+        "premise: held intervals grow the copy's tables"
+    );
+    let authority = || {
+        let mut authority = crate::storage::ServingAuthority::fixture();
+        let record = manifest(named, 0, &[], authority.session.generation().get());
+        authority.warm =
+            WarmSource::new(&record, layout, &authority.session, &covered).map(Box::new);
+        authority
+    };
+    let attach = |short: usize| {
+        let storage = sourced();
+        let (disk, _) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
+        let clock = ScriptedClock::trusted();
+        let warm = Volume::attach_charge(
+            &storage,
+            &buffers,
+            &disk,
+            &*clock,
+            &authority(),
+            DEPTH,
+            TICK,
+        )
+        .unwrap();
+        let mut budget = EngineBudget::new(warm - short);
+        let attached = Volume::attach(
+            &storage,
+            &buffers,
+            disk,
+            clock,
+            authority(),
+            DEPTH,
+            TICK,
+            &mut budget,
+        );
+        let volume = attached.map_err(|(error, _)| error).expect("a plan fits");
+        let held = volume.metadata.warm_source.as_ref().expect("a source");
+        let intervals = keys
+            .iter()
+            .map(|key| held.0.coverage.intervals_of(key).len());
+        (
+            volume.budget.limit() > 0,
+            held.0.coverage.heap_bytes(),
+            intervals.sum::<usize>(),
+        )
+    };
+    assert_eq!(attach(0), (true, tables, keys.len()), "the warm plan");
+    assert_eq!(attach(1), (false, bare, 0), "the cold plan");
 }
 
 #[test]
@@ -2772,7 +2859,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
     let counted = |ancestry: &[Suffix]| {
         let record = manifest(named, 0, ancestry, session.generation().get());
         let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let reader = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
@@ -2810,7 +2897,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let record = manifest(named, 0, &[], session.generation().get());
     let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
     let read_len = 2 * IO_UNIT as u64;
-    let planned = super::Planned::of(&storage, (read_len as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(&storage, (read_len as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, read_len);
     let index = storage.index().unwrap();
     let mut reader = super::super::super::checkpoint::SlotReader::with_read_len(
@@ -2837,8 +2924,9 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let destinations = planned.destinations;
     let lanes = storage.recovery.helpers.max(1) as usize;
     let payload_units = storage.pool().descriptor().geometry.payload_units();
+    let slots = storage.pool().descriptor().slot_count;
     let load = (
-        layout.entries as usize,
+        (layout.entries as usize).min(slots),
         (reads + 1) * destinations + (reads - 1),
         destinations,
     );
@@ -2914,7 +3002,7 @@ fn split_compact(
     let authority = crate::storage::ServingAuthority::fixture().session;
     let record = manifest(named, 0, &[], authority.generation().get());
     let source = WarmSource::new(&record, layout, &authority, &fenced(&[])).unwrap();
-    let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, IO_UNIT as u64);
     let mut slot = super::super::super::checkpoint::SlotReader::with_read_len(
         (Crc32c::detect(), write),
@@ -2955,7 +3043,7 @@ fn split_compact(
         let named = NamedCheckpoint { units, ..named };
         let record = manifest(named, 0, &[], authority.generation().get());
         let source = WarmSource::new(&record, wide, &authority, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let opened = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), write),
             &wide,

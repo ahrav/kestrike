@@ -154,7 +154,7 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 #[cfg(kestrike_lab)]
 pub use gate::LabQualification;
-pub use incarnation::{Incarnated, incarnate};
+pub use incarnation::incarnate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
@@ -170,6 +170,8 @@ pub use serve::{
 
 #[cfg(test)]
 mod agent_composed_tests;
+#[cfg(test)]
+mod agent_hosts_tests;
 #[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]

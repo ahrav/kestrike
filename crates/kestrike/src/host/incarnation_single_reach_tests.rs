@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::{
-    Announce, Composition, Device, Held, Incarnated, Opening, Single, Waiting, incarnate, standby,
+    Announce, Composition, Device, Held, Opening, Single, Waiting, incarnate, standby,
 };
 use super::unheld_park::{fired, refused_parked, sealed, watched};
 use super::{Wire, attachment, inline, linked};
@@ -319,6 +319,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         witness_us: &mut || 0,
         window_us: 0,
         persist: &mut |_| panic!("an owner role persists through its sequence"),
+        attached: &mut || panic!("an owner role asks no attachment"),
         record: &mut lines,
         sink: &mut sink,
         opens: &mut opens,
@@ -415,7 +416,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         parks % 2 == 0
     };
     let gate = HostGate::qualified();
-    let incarnated = inline(|| {
+    let ending = inline(|| {
         incarnate(
             (&gate, StandbyGate::qualified()),
             composition,
@@ -426,9 +427,6 @@ fn incarnation_over<C: Connect<SimDisk>>(
             park,
         )
     });
-    let Incarnated::Ended(ending) = incarnated else {
-        panic!("an owner role ends its incarnation");
-    };
     assert_eq!(opened.into_inner().as_ref(), Some(&ending.open));
     let healthy = turns.borrow().iter().map(|turn| turn.healthy).collect();
     Ran {
@@ -968,7 +966,7 @@ fn suffixed(record: ShardRecord) -> ShardRecord {
 }
 
 fn past_the_last_lsn() -> (Shared, Locals) {
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{NARROW_LIMIT, ending_at, plant_chain};
     let label = Label {
         state: LabelState::Committed,
         id: crate::storage::FormatId([0x5a; 16]),
@@ -977,7 +975,7 @@ fn past_the_last_lsn() -> (Shared, Locals) {
         label: Some(label),
         ..record
     });
-    let past = ending_at(shard_now(&store), crate::storage::LSN_LIMIT + 9);
+    let past = ending_at(shard_now(&store), NARROW_LIMIT + 9);
     plant_chain(&store, &past);
     (store, local)
 }
@@ -996,6 +994,7 @@ fn raced_and_unread(store: &Shared) {
 fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_report() {
     use RecoveryKind::{Fresh, Restart};
     use SingleReachCheck as C;
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let named = |session| NamedCheckpoint {
         session,
         ..named_checkpoint()
@@ -1174,7 +1173,7 @@ fn an_early_end_keeps_its_cause_where_the_admission_s_drop_unwinds() {
         (
             named(one, false),
             Drive::Stops,
-            Cause::Exit(unwound.clone()),
+            Cause::Exit(Exit::Fault(super::super::UNSERVED.to_owned())),
             "an unnamed role",
         ),
     ];
@@ -1258,6 +1257,7 @@ fn standby_alone<C: Connect<SimDisk>>(
         now: || -> u64 { panic!("a refused branch reads no witness clock") },
         window_us: 0,
         persist: |_| panic!("a refused branch persists nothing"),
+        attached: &mut || panic!("a refused branch asks no attachment"),
     };
     let device = Device {
         connect,
@@ -1269,7 +1269,7 @@ fn standby_alone<C: Connect<SimDisk>>(
         (&HostGate::qualified(), &StandbyGate::qualified()),
         (&link, run(2)),
         (&fixed, &unbound),
-        (&mut client, &local),
+        (&mut client, &mut fresh_tests::plane(), &local),
         device,
         Box::new(ZeroClock),
         &mut status,

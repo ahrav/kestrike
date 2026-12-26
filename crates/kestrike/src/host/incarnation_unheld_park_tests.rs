@@ -858,7 +858,8 @@ fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
             .cloned();
         let volume = VolumeRecord::decode(&item.unwrap().value).unwrap();
         let waiting = (&standby, inputs().shard(), run(1));
-        let status = crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None);
+        let status =
+            crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None, false);
         let entry = VolumeEntry {
             phase: Some(status.phase),
             ..status.entry.unwrap()

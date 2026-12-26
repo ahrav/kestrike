@@ -376,7 +376,8 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
     /// `read_volume` also returns `Unlisted` when `capacity` rejects the
     /// row's `size` or `stated_layout` rejects the row's `tagSet`.
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
-        one_volume(&mut self.client, &volume, listed_layout)
+        let deadline = self.client.deadline_from_now();
+        one_volume(&mut self.client, &volume, deadline, listed_layout)
     }
 }
 

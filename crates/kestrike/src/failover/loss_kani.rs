@@ -316,6 +316,7 @@ mod verification {
             instance: kani::any::<bool>().then(|| binding_of_either_instance().instance),
         };
         ShardRecords {
+            receipt_version: None,
             record: *record,
             active: VolumeRecord {
                 volume: record.active,

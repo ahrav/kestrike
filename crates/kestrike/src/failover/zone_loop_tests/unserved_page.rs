@@ -449,6 +449,7 @@ fn a_shard_whose_volume_reads_impaired_is_served_while_its_owner_serves() {
 
 #[test]
 fn a_foreign_name_on_the_active_volume_is_the_row_s_blocker_where_the_plan_gave_none() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use super::observe::{condition, error, volume};
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
@@ -473,6 +474,8 @@ fn a_foreign_name_on_the_active_volume_is_the_row_s_blocker_where_the_plan_gave_
         assert_eq!(row.blocker, Some(expected), "{:?}", row.state);
         let replacing = matches!(row.state, ShardState::Replacing { .. });
         assert_eq!(replacing, ticks == 2, "{:?}", row.state);
+        let calls = cell.fixture.world.provider.calls;
+        assert_eq!((super::replace::receipt(&cell, 1), calls), (None, 0));
         let foreign = tick.part.blockers[Blocker::ForeignVolume.position()];
         assert_eq!(foreign, u32::from(expected == Blocker::ForeignVolume));
     }
