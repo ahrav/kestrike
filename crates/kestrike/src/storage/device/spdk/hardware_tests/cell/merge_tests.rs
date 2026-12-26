@@ -3943,6 +3943,13 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
         let merges = ["first", "second"].map(|_| {
             state::publish(&run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
             let (exit, record) = merging(run.path(), &units, None);
+            let stored = read(run.path(), RECORD).unwrap();
+            let stored: Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(stored, record, "{order:?}");
+            let listed = record["units"].as_array().unwrap().iter();
+            let listed: Vec<_> = listed.map(|unit| unit["state"].as_str()).collect();
+            let states: Vec<_> = units.iter().map(|unit| unit.to_str()).collect();
+            assert_eq!(listed, states, "the record that the next merge reads");
             let left = read(run.path(), CELL_SAMPLES);
             (exit, record["refusal"].clone(), left)
         });
