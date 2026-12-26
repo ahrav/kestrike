@@ -156,37 +156,44 @@ fn a_panic_after_a_marks_unlink_leaves_the_name_vacant_and_the_mark_uncounted() 
     assert_eq!(listing(&case.evidence), [COPY]);
 }
 
-/// A stall of 3 s between the request's monotonic reading and its wall reading moves the window
-/// that shows the stop 3 s later: a user's shutdown dated 4 s before the stop call's second shows
-/// the stop without the stall, and with it the run aborts with cause `stop-not-shown`.
+pub(crate) fn stall_before_the_requests_wall_reading(case: &Case, stall: f64) {
+    let readings = Cell::new(0);
+    case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
+        let quiet = state.log.last().is_some_and(|l| {
+            l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
+        });
+        if quiet && state.stops().is_empty() {
+            readings.set(readings.get() + 1);
+            if readings.get() == 3 {
+                state.t += stall;
+            }
+        }
+    }));
+}
+
 #[test]
-fn a_stall_before_the_requests_wall_reading_moves_the_window_later() {
+fn a_stall_before_the_requests_wall_reading_moves_no_end_of_the_window() {
     for stall in [0.0, 3.0] {
         let mut case = Case::new("window-stall");
         case.plane.borrow_mut().transition_offset = -4;
-        let readings = Cell::new(0);
-        case.plane.borrow_mut().ticking = Some(Rc::new(move |state: &mut State| {
-            let quiet = state.log.last().is_some_and(|l| {
-                l.op == ALARMS && l.time.is_some() && !l.marks.iter().any(|m| m == "stop")
-            });
-            if quiet && state.stops().is_empty() {
-                readings.set(readings.get() + 1);
-                if readings.get() == 3 {
-                    state.t += stall;
-                }
-            }
-        }));
-        if stall == 0.0 {
-            let code = case.run();
-            assert_eq!(code, 0, "{}", case.output());
-            continue;
+        stall_before_the_requests_wall_reading(&case, stall);
+        assert_eq!(case.run(), 0, "{stall}: {}", case.output());
+
+        for outside in [-7, 6] {
+            let mut case = Case::new("window-stall-outside");
+            case.plane.borrow_mut().transition_offset = outside;
+            stall_before_the_requests_wall_reading(&case, stall);
+            let found = case.assert_aborted(
+                "stop-not-shown",
+                &["roles", "stop", "abort"],
+                None,
+                Some("does not show the request"),
+            );
+            assert_eq!(
+                text_of(&found["abort"], "cause"),
+                "stop-not-shown",
+                "{stall} {outside}"
+            );
         }
-        let found = case.assert_aborted(
-            "stop-not-shown",
-            &["roles", "stop", "abort"],
-            None,
-            Some("does not show the request"),
-        );
-        assert_eq!(text_of(&found["abort"], "cause"), "stop-not-shown");
     }
 }

@@ -12,7 +12,8 @@ use std::vec::Vec;
 
 use crate::{
     rte_eth_dev_get_port_by_name, spdk_nvme_transport_id, spdk_nvme_transport_id_parse,
-    spdk_sys_log_disable_syslog, spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
+    spdk_sys_log_disable_syslog, spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_stream,
+    spdk_sys_log_take,
 };
 
 type Render = unsafe extern "C" fn(*mut c_void, *const c_void, *const *const c_void) -> c_int;
@@ -35,6 +36,14 @@ unsafe extern "C" {
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
     fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32)
     -> c_int;
+    #[link_name = "stderr"]
+    static mut C_STDERR: *mut c_void;
+    fn flockfile(stream: *mut c_void);
+    fn funlockfile(stream: *mut c_void);
+    fn atexit(handler: extern "C" fn()) -> c_int;
+    fn _exit(status: c_int) -> !;
+    fn getrlimit(resource: c_int, limit: *mut [u64; 2]) -> c_int;
+    fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -513,9 +522,7 @@ fn a_write_child_prints_a_line_within_the_limit_outside_a_hold() {
     if std::env::var_os(MARKER).is_none() {
         return;
     }
-    unsafe { spdk_sys_log_disable_syslog() };
-    hold();
-    release();
+    installed();
     let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
     read.set_nonblocking(true).unwrap();
     let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
@@ -607,9 +614,7 @@ fn an_errno_child_reads_errno_behind_an_unheld_line() {
     if std::env::var_os(MARKER).is_none() {
         return;
     }
-    unsafe { spdk_sys_log_disable_syslog() };
-    hold();
-    release();
+    installed();
     said(ERROR, c"first");
     let line = c"unheld\n";
     // SAFETY: `__errno_location` returns a valid, writable pointer to the calling thread's `errno`.
@@ -675,9 +680,7 @@ fn a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold() {
     if std::env::var_os(MARKER).is_none() {
         return;
     }
-    unsafe { spdk_sys_log_disable_syslog() };
-    hold();
-    release();
+    installed();
     let (read, write) = std::os::unix::net::UnixDatagram::pair().unwrap();
     let asked: c_int = 1;
     let mut buffer: c_int = 0;
@@ -698,31 +701,34 @@ fn a_parts_child_prints_lines_above_a_datagram_s_limit_outside_a_hold() {
         PART < buffer && buffer < PARTED,
         "premise: a send buffer of {buffer} bytes takes a part and refuses the line's text"
     );
+    let dpdk = format!("{}\n", "d".repeat(6000));
+    let whole = format!("{SAID}{}\n{dpdk}one\ntwo\n", "s".repeat(PARTED));
+    let sent = STAMP + whole.len();
+    read.set_read_timeout(Some(LIMIT)).unwrap();
     let reader = std::thread::spawn(move || {
         let (mut parts, mut part) = (Vec::new(), std::vec![0u8; 2 * PARTED]);
-        loop {
+        let mut received = 0;
+        while received < sent {
             let len = read.recv(&mut part).unwrap();
-            if &part[..len] == b"end" {
-                return parts;
-            }
             parts.push(part[..len].to_vec());
+            received += len;
         }
+        parts
     });
     let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
     // SAFETY: Both descriptors are open. Descriptor 2 is managed outside `OwnedFd`, so `dup2` can replace it.
     assert_eq!(unsafe { dup2(write.as_raw_fd(), 2) }, 2);
     said(ERROR, &CString::new("s".repeat(PARTED)).unwrap());
-    let dpdk = format!("{}\n", "d".repeat(6000));
     dpdk_said(&dpdk);
+    dpdk_said("one\ntwo\n");
+    let parts = reader.join().unwrap();
     // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
     assert_eq!(unsafe { dup2(saved.as_raw_fd(), 2) }, 2);
-    write.send(b"end").unwrap();
-    let parts = reader.join().unwrap();
     let joined = String::from_utf8(parts.concat()).unwrap();
-    let whole = format!("{SAID}{}\n{dpdk}", "s".repeat(PARTED));
     assert_eq!(joined.get(STAMP..), Some(&*whole), "the parts joined");
     let sizes: Vec<usize> = parts.iter().map(Vec::len).collect();
     assert!(sizes.iter().all(|&size| size <= PART), "{sizes:?}");
+    assert!(parts.ends_with(&[b"one\n".to_vec(), b"two\n".to_vec()]));
 }
 
 /// The child sets its datagram socket's send buffer to Linux's minimum, where one write of a line's text fails whole. Each line reaches standard error in parts of at most `PIPE_BUF` bytes that join to the line.
@@ -773,13 +779,12 @@ fn a_cross_child_logs_through_dpdk_from_a_format_beside_a_dpdk_writer() {
 fn a_format_that_logs_through_dpdk_outside_a_hold_returns_beside_a_dpdk_writer() {
     let stderr = converting_child_stderr(CROSS_CHILD);
     let whole = format!("{SAID}{}rendered\n", "x".repeat(LONG));
-    let native = format!("{FROM_WRITER}{FROM_FORMAT}");
-    assert_eq!(stderr.get(..native.len()), Some(&*native), "{stderr:?}");
-    assert_eq!(
-        stderr.get(native.len() + STAMP..),
-        Some(&*whole),
-        "{stderr:?}"
-    );
+    let (said, native): (Vec<&str>, Vec<&str>) = stderr
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with('['));
+    assert_eq!(native, [FROM_WRITER, FROM_FORMAT], "{stderr:?}");
+    assert_eq!(said.len(), 1, "{stderr:?}");
+    assert_eq!(said[0].get(STAMP..), Some(&*whole), "{stderr:?}");
 }
 
 const LIMIT_CHILD: &str = "log_tests::a_limit_child_offers_a_line_at_the_buffer_s_last_byte";
@@ -897,4 +902,462 @@ fn a_threads_child_holds_from_two_threads_and_logs_from_five() {
 #[test]
 fn two_threads_start_one_hold_and_the_lines_of_five_threads_are_each_held_whole_in_their_order() {
     assert_eq!(child_stderr(THREADS_CHILD), "");
+}
+
+#[cfg(target_arch = "aarch64")]
+const WRITES: &str = "64 0x2 ";
+#[cfg(target_arch = "x86_64")]
+const WRITES: &str = "1 0x2 ";
+const O_NONBLOCK: c_int = 0o4000;
+const SIGTERM: u32 = 15;
+const RLIMIT_NOFILE: c_int = 7;
+#[cfg(not(spdk_sys_asan))]
+const RLIMIT_AS: c_int = 9;
+const RETURNS: Duration = Duration::from_secs(10);
+const QUEUE_BYTES: usize = 262_144;
+const QUEUE_LINES: usize = 4096;
+
+fn writing_task(other: &str) -> (std::path::PathBuf, String) {
+    let began = Instant::now();
+    loop {
+        for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+            let call = std::fs::read_to_string(task.path().join("syscall")).unwrap_or_default();
+            if call.starts_with(WRITES) && call != other {
+                return (task.path(), call);
+            }
+        }
+        if began.elapsed() >= RETURNS {
+            std::process::exit(3);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn returns(log: impl FnOnce() + Send + 'static) -> bool {
+    let (sent, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        log();
+        let _ = sent.send(());
+    });
+    done.recv_timeout(RETURNS).is_ok()
+}
+
+fn limited<T>(resource: c_int, soft: u64, body: impl FnOnce() -> T) -> T {
+    let mut entered = [0u64; 2];
+    // SAFETY: `getrlimit` writes `entered`, and both `setrlimit` calls read a live limit.
+    assert_eq!(unsafe { getrlimit(resource, &raw mut entered) }, 0);
+    let [_, hard] = entered;
+    assert_eq!(unsafe { setrlimit(resource, &[soft, hard]) }, 0);
+    let value = body();
+    assert_eq!(unsafe { setrlimit(resource, &raw const entered) }, 0);
+    value
+}
+
+struct Stalled {
+    reader: std::io::PipeReader,
+    filling: std::fs::File,
+    filled: usize,
+    saved: std::os::fd::OwnedFd,
+}
+
+impl Stalled {
+    fn begin() -> Self {
+        use std::io::Write;
+        use std::os::fd::{AsFd, AsRawFd};
+        use std::os::unix::fs::OpenOptionsExt;
+        let (reader, writer) = std::io::pipe().unwrap();
+        let again = format!("/proc/self/fd/{}", writer.as_raw_fd());
+        let mut filling = std::fs::OpenOptions::new();
+        filling.write(true).custom_flags(O_NONBLOCK);
+        let mut filling = filling.open(again).unwrap();
+        let mut filled = 0;
+        while let Ok(more) = filling.write(&[0u8; 4096]) {
+            filled += more;
+        }
+        let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+        // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+        assert_eq!(unsafe { dup2(writer.as_raw_fd(), 2) }, 2);
+        Self {
+            reader,
+            filling,
+            filled,
+            saved,
+        }
+    }
+
+    fn free(&mut self, len: usize) {
+        let mut filler = std::vec![1u8; len];
+        self.reader.read_exact(&mut filler).unwrap();
+        assert!(filler.iter().all(|byte| *byte == 0), "the filler");
+        self.filled -= len;
+    }
+
+    fn read(&mut self, len: usize) -> String {
+        self.free(self.filled);
+        let mut text = Vec::new();
+        while text.len() < len {
+            let mut part = std::vec![0u8; 4096];
+            let read = self.reader.read(&mut part).unwrap();
+            text.extend_from_slice(&part[..read]);
+        }
+        String::from_utf8(text).unwrap()
+    }
+
+    fn end(mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `saved` is open, and `dup2` repoints descriptor 2 at it.
+        assert_eq!(unsafe { dup2(self.saved.as_raw_fd(), 2) }, 2);
+        drop(self.filling);
+        let mut rest = Vec::new();
+        self.reader.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"", "the text behind the expected one");
+    }
+}
+
+fn installed() {
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+}
+
+const BEHIND_CHILD: &str = "log_tests::a_behind_child_holds_twice_behind_a_stalled_dpdk_line";
+
+#[test]
+fn a_behind_child_holds_twice_behind_a_stalled_dpdk_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let mut stalled = Stalled::begin();
+    let forward = std::thread::spawn(|| dpdk_said("stalled\n"));
+    writing_task("");
+    let kept = ["first\n", "second\n"].map(|line| {
+        hold();
+        let returned = returns(move || dpdk_said(line));
+        release();
+        (returned, taken(HELD))
+    });
+    let text = stalled.read("stalled\n".len());
+    stalled.end();
+    forward.join().unwrap();
+    assert_eq!(text, "stalled\n");
+    let expected = ["first\n", "second\n"].map(|line| (true, (String::from(line), 0)));
+    assert_eq!(kept, expected);
+}
+
+#[test]
+fn a_hold_behind_a_dpdk_line_stalled_outside_it_keeps_dpdk_s_lines() {
+    assert_eq!(child_stderr(BEHIND_CHILD), "");
+}
+
+const OVERFLOW_CHILD: &str = "log_tests::an_overflow_child_fills_the_queue_behind_a_stalled_line";
+
+#[test]
+fn an_overflow_child_fills_the_queue_behind_a_stalled_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let numbered = |from: usize, to: usize| (from..to).map(|line| format!("{line:05}\n"));
+    let sized = |lens: &[usize]| -> Vec<String> {
+        let line = |len: &usize| format!("{}\n", "b".repeat(len - 1));
+        lens.iter().map(line).collect()
+    };
+    let block = [1024; QUEUE_BYTES / 1024 - 1];
+    let last = QUEUE_LINES - 1;
+    let together: String = numbered(last, last + 4).collect();
+    let rows: [(Vec<String>, usize, &str); 4] = [
+        (numbered(0, last).chain([together]).collect(), 3, ""),
+        (sized(&[&block[..], &[1023, 1, 1]].concat()), 1, ""),
+        (sized(&[&block[..], &[1025, 1]].concat()), 2, ""),
+        (
+            numbered(0, last)
+                .chain(["part".into(), "\n".into()])
+                .collect(),
+            1,
+            "\n",
+        ),
+    ];
+    for (texts, dropped, ended) in rows {
+        let mut stalled = Stalled::begin();
+        dpdk_said("taken\n");
+        let (writer, first) = writing_task("");
+        let status = std::fs::read_to_string(writer.join("status")).unwrap();
+        let lines = texts.iter().flat_map(|text| text.split_inclusive('\n'));
+        let lines: Vec<&str> = lines.collect();
+        let kept = lines[..lines.len() - dropped].concat();
+        let count = format!("spdk-sys: the queue of DPDK's log lines dropped {dropped} lines\n");
+        let whole = format!("taken\n{kept}{ended}{count}behind\n");
+        let returned = returns(move || texts.iter().for_each(|text| dpdk_said(text)));
+        if !returned {
+            std::process::exit(4);
+        }
+        stalled.free(4096);
+        writing_task(&first);
+        dpdk_said("behind\n");
+        let text = stalled.read(whole.len());
+        stalled.end();
+        assert!(text == whole, "{dropped} dropped: {:?}", text.get(..200));
+        let blocked = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigBlk:\t"));
+        let blocked = u64::from_str_radix(blocked.unwrap(), 16).unwrap();
+        assert_ne!(blocked & (1 << (SIGTERM - 1)), 0, "the writer's signals");
+    }
+}
+
+#[test]
+fn a_full_queue_drops_and_counts_each_line_until_the_writer_takes_its_batch() {
+    assert_eq!(child_stderr(OVERFLOW_CHILD), "");
+}
+
+const EXIT_CHILD: &str = "log_tests::an_exit_child_ends_behind_queued_lines_and_an_unflushed_text";
+
+fn queued_lines() -> String {
+    let line = |line| format!("{line:05} {}\n", "q".repeat(32));
+    (1..QUEUE_LINES).map(line).collect()
+}
+
+#[test]
+fn an_exit_child_ends_behind_queued_lines_and_an_unflushed_text() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    queued_lines().split_inclusive('\n').for_each(dpdk_said);
+    // SAFETY: the shim's stream is open, and the text is NUL-terminated.
+    unsafe { fputs(c"unflushed".as_ptr(), spdk_sys_log_stream().cast()) };
+}
+
+#[test]
+fn an_exit_writes_the_queue_and_the_stream_s_unflushed_text() {
+    let whole = format!("{}unflushed", queued_lines());
+    let text = child_stderr(EXIT_CHILD);
+    assert!(text == whole, "{} of {}", text.len(), whole.len());
+}
+
+const HANDLER_CHILD: &str = "log_tests::a_handler_child_logs_from_an_exit_handler_ahead_of_a_hold";
+
+extern "C" fn logs_at_exit() {
+    queued_lines().split_inclusive('\n').for_each(dpdk_said);
+}
+
+#[test]
+fn a_handler_child_logs_from_an_exit_handler_ahead_of_a_hold() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    assert_eq!(unsafe { atexit(logs_at_exit) }, 0);
+    installed();
+}
+
+#[test]
+fn an_exit_writes_the_lines_of_an_exit_handler_registered_ahead_of_the_first_hold() {
+    let text = child_stderr(HANDLER_CHILD);
+    assert!(text == queued_lines(), "{} bytes", text.len());
+}
+
+const STUCK_CHILD: &str = "log_tests::a_stuck_child_ends_behind_a_stalled_dpdk_line";
+const DRAINED: Duration = Duration::from_secs(4);
+
+#[test]
+fn a_stuck_child_ends_behind_a_stalled_dpdk_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    std::mem::forget(Stalled::begin());
+    dpdk_said("stalled\n");
+    writing_task("");
+    std::thread::spawn(|| {
+        std::thread::sleep(DRAINED);
+        unsafe { _exit(5) }
+    });
+}
+
+#[test]
+fn an_exit_behind_a_stalled_standard_error_waits_one_second_for_the_queue() {
+    let began = Instant::now();
+    assert_eq!(child_stderr(STUCK_CHILD), "");
+    let ran = began.elapsed();
+    assert!(ran >= Duration::from_secs(1), "{ran:?}");
+}
+
+const UNHELD_CHILD: &str = "log_tests::an_unheld_child_ends_behind_a_stalled_spdk_line";
+
+#[test]
+fn an_unheld_child_ends_behind_a_stalled_spdk_line() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    std::mem::forget(Stalled::begin());
+    std::thread::spawn(|| said(ERROR, c"stalled"));
+    writing_task("");
+    std::thread::spawn(|| {
+        std::thread::sleep(DRAINED);
+        unsafe { _exit(5) }
+    });
+}
+
+#[test]
+fn an_exit_behind_a_stalled_spdk_line_ends() {
+    assert_eq!(child_stderr(UNHELD_CHILD), "");
+}
+
+const BESIDE_CHILD: &str = "log_tests::a_beside_child_logs_through_dpdk_beside_a_line_in_parts";
+
+#[test]
+fn a_beside_child_logs_through_dpdk_beside_a_line_in_parts() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let mut stalled = Stalled::begin();
+    let whole = format!("{SAID}{}\nbeside\n", "s".repeat(PARTED));
+    let line = CString::new("s".repeat(PARTED)).unwrap();
+    let long = std::thread::spawn(move || said(ERROR, &line));
+    writing_task("");
+    dpdk_said("beside\n");
+    std::thread::sleep(Duration::from_millis(20));
+    let text = stalled.read(STAMP + whole.len());
+    stalled.end();
+    assert!(long.join().unwrap());
+    assert!(text.get(STAMP..) == Some(&*whole), "the line's parts");
+}
+
+#[test]
+fn a_dpdk_line_stands_behind_the_last_part_of_an_spdk_line_in_progress() {
+    assert_eq!(child_stderr(BESIDE_CHILD), "");
+}
+
+const LOCKED_CHILD: &str =
+    "log_tests::a_locked_child_logs_under_the_c_stream_s_lock_beside_a_logger";
+
+#[test]
+fn a_locked_child_logs_under_the_c_stream_s_lock_beside_a_logger() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let returned = returns(|| {
+        // SAFETY: `C_STDERR` points to the C library's open `stderr` stream.
+        unsafe { flockfile(C_STDERR) };
+        let beside = std::thread::spawn(|| said(ERROR, c"beside"));
+        let began = Instant::now();
+        while !beside.is_finished() && began.elapsed() < Duration::from_millis(200) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        said(ERROR, c"under the lock");
+        unsafe { funlockfile(C_STDERR) };
+        beside.join().unwrap();
+    });
+    if !returned {
+        unsafe { _exit(4) };
+    }
+}
+
+#[test]
+fn an_owner_of_the_c_stream_s_lock_logs_beside_another_logger() {
+    let text = child_stderr(LOCKED_CHILD);
+    let mut said: Vec<&str> = text
+        .lines()
+        .map(|line| &line[STAMP + SAID.len()..])
+        .collect();
+    said.sort_unstable();
+    assert_eq!(said, ["beside", "under the lock"]);
+}
+
+const FULL_CHILD: &str = "log_tests::a_full_child_logs_to_a_full_nonblocking_pipe";
+
+#[test]
+fn a_full_child_logs_to_a_full_nonblocking_pipe() {
+    use std::os::fd::AsRawFd;
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    installed();
+    let mut stalled = Stalled::begin();
+    // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+    assert_eq!(unsafe { dup2(stalled.filling.as_raw_fd(), 2) }, 2);
+    let logged = || {
+        dpdk_said("lost\n");
+        returns(|| {
+            for _ in 0..100 {
+                said(ERROR, c"lost");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    let returned = [logged(), limited(RLIMIT_NOFILE, 0, logged)];
+    if returned != [true; 2] {
+        unsafe { _exit(if returned[0] { 5 } else { 4 }) };
+    }
+    stalled.free(stalled.filled);
+    dpdk_said("behind\n");
+    let mut text = String::new();
+    while !text.ends_with("behind\n") {
+        text += &stalled.read(1);
+    }
+    stalled.end();
+}
+
+#[test]
+fn a_line_on_a_full_nonblocking_standard_error_blocks_no_later_line() {
+    assert_eq!(child_stderr(FULL_CHILD), "");
+}
+
+#[cfg(not(spdk_sys_asan))]
+fn queued_where_no_thread_starts() {
+    unsafe { spdk_sys_log_disable_syslog() };
+    limited(RLIMIT_AS, 1, || {
+        assert!(std::thread::Builder::new().spawn(|| ()).is_err());
+        hold();
+    });
+    dpdk_said("held\n");
+    assert_eq!(taken(HELD), (String::from("held\n"), 0));
+    release();
+    limited(RLIMIT_AS, 1, || dpdk_said("queued\n"));
+}
+
+#[cfg(not(spdk_sys_asan))]
+const UNSTARTED_CHILD: &str = "log_tests::an_unstarted_child_logs_again_once_a_thread_can_start";
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_unstarted_child_logs_again_once_a_thread_can_start() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    queued_where_no_thread_starts();
+    let mut stalled = Stalled::begin();
+    dpdk_said("behind\n");
+    writing_task("");
+    let text = stalled.read("queued\nbehind\n".len());
+    stalled.end();
+    assert_eq!(text, "queued\nbehind\n");
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_hold_whose_writer_thread_does_not_start_keeps_dpdk_s_lines_and_a_later_line_starts_it() {
+    assert_eq!(child_stderr(UNSTARTED_CHILD), "");
+}
+
+#[cfg(not(spdk_sys_asan))]
+const LAST_CHILD: &str = "log_tests::a_last_child_ends_behind_a_line_queued_where_no_thread_starts";
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_last_child_ends_behind_a_line_queued_where_no_thread_starts() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    queued_where_no_thread_starts();
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_exit_starts_the_writer_thread_for_lines_that_no_thread_took() {
+    assert_eq!(child_stderr(LAST_CHILD), "queued\n");
 }
