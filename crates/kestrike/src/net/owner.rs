@@ -1286,6 +1286,7 @@ mod authority_tests {
                 headers,
                 exhausted,
                 report,
+                denied: None,
             };
             let frame = Out {
                 peer: PeerId(0),
@@ -4427,6 +4428,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             headers: &mut self.headers,
             exhausted: &mut self.exhausted,
             report: &mut self.report,
+            denied: None,
         };
         self.serve
             .poll(&mut self.requests, now_us, budget, |frames| {
@@ -5863,9 +5865,12 @@ struct Sender<'o, 's, 'a, P: Platform, D: Disk, T> {
     headers: &'o mut [[u8; HEADER_LEN]],
     exhausted: &'o mut Vec<PeerId>,
     report: &'o mut OwnerReport,
+    /// Set by a round the serving window denied: the frames of that round the transport settled ahead of the denial, none ahead of the round's first call. [`send`](Self::send) credits the transfer core this count in place of the round's pull count, so each unsent frame stays staged for a later poll.
+    denied: Option<usize>,
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
+    /// Returns the count of leading frames the transfer core settles as sent.
     #[inline(always)]
     fn send(&mut self, frames: &mut dyn Iterator<Item = Out<'_, 'a>>) -> usize {
         let mut consumed = 0;
@@ -5877,6 +5882,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 Some(left) if left <= SMALL_ROUND => self.round::<SMALL_ROUND>(frames),
                 _ => self.round::<SEND_ROUND>(frames),
             };
+            if let Some(settled) = self.denied.take() {
+                return consumed + settled;
+            }
             consumed += sent;
             if last {
                 return consumed;
@@ -5884,7 +5892,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         }
     }
 
-    /// Returns the count of frames treated as sent and whether the batch ends.
+    /// Returns the count of frames treated as sent and whether the batch ends. A round the serving window denies, at its grant or ahead of a transport call, returns the count of frames it pulled, ends the batch and sets `denied`.
     #[inline(always)]
     fn round<const N: usize>(
         &mut self,
@@ -5902,13 +5910,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             report,
             volume,
             token,
+            denied,
         } = self;
         let (crc, endpoint) = (*crc, *endpoint);
         let reply = crate::failover::serving::Operation::Reply {
             lineage: token.map_or(0, |t| t.lineage),
         };
-        // The initial admission and loss checks govern staging. If admission fails, the round counts pulled frames as consumed and ends the batch before staging.
+        // The initial admission and loss checks govern staging. If admission fails, the round pulls the frames one round holds, settles none and ends the batch before staging.
         let Ok(admitted) = volume.admit_authority(reply, *token) else {
+            *denied = Some(0);
             return (frames.take(N.min(headers.len())).count(), true);
         };
         let tenure = super::owner_view::tenure_of(admitted);
@@ -6027,14 +6037,18 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             // A call fails only when it took nothing; the owner charges the failure to the leading datagram and sends the rest in a further call, and a closed transport fails them all.
             let mut withdrawn = false;
             while accepted < sendable {
-                // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`.
+                // The serving window can expire during staging, so the round rechecks admission and loss immediately before each `transport.send`. A window that ended settles the frames the transport settled ahead of this call and no more: none ahead of the first call, whose staged sequences go back to their sessions, and behind a failed call the datagrams it was charged, while each frame a call offered keeps its sequence.
                 if volume.admit_authority(reply, *token).is_err() {
-                    if accepted == 0 {
+                    let settled = if accepted == 0 {
                         restore(sessions, headers, &staged, marks.spent);
-                    }
+                        0
+                    } else {
+                        position[accepted]
+                    };
                     if marks.spent != 0 {
-                        settle(sessions, exhausted, &staged, marks.spent, pulled);
+                        settle(sessions, exhausted, &staged, marks.spent, settled);
                     }
+                    *denied = Some(settled);
                     return (pulled, true);
                 }
                 if lost_at_grant(volume) {

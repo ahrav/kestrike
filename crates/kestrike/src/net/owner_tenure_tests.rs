@@ -389,6 +389,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         headers: &mut owner.headers,
         exhausted: &mut owner.exhausted,
         report: &mut owner.report,
+        denied: None,
     };
     sender.send(&mut std::iter::once(frame));
     owner.report.sent - sent
