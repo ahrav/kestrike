@@ -2140,7 +2140,7 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
+    let directory = fresh_directory("watermark-raise");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2208,7 +2208,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
+    let directory = fresh_directory("watermark-crash");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()

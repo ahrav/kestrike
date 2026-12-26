@@ -554,12 +554,14 @@ fn the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names() {
     const ID: &str = "net::takeover_history_tests::gameday_export::the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names";
     if crate::exact_child::is_child(ID) {
         crate::exact_child::report(&crate::exact_child::entered(ID));
+        assert!(std::env::var_os("BASH_ENV").is_some());
         refused(Files::new());
         return;
     }
     let scratch = scratch();
     let startup = scratch.0.join("startup");
     std::fs::write(&startup, "exit 9\n").expect("a startup file is written");
+    refused(Files::new());
     one_build(|| passes_in_a_child(ID, "BASH_ENV", &startup));
 }
 
