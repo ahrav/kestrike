@@ -160,6 +160,10 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
 /// preparation that passes the replaced record leaves a tenure whose open is never accepted and that turns until
 /// a stop: under the request such a tenure ends at once, and the assertions below judge its code and what its
 /// sequence wrote.
+///
+/// The refusal is the seeding tenure's alone. The next start over the store that tenure left reads the shard
+/// record, seeds nothing and builds its storage from the volume record, whose larger prefix the layout check
+/// accepts: it opens fresh.
 #[test]
 fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_the_fresh_sequence()
 {
@@ -181,24 +185,24 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     let volume = volume_id();
     let (client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let client = std::sync::Mutex::new(client);
-    let replaced = std::sync::Mutex::new(None);
+    let replaced = std::sync::OnceLock::new();
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
         let seeded = |start: serde_json::Value| {
             (start["seeded"].as_array()).is_some_and(|seeded| !seeded.is_empty())
         };
-        let names_the_seeded =
-            name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(seeded);
-        if names_the_seeded && replaced.lock().unwrap().is_none() {
-            let mut client = client.lock().unwrap();
-            let written = client.read_volume(volume).and_then(|read| {
-                let next = VolumeRecord {
-                    layout: relaid,
-                    ..read.value().clone()
-                };
-                client.replace_without_successor_rule(&read, next)
+        if name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(seeded) {
+            replaced.get_or_init(|| {
+                let mut client = client.lock().unwrap();
+                let written = client.read_volume(volume).and_then(|read| {
+                    let next = VolumeRecord {
+                        layout: relaid,
+                        ..read.value().clone()
+                    };
+                    client.replace_without_successor_rule(&read, next)
+                });
+                let written = written.map(|read| read.value().layout);
+                written.map_err(|error| format!("{error:?}"))
             });
-            let written = written.map(|read| read.value().layout);
-            *replaced.lock().unwrap() = Some(written.map_err(|error| format!("{error:?}")));
         }
         commands::put(dir, name, bytes, form)
     };
@@ -213,7 +217,7 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(
-        replaced.into_inner().unwrap(),
+        replaced.into_inner(),
         Some(Ok(relaid)),
         "premise: the volume record was replaced behind the seed's write: {tenured:?}"
     );
@@ -241,6 +245,12 @@ fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_
     assert_eq!(
         recorded.value().layout,
         relaid,
-        "the volume record stands as it was replaced"
+        "premise: the next start reads the larger prefix in the volume record"
+    );
+    let next = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(2));
+    assert_eq!(
+        (next.open, next.code.as_str(), &next.stopped),
+        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        "the start that builds its storage from the record: {next:?}"
     );
 }

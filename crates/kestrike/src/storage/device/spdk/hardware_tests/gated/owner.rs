@@ -1054,14 +1054,13 @@ fn prepared(
         return Err(Ending::clean(exit_code(&refused)));
     }
     if ours {
-        // The recorded layout carries the tenure where its slots, slot size and entry cap are the sized ones and
-        // its prefix is at least as large: the arm that builds its storage from the record takes such a layout.
-        // The seeded arm built its storage and checked its pool for the sized layout ahead of this read. A
-        // record that reads another layout here was replaced behind the seed's write, and this tenure holds no
-        // storage built or pool-checked for it, so the tenure ends under the same code, ahead of every write of
-        // its sequence.
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
+        // The seeded arm built its storage and checked its pool for the sized layout ahead of this read. A
+        // record that reads another layout here was replaced behind the seed's write; the check above passes
+        // one with a larger prefix, for the arm that builds its storage from the record. This tenure holds no
+        // storage built or pool-checked for that layout, so it ends under the layout check's code, ahead of
+        // every write of its sequence.
         if built.is_some() && recorded.layout != sized.layout {
             let why = format!(
                 "pattern: the volume record's layout {:?} is not the layout {:?} that this tenure seeded and \
