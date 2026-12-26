@@ -2529,9 +2529,14 @@ What the read does not see:
   `lock={bind_state_dir}/bind.lock; id=$(stat -c '%d %i' "$lock"); echo "stat $? $id"`
   prints `stat 0` and two whole decimal numbers where it succeeded. The first is `dev` of step 3's arithmetic,
   and the second stands in the lookup in the place of its inner `stat`: `grep " $key:<inode> " /proc/locks`.
+  The key is printed ahead of the lookup, `echo "key $key:<inode>"`, and counts only where it stands whole:
+  the device's two hexadecimal numbers and the decimal inode, with a colon behind each of the two, as
+  `key 103:01:50991902` reads. An empty or a partial key makes the lookup a read that shows nothing, at
+  either of its statuses.
   The lookup prints a line for
   each process that holds that lock, as an owner's process and a soak run do, and exits 0 with such a
-  line and 1 with none. Only behind `stat 0` and two whole numbers is the lookup's status read: a `stat` that
+  line and 1 with none. Only behind `stat 0`, two whole numbers and a whole key is the lookup's status read:
+  a `stat` that
   printed another status, an error line, one number or none makes the read one that shows nothing, whatever
   the lookup printed, since a lookup with no inode prints no line and exits 1 over a held lock as well. A
   lookup that exits with another status than 0 or 1 shows nothing either. Both reads are vetoes and no
