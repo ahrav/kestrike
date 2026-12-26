@@ -93,8 +93,9 @@ second command, built so, answers `--version` with its name and the word
 `unrecorded` where the revision stands, prints its format lines, names the
 variable on standard error and exits 1. The help of `kestrike-bind`
 (`crates/kestrike/help/kestrike-bind.md`), where it states `--version`, gives
-the lines that read the revision from the checkout and set the variable on
-the build command; they set it the same way on the second command.
+the lines that read the revision from the checkout and set the variable
+ahead of the build of that one program; the same assignment ahead of the
+second command records the revision in all five.
 
 ## A first result without a device
 
