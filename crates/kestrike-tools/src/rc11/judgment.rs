@@ -329,10 +329,10 @@ pub fn judge_test(
             ),
         ));
     }
-    if outcome == "Sometimes" && states == zero {
+    if outcome == "Sometimes" && states < Integer::from(2u64) {
         return Err(refused(
             Code::Mismatch,
-            format!("{name} Sometimes needs a final state, not States {states}"),
+            format!("{name} Sometimes needs two final states, not States {states}"),
         ));
     }
     if outcome == "Never"

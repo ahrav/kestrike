@@ -46,18 +46,20 @@ mod codec;
 mod events;
 mod part;
 
-pub use build::{Builder, Clock, Memory};
+pub(crate) use build::serves;
+pub use build::{Builder, CLEAR_TICKS, Clock, Memory, STANDING_US};
 pub use codec::{StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ALARMS, ATTACHES, Alarmed, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class,
-    Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts,
-    LSN_END_LIMITS, LSN_END_MAX, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, ReceiptCount, Reclaim,
-    Refused, Reservation, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, StepError, StoreAlarm,
-    StoreState, ZonePart, closed_at, health_at, need_at, positions, verdict_at,
+    Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, HOLD_ALARMS,
+    HoldAlarm, Hosts, LSN_END_LIMITS, LSN_END_MAX, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS,
+    ReceiptCount, Reclaim, Refused, Reservation, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby,
+    StepError, StoreAlarm, StoreState, ZonePart, closed_at, health_at, need_at, positions,
+    verdict_at,
 };
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 7;
 /// The most zone parts one status holds.
 pub const MAX_ZONES: usize = 16;
 /// The most exception rows one zone part holds.
