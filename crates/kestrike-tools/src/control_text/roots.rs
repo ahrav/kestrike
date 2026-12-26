@@ -196,8 +196,7 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
     if bytes.len() as u64 > LIMIT {
         let words = format!("the file holds more than {LIMIT} bytes");
-        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-        return Err(PathError::new(path, error));
+        return Err(generated::too_large(path, words));
     }
     String::from_utf8(bytes).map_err(|_| {
         let words = "stream did not contain valid UTF-8";
@@ -505,8 +504,7 @@ impl Siblings {
             if self.charged > LIMIT {
                 let words =
                     format!("the root includes sibling files of more than {LIMIT} bytes in all");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
+                return Err(generated::too_large(&self.root, words));
             }
         }
         let read = found.map(|body| {
@@ -564,7 +562,6 @@ impl Siblings {
         let mut whole = String::new();
         let mut inserted = Vec::new();
         let mut copied = 0;
-        let mut bytes = text.len() as u64;
         for found in INCLUDE.captures_iter(text) {
             let call = found.get_match();
             if masked.as_bytes()[call.end() - 1] != b';' {
@@ -605,20 +602,26 @@ impl Siblings {
                 let error = io::Error::new(io::ErrorKind::InvalidData, words);
                 return Err(PathError::new(&self.root, error));
             }
-            bytes = bytes
-                .saturating_sub(call.len() as u64)
-                .saturating_add(body.len() as u64);
-            if bytes > LIMIT {
-                let words = format!("the root holds more than {LIMIT} bytes with its includes");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
+            let gap = &text[copied..call.start()];
+            let built = whole.len().saturating_add(gap.len());
+            if built.saturating_add(body.len()) as u64 > LIMIT {
+                return Err(self.over_limit());
             }
-            whole.push_str(&text[copied..call.start()]);
+            whole.push_str(gap);
             inserted.push((whole.len()..whole.len() + body.len(), file));
             whole.push_str(body);
             copied = call.end();
         }
-        whole.push_str(&text[copied..]);
+        let tail = &text[copied..];
+        if whole.len().saturating_add(tail.len()) as u64 > LIMIT {
+            return Err(self.over_limit());
+        }
+        whole.push_str(tail);
         Ok((whole, inserted))
+    }
+
+    fn over_limit(&self) -> PathError {
+        let words = format!("the root holds more than {LIMIT} bytes with its includes");
+        generated::too_large(&self.root, words)
     }
 }

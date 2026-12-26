@@ -9,6 +9,9 @@
 //!   another operation, reaches no request.
 //! - Release and destruction close the request's slot on the board. Leases the
 //!   application still holds from that request count as orphans until dropped.
+//! - Refusal marks set the selection order for a peer's free wire slots:
+//!   admission takes the lowest free unmarked slot below the cap, else the
+//!   lowest free marked one. Taking a marked slot clears every mark of its peer.
 //! - Construction charges and allocates the wire slots and takes the board.
 //!   Destruction returns the board for a successor namespace.
 
@@ -94,7 +97,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.cores |= 1 << operation as u8;
     }
 
-    /// Admits the request `build` makes from its wire ID, on the lowest free wire slot of `peer` below `cap`.
+    /// Admission prefers the lowest free unmarked wire slot of `peer` below `cap` and falls back to the lowest free marked slot. `build` receives the selected wire ID.
     ///
     /// # Errors
     ///
@@ -146,6 +149,15 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.release(peer, slot);
         self.releases.close(id, handed);
         true
+    }
+
+    /// Admission considers the marked slot only when every free slot of `peer` below `cap` is marked.
+    pub(super) fn mark_refused(&mut self, peer: PeerId, wire: u64) {
+        self.wires.mark(peer, RequestId::from_wire(wire).slot());
+    }
+
+    pub(super) fn forget_refused(&mut self) {
+        self.wires.refused.fill(0);
     }
 }
 
@@ -263,7 +275,7 @@ impl ClientRequests<'_> {
     }
 }
 
-/// Each peer's wire slots: which live requests hold them, and the table slot each one last routed to.
+/// Each peer's wire slots: which live requests hold them, which carry a refusal mark, and the table slot each one last routed to.
 struct Wires {
     /// Wire slots per peer.
     width: u32,
@@ -273,6 +285,8 @@ struct Wires {
     routes: Box<[u16]>,
     /// The wire slots live requests hold, one bit each. Each peer occupies `words` words starting at word `peer * words`.
     busy: Box<[u64]>,
+    /// `refused` uses the same bit layout as `busy`. When [`hold`](Self::hold) takes a marked slot, it clears every refusal mark of that peer.
+    refused: Box<[u64]>,
 }
 
 impl Wires {
@@ -283,7 +297,7 @@ impl Wires {
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
         usize::from(peers).checked_mul(
-            width as usize * size_of::<u16>() + width.div_ceil(64) as usize * size_of::<u64>(),
+            width as usize * size_of::<u16>() + 2 * width.div_ceil(64) as usize * size_of::<u64>(),
         )
     }
 
@@ -295,29 +309,58 @@ impl Wires {
             words,
             routes: vec![0; peers * width as usize].into_boxed_slice(),
             busy: vec![0; peers * words].into_boxed_slice(),
+            refused: vec![0; peers * words].into_boxed_slice(),
         }
     }
 
-    /// The lowest wire slot of `peer` below `cap` that no live request holds; `None` for a peer outside the table.
+    /// The lowest unmarked wire slot of `peer` below `cap` that no live request holds, else the lowest marked one; `None` for a peer outside the table.
     fn free(&self, peer: PeerId, cap: u32) -> Option<u16> {
         let row = usize::from(peer.0) * self.words;
         let limit = self.width.min(cap);
-        let mut first = 0;
+        let (mut first, mut marked) = (0, None);
         while first < limit {
-            let word = *self.busy.get(row + first as usize / 64)?;
+            let at = row + first as usize / 64;
+            let word = *self.busy.get(at)?;
             if word != u64::MAX {
                 let slot = first + (!word).trailing_zeros();
-                return (slot < limit).then_some(slot as u16);
+                if slot >= limit {
+                    break;
+                }
+                let refused = self.refused[at];
+                if refused & 1 << (slot % 64) == 0 {
+                    return Some(slot as u16);
+                }
+                let below = u64::MAX >> (63 - (limit - first - 1).min(63));
+                let open = !word & !refused & below;
+                if open != 0 {
+                    return Some((first + open.trailing_zeros()) as u16);
+                }
+                marked = marked.or(Some(slot as u16));
             }
             first += 64;
         }
-        None
+        marked
     }
 
+    #[inline]
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
-        let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
+        let row = usize::from(peer.0) * self.words;
+        let at = row + usize::from(slot) / 64;
         self.busy[at] |= 1 << (slot % 64);
+        if self.refused[at] & 1 << (slot % 64) != 0 {
+            self.refused[row..row + self.words].fill(0);
+        }
         self.routes[usize::from(peer.0) * self.width as usize + usize::from(slot)] = table;
+    }
+
+    /// `mark` sets the refusal bit only when `peer` has a row and `slot` is below `width`.
+    fn mark(&mut self, peer: PeerId, slot: u16) {
+        let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
+        if u32::from(slot) < self.width
+            && let Some(word) = self.refused.get_mut(at)
+        {
+            *word |= 1 << (slot % 64);
+        }
     }
 
     fn release(&mut self, peer: PeerId, slot: u16) {

@@ -184,6 +184,8 @@ mod fetch_lease_reserve_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
+mod fill_claim_tests;
+#[cfg(test)]
 mod former_core_lease_tests;
 mod frame;
 #[cfg(any(test, fuzzing))]
@@ -362,6 +364,8 @@ mod put_terminal_window_tests;
 pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod read_answer_tests;
 #[cfg(test)]
 mod read_grant_bound_tests;
 #[cfg(test)]

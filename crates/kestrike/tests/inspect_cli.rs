@@ -22,6 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  a first argument of clock-probe, clock-writer, bind-record or bind-starts runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   exit 0: a record found, every record valid and, where the root slots are read, one whole
@@ -310,6 +311,197 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The image scan reads one image over one range. A second `--image` or `--range` whose value the scan reads
+/// ends 2 with the sentence the clock probe has for a word given twice, and no scan runs. In each of the first
+/// two command lines the last value alone gives a scan that exits 0 and the first alone a run that does not,
+/// so a program that keeps either value fails the status, the sentence or the empty report. In the last two
+/// the word is given twice with one value, which alone gives a scan that exits 0: a program that takes a
+/// second value equal to the first fails them.
+#[test]
+fn a_word_of_the_image_scan_given_twice_is_refused() {
+    let dir = scratch("twice");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let missing = dir.join("missing.img");
+    let (image, missing) = (image.as_os_str(), missing.as_os_str());
+    let ranged = |range: &'static str| {
+        inspect(&[
+            "--image".as_ref(),
+            image,
+            "--range".as_ref(),
+            range.as_ref(),
+        ])
+    };
+    assert_eq!(
+        [status(&ranged("0:1024")), status(&ranged("0:4096"))],
+        [Some(1), Some(0)],
+        "premise: the first range alone exits 1 and the last alone 0"
+    );
+    let lines: [(&str, Vec<&OsStr>); 4] = [
+        (
+            "--image",
+            vec!["--image".as_ref(), missing, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:1024".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+        (
+            "--image",
+            vec!["--image".as_ref(), image, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+    ];
+    for (word, args) in lines {
+        let output = inspect(&args);
+        assert_eq!(status(&output), Some(2), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("kestrike-inspect: {word} is given twice; {SCAN_USAGE}"),
+            "{args:?}"
+        );
+        assert_eq!(
+            output.stdout, b"",
+            "{args:?}: a refused command line scans nothing"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A scan that is stopped has written the lines it had. The image is one record and a hole of a tebibyte
+/// behind it, which the scan reads for longer than the case waits. The case stops the scan by a signal once
+/// the record's line stands in the file that is its standard output, and at sixty seconds where it does not.
+/// The program writes that line at its first reading of its clock one second or more behind its start, so a
+/// run waits about a second: the sixty seconds are for a host that gives the scan no turn, and hold nothing
+/// of the hold's length. The file then holds the image's line and the record's line and no closing line. A
+/// scan that keeps its lines to its end leaves the file empty.
+#[test]
+fn a_stopped_scan_has_written_the_lines_it_found() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("stopped");
+    let image = dir.join("sparse.img");
+    fs::write(&image, golden()).unwrap();
+    let len: u64 = 1 << 40;
+    // The case lengthens its image in its own process. Under a file size limit below that length the kernel
+    // answers with the limit's signal, which would end every case of the target with this one.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the limit the call reads.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert!(
+        read == 0 && limit.rlim_cur >= len,
+        "premise: the file size limit of the test's process admits a file of a tebibyte: {}",
+        limit.rlim_cur
+    );
+    let hole = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    hole.set_len(len)
+        .expect("premise: the scratch file system holds a sparse file of a tebibyte");
+    let report = dir.join("report");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(fs::File::create(&report).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // From the scan's start to its stop no look panics, so no failed look leaves the scan reading the hole
+    // behind the case: a look that cannot read the file finds no line, and the read behind the stop reports
+    // it.
+    let found = || fs::read_to_string(&report).is_ok_and(|held| held.contains("\nrecord at 0 "));
+    while !found() && matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        // The scan's reads of the hole fill the page cache with zeroed pages, gibibytes a second on a file
+        // system that keeps them; each look asks the kernel to drop them.
+        // SAFETY: `hole` is an open descriptor for the call's duration, and the advice takes no pointer.
+        unsafe { libc::posix_fadvise(hole.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let ended = child.wait().unwrap();
+    let held = fs::read_to_string(&report).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        ended.signal(),
+        Some(libc::SIGKILL),
+        "premise: the scan was reading the hole when the signal stopped it: {held}"
+    );
+    let lines: Vec<&str> = held.lines().collect();
+    assert_eq!(lines.len(), 2, "{held}");
+    assert_eq!(lines[0], format!("image {image:?} ({len} bytes)"));
+    assert!(
+        lines[1].starts_with("record at 0 ") && lines[1].ends_with(" valid"),
+        "{held}"
+    );
+    assert!(held.ends_with('\n'), "{held}");
+}
+
+/// The bytes of a record header's fixed fields, which the scan reads at a unit's start.
+const FIXED: usize = 108;
+
+/// A read that fails ends the scan with a line that names that read, its length and its offset, ahead of the
+/// image and the error. The image is a file of the kernel's device tree, which states a length of a unit or
+/// more and gives fewer bytes than a header's fixed fields, so the scan's first read fails at offset 0. The
+/// file's text is the highest processor number the kernel was built for, one number on every host, so its
+/// length follows no host's processors.
+#[test]
+fn a_read_that_fails_ends_the_scan_with_a_line_that_names_its_length_and_offset() {
+    let image = Path::new("/sys/devices/system/cpu/kernel_max");
+    let stated = fs::metadata(image).map(|meta| meta.len()).ok();
+    let given = fs::read(image).map(|bytes| bytes.len()).ok();
+    assert!(
+        stated.is_some_and(|stated| stated >= UNIT as u64)
+            && given.is_some_and(|given| given < FIXED),
+        "premise: {image:?} states a unit or more and gives fewer bytes than a header's fixed fields: {stated:?}, {given:?}"
+    );
+    let output = scan(image);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    let named = format!("kestrike-inspect: reading {FIXED} bytes at 0 of {image:?}: ");
+    assert!(
+        stderr
+            .strip_prefix(&named)
+            .is_some_and(|error| !error.trim().is_empty()),
+        "the read's length, offset and image, and the error behind them: {stderr}"
+    );
+}
+
+/// Command lines that only near the clock probe's word, which `main` sends to the image scan: the scan refuses
+/// each as an unknown argument. The cases of a diagnostic that cannot be written run each on their descriptors.
+const NEAR_MISSES: [(&str, &[&str]); 3] = [
+    (
+        "the probe's word behind another argument",
+        &["--range", "0:0", "clock-probe"],
+    ),
+    (
+        "the probe's word misspelled",
+        &["clock_probe", "--wait-ms", "0"],
+    ),
+    (
+        "the probe's word behind dashes",
+        &["--clock-probe", "--wait-ms", "0"],
+    ),
+];
+
 #[test]
 fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
     let dir = scratch("unwritable-output");
@@ -344,7 +536,7 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
             .expect("premise: /dev/full opens for writing")
     };
     let absent = dir.join("absent.img");
-    let refusals: [(&str, Vec<&OsStr>); 3] = [
+    let mut refusals: Vec<(&str, Vec<&OsStr>)> = vec![
         ("a usage error", vec!["--bogus".as_ref()]),
         (
             "an open error",
@@ -352,6 +544,8 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         ),
         ("a sizing error", vec!["--image".as_ref(), dir.as_os_str()]),
     ];
+    refusals
+        .extend(NEAR_MISSES.map(|(name, words)| (name, words.iter().map(OsStr::new).collect())));
     for (name, args) in refusals {
         let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
             .env_clear()
@@ -378,29 +572,6 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
         Some(2),
         "a report and its diagnostic that /dev/full refuses: {both:?}"
     );
-
-    let many = dir.join("many.img");
-    fs::write(&many, golden().repeat(64)).unwrap();
-    let whole = scan(&many);
-    let lines = String::from_utf8_lossy(&whole.stdout);
-    let ahead = lines.find("\nscanned ").expect("a summary line");
-    assert!(
-        ahead > 8192,
-        "premise: the record lines of 64 records pass the writer's 8,192-byte buffer: {ahead}"
-    );
-    let sink = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-        .env_clear()
-        .args(["--image".as_ref(), many.as_os_str()])
-        .stdout(full())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&sink.stderr);
-    assert_eq!(
-        status(&sink),
-        Some(2),
-        "a record line that /dev/full refuses: {stderr}"
-    );
-    assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -444,6 +615,54 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
     assert_eq!(status(&refused), Some(2), "{refused:?}");
     assert_eq!(fs::read(&report).unwrap(), b"");
+    for (name, near) in NEAR_MISSES {
+        let words: Vec<&OsStr> = words[..1]
+            .iter()
+            .copied()
+            .chain(near.iter().map(OsStr::new))
+            .collect();
+        let unused = fs::File::open(&report).unwrap();
+        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words, unused);
+        assert_eq!(status(&refused), Some(2), "{name}: {refused:?}");
+        assert_eq!(fs::read(&report).unwrap(), b"", "{name}");
+    }
+
+    // A write that fails behind the image's line: a limit of eight blocks takes that line, which the scan
+    // writes ahead of its first read, and not the record lines of 64 records.
+    let many = dir.join("many.img");
+    fs::write(&many, golden().repeat(64)).unwrap();
+    let whole = scan(&many);
+    assert_eq!(
+        status(&whole),
+        Some(1),
+        "premise: with no limit the scan of the 64 records writes its report and ends 1, its root slots read and none whole: {whole:?}"
+    );
+    let whole = whole.stdout;
+    let ahead = String::from_utf8_lossy(&whole)
+        .find("\nscanned ")
+        .expect("a summary line");
+    assert!(
+        ahead > 8192,
+        "premise: the record lines of 64 records pass 8,192 bytes, the most eight blocks hold: {ahead}"
+    );
+    let words: [&OsStr; 3] = [words[0], "--image".as_ref(), many.as_os_str()];
+    let created = fs::File::create(&report).unwrap();
+    let output = limited("ulimit -f 8; exec \"$@\"", &words, created);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    let held = fs::read(&report).unwrap();
+    let first = format!("image {many:?} ({} bytes)\n", 64 * UNIT);
+    assert!(
+        held.starts_with(first.as_bytes())
+            && held.len() > first.len()
+            && held.len() < whole.len()
+            && whole.starts_with(&held),
+        "the image's line and a part of the record lines stand, as the whole report begins: {} of {} bytes",
+        held.len(),
+        whole.len()
+    );
+    assert_eq!(fs::read(&many).unwrap(), golden().repeat(64));
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1884,13 +2103,7 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let floor = untrusted("NoWriterUpdate");
-        let waits = cfg!(target_arch = "x86_64")
-            || !kestrike::storage::portable::AUDITED_WRITERS.is_empty();
-        let third = if waits {
-            floor.replacen("read=3 ", "read=3 blocked ", 1)
-        } else {
-            floor.clone()
-        };
+        let third = floor.replacen("read=3 ", "read=3 blocked ", 1);
         assert_eq!(
             no_bound(&probe(&fixture, &words)),
             [

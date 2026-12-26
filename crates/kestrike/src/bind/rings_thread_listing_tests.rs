@@ -89,6 +89,7 @@ struct Staying {
 
 /// A ring of this process with no file registered.
 pub(super) fn ring() -> OwnedFd {
+    crate::exact_child::child_only();
     let mut params = [0u64; 15];
     // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`.
     let ring = unsafe { libc::syscall(SYS_IO_URING_SETUP, 1 as libc::c_uint, params.as_mut_ptr()) };
@@ -104,6 +105,7 @@ pub(super) fn ring() -> OwnedFd {
 /// Registers `files` with `ring` as its table of registered files, a slot
 /// each in their order.
 pub(super) fn register(ring: &OwnedFd, files: &[&File]) {
+    crate::exact_child::child_only();
     let files: Vec<_> = files.iter().map(|file| file.as_raw_fd()).collect();
     let slots = libc::c_uint::try_from(files.len()).unwrap();
     // SAFETY: `files` holds the descriptors the count names.
@@ -127,6 +129,7 @@ pub(super) fn register(ring: &OwnedFd, files: &[&File]) {
 /// Takes from `ring` its table of registered files, so that the ring can
 /// register another.
 pub(super) fn unregister(ring: &OwnedFd) {
+    crate::exact_child::child_only();
     // SAFETY: the call reads no memory: its argument is null and its count 0.
     let unregistered = unsafe {
         libc::syscall(
@@ -147,6 +150,7 @@ pub(super) fn unregister(ring: &OwnedFd) {
 
 /// A ring with the file at `path` registered, and that file.
 fn ring_holding(path: &Path) -> (OwnedFd, File) {
+    crate::exact_child::child_only();
     let file = File::create(path).unwrap();
     let holding = ring();
     register(&holding, &[&file]);
@@ -157,6 +161,7 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
 /// descriptor table of its own and holds there a ring with the file of that
 /// name, under `dir`, registered.
 fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
+    crate::exact_child::child_only();
     let (release, released) = mpsc::channel::<()>();
     let (started, start) = mpsc::channel();
     let dir = dir.to_owned();
@@ -165,11 +170,8 @@ fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
         .spawn(move || {
             let ring = registered.map(|name| {
                 // SAFETY: `unshare` takes no memory arguments.
-                assert_eq!(
-                    unsafe { libc::unshare(libc::CLONE_FILES) },
-                    0,
-                    "premise: unshare"
-                );
+                let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+                assert_eq!(unshared, 0, "premise: unshare");
                 ring_holding(&dir.join(name))
             });
             // SAFETY: `gettid` takes no arguments.

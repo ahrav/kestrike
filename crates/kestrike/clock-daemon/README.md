@@ -80,8 +80,10 @@ with Rust 1.99.0 from rustup; the third host's `cc` is GCC 11.5.0. Another diges
 executable.
 
 The table `AUDITED_WRITERS` in `crates/kestrike/src/storage/portable/clock_writer.rs` names the executables a
-reader admits. It holds no entry at this revision, so no executable is admitted and every AArch64 reading is
-untrusted. An entry is added in a change of its own, behind the audit of the executable it names.
+reader admits. It holds one entry, the executable above: its SHA-256, the release `2.0.3` and the commit
+`75b754b234c7001021300a3ee10876e98cdfbc71` of the daemon's source. A reader on AArch64 trusts a reading
+behind a record that names a living process of that executable, and behind no other. An entry is added in a
+change of its own, behind the audit of the executable it names.
 
 ## What an audit reads
 
@@ -160,27 +162,60 @@ argument above.
 
 `kestrike-clock.service` runs the daemon as the user `chrony`. Ahead of each start it makes
 `/dev/vmclock0` readable and withdraws the record of the process before, so a reader that still trusts
-that process reads no record at its next sample. Its runtime directory `/run/kestrike-clock` has the mode
+that process reads no record at its next sample; it removes whatever stands at the record's path, a
+directory with its files included. It then removes a segment file whose size is not the segment's 80 bytes. The daemon
+keeps a short file whose header is whole, as another program that cut the file leaves it, and maps the
+file as it finds it: the unit would read active, the record would stand and every reading would read
+`Missing`. A daemon that ended between its write of the header and its write of the body leaves a header
+that the next daemon refuses. A whole file is kept, with its inode. Last, it asks chronyd for its own
+reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line
+that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
+second, no record stands and a reader trusts nothing. Its runtime directory `/run/kestrike-clock` has the mode
 0750 and the group `kestrike`, and is kept across restarts. Set `Group=` to the group that holds the users
 of the owners' processes and nobody else: `flock` needs no right to write, so a directory that everyone may
 enter would let any user hold the lock while the daemon is down and keep the daemon from starting.
 
+The daemon's bound starts from chronyd's root dispersion, which grows at chronyd's `maxclockerror`: 1 ppm by
+default, where the unit gives the daemon 50 ppm (`--max-drift-rate 50`). With chronyd at its default the
+published bound is too narrow between two updates of chronyd, and a reader trusts an interval that may not
+hold the time. The unit reads what chronyd takes from its files at a start. A running chronyd keeps the value it started with, so step 5
+below restarts chronyd behind the line, and `RB-activation` step 12 reads that chronyd started behind the
+file's last change. At 50 ppm half of a contract of 10 ms is filled in less than 100 s, so a host whose
+chronyd polls more seldom reads trusted and too wide for a part of each interval: its fills store no
+deadline, and a start waits. Each source that chronyd can select therefore has `maxpoll` 6 or less; the
+network's own source at 169.254.169.123 polls at 4.
+
+This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
+card as free of error, and the daemon adds that clock's own error only where it is started with
+`--phc-ref-id` and `--phc-interface`. A host whose chronyd follows the card's clock needs those two
+arguments and a unit of its own, which this directory does not hold.
+
 `kestrike-clock-record.service` makes the record. It is bound to the daemon's unit, starts behind it and
 ends with it. It asks the inspector once a second until the record stands, writes the record under a new
-name and renames it to `/run/kestrike-clock-writer`. A record that cannot be made leaves the daemon
+name and renames it to `/run/kestrike-clock-writer`; where a directory stands at that path the rename fails
+and the unit goes on asking. A record that cannot be made leaves the daemon
 running: each start of the daemon resets chronyd's sources, for every user of the host's clock, so the
 record's failure must not restart it.
 
-An owner's unit names `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service`. It
-starts behind the record, or 30 s later without it, when the record unit's start times out; the record
-unit then starts again and goes on asking, and the owner's reader admits the writer once the record stands.
+An owner's unit waits for the record's file by a line of its own, and names neither unit of this directory
+in its `After=`, `Wants=` or `Requires=`:
+
+```
+ExecStartPre=/bin/sh -c 'n=0; until [ -s /run/kestrike-clock-writer ] || [ "$$n" -ge 30 ]; do sleep 1; n=$$((n + 1)); done'
+```
+
+It starts once the record stands, or 30 s later without it; the record's unit goes on asking, and the owner's
+reader admits the writer once the record stands. An order behind the record's unit gives no such bound: where
+the daemon's own start is refused, its next start queues the record's unit again each second, and an owner's
+start that was ordered behind it was still waiting after 45 s.
 
 Measured on one AArch64 host with the daemon, both units and an owner's unit: the record stood about 1 s
 behind a start of the daemon, and the status read synchronized 7.2 s behind it. Behind a SIGKILL of the daemon the record
 stood in 1.3 s and the status read synchronized in 8.5 to 9 s. With the inspector taken away for 40 s the
-daemon and chronyd went on, an owner's start waited 30 s and then ran, and the record stood 0.3 s behind
-the inspector's return. At a stop of the daemon the record's unit ended with it. These are single runs on
-one host and bound no other host.
+daemon and chronyd went on, and the record stood 0.3 s behind the inspector's return. A unit with the line
+above started in 0.01 s beside a record that stood, in 1.1 s where the daemon started in the same second, and
+in 30.1 s both beside a daemon whose start is refused and beside one that ends each second. At a stop of the
+daemon the record's unit ended with it. These are single runs on one host and bound no other host.
 
 Do not run the vendor's daemon beside this one on a host. The two share no file, and they share chronyd:
 each start of either resets chronyd's sources, and one restart behind such a start took 37 s to read
@@ -194,18 +229,29 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
 3. Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names.
 4. Make the group `kestrike`, or the group the deployment names in the unit's `Group=`, and put the users
    of the owners' processes in it and nobody else.
-5. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
+5. Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run
+   `systemctl restart chronyd`, ahead of the unit's first start: a running chronyd keeps the value it
+   started with. The value equals the unit's `--max-drift-rate`. The directory `/etc/chrony.d` counts only
+   where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its last
+   `maxclockerror` line reads `maxclockerror 50`.
+6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
-6. Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's
-   unit.
-7. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
+7. Put the `ExecStartPre=` line of "The units" in each owner's unit, which waits at most 30 s for the record,
+   and name neither unit of this directory in its `After=`, `Wants=` or `Requires=`.
+8. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
    start time, the segment file and the digest of step 1. Root owns the file, and root alone can write it.
-   Where the record is given to a container, bind the file read-only and start the container behind the
-   record's unit, and again behind each start of the daemon: a bind mount of the file keeps the file
-   of an earlier start behind each rename. The record's directory is `/run`, which holds the runtime files
-   of every service of the host, so it is not mounted for the record.
-8. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
+   Where the clock is given to a container, bind the record's file read-only and the segment's directory
+   `/run/kestrike-clock` read-only, and start the container behind the record's unit, and again behind each
+   start of the daemon. A bind mount of a file keeps the file of an earlier start behind each rename and
+   each removal: the record that a container holds is the one of its own start, and a segment file that
+   the daemon's unit made anew is reached through the directory alone. A withdrawal of the record while the
+   daemon lives therefore does not reach a container that holds the file: stop the container ahead of the
+   withdrawal and start it behind the new record. A container whose user namespace maps the host's root or
+   the daemon's user to another number reads a sound record as `record-refused:owner` or
+   `record-refused:segment-owner`: its reader needs both numbers as the host holds them. The record's directory is `/run`, which holds the runtime
+   files of every service of the host, so it is not mounted for the record.
+9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
@@ -227,12 +273,12 @@ the build is, and no read-only step of a runbook makes one.
 | Word | What stands | What to do |
 |---|---|---|
 | `admitted` | A record names a living process whose digest is an entry of the table. | Nothing. |
-| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Read `systemctl status kestrike-clock-record.service` and its journal for the inspector's sentence. While the record's unit is starting it asks again once a second. Where the record was removed behind a start that made it, the unit reads `active (exited)` and asks no more: run `systemctl restart kestrike-clock-record.service`. |
+| `no-record` | No file stands at `/run/kestrike-clock-writer`. | Read `systemctl status kestrike-clock.service`. Where a check ahead of its start failed, its journal names it: correct chronyd's configuration, restart chronyd; the unit tries again each second. Else read `systemctl status kestrike-clock-record.service` and its journal for the inspector's sentence. While the record's unit is starting it asks again once a second. Where the record was removed behind a start that made it, the unit reads `active (exited)` and asks no more: run `systemctl restart kestrike-clock-record.service`. |
 | `record-refused:owner` | The record is no regular file, root does not own it, or its group or others can write it. | Remove the file and restart the record's unit, which leaves the daemon and chronyd as they are. |
 | `record-refused:malformed` | The file is not the one line the inspector prints. | The same. |
-| `record-refused:boot` | The record is of another boot. | Restart the record's unit. |
-| `record-refused:segment` | The record names another file than the one at the reader's segment path, or the reader holds no segment: the path names no file, or the reader was given another path or an opened file. | Give the reader the daemon's segment path. An owner opens its path again at its next admission, at most once in 100 ms, so a segment file made anew needs no restart of the owner. The probe reads the files it opened once: run it again. |
-| `record-refused:segment-owner` | The segment file does not belong to the daemon's user, or its group or others can write it. | Restore the file's owner and mode `0644` and restart the daemon's unit. |
+| `record-refused:boot` | The record is of another boot, or the reader reads no boot id. | Restart the record's unit. An owner whose unit hides `/proc/sys` (`ProcSubset=pid` among the settings that do) reads no boot id and reads this word behind every record: the act is that unit's, which lets the owner read `/proc/sys/kernel/random/boot_id`, and a new record changes nothing. |
+| `record-refused:segment` | The record names another file than the one at the reader's segment path, or the reader holds no segment: the path names no file, or the reader was given another path or an opened file. | Give the reader the daemon's segment path. An owner opens its path again at its next admission, at most once in 100 ms, so a segment file made anew needs no restart of the owner. The probe reads the files it opened once: run it again. Where the path names another file than the one the running daemon holds, as behind a removal of the file under a living daemon, restart the daemon's unit: the daemon writes the file it mapped and opens the path at its start alone. |
+| `record-refused:segment-owner` | The segment file does not belong to the daemon's user, or its group or others can write it. | Stop the daemon's unit, remove the segment file and start the unit, which makes the file anew. An owner and a mode set back leave in place each descriptor and each mapping that another process took while the file admitted it. |
 | `record-refused:process` | Another process holds the recorded process id, or the reader runs in another time namespace than the inspector that wrote the record. | Restart the record's unit; run the reader in the daemon's time namespace. |
 | `unseen` | The record stands and no living process answers under its process id: the daemon ended before this reader looked, or the reader cannot see it (`hidepid`, `ProtectProc=`, another PID namespace). | Start the daemon's unit; or run the reader where it sees the daemon's process. |
 | `unaudited` | The recorded process lives and its digest is no entry of the table. | Put the audited build in place and restart the daemon's unit. |
@@ -272,6 +318,19 @@ So the reader rests on two premises that no check of the repository holds, and a
   another file than the one it locked. The inspector refuses a process whose mapped file is not the one it
   locked.
 
+Each premise, and the rule that the vendor's daemon does not run beside this one, has a read on the host.
+`RB-activation` check 12.12 records what each prints:
+
+- `lsof /run/kestrike-clock/shm0`, run as root, lists each process that holds the segment's file open or
+  mapped. The daemon's process, the main one of `kestrike-clock.service`, is the only one whose descriptor
+  admits writing (`u` or `w` behind its number) or that maps the file (`mem`); a reader's descriptor reads
+  `r`.
+- `systemctl show -p ExecStart,DropInPaths kestrike-clock.service` prints the `ExecStart` of the shipped
+  unit and an empty `DropInPaths`.
+- `systemctl is-enabled clockbound.service` prints `disabled` or `masked`, or reports that it finds no such
+  unit file where the vendor's package is not laid on the host, and
+  `systemctl is-active clockbound.service` prints `inactive`.
+
 ## A daemon replaced in service
 
 A daemon that ends, or that is replaced by a build outside the table, turns each owner's readings untrusted
@@ -282,7 +341,7 @@ every other check passes. The readings stay untrusted until a record of an admit
 process has written an update behind its admission. Publications in that time carry no expiry pair. Nothing
 is deleted.
 
-An owner's start waits for its first trusted reading inside its clock contract's width, for at most 30 s and
+A start through `SegmentV2::open_waiting`, which the soak's start takes and no other start, waits for its first trusted reading inside its clock contract's width, for at most 30 s and
 only while the daemon shows that it lives. The wait ends once a second has passed in which the segment was
 not written or in which, on AArch64, no admitted process stood. A daemon that is
 stopped and whose file still stands therefore costs a start about one second, and where no record could be
