@@ -3415,7 +3415,7 @@ fn starts_in_flight(scene: &Scene<'_, '_>) -> usize {
 struct Dark {
     /// Whether the turn of the third get's submit admitted it.
     admitted: bool,
-    /// The engine's refusals in that turn: for a request slot, then for receive room.
+    /// The gets the driver counted as refused in that turn: for a request slot, then for receive room.
     refused: (u64, u64),
     /// Rounds from the round whose turn took the owner's last datagram to the round whose turn sent the opening's HELLO; `None` where no HELLO left in the rounds the scene waited.
     rounds_behind: Option<u64>,

@@ -1707,7 +1707,7 @@ const STATES: &[State] = &[
         ],
         said: &[(
             "one-owner-per-tenure",
-            "('unobserved', ['h1 activates s4 at generation 3 epoch 2, but no version names it owner at attempts 1: within the clock error of the reference or past the versions read', 's4 is activated 2 times at generation 3 epoch 2: within the clock error of the reference or past the versions read'], False)",
+            "('unobserved', ['h1 activates s4 at generation 3 epoch 2, but no version names it owner at attempts 1: within the clock error of the reference or past the versions read', 's4 is activated 2 times at generation 3 epoch 2: within the clock error of the reference or past the versions read', 'h1, the stopped host, activates s4 at generation 3 epoch 2 at 110, within the clock error of its stop'], False)",
         )],
     },
     State {

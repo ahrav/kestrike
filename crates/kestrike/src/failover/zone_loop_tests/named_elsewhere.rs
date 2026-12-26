@@ -56,7 +56,7 @@ fn reads_named(survey: &Survey, named: Shard, protected: bool, row: &str) {
     };
     assert_eq!(held.state, state, "{row}: {STATE}");
     assert_eq!(status.state, held.state, "{row}: the status row");
-    let blocker = Some(Blocker::VolumeNamedElsewhere);
+    let blocker = Some(Blocker::ForeignVolume);
     assert_eq!(held.blocker, blocker, "{row}: the blocker");
     assert_eq!(status.blocker, held.blocker, "{row}: the status row");
     assert_eq!(

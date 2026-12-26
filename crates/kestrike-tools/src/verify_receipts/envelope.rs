@@ -20,14 +20,15 @@ use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
 use crate::guest_binder::{
-    self, CONSOLE_BYTES, REPORT_BOUND, console_entries, console_exit, console_lines, console_ready,
-    console_reports, console_summary, namespace_gaps, ordered, overflowed, passing_summary,
+    self, CONSOLE_BYTES, CONSOLE_LINES, REPORT_BOUND, console_entries, console_exit, console_lines,
+    console_ready, console_reports, console_summary, namespace_gaps, ordered, over_lines,
+    overflowed, passing_summary,
 };
 use crate::json::{Integer, Object, Text, Value};
 use crate::measure::sha256::is_hex;
 use crate::qualified_envelope::{
-    self, Basis, Domain, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps, guest_resource_gaps,
-    host_gaps, protected_reference,
+    self, Basis, Domain, MEASURED_LINE, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps,
+    guest_resource_gaps, host_gaps, measured_line, protected_reference,
 };
 use crate::text::{newlines, text};
 use crate::{paths, python};
@@ -544,14 +545,14 @@ pub(super) fn lineage_gaps_with(
     )])
 }
 
-fn reference_lines(receipt: &Object) -> Vec<&Text> {
+fn rows_lines<'a>(receipt: &'a Object, prefix: &str) -> Vec<&'a Text> {
     let Some(Value::Object(tool)) = receipt.get("tool") else {
         return Vec::new();
     };
     let Some(Value::Array(pins)) = tool.get("provenance") else {
         return Vec::new();
     };
-    let prefix = Text::from(REFERENCE_LINE);
+    let prefix = Text::from(prefix);
     pins.iter()
         .filter_map(|pin| match pin {
             Value::String(pin) if pin.starts_with(&prefix) => Some(pin),
@@ -564,15 +565,18 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
     let native = dict_of(get(envelope, "native"));
     let inputs = dict_of(get(receipt, "inputs"));
     let bound = inputs.get(ARCHIVE_ROWS);
-    let lines = match domain {
-        Domain::Qemu => reference_lines(receipt),
-        Domain::Asan => Vec::new(),
+    let (prefix, whose) = match domain {
+        Domain::Qemu => (REFERENCE_LINE, "the artifact reference's"),
+        Domain::Asan => (MEASURED_LINE, "the lane's measured"),
     };
+    let lines = rows_lines(receipt, prefix);
     if lines.len() > 1 {
         return vec![text!(
             "the receipt's tool.provenance holds ",
             lines.len(),
-            " lines for the artifact reference's archives_sha256"
+            " lines for ",
+            whose,
+            " archives_sha256"
         )];
     }
     let stated = lines.first().copied();
@@ -586,8 +590,9 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
                 " and the envelope holds no native.archives_sha256"
             )],
             (Some(_), None) => vec![text!(
-                "the receipt's tool.provenance holds a line for the artifact reference's \
-                 archives_sha256, and the receipt binds no digest of ",
+                "the receipt's tool.provenance holds a line for ",
+                whose,
+                " archives_sha256, and the receipt binds no digest of ",
                 *ARCHIVE_ROWS
             )],
         };
@@ -620,12 +625,21 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
             " the receipt binds"
         )],
     };
-    if domain == Domain::Qemu && stated != Some(&protected_reference(digest)) {
-        gaps.push(text!(
+    match domain {
+        Domain::Qemu if stated != Some(&protected_reference(digest)) => gaps.push(text!(
             "the envelope names archives_sha256 ",
             digest,
             ", and no line of the receipt's tool.provenance states it as the artifact reference's"
-        ));
+        )),
+        Domain::Asan if stated.is_some_and(|line| *line != measured_line(digest)) => {
+            gaps.push(text!(
+                "the envelope names archives_sha256 ",
+                digest,
+                ", and the receipt's tool.provenance states another line for the lane's measured \
+                 archives_sha256"
+            ));
+        }
+        _ => {}
     }
     gaps
 }
@@ -863,9 +877,11 @@ pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Resu
 
 /// `console_gaps` returns why the guest lane's logged console does not support the `guest`
 /// record of `receipt`. [`console_lines`] splits the text after the first newline in `console`.
-/// The gaps, in order: the
+/// At [`CONSOLE_BYTES`] characters or more, `console_gaps` returns only the character-limit gap.
+/// Below that, at more than [`CONSOLE_LINES`] lines, it returns only the line-limit gap.
+/// Otherwise, `console_gaps` returns these gaps in order: the
 /// gaps of [`namespace_gaps`] over every report against `ids`; more counted reports than
-/// [`REPORT_BOUND`]; a console of [`CONSOLE_BYTES`] characters or more; the first
+/// [`REPORT_BOUND`]; the first
 /// [`REPORT_BOUND`] counted reports other than the record's `reports`; no handshake, or one
 /// whose facts are not the record's `ready`; an exit other than one `exit 0` report, or else a
 /// record whose `guest_exit` is not the integer 0; and a summary other than one passing test. A
@@ -891,6 +907,13 @@ pub(super) fn console_gaps_with<'a>(
             "the log reached its bound of ",
             CONSOLE_BYTES,
             " characters"
+        )]);
+    }
+    if over_lines(log) {
+        return Ok(vec![text!(
+            "the log holds more than ",
+            CONSOLE_LINES,
+            " lines"
         )]);
     }
     let lines = table(log);
