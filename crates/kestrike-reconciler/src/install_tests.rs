@@ -251,7 +251,11 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
         (named.path.as_path(), named.digest.as_str()),
         (kept.as_path(), was.as_str())
     );
-    let phrases = ["version 1 -> 2", "zone_hold false -> true"];
+    let phrases = [
+        "version 1 -> 2",
+        "zone_hold false -> true",
+        "2 of at most 4096 hosts listed",
+    ];
     assert_eq!(
         installed.checked.change,
         Change::Succeeds(phrases.map(str::to_owned).to_vec())
@@ -733,7 +737,11 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
     assert_eq!(installed.checked.compared, admitted);
     assert_eq!(
         installed.checked.change,
-        Change::Succeeds(vec!["version 4 -> 6".to_owned()])
+        Change::Succeeds(
+            ["version 4 -> 6", "2 of at most 4096 hosts listed"]
+                .map(str::to_owned)
+                .to_vec()
+        )
     );
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), refused);
