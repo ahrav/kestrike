@@ -548,13 +548,16 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let older = joined(&staged(&mut other, (write, 7), &others), 0..4);
     let tail = 2 * UNIT_LEN + 2048..3 * UNIT_LEN;
     assert!(
-        older[tail.clone()] != joined(&next, 2..3)[2048..],
-        "premise: unit 2's last four sectors differ"
+        older[tail.clone()] != joined(&next, 2..3)[2048..]
+            && older[3 * UNIT_LEN..] != joined(&next, 3..4)[..],
+        "premise: unit 2's last four sectors and unit 3 differ from the device's bytes"
     );
     if landing.is_none() {
         dev.control
             .write_device(slot_start(exposed) as usize, &older);
     }
+    let before = (dev.control).device(0, layout.units as usize * IO_UNIT);
+    dev.control.clear_capture();
     dev.volume
         .stage_unit_run(&possible, &mut next, (0, RUN))
         .unwrap();
@@ -604,6 +607,30 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let prefix = (dev.control).device(0, layout.units as usize * IO_UNIT);
     let named_start = slot_start(slot) as usize;
     assert!(prefix[named_start..named_start + JOIN as usize] == named_bytes);
+    let run = slot_start(exposed) as usize..slot_start(exposed) as usize + JOIN as usize;
+    assert!(
+        prefix[..run.start] == before[..run.start] && prefix[run.end..] == before[run.end..],
+        "{write:?} {landing:?}: the prefix keeps its bytes below the run and above it"
+    );
+    let capture = dev.control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let writes: Vec<(u64, u32)> = (capture.events.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if (device.start() as usize) < prefix.len() => {
+                Some((device.start(), device.byte_len()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [(run.start as u64, JOIN)],
+        "{write:?} {landing:?}: the run's write is the one write the device accepted in the prefix"
+    );
     let load = read_slot(write, &prefix, named, entries.len());
     assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));

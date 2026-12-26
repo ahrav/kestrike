@@ -264,8 +264,12 @@ as under a publisher of an earlier binary, prints the publisher as
 `unknown` with no flag. A record stays in the bucket when its publisher
 stops, is retired or is replaced by an earlier binary, and `report` keeps
 flagging it: a `refused`, `skipped` or `failed` one at once, any other
-once it passes its bound. To retire a publisher or return it to an earlier
-binary, stop it and then delete `publisher.json` from the bucket.
+once it passes its bound. To retire a publisher, stop and disable its
+unit; to return it to an earlier binary, stop it. In both cases then
+delete `publisher.json` from the bucket. A put
+the publisher sent before it stopped can store the record again, so read
+the key once more after the store's 120-second wait for a put, and
+delete a record that returned.
 
 The publisher removes `target/release/campaign` as one file before it
 builds; a directory at that path stays and fails the interval. A dirty
@@ -625,15 +629,19 @@ probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
 in phase `blocked` and starts its stint when the verdict arrives. A
 refused pair is not probed again while the runner keeps its verdict.
-When a stint composes, the runner keeps the verdict of the pair it would
+When a stint composes, whether or not it finds a usable build, the
+runner keeps the verdict of the pair it would
 put in force and of the pair in force and drops every other, and a copy
 that takes force drops the verdict of the pair that left force. A pair
 whose verdict was dropped is probed again when the documents name it
-again. A
+again. A pair that the documents leave and name again between two
+stints keeps its verdict, since it is the pair the next stint would put
+in force. A
 fetch that returns for a build, with or without an error, drops that
-build's verdicts, since it
-may have replaced the tree they judged, and a restart forgets every
-verdict. After a restart the pair of the copy
+build's verdicts and its retry wait, since it
+may have replaced the tree they judged, and it marks a probe of that
+build that still runs, whose result is then dropped. A restart forgets
+every verdict. After a restart the pair of the copy
 that `state.json` names counts as admitted without a probe while its
 build is on disk as that copy's commit records it. A probe that
 returns after the runner's pair changed, to another build or another
@@ -694,10 +702,26 @@ wait. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
 probe admits it. It stays the runner's choice while `current.json` names
 a build that is not on disk; a newer build that is on disk, or whose
-fetch returns first, takes its place. A fetched build whose pair is
-refused while `current.json` names another build is forgotten at that
-stint, and the next store pass removes its directory under the rule of
-[Snapshots and root deletion](#snapshots-and-root-deletion). A new
+fetch returns first, takes its place. The runner forgets the fetched
+build at the stint in which `current.json` names another build id and
+either that build is usable, so the stint selects it, or the fetched
+build's pair is refused, whichever build the stint selects and whether
+or not the fetched build's `record.json` still reads. A stint that
+forgets a refused build names the refusal under `assignment_error` and
+builds no new copy, unless it selects the build `current.json` names;
+the stint after it judges the pair of the build it selects. The next store
+pass removes a forgotten build's directory under the rule of
+[Snapshots and root deletion](#snapshots-and-root-deletion). A
+`current.json` that names the fetched build's id under another binary
+digest names no other build: the installed binary stays the runner's
+choice, and its refused pair stays named, while no fetch of that build
+id runs. While the fetch of the named binary runs, the build is not
+usable, so a stint then selects the build in force and judges its pair,
+unless the build in force has that id too; then the stint is `blocked`
+until the fetch returns.
+A fetched build whose probe gives no verdict stays the
+runner's choice and is asked again each stint, since a probe without a
+verdict says nothing of the build. A new
 commit on `main` reaches a host within two stints when the download and
 the probe finish within the stint that read it.
 
@@ -719,11 +743,15 @@ Each stint the runner:
 1. Reads the assignment as above, and starts the store pass, a fetch and
    a [profile probe](#the-profile-probe) on their own threads. With no
    assignment in force, it records phase `blocked` and tries again after
-   60 seconds, or when a fetch adopts a build or a probe returns a
-   verdict.
+   60 seconds. Every `blocked` wait, with or without a copy in force,
+   ends early when a fetch returns a build or a probe returns a verdict
+   during it, and the next stint builds its copy with them.
 2. Checks that `builds/<build>/` holds the assigned build and binary; when
    it does not, it records phase `blocked` and tries again after one
-   stint length. The current root stays current.
+   stint length. The current root stays current. A runner that restarts
+   with a stored copy whose build has left the disk waits this way, and
+   the fetch and the probe of the build `current.json` names end the
+   wait.
 3. Resumes the current root when its recorded instance id equals this
    host's, its build, name and counts equal the assignment's, its confirm
    slot count equals `--confirm-slots`, and fewer than three stints in a
@@ -952,8 +980,12 @@ disk.
 After it has read `current.json` once, the runner deletes every
 `builds/<build>/` directory that no remaining root names and that is
 neither the assigned build, the build of the stored copy, the last
-fetched build nor the build being fetched, and every `.fetch-*` directory
-no fetch is using. It leaves an entry under `builds/` whose name is no
+fetched build, the build being fetched nor the build a running profile
+probe asks, and every `.fetch-*` directory
+no fetch is using. A poll that ends a store pass first takes a read of
+the documents that has returned, so the pass keeps the build that read
+names; a read that returns in a later poll can name a build the pass
+removed, which is then fetched again. It leaves an entry under `builds/` whose name is no
 SHA-256. A removal that fails, or a listing of `assignments/` or `builds/`
 that fails, is named under `cleanup_error` and tried again at the next
 pass; a failed listing removes nothing from that directory in that pass.
@@ -978,118 +1010,119 @@ person still needs. Leave unresolved each finding that still waits for
 triage or that should block a release; its root then stays. Only a
 `resolved` disposition meets the fifth condition.
 
-The step runs as `sim` on one host, one root at a time, with `jq` on
-`PATH`. `STATE` is the runner's `--state`, `BUILD` the failing build's
-SHA-256 and `INSTANCE` this host's instance id, as `sim-host check`
-prints it under `instance`.
+`sim-host retire` does the step. Run it as `sim` on the host, one root
+and one finding at a time, while the runner keeps running: it takes no
+lock of the state directory. `STATE` is the runner's `--state` and
+`BUILD` the failing build's SHA-256.
 
-1. Check the build's files against its own record, and read the build of
-   the copy in force:
-
-   ```sh
-   if printf '%s\n' "$BUILD" | grep -Eqx '[0-9a-f]{64}' && test -n "$INSTANCE"; then
-     echo "inputs ok"
-     RECORD="$STATE/builds/$BUILD/record.json"
-     test "$(jq -r .build "$RECORD")" = "$BUILD" && echo "record ok"
-     test "$(sha256sum "$STATE/builds/$BUILD/archive/build" | cut -d' ' -f1)" = "$BUILD" &&
-       echo "archive ok"
-     test "$(sha256sum "$STATE/builds/$BUILD/campaign" | cut -d' ' -f1)" = \
-       "$(jq -r .campaign "$RECORD" | grep -Ex '[0-9a-f]{64}' || echo none)" && echo "binary ok"
-   fi
-   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
-   echo "the copy in force names build $NEW"
-   ```
-
-   Go on only when the four lines print `ok` and `NEW` is a build's
-   SHA-256 other than `BUILD`. The first line holds `BUILD` to 64
-   lowercase hex digits and `INSTANCE` to a value, and the other three
-   compare the files with
-   the host's own record; they do not authenticate the record. While
-   `NEW` is `BUILD`, `null` or empty, the host has not moved: the runner
-   keeps a root of the assigned build, so wait until the host sweeps
-   another build. The read shows what the copy named at that moment;
-   the runner itself reads the assigned build and the current root again
-   before it deletes a root.
-
-2. List the roots the step may clear: this instance's roots of the
-   build, other than the current root and a root marked `deleting`.
+1. List the roots the step may clear, with their findings. The command
+   writes nothing:
 
    ```sh
-   jq -r --arg build "$BUILD" --arg instance "$INSTANCE" '.current as $current
-     | .roots | to_entries[]
-     | select(.value.build == $build and .value.instance == $instance
-         and .key != $current and .value.deleting != true)
-     | .key' "$STATE/state.json"
+   sim-host retire --state "$STATE" --build "$BUILD"
    ```
+
+   It requires a state directory that is private to the user who runs
+   it, by the check `run` makes on its own `--state`, and creates
+   nothing there. It holds `builds/`, `builds/<build>/`, `assignments/`
+   and `roots/` under it to the same check, each where it stands. It
+   reads the instance id as `run` does. It
+   checks `builds/<build>/` against the build's own `record.json`, as
+   the runner does before it starts a build's binary; the check compares
+   the files with the host's own record and does not authenticate the
+   record. It then reads `state.json` and the copy in force that
+   `state.json` names, which it holds to its digest. It prints one JSON
+   document:
+
+   | Member | Meaning |
+   | --- | --- |
+   | `build` | the build given |
+   | `assigned` | the build the copy in force names |
+   | `instance` | this host's instance id |
+   | `roots` | one row for each root of the build that this instance created, other than the current root and a root marked `deleting`: its `campaign`, its `confirmation` and `pending` from `state.json`, and under `listing` the document the build's own `campaign findings` printed for the root's `confirm/state` |
 
    A root of another instance is left as it is, and while it names the
-   build, the build stays on disk.
+   build, the build stays on disk. A root with no `confirm/state`
+   directory and no confirmed line has the listing of no finding. A root
+   whose listing fails carries `error` in place of `listing`, the other
+   roots are still listed, and the exit is 1: leave that root. The
+   health record names the same error under `upload_error`, except for
+   a listing that lacks its `findings` or its `release_blockers` array:
+   that error is `retire`'s alone, and the store pass reads such a
+   listing as unresolved. Each row
+   under `findings` of a listing holds the finding's `id`, `resolved`,
+   true or false, `blocker`, true while the finding counts against a
+   release, which an unresolved violation, panic or abort does by
+   default, and `dispositions`, the finding's numbered decisions with
+   the latest last. `resolved` shows the latest decision alone. Keep
+   this listing: after an exit 14 or 10 of step 2, the next listing is
+   compared with it. A finding
+   whose row holds no `resolved` member names a record the listing could
+   not verify; `dispose` does not resolve it, and its root stays until a
+   person has read it.
 
-3. For one listed root, with `CAMPAIGN` its name, list its findings. The
-   command writes nothing:
-
-   ```sh
-   ROOT="$STATE/roots/$CAMPAIGN/confirm/state"
-   "$STATE/builds/$BUILD/campaign" findings --state "$ROOT" |
-     jq -r '.findings[] | [.id, (if has("resolved") then .resolved else "held" end | tostring), (.blocker | tostring)] | @tsv'
-   ```
-
-   Each line holds a finding's id, `true` or `false` for resolved, and
-   whether it blocks a release. A root with no `confirm/state` directory
-   has no finding. A `findings` that exits other than 0 printed no
-   listing: read its line, which the health record also names under
-   `upload_error`, and leave the root. A row that reads `held` names a
-   record the listing could not verify; `dispose` does not resolve it,
-   and its root stays until a person has read it.
-
-4. Dispose one finding you reviewed, with `ID` its id. The block reads
-   the copy in force and the root again, and it writes only when the
-   copy names a build of 64 lowercase hex digits other than `BUILD` and
-   the root is still one that step 2 lists:
+2. Dispose one finding you reviewed, with `CAMPAIGN` the root's name in
+   the listing and `ID` the finding's id:
 
    ```sh
-   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
-   if jq -e --arg campaign "$CAMPAIGN" --arg build "$BUILD" --arg instance "$INSTANCE" \
-        '.current != $campaign and (.roots[$campaign]
-           | .build == $build and .instance == $instance and .deleting != true)' \
-        "$STATE/state.json" > /dev/null &&
-      printf '%s\n' "$NEW" | grep -Eqx '[0-9a-f]{64}' && test "$NEW" != "$BUILD"
-   then
-     "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
-       --disposition resolved --evidence "the assignment moved to build $NEW"
-   else
-     false
-   fi
-   echo "exit $?"
+   sim-host retire --state "$STATE" --build "$BUILD" --root "$CAMPAIGN" --finding "$ID"
    ```
 
-   The evidence is the text above with the new build's SHA-256 in it,
-   which marks the finding as retired with its build and not as fixed.
-   The read and the write are two acts: while the runner runs, another
-   copy can take force between them, and the evidence names the build
-   the copy held at the read.
+   The command makes the checks of step 1 again and refuses a root that
+   step 1 does not list. It then starts the build's own
+   `campaign dispose` once, on that root's `confirm/state`, whose path
+   it builds from the root's name in `state.json`, with the disposition
+   `resolved` and the evidence `the assignment moved to build` followed
+   by the build the copy in force names. The evidence marks the finding
+   as retired with its build and not as fixed. The command prints what
+   `dispose` printed, each line on the stream `dispose` wrote it to. The
+   read and the write are two acts: while the runner runs, another copy
+   can take force between them, and the evidence names the build the
+   copy held at the read.
 
    | Exit | What to do |
    | --- | --- |
    | 0 | `dispose` printed the disposition it recorded |
-   | 1, with no line of `dispose` | the copy in force names no build other than `BUILD`, or the root is no longer one that step 2 lists; nothing was written: go back to step 1 |
-   | 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
-   | 3 (`another process holds the state directory lock`) | another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
-   | 4 | `dispose` holds, such as on a record under the root's `confirm/state` that does not read or verify: leave the root and read the line `dispose` printed |
+   | 2 | `retire` refused the call and started no `dispose`; no disposition was written. Its line on standard error names the cause: the state directory, or its `builds/`, `builds/<build>/`, `assignments/` or `roots/`, is not private to this user, the instance id, `state.json`, the copy in force or the build's files did not read or failed their check, the copy in force names `BUILD` or `state.json` names no copy, the root is not one that step 1 lists, or, in the first form, the document could not be written to standard output, which can hide a root whose listing failed. While the copy in force names `BUILD` the host has not moved, and the runner keeps a root of the assigned build: wait until the host sweeps another build, then go back to step 1. Where `state.json` is missing or names no copy, check that `STATE` is the runner's `--state` |
+   | 12 | `dispose` exited 2: it refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
+   | 13 | `dispose` exited 3 (`another process holds the state directory lock`): another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
+   | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
+   | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated; each call that lands appends one entry, a `resolved` with the call's evidence. Where the last entry is a `harness` or a `release-blocker` added since, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root` and `--finding` come together |
 
-5. List the root again, as step 3 does, after each `confirm` of it has
-   ended. A root whose confirmation is `backlog`, or whose `pending` is
-   true in `state.json`, can still run queued jobs, and a later `confirm`
+   The first form exits 0 with every root listed, 1 where a root's
+   listing failed, and 2 and 64 as above.
+
+3. List the roots again, as step 1 does, after each `confirm` of the
+   root has ended. A root whose `confirmation` is `backlog`, or whose
+   `pending` is true, can still run queued jobs, and a later `confirm`
    of it can record more findings. The root is clear when its
-   confirmation is `idle`, its `pending` is false and every row of its
-   listing is resolved.
+   `confirmation` is `idle`, its `pending` is false,
+   `roots/<campaign>/confirm/confirmed` counts every complete line of
+   its `suspects.jsonl`, where an absent count is 0, and every row of
+   its listing is resolved. A root whose count is short still waits for
+   a `confirm`, which can record a finding. Once the runner has deleted every root that
+   names the build and then `builds/<build>/`, the command exits 2 with
+   `build <BUILD> is not on disk`. That line marks the finished step
+   only beside a second fact: no root under `.roots` of `state.json`
+   names `BUILD`, a root of another instance and a root marked
+   `deleting` included. A mistyped `BUILD` prints the same line, and so
+   does a `STATE` that holds no such build.
+
+A `resolved` recorded in error stands until a later disposition of that
+finding, `harness` or `release-blocker`, which the build's own
+`campaign dispose` appends;
+[the supervisor's guide](../../crates/campaign-supervisor/README.md)
+states what each decision does. A later disposition helps only while the
+root stands: once every finding of a root is resolved, the next store
+pass can mark the root `deleting`.
 
 The step writes dispositions under each root's own `confirm/state` and
 nothing else. A later store pass stores the root's new findings, and the
 runner then deletes the root and, once no root names it, the build, when
 all six conditions above hold, the assigned build among them. A root
-that has left `.roots` of `state.json` is gone. The bucket keeps every
-object.
+that has left the listing and `.roots` of `state.json` is gone. The
+bucket keeps every object.
 
 ## Run a stored suspect line again
 
@@ -1345,7 +1378,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   watch, stop and disable its unit and then delete `reports/latest.json`
   from the bucket. A put the watch sent before it stopped can store the
   report again, so read the key once more after the store's wait for a
-  put, and delete a report that returned.
+  put, and delete a report that returned. A report that returned and
+  stays raises `watch` once it passes its bound, as the report of a
+  stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
@@ -1825,7 +1860,11 @@ record with phase `stopped` is the last one stored, after the final
 snapshot upload. A stop whose local write of the `stopped` record fails
 makes no final put, so the last stored record stays. The `stopped`
 record of a planned stop holds a `reason` of `null`, and that of a
-runner that ends on an error holds the error.
+runner that ends on an error holds the error. A record written between
+the stop's start and the `stopped` record, as the one a stopped
+`confirm` writes when it ends, keeps the phase and the reason the
+runner had when the stop began, in a planned stop and in an error stop
+alike.
 
 `sweep_overdue` is true while the running sweep has lasted longer than
 the assignment's `stint` plus its `wall` plus 300 seconds on the runner's
@@ -2051,12 +2090,12 @@ Prepare the host once, as root unless a step says otherwise:
    version of `.github/workflows/agent-checks.yml` at the checked-out
    revision, in a directory of the unit's `PATH`, such as
    `/usr/local/bin`. The worker's sanitizer names the frames of a report
-   through it, and `campaign fuzz` keys a crash or a timeout that left no
-   claim by its report's first named function outside the runtimes, as
+   through it, and `campaign fuzz` keys a crash, a timeout or a leak that
+   left no claim by its report's first named function outside the runtimes, as
    [the key table](../../crates/campaign-supervisor/README.md#findings)
    states. With no `llvm-symbolizer` on that path every frame is
-   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`
-   or `libfuzzer: timeout`. `llvm-symbolizer --version` prints the
+   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`,
+   `libfuzzer: timeout` or `libfuzzer: leak`. `llvm-symbolizer --version` prints the
    installed version.
 4. Install the unit and read back what systemd loaded:
 
@@ -2223,9 +2262,12 @@ keys its workers failed under, so one read shows each run that ended
 since the last read and is among the 16 a root keeps: a key whose
 `rerun` is set there is new in that run, and a run that reads
 `"record": "absent"` below the newest was killed or ended ahead of its
-record. Where the oldest entry's `run` is above the last read's `next`,
-the runs numbered from that `next` up to that entry are no longer kept
-and went unread. For a merge
+record. A run in flight at a read is numbered one below that read's
+`next`. Where the oldest entry's `run` is at or above the last read's
+`next`, the run that was in flight at that read is no longer kept and
+its ending went unread. Where the oldest entry's `run` is above that
+`next`, the runs numbered from that `next` up to that entry went unread
+as well. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending

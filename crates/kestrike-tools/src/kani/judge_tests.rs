@@ -365,6 +365,47 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     assert_eq!(tail, sources);
     assert_eq!(files[3..3 + compiled.len()], compiled[..]);
     assert_eq!(files.len(), 3 + compiled.len() + sources.len());
+    // The receipt holds each committed file under the digest of the checkout's own file, and
+    // so every tracked file of each local package the build compiles: a receipt that bound
+    // the judge's sources and the run's files alone, or those and the files of the cache
+    // crate alone, or the manifest and the library source of each package alone, would pass
+    // every line above.
+    for file in &files {
+        let bound = file.strip_prefix(&top).expect("under the top");
+        let bound = bound.to_str().expect("a UTF-8 path");
+        let digest = sha256(file).expect("the file hashes");
+        assert_eq!(inputs.get(bound), Some(&string(&digest)), "{bound}");
+    }
+    // The loop above takes its files from the judge's own list. The files that the receipt
+    // owes come from outside the judge: Git's list, by a call of the case's own, of each
+    // package that the case's own walk of the manifests reaches. A judge whose listing left
+    // a tracked file of such a package out would pass the loop above and fails here.
+    for package in &reached {
+        let tracked = tracked(&top, package);
+        assert!(!tracked.is_empty(), "{package}");
+        for name in &tracked {
+            let digest = sha256(&top.join(name)).expect("the file hashes");
+            assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
+        }
+    }
+}
+
+/// `tracked` is each file of `package` that Git tracks in the checkout at `top`, by its path
+/// below the top: one `git ls-files` of the cases' own, apart from the judge's listing, with
+/// no repository named in its environment.
+fn tracked(top: &Path, package: &str) -> Vec<String> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(top);
+    git.args(["ls-files", "-z", "--", package]);
+    for name in crate::git::REPOSITORY_VARIABLES {
+        git.env_remove(name);
+    }
+    let listed = git.output().expect("git starts");
+    let said = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{package}: {said}");
+    let names = String::from_utf8(listed.stdout).expect("paths of UTF-8");
+    let names = names.split('\0').filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
 }
 
 fn local_packages(top: &Path) -> Vec<String> {
@@ -508,7 +549,7 @@ type Plant = (&'static str, fn(&Path), &'static str);
 #[test]
 fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
     let top = checkout();
-    let plants: [Plant; 7] = [
+    let plants: [Plant; 9] = [
         (
             "pins absent",
             |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
@@ -532,6 +573,21 @@ fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_it
             "pins other",
             |evidence| fs::write(evidence.join("pins.txt"), "- other\n").expect("written"),
             "pins.txt is not the provenance identity.json records",
+        ),
+        (
+            "pins of 4097 lines",
+            |evidence| {
+                fs::write(evidence.join("pins.txt"), "- pin\n".repeat(4097)).expect("written");
+            },
+            "pins.txt holds more than 4096 lines",
+        ),
+        (
+            "pins of 1048577 bytes",
+            |evidence| {
+                let line = "\u{1}".repeat((1 << 20) + 1);
+                fs::write(evidence.join("pins.txt"), line).expect("written");
+            },
+            "pins.txt holds more than 1048576 bytes",
         ),
         (
             "listing a link",

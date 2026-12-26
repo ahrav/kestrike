@@ -3,15 +3,19 @@
 //! resolve outside it.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::plane::string;
 use super::steps::Step;
-use super::{COPY, Case, listing, set};
-use crate::host_stop_support::linked;
+use super::{CHILD, COPY, Case, child, listing, set, started_again};
+use crate::host_stop_support::{linked, scratch};
 
 const INSIDE: &str = " lies inside the evidence directory, where the judge admits no file outside \
                       its layout; keep it outside";
+const THROUGH: &str = " is named by a path that leads through an entry of the evidence directory, \
+                       where the judge admits no entry outside its layout; name it by a path \
+                       that stays outside, and remove that entry where the judge's layout does \
+                       not hold it";
 
 pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();
@@ -166,6 +170,47 @@ fn a_package_inside_the_evidence_directory_is_refused_unless_it_is_the_directory
 }
 
 #[test]
+fn an_input_named_through_an_entry_of_the_evidence_directory_and_out_again_is_refused() {
+    let deep = |case: &Case| {
+        let deep = case.scratch.0.join("away/deep");
+        fs::create_dir_all(&deep).expect("the directories are made");
+        deep
+    };
+    let mut case = Case::new("operator-through");
+    let entry = case.evidence.join("kept");
+    if !linked(&deep(&case), &entry) {
+        return;
+    }
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(entry.join("../../operator.json"));
+    refused_with_no_call(&mut case, "the operator file", THROUGH);
+    assert!(case.scratch.0.join("operator.json").is_file());
+
+    let mut case = Case::new("snapshot-through");
+    let entry = case.evidence.join("kept");
+    assert!(linked(&deep(&case), &entry));
+    snapshot_at(&mut case, &entry.join("../../snapshot"));
+    refused_with_no_call(&mut case, "the snapshot", THROUGH);
+
+    let mut case = Case::new("package-through");
+    let entry = case.evidence.join("kept");
+    assert!(linked(&case.evidence, &entry));
+    case.package = entry.join("..").join(COPY);
+    refused_with_no_call(&mut case, "the package", INSIDE);
+
+    let mut case = Case::new("record-through");
+    let (path, review) = case.aborted_run();
+    super::restoring::write_json(&path, &review);
+    let entry = case.evidence.join("kept");
+    assert!(linked(&deep(&case), &entry));
+    let named = entry.join("../../reviewed.json");
+    case.assert_restore_refused(Some(&named), &format!("the reviewed record{THROUGH}"));
+    fs::remove_file(&entry).expect("the link is removed");
+    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+}
+
+#[test]
 fn a_snapshot_path_that_cannot_be_resolved_is_refused_with_no_call() {
     let mut case = Case::new("snapshot-loop");
     let (one, other) = (case.scratch.0.join("one"), case.scratch.0.join("other"));
@@ -178,6 +223,85 @@ fn a_snapshot_path_that_cannot_be_resolved_is_refused_with_no_call() {
         "the snapshot cannot be resolved: symlink loop from ",
         "",
     );
+}
+
+#[test]
+fn a_snapshot_path_longer_than_the_system_opens_is_refused_with_no_call() {
+    let mut case = Case::new("snapshot-long");
+    let snapshot = case.scratch.0.join("snapshot");
+    let name = snapshot.to_str().expect("a case's path is UTF-8");
+    let filler = 4096 - name.len();
+    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+    let long = format!("/{steps}{}", &name[1..]);
+    assert_eq!(long.len(), 4096);
+    set(&mut case.operator, &["snapshot"], string(&long));
+    refused_with_no_call(
+        &mut case,
+        "the snapshot has a path of 4096 bytes, and the system opens a path of at most 4095 bytes",
+        "",
+    );
+}
+
+#[test]
+fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
+    let mut case = Case::new("evidence-long");
+    let (path, review) = case.aborted_run();
+    super::restoring::write_json(&path, &review);
+    let name = case.evidence.to_str().expect("a case's path is UTF-8");
+    let filler = 4096 - name.len();
+    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+    let long = format!("/{steps}{}", &name[1..]);
+    assert_eq!(long.len(), 4096);
+    assert_eq!(
+        case.restore_at(Path::new(&long), Some(&path)),
+        0,
+        "{}",
+        case.output()
+    );
+    assert!(case.marks().contains_key("restoration"));
+}
+
+const BELOW: &str = "outside::a_relative_input_named_from_a_working_directory_below_the_evidence_directory_is_refused";
+
+#[test]
+fn a_relative_input_named_from_a_working_directory_below_the_evidence_directory_is_refused() {
+    if started_again(CHILD).is_none() {
+        let place = scratch("relative-below-child");
+        let (status, shown) = child(BELOW, &place.0, &[]);
+        assert!(status.success(), "{shown}");
+        assert!(shown.contains("1 passed"), "{shown}");
+        return;
+    }
+    let below = |case: &Case| {
+        let kept = case.evidence.join("kept");
+        fs::create_dir(&kept).expect("the entry is made");
+        std::env::set_current_dir(&kept).expect("the working directory is the entry");
+        kept
+    };
+    let mut case = Case::new("operator-below");
+    below(&case);
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(PathBuf::from("../../operator.json"));
+    refused_with_no_call(&mut case, "the operator file", THROUGH);
+    assert!(case.scratch.0.join("operator.json").is_file());
+
+    let mut case = Case::new("package-below");
+    below(&case);
+    case.package = PathBuf::from("../../package.json");
+    assert!(case.scratch.0.join("package.json").is_file());
+    refused_with_no_call(&mut case, "the package", THROUGH);
+
+    let mut case = Case::new("record-below");
+    let (path, review) = case.aborted_run();
+    super::restoring::write_json(&path, &review);
+    let kept = below(&case);
+    let named = Path::new("../../reviewed.json");
+    case.assert_restore_refused(Some(named), &format!("the reviewed record{THROUGH}"));
+    std::env::set_current_dir(&case.evidence).expect("the working directory is the evidence");
+    fs::remove_dir(&kept).expect("the entry is removed");
+    let named = Path::new("../reviewed.json");
+    assert_eq!(case.restore(Some(named)), 0, "{}", case.output());
 }
 
 #[test]

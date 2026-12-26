@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-refused-put-marks-its-wire-slot",
+  "kind": "contract-change",
+  "changed": "Two items of crates/kestrike/src/net/upload.rs that verification/models/links.json cites. UploadCore::receive, cited for the actions CAuthority, CReady, CAck, CResult and CError of tla/Lifecycle.tla and for the action UReply of tla/Identity.tla, and its arm for PUT ERROR, cited for CError, mark the upload's wire slot in the client namespace when the ERROR's status is RequestPressure, so the client's next admission passes over that slot while an unmarked one is free. The arm decides the upload Failed with that status, as before, and every other arm is unchanged. The rows record the items' new digests and the note of CError states the mark. No invariant of verification/obligations.json changes, and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The models hold the step already. A refusal mark orders the free wire slots a client admission chooses among and refuses no admission. UBegin of tla/Identity.tla gives the upload any wire slot of its peer, so each slot the mark leaves the client is one the model already takes. The mark changes no outcome, no frame and no routing: receive still decides the refused upload Failed through decide, and a reply still reaches only the upload of its peer, wire identity, epoch and key."
+  }
+}
