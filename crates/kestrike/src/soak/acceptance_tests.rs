@@ -2930,11 +2930,33 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
         || {
             let refused = Live::Serial("vol0fedcba9876543210");
             let rows = [
-                ("attach", Deadline::Attach, refused, "0000:5c:1e.7"),
-                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1f.0"),
-                ("stop", Deadline::Stop, Live::DetachRefused, "0000:5c:1f.1"),
+                ("attach", Deadline::Attach, refused, "0000:5c:1e.7", false),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::Recorded,
+                    "0000:5c:1f.0",
+                    false,
+                ),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::DetachRefused,
+                    "0000:5c:1f.1",
+                    false,
+                ),
+                ("attach", Deadline::Attach, refused, "0000:5c:1c.0", true),
+                ("stop", Deadline::Stop, Live::Recorded, "0000:5c:1c.1", true),
+                (
+                    "stop",
+                    Deadline::Stop,
+                    Live::DetachRefused,
+                    "0000:5c:1c.2",
+                    true,
+                ),
             ];
-            for (phase, which, live, bdf) in rows {
+            for (phase, which, live, bdf, preclaimed) in rows {
+                let row = format!("{phase}, with a claim taken ahead of the step: {preclaimed}");
                 let detached = !matches!(live, Live::DetachRefused);
                 let setup = recorded_attach(0, live, bdf);
                 let (deadlines, supervisor) =
@@ -2946,6 +2968,11 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     instance: &mappings.instance,
                     boot: &mappings.boot,
                 };
+                let named = Named::of(mappings.nvme.as_ref().unwrap()).unwrap();
+                let claim = preclaimed.then(|| {
+                    crate::storage::device::DeviceClaim::acquire(setup.host(), named.entry())
+                        .unwrap()
+                });
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -2954,7 +2981,7 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     &setup.lock,
                     registration,
                     provenance,
-                    (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
+                    (named, claim),
                     limits().unwrap(),
                     &mut out,
                     arming(deadlines.clone(), supervisor.clone()),
@@ -2963,23 +2990,28 @@ fn a_phase_that_returns_at_its_deadline_is_contained_and_the_step_judges_nothing
                     stepped.map(|stepped| stepped.judged),
                     Err(Unjudged::Error(format!(
                         "{phase}: the phase outlived its deadline"
-                    )))
+                    ))),
+                    "{row}"
                 );
-                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{phase}");
-                assert_eq!(calls().last(), Some(&Call::Detach), "{:?}", calls());
-                assert_eq!(scripted_attached(bdf), !detached, "{phase}: {bdf}");
+                assert_eq!(supervisor.0.load(Ordering::SeqCst), 1, "{row}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "{row}: {:?}", calls());
+                assert_eq!(scripted_attached(bdf), !detached, "{row}: {bdf}");
                 let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
                 assert!(
                     claimed(&locks, bdf),
-                    "{phase}: the device lock stays held behind the late detach"
+                    "{row}: the device lock stays held behind the late detach"
                 );
                 let (began, out) = (began(&deadlines), String::from_utf8(out));
                 if phase == "attach" {
-                    assert_eq!((began, out.as_deref()), (vec![Deadline::Attach], Ok("")));
-                    assert!(!calls().contains(&Call::Free), "{:?}", calls());
+                    assert_eq!(
+                        (began, out.as_deref()),
+                        (vec![Deadline::Attach], Ok("")),
+                        "{row}"
+                    );
+                    assert!(!calls().contains(&Call::Free), "{row}: {:?}", calls());
                 } else {
                     let all = vec![Deadline::Attach, Deadline::Stop, Deadline::Teardown];
-                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))));
+                    assert_eq!((began, out), (all, Ok(accepted_ebs(bdf))), "{row}");
                 }
             }
         },

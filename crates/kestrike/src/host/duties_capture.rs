@@ -19,6 +19,10 @@
 //!   capture epoch the owner thread read directly before the submit.
 //! - `QuarantineUntilBarrier`: a pass that ends unpublished after a unit write abandons its stage, which quarantines
 //!   the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.
+//! - `CeilingNeedsChange`: a current checkpoint defers a start that the policy's triggers alone make due. The
+//!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
+//!   its head at that read's cut with an empty open block ([`SuffixLog::empty_from`]). The deferred start restarts
+//!   the policy's ceiling ([`CapturePolicy::unchanged`]) and leaves the pass idle.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -39,6 +43,7 @@
 //!   is unknown until a later own exact-version success.
 //!
 //! [`checkpoint::publish`]: crate::storage::checkpoint::publish
+//! [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
@@ -92,6 +97,11 @@ pub(super) struct Capture {
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
+    /// `CeilingNeedsChange` sets `idled` when it defers a start; a Publish acknowledgment clears `idled`.
+    idled: bool,
+    /// When present, `looked` counts the views already submitted at the first call of `viewed_behind_look` that
+    /// found `idled` set since `looked` was last empty.
+    looked: Option<u64>,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
     /// The unit buffers of the last stage and the kept buffers it did not take, which the next encode writes before
@@ -247,7 +257,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// inside that headroom, so the next walk and the next encode write into memory they already hold; the first
     /// pass of a tenure reserves them.
     ///
-    /// Under such a policy a pass becomes due on the time ceiling: the duties feed no changed bytes to the byte
+    /// Under such a policy the time ceiling makes a pass due, and `CeilingNeedsChange` can still defer the start:
+    /// the duties feed no changed bytes to the byte
     /// trigger, and pass `planned_restart` and `fill_stopped` as `false`. The paced interval spaces the pass's unit
     /// writes; the walk takes the side list before the first write, so the fast interval does not apply.
     ///
@@ -311,6 +322,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             landed: false,
             publish_due: false,
             serving_due: false,
+            idled: false,
+            looked: None,
             spare: Cut::new(),
             kept: Vec::new(),
             yielding: false,
@@ -344,6 +357,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     pub(crate) fn capture_due(&self, now: u64) -> Option<bool> {
         let capture = self.capture.as_ref()?;
         Some(capture.policy.due(nanos(now), false, false))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owe_publication(&mut self) {
+        if let Some(capture) = self.capture.as_mut() {
+            capture.publish_due = true;
+        }
     }
 
     #[inline(never)]
@@ -405,7 +425,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
-    /// shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure
+    /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
+    /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
+    /// A refused start waits one view period. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
     /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
     /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
@@ -450,6 +472,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let due = now >= capture.start_at
             && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
+        if ready && due && !planned && !serving_due {
+            let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
+            match self.checkpoint_current(owner) {
+                Ok(true) => {
+                    let capture = self.counts();
+                    capture.policy.unchanged(nanos(now));
+                    capture.idled = true;
+                    return Pass::Idle;
+                }
+                Err(CaptureError::Unavailable) => return Pass::Idle,
+                Ok(false) if free && !self.viewed_behind_look() => return Pass::Idle,
+                // The start path handles `Poisoned` and `Closed`.
+                Ok(false) | Err(_) => {}
+            }
+        }
         let Set::Here(possible) = &self.possible else {
             return Pass::Idle;
         };
@@ -505,6 +542,47 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 Pass::Idle
             }
         }
+    }
+
+    /// `checkpoint_current` returns `Ok(true)` when the duties' read names a checkpoint of the owner's tenure and
+    /// the open suffix log satisfies [`SuffixLog::empty_from`] at the read's cut (`CeilingNeedsChange`).
+    ///
+    /// # Errors
+    ///
+    /// A busy capture mutex returns `Unavailable` and increments the owner thread's `capture_lost` count by one.
+    /// The suffix read can also return `Poisoned` or `Closed`.
+    ///
+    /// [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+    fn checkpoint_current<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Result<bool, CaptureError> {
+        let session = owner.tenure().get();
+        let own = (self.read.as_ref().map(Read::value))
+            .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
+        match own {
+            Some(record) => {
+                let cut = record.cut;
+                (owner.storage()).with_suffix_counted(|log| log.empty_from(cut))
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// `viewed_behind_look` returns `true` when `idled` is clear. With `idled` set, it stores the count of
+    /// submitted views in an empty `looked`, returns `true` once a view submitted after that count has completed,
+    /// and clears `looked` before returning `true` (`IdleStartBehindView`).
+    fn viewed_behind_look(&mut self) -> bool {
+        let (submitted, outstanding) = (self.views, u64::from(self.viewing.is_some()));
+        let capture = self.counts();
+        if !capture.idled {
+            return true;
+        }
+        let behind = submitted - outstanding > *capture.looked.get_or_insert(submitted);
+        if behind {
+            capture.looked = None;
+        }
+        behind
     }
 
     /// Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused
@@ -873,6 +951,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
+                let capture = self.counts();
+                (capture.idled, capture.looked) = (false, None);
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
