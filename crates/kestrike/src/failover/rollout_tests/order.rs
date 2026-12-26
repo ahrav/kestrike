@@ -5,6 +5,7 @@ use super::*;
 
 const HALTED: Option<Reason> = Some(Reason::StoreRegression);
 const OVERTAKEN: Decision = Decision::Refused(Reason::Overtaken);
+const PRESUMED: Option<Reason> = Some(Reason::Halted);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sent {
@@ -20,6 +21,29 @@ fn command(sent: Sent, id: u64) -> Command {
         Sent::Start => start(A, release(id, NEW)),
         Sent::Rollback => rollback_of(release(id, NEW)),
         Sent::Resume => resumption(),
+    }
+}
+
+fn rolled(start: &Command) -> Command {
+    let Command::Start {
+        release,
+        authorization,
+        order,
+    } = start.clone()
+    else {
+        unreachable!("the command is a start");
+    };
+    Command::Rollback {
+        release,
+        authorization,
+        order,
+    }
+}
+
+fn repoliced(release: Release) -> Release {
+    Release {
+        policy: release.policy + 1,
+        ..release
     }
 }
 
@@ -153,6 +177,11 @@ fn a_second_command_under_a_decided_order_is_refused_and_changes_nothing() {
             "the start under another end",
             renewal(A, release(1, NEW), 1),
         ),
+        ("the start's release and end as a rollback", rolled(&taken)),
+        (
+            "the start under another policy",
+            start(A, repoliced(release(1, NEW))),
+        ),
     ];
     for (name, second) in seconds {
         for (of, mut gate) in lineage(&gate, &world) {
@@ -179,8 +208,6 @@ fn a_second_command_under_a_decided_order_is_refused_and_changes_nothing() {
     assert_eq!(left(&gate), (Some(1), None));
 }
 
-const PRESUMED: Option<Reason> = Some(Reason::Halted);
-
 #[test]
 fn the_gate_of_a_reopen_holds_the_highest_order_of_the_gate_it_replaces() {
     for halts in [false, true] {
@@ -205,6 +232,24 @@ fn the_gate_of_a_reopen_holds_the_highest_order_of_the_gate_it_replaces() {
         let first = (vec![Decision::Accepted], stands);
         assert_eq!((again, left(&reopened)), first, "halts {halts}");
     }
+    let mut unseeded = Gate::new(bounds());
+    unseeded.presume(Order::of(200, 0));
+    let mut world = held();
+    let mut reopened = Gate::succeeding(bounds(), &unseeded);
+    reopened.rebuild([], [], None, world.now_us).unwrap();
+    world.later(1);
+    tick(&mut reopened, &mut world, Vec::new());
+    let old = at(Order::of(200, 0), command(Sent::Resume, 1));
+    let stands = (None, PRESUMED);
+    assert_eq!(
+        (decided(&mut reopened, &mut world, old), left(&reopened)),
+        (vec![OVERTAKEN], stands)
+    );
+    let new = at(Order::of(200, 1), command(Sent::Resume, 1));
+    assert_eq!(
+        (decided(&mut reopened, &mut world, new), left(&reopened)),
+        (vec![Decision::Accepted], (None, None))
+    );
 }
 
 fn unread(floor: Order, earlier: Option<&Gate>, world: &mut World) -> Gate {
@@ -335,5 +380,28 @@ fn a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_
         gate.rebuild([], [], record, world.now_us).unwrap();
         let copy = decided(&mut gate, &mut world, sent);
         assert_eq!((copy, left(&gate)), (vec![behind], stands), "{name}");
+    }
+}
+
+#[test]
+fn a_copy_reads_the_detail_of_its_first_answer() {
+    let (mut gate, mut world) = (gate(), held());
+    let listless = Release {
+        formats: vec![(OLD, FormatSet::current())],
+        ..release(1, NEW)
+    };
+    let sent = start(A, listless);
+    let first = tick(&mut gate, &mut world, vec![sent.clone()]);
+    let digest = Detail::Digest {
+        host: None,
+        digest: NEW,
+    };
+    let refused = (vec![Decision::Refused(Reason::Digest)], vec![Some(digest)]);
+    assert_eq!((first.decisions, first.details), refused);
+    for (name, mut gate) in lineage(&gate, &world) {
+        let mut world = world.clone();
+        world.later(1);
+        let copy = tick(&mut gate, &mut world, vec![sent.clone()]);
+        assert_eq!((copy.decisions, copy.details), refused, "{name}");
     }
 }

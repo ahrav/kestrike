@@ -1729,12 +1729,11 @@ impl Gate {
 
     /// The successor takes its predecessor's record at the first successful rebuild, using
     /// `earlier.parted(now_us)` as the base gate.
-    fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
-        let own = (self.decided.clone()).filter(|own| {
-            let handed = earlier.decided.as_ref();
-            handed.is_none_or(|handed| own.over(handed))
-        });
-        let decided = own.or_else(|| earlier.decided.clone());
+    fn succeed(&self, mut earlier: Gate, now_us: u64) -> Gate {
+        let handed = earlier.decided.take();
+        let own = (self.decided.clone())
+            .filter(|own| handed.as_ref().is_none_or(|handed| own.over(handed)));
+        let decided = own.or(handed);
         Gate {
             bounds: self.bounds,
             refused: self.refused,
