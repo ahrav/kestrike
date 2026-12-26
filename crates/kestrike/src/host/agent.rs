@@ -18,7 +18,7 @@
 //!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
-//!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
+//!   The bit is host-wide.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
 //!   silent or declared and the declarations of fewer than [`SELF_SUSPECT`] hosts stand at the standby's detector

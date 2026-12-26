@@ -6132,3 +6132,78 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
     );
     assert!(header.healthy);
 }
+
+#[test]
+fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
+    use crate::failover::detect::tests::DECLARED;
+    let superseded = ShardRecord {
+        attempts: 3,
+        ..record(4, 11, Some(OWN))
+    };
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, 11, Some(OWN)),
+        record(3, 11, Some(OWN)),
+        superseded,
+    ];
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..status(1, Phase::Held)
+    };
+    let owned = [
+        held,
+        status(2, Phase::Serving),
+        status(3, Phase::Serving),
+        status(4, Phase::Serving),
+    ];
+    let waits = [1, 2, 3, 4].map(|shard| status(shard, Phase::Standby));
+    let placement = probing_placement();
+    let mut owner = probing_agent_over(11, &placement, &[], &records, &owned);
+    let mut standby = probing_agent_over(OWN, &placement, &[], &records, &waits);
+    let mut nominated = Vec::new();
+    for t in (2 * H..=9 * H).step_by(H as usize) {
+        let sent = owner.turn(
+            t - 7,
+            Inputs {
+                statuses: &owned,
+                clock: clock(t - 7),
+                ..Inputs::NONE
+            },
+        );
+        let (header, entries) = beat_to(&sent, OWN);
+        assert!(!header.healthy, "{t}: the held process");
+        let listed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        assert_eq!(listed, [2, 3, 4], "{t}: one entry a serving tenure");
+        let beats: Vec<Vec<u8>> = (sent.heartbeats.iter())
+            .filter(|(to, _)| *to == host(OWN))
+            .map(|(_, bytes)| bytes.clone())
+            .collect();
+        let admitted = standby.turn(
+            t - 6,
+            Inputs {
+                heartbeats: &slices(&beats),
+                clock: clock(t - 6),
+                ..Inputs::NONE
+            },
+        );
+        assert!(admitted.refused.is_empty(), "{:?}", admitted.refused);
+        let requests: Vec<_> = standby.watch().probes().collect();
+        let votes: Vec<Vec<u8>> = (requests.into_iter())
+            .flat_map(|r| [50, 51].map(|prober| answer(r, prober, host(OWN), DECLARED)))
+            .collect();
+        let out = standby.turn(
+            t,
+            Inputs {
+                statuses: &waits,
+                probes: &slices(&votes),
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.probes_refused.is_empty(), "{:?}", out.probes_refused);
+        nominated.extend(nominations(&out).into_iter().map(|(volume, ..)| volume));
+    }
+    nominated.sort_unstable();
+    nominated.dedup();
+    assert_eq!(nominated, [volume(1), volume(4)]);
+}
