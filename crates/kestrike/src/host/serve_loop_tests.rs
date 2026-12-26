@@ -292,13 +292,16 @@ pub(crate) fn staged_over_on<R>(
     make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_as(
-        Role::Restart,
-        registry,
-        volume,
-        (make, 0, TRUSTED),
-        |staged| live(staged, body),
-    )
+    staged_short_on(volume, registry, make, |staged| live(staged, body))
+}
+
+pub(crate) fn staged_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
 }
 
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
@@ -405,15 +408,6 @@ pub(crate) const TRUSTED: Reading = Reading {
     latest: TEST_EARLIEST + 2_000_000,
     trust: Trust::Trusted,
 };
-
-pub(crate) fn staged_made_on<R>(
-    volume: (Shared, Media),
-    registry: Control,
-    make: fn() -> Storage<TestPlatform>,
-    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
-) -> R {
-    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
-}
 
 /// When bring-up ends short of `Live`, `Short` pairs the exit with the metadata outcome sampled from custody before
 /// teardown, `None` for a bare driver.
