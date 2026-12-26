@@ -6111,16 +6111,30 @@ enum Uncalled {
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
     Periods,
+    /// A retired role behind another shard's name on the record of the volume that a restart-shaped shard
+    /// record still names this host owner of, as its active one. Its end parks, on a parked status.
+    NamedRestart,
+    /// The same name under a fresh-shaped shard record.
+    NamedFresh,
 }
 
 impl Uncalled {
-    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+    const ALL: [Self; 6] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Reach,
+        Self::Periods,
+        Self::NamedRestart,
+        Self::NamedFresh,
+    ];
 
     /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
     fn cause(self) -> Option<Cause> {
         use crate::failover::single_reach::SingleReachCheck;
         match self {
-            Self::Retired => Some(Cause::Exit(Exit::Retired)),
+            Self::Retired | Self::NamedRestart | Self::NamedFresh => {
+                Some(Cause::Exit(Exit::Retired))
+            }
             Self::Waits => None,
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
@@ -6140,12 +6154,18 @@ struct Dropped {
     commands: usize,
 }
 
-/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`. On the two
+/// paths behind another shard's name, the shard record names this host owner of the holder's volume as its
+/// active one, past `E = 0` over the warm volume and at `E = 0` over the fresh one, and the volume's record
+/// names another shard.
 fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Uncalled::Retired => World::retired(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+        Uncalled::NamedFresh => World::fresh(),
+        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
+            World::warm(false)
+        }
     };
     match path {
         Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
@@ -6154,6 +6174,17 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             ..record
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::NamedRestart | Uncalled::NamedFresh => {
+            let (shard, holder) = (inputs().shard(), *inputs().holder());
+            let owned = shard_now(&world.store);
+            assert_eq!(
+                (owned.owner, owned.active, owned.attempts > 0),
+                (holder.host, holder.volume, path == Uncalled::NamedRestart),
+                "{path:?}: premise"
+            );
+            let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+            name_lands(&world.store, holder.volume, another);
+        }
         Uncalled::Retired | Uncalled::Periods => {}
     }
     let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -6171,7 +6202,11 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             },
             ..drive
         },
-        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+        Uncalled::Retired
+        | Uncalled::Waits
+        | Uncalled::Reach
+        | Uncalled::NamedRestart
+        | Uncalled::NamedFresh => drive,
     };
     let ran = incarnation(&world, &Link::default(), drive);
     Dropped {
@@ -6183,8 +6218,9 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
 
 /// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
 /// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
-/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
-/// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
+/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, serving periods
+/// refused ahead of [`begin`], and a retired role behind another shard's name on the volume's record, under a
+/// restart-shaped and under a fresh-shaped shard record. No unwind leaves through [`incarnate`]; the caller is told of the refused open
 /// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
 /// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
 /// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
@@ -6230,7 +6266,10 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
 /// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
 /// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
 /// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
-/// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
+/// their fault with no stop; the step is not called and its capture drops once. A volume record that names
+/// another shard reads the retired role under a shard record that would else name a restart or a fresh role, so
+/// that role's step is not called either, no device command is issued, and its transport alone goes to the stop
+/// ahead of its park. A restart role and a fresh role
 /// call the step once, and its capture drops once, with that call.
 #[test]
 fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_calls_it_once() {
