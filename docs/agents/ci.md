@@ -117,8 +117,9 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the twenty-one cases of the kernel crate's suite
-   that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
+   own user namespace, so the twenty-four cases that mount, `MOUNT_CASE`
+   in `scripts/rust-lane.sh`, twenty-one of the kernel crate's suite and
+   three of the reconciler's library, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
    `crates/kept-threads/src/descriptor_tests.rs`,

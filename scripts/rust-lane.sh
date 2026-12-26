@@ -333,6 +333,9 @@ MOUNT_CASE=(
   soak::store::tests::record_mount::a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or_refuses
   soak::store::tests::record_mount::each_later_look_at_a_covered_watermark_answers_its_placement
   soak::store::tests::record_mount::a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write
+  state::tests::a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_its_bytes
+  state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement
+  state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
