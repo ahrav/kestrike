@@ -58,7 +58,7 @@
           "Three runbook acts drive `retire` for an operator, and each reads `TBD - BLOCKS EXECUTION`",
           "[RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names the same issue",
           "No runbook act drives `add_spare` or `create_shard`.",
-          "`Reconciler::create_shard` creates a shard record only under the witness of `Reconciler::provision_first`, the conditional create that stored the record of the shard's first volume, naming the shard, in the same flow (NAMED-BEFORE-SHARD in `failover/reconcile.rs`)",
+          "`Reconciler::create_shard` creates a shard record only under the witness of `Reconciler::provision_first`, the conditional create that stored the record of the shard's first volume, naming the shard, in the same flow (NAMED-AT-CREATE in `failover/reconcile.rs`)",
           "`create_shard` refuses `Conflict`, before any request, a shard record that names another of either",
           "Its caller runs both under the shard-provisioning principal, which cannot read a volume record",
           "Where `provision_first` meets an existing record it returns `Conflict` and no witness, for the shard that the record names as for any other, since the principal cannot read which shard the record names.",

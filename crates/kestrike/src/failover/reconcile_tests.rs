@@ -3996,8 +3996,6 @@ fn a_standby_pair_pinned_under_a_retained_key_replays_under_that_key() {
     assert_eq!(commits(&store, Key::Volume(active)), before);
 }
 
-/// Provisioning, the attach record and the owner's enrollment store format 2; a standby's attach entry binds its
-/// instance (BIND-AT-ATTACH), which only format 3 expresses, so the record is format 3 from that write on.
 #[test]
 fn the_provisioning_writers_store_format_2_and_a_bound_standby_format_3() {
     use crate::failover::evidence_tests::pair;
@@ -8126,7 +8124,7 @@ fn a_create_s_retry_names_the_shard_on_the_record_another_create_left_without_on
 fn a_create_s_retry_refuses_a_record_that_differs_by_more_than_a_missing_shard() {
     let made = first_created();
     let other = crate::net::ownership::Shard::new(sid().get() + 1);
-    let created = creation_replay::provisioning;
+    let created = unnamed;
     let attached = {
         let mut next = VolumeRecord {
             state: VolumeState::Fresh,
@@ -8174,13 +8172,8 @@ fn a_create_s_retry_refuses_a_record_that_differs_by_more_than_a_missing_shard()
     }
 }
 
-/// A create that names no shard refuses the record a create under a receipt named. The record stands as that
-/// create stored it, naming the receipt's shard, while the receipt still reads issued: the create stopped short of
-/// the receipt's volume write. `provision`, the volume write of a create that names none, refuses `Conflict` on
-/// every repeat and changes neither record. The create under the receipt then takes the record as its own with no
-/// further volume write and records the volume in the receipt.
 #[test]
-fn a_create_that_names_no_shard_refuses_the_record_a_create_under_a_receipt_named() {
+fn a_create_that_names_another_shard_refuses_the_record_a_create_under_a_receipt_named() {
     let (store, mut provider) = issued_world();
     let made = first_created();
     let named = VolumeRecord {
@@ -10614,11 +10607,6 @@ fn owner_peer() -> [crate::failover::attachments::Peer; 1] {
     }]
 }
 
-/// BIND-AT-ATTACH: a standby's attach entry takes `seq = next` and the host's instance, the owner's live entry,
-/// recorded without one, gains its instance in the same write, and the record is format 3; a retry writes nothing
-/// and returns the witness, and a retry under another instance conflicts. The owner's poll, with no caller-bound
-/// peer, then continues over a listing that shows the standby's instance. Control: the same entry recorded without
-/// its instance retires that poll on the standby's listed attachment.
 #[test]
 fn a_standby_attach_entry_binds_its_instance_and_the_owners() {
     use crate::failover::poll::{Holder, Reads, Verdict, poll};

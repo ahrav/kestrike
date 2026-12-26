@@ -252,8 +252,9 @@
 //!   one its record names. [`Reconciler::add_spare`] writes the spare slot only for a volume whose record names
 //!   the shard the step was given. It judges the volume read it already made, after its `Stale` and `Conflict`
 //!   refusals and before its receipt read and its write, and refuses [`ReconcileError::ForeignVolume`] for a
-//!   record that names another shard and for a record that names none. A record names none for a shard's first
-//!   volume and for a replacement whose receipt read `Created` before any write named it (SHARD-FROM-RECORDS);
+//!   record that names another shard and for a record that names none. A record names none for a replacement
+//!   whose receipt read `Created` while the replacement's volume record still lacked the shard's name
+//!   (SHARD-FROM-RECORDS);
 //!   such a volume is named spare by no call of this step, and no receipt stands in for the name. A shard record
 //!   that already names the volume spare returns as it is, with no write, whatever the volume record names. So no
 //!   call of this step names a volume spare that another shard's create made, or that another shard's flip

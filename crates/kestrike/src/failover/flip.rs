@@ -52,8 +52,7 @@
 //! name that lands behind a sequence's last read of the volume record is read at that sequence's next read of
 //! it, and for a serving owner at its next poll that reads both records or its view's next read of the own
 //! volume's record. A reader judges the record its read returned, so a store that returns an older record
-//! returns an older name. A record that names no shard passes: a shard's first volume names
-//! none until the flip that displaces it (SHARD-FROM-RECORDS in `reconcile`).
+//! returns an older name.
 
 use super::reconcile::foreign;
 use super::records::{
