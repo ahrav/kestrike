@@ -2253,7 +2253,9 @@ The files:
   standby: no other host can take it over. The shard's entry in
   `part.rows` tells the two apart: beside the state `Protected`, `standby`
   reads `unneeded` on a shard of single reach alone. For a shard that
-  `part.omitted` counts, read `reach` in the shard's record.
+  `part.omitted` counts, read `reach` in the shard's record. Outside the
+  loop's warm-up a shard of single reach reads `LossUnconfirmed` in the
+  place of `Protected` while its owner's host does not answer.
 
   While this service has no source of host reports, no host reads live.
   No `Shared` shard then reads `Protected`: one with a healthy, enrolled
