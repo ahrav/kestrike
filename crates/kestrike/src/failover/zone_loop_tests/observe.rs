@@ -133,7 +133,6 @@ pub(crate) struct Fixture {
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
-    pub(crate) unhealthy: std::collections::BTreeSet<u64>,
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
@@ -202,7 +201,6 @@ impl Fixture {
             waiting: true,
             stopped: std::collections::BTreeSet::new(),
             refusing: std::collections::BTreeSet::new(),
-            unhealthy: std::collections::BTreeSet::new(),
             owners_serve: false,
             writers,
             elapsed: 0,

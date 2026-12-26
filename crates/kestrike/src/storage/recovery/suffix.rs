@@ -425,6 +425,10 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
+    pub fn empty_from(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
+    }
+
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
     /// checkpoint-unit command.
     pub fn pending(&self) -> bool {
@@ -597,6 +601,13 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
+    }
+
+    /// `last_block` identifies the block containing the latest record's final bytes.
+    #[cfg(test)]
+    pub(crate) fn last_block(&self) -> u64 {
+        self.head
+            .saturating_sub(u64::from(self.packer.open.is_empty()))
     }
 
     #[cfg(test)]

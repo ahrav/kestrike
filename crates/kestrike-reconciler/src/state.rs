@@ -38,13 +38,13 @@ pub enum StateError {
     Shared,
     /// Another open of the directory holds its lock.
     Busy,
-    /// The directory holds no watermark entry.
+    /// `log` found an empty directory.
     Uninitialized,
     /// `init` found a watermark already recorded.
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `init` or `log` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails. The third
@@ -56,6 +56,7 @@ pub enum StateError {
     ),
     /// The reader preserves the watermark when it encounters an unreadable format.
     Unread(UnreadFormat),
+    Entry(String, io::Error),
 }
 
 impl StateError {
@@ -121,6 +122,10 @@ impl fmt::Display for StateError {
                 f,
                 "the file `{WATERMARK}`: {cause}; run the binary that wrote it; the file stands as it was written"
             ),
+            Self::Entry(name, error) => write!(
+                f,
+                "the entry `{name}` could not be compared with the input files: {error}"
+            ),
         }
     }
 }
@@ -153,6 +158,21 @@ pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
     PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
+fn opened(path: &Path) -> io::Result<File> {
+    // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
+    // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
+    let named: PathBuf = path.components().collect();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(named)
+}
+
+pub(crate) fn place(path: &Path) -> io::Result<crate::file::Place> {
+    let meta = opened(path)?.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 /// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
 #[derive(Debug)]
 pub struct LockedState {
@@ -169,14 +189,7 @@ impl LockedState {
     /// [`StateError::Io`] for a failed open or metadata read, a symlink or a non-directory at `path` included, then
     /// [`StateError::Shared`], then [`StateError::Busy`] or the lock call's [`StateError::Io`].
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
-        // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
-        let named: PathBuf = path.components().collect();
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(named)
-            .map_err(StateError::Io)?;
+        let handle = opened(path).map_err(StateError::Io)?;
         let meta = handle.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
@@ -219,14 +232,7 @@ impl LockedState {
         self.identity == directory
     }
 
-    /// Whether `file`, a device and an inode number, is the entry at a name the service writes in the directory:
-    /// the watermark and its staging name, and the two status files with their staged names. Each name is looked
-    /// up through the held descriptor with no link followed, so a link there is an entry of its own.
-    ///
-    /// # Errors
-    ///
-    /// The error of a lookup that fails for another reason than a missing entry.
-    pub(crate) fn writes(&self, file: (u64, u64)) -> io::Result<bool> {
+    pub(crate) fn writes(&self, file: (u64, u64)) -> Result<bool, StateError> {
         let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
         let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
         let staging = format!("{WATERMARK}.tmp");
@@ -235,11 +241,14 @@ impl LockedState {
             .chain([staging.as_str()])
             .chain(staged.iter().map(String::as_str));
         for name in written {
-            match within(&self.state.handle, name).symlink_metadata() {
-                Ok(entry) if (entry.dev(), entry.ino()) == file => return Ok(true),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+            let entry = within(&self.state.handle, name);
+            for looked in [entry.symlink_metadata(), entry.metadata()] {
+                match looked {
+                    Ok(found) if (found.dev(), found.ino()) == file => return Ok(true),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(StateError::Entry(name.to_owned(), error)),
+                }
             }
         }
         Ok(false)
@@ -321,11 +330,14 @@ impl State {
     ///
     /// # Errors
     ///
-    /// [`StateError::Uninitialized`] when the directory holds no watermark entry, or a metadata read's
-    /// [`StateError::Io`].
+    /// `log` returns [`StateError::Uninitialized`] when the directory is empty, [`StateError::Used`] when the
+    /// directory contains an entry and no watermark entry, or a metadata or listing read's [`StateError::Io`].
     pub fn log(self) -> Result<Watermarks, StateError> {
         if !self.watermark()? {
-            return Err(StateError::Uninitialized);
+            return Err(match self.used()? {
+                true => StateError::Used,
+                false => StateError::Uninitialized,
+            });
         }
         let log = self.file_log()?;
         Ok(Watermarks { log, _state: self })

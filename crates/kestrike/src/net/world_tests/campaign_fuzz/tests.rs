@@ -16,8 +16,11 @@ use super::super::super::frame::Status;
 use super::super::super::observe::teardowns;
 use super::super::super::owner_tests::key;
 use super::super::super::witness::Witness;
+use super::super::branch::hex;
 use super::super::bundle::named;
-use super::super::bundle::{ACT, Breach, ENTROPY, Stops, admit, breach, run_into, run_stopping};
+use super::super::bundle::{
+    ACT, Breach, ENTROPY, IDENTITY, STOP, STOPS, Stops, admit, breach, run_into, run_stopping,
+};
 use super::super::replay::{Refused, replay};
 use super::super::scratch;
 use super::super::{
@@ -358,6 +361,129 @@ fn ib_entropy_exhaustion_a_cut_after_a_violation_stays_a_failure() {
     assert!(load(&bundle, u64::MAX).unwrap().violation.is_some());
 }
 
+fn claimed(name: &str, end: End, closed: Closed<Vec<u8>>) -> String {
+    match class_of(name, end, closed, Ok(Vec::new())) {
+        Class::Failure { claim, .. } => claim,
+        class => panic!("{name}: {class:?}"),
+    }
+}
+
+fn recorded_identity(bundle: &[u8]) -> String {
+    let loaded = load(bundle, u64::MAX).unwrap();
+    let identity = loaded
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.kind == IDENTITY);
+    hex(&identity.expect("an identity event").payload)
+}
+
+#[test]
+fn two_violations_of_one_scenario_have_two_claims() {
+    let (bytes_end, bytes) = ran_over("corrupted", &input(0, 0)[2..]);
+    let (progress_end, progress) = ran_over("rekey-stalled", &input(4, 4)[2..]);
+    assert_eq!(bytes.terminal, progress.terminal, "one terminal");
+    let obligation = |closed: &Closed<Vec<u8>>| {
+        let loaded = load(&closed.sink, u64::MAX).unwrap();
+        breach(&loaded.violation.expect("a violation record"))
+    };
+    assert_eq!(
+        [obligation(&bytes), obligation(&progress)],
+        [
+            Some(Breach::Obligation(crate::oracle::Obligation::Bytes)),
+            Some(Breach::Obligation(crate::oracle::Obligation::Progress)),
+        ]
+    );
+    let identities = [&bytes, &progress].map(|closed| recorded_identity(&closed.sink));
+    assert_ne!(identities[0], identities[1]);
+    let again = Closed {
+        sink: bytes.sink.clone(),
+        ..bytes
+    };
+    let first = claimed("faulted", bytes_end, bytes);
+    let second = claimed("faulted", progress_end, progress);
+    assert_ne!(first, second, "two obligations, one claim");
+    for (claim, identity) in [&first, &second].into_iter().zip(&identities) {
+        let expected =
+            format!("faulted: complete violation fired=03 required=03, identity {identity}");
+        assert_eq!(*claim, expected);
+    }
+    assert_eq!(claimed("faulted", bytes_end, again), first);
+}
+
+#[test]
+fn two_violations_cut_at_the_feed_s_end_have_two_claims() {
+    let end = short(nonce_site(ACTORS[0]), 1);
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        let loaded = load(&closed.sink, u64::MAX).unwrap();
+        let code = loaded.violation.expect("a violation record");
+        assert_eq!(
+            breach(&code),
+            Some(Breach::Obligation(crate::oracle::Obligation::Bytes))
+        );
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        let named = format!("at the feed's end, violating Obligation(Bytes), identity {identity}");
+        assert!(claim.ends_with(&named), "{claim}");
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+}
+
+#[test]
+fn two_violations_ahead_of_a_refused_decision_have_two_claims() {
+    let end = End::Defect(Defect::Choice(ChoiceError::Identity));
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        let named =
+            format!(": the chooser refused a decision: Choice(Identity), identity {identity}");
+        assert!(claim.ends_with(&named), "{claim}");
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+}
+
+#[test]
+fn two_defects_of_one_scenario_have_two_claims() {
+    let end = End::Defect(Defect::Due { now: 1, due: 1 });
+    let defect = |scenario: &str| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        Closed {
+            terminal: Terminal::Infrastructure(Infrastructure::Defect),
+            ..closed
+        }
+    };
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let closed = defect(scenario);
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        assert!(
+            claim.starts_with("faulted: infrastructure defect, stop "),
+            "{claim}"
+        );
+        assert!(
+            claim.ends_with(&format!(", identity {identity}")),
+            "{claim}"
+        );
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+    let passed = defect("upload");
+    let events = load(&passed.sink, u64::MAX).unwrap().events;
+    assert!(events.iter().all(|event| event.kind != IDENTITY));
+    let stop = events.iter().find(|event| event.kind == STOP);
+    let stop = stop.expect("a stop event").payload;
+    let stopped = STOPS.iter().find(|(code, _)| *code == (stop[0], stop[1]));
+    let (_, stopped) = stopped.expect("a named stop");
+    assert_eq!(
+        claimed("faulted", end, passed),
+        format!("faulted: infrastructure defect, stop {stopped}")
+    );
+}
+
 /// A chooser error other than `Short`, at an entropy draw or another
 /// decision, is a failure whose claim names the error. The cases are an
 /// unregistered key pair site in a real run, and `Identity`, `Candidates`
@@ -509,13 +635,18 @@ pub(crate) fn a_panicking_input_tears_down_before_the_driver_aborts() -> Result<
 /// executes it shares this process's open files, and a lock file another
 /// test holds would stay locked by it.
 pub(crate) fn worker(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
-    use std::process::{Command, Stdio};
-
     let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new(path);
+    command.args(args);
+    output(command)
+}
+
+fn output(mut command: std::process::Command) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+
     let quiet = crate::bind::fixture::spawn_quiet();
-    let child = Command::new(path)
+    let child = command
         .env_clear()
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -524,6 +655,16 @@ pub(crate) fn worker(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, 
     child
         .and_then(std::process::Child::wait_with_output)
         .map_err(|error| error.to_string())
+}
+
+/// The worker runs under a file size limit of 32 blocks with `SIGXFSZ`
+/// ignored, so a write past the limit fails with `EFBIG`.
+fn limited(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, String> {
+    let path = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("/bin/sh");
+    let limit = "ulimit -f 32 && trap '' XFSZ && exec \"$@\"";
+    command.args(["-c", limit, "sh"]).arg(path).args(args);
+    output(command)
 }
 
 /// The counts a driver's stderr reports for `class`.
@@ -908,11 +1049,17 @@ pub(crate) fn a_merge_enters_the_driver_in_its_inner_process() -> Result<(), Str
 }
 
 /// A fresh worker driven over the planted wrong-byte input audits and
-/// tears the run down, reports it and its counts, and only then aborts
+/// tears down the run and prints the audited violation and the run
+/// counts on the two lines directly ahead of the driver's crash report,
+/// and only then aborts
 /// nonzero through the driver's crash path; the first failure's input,
 /// bundle and claim stay in the artifact directory, and the bundle replays
 /// and reduces through the worker's replay forms in further fresh
-/// processes.
+/// processes. A second worker whose artifact directory holds a directory
+/// at the bundle's name fails its bundle write and keeps the input and a
+/// claim whose contents match the first worker's claim. A third worker
+/// under the 32-block file size limit keeps the input and matching claim
+/// and leaves the bundle path unoccupied.
 pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), String> {
     let dir = scratch("sim-fuzz-crash")?;
     let checked = (|| {
@@ -931,12 +1078,17 @@ pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), S
             path.as_ref(),
         ])?;
         let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
-        let audited =
-            stderr.find("fuzz: audited and tore down planted: planted: complete violation");
-        let counted = stderr.find("failure=1");
-        let crashed = stderr.find("deadly signal");
-        let ordered =
-            matches!((audited, counted, crashed), (Some(a), Some(b), Some(c)) if a < b && b < c);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let report = lines
+            .iter()
+            .position(|line| line.contains("ERROR: libFuzzer: deadly signal"));
+        let ordered = report.is_some_and(|report| {
+            let ahead = |back: usize| report.checked_sub(back).map_or("", |at| lines[at]);
+            let (audited, counted) = (ahead(2), ahead(1));
+            audited.starts_with("fuzz: audited and tore down planted: planted: complete violation")
+                && counted.starts_with("fuzz: planted ")
+                && counted.contains(" failure=1 ")
+        });
         if ran.status.success() || !ordered {
             return Err(format!("the driver exited {}: {stderr}", ran.status));
         }
@@ -945,6 +1097,59 @@ pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), S
             if !artifacts.join(name).is_file() {
                 return Err(format!("no {name} retained"));
             }
+        }
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("first-failure.bundle"))
+            .map_err(|error| error.to_string())?;
+        let cut = worker(&[
+            "--fuzz".as_ref(),
+            "planted".as_ref(),
+            "--artifacts".as_ref(),
+            blocked.as_ref(),
+            "--".as_ref(),
+            path.as_ref(),
+        ])?;
+        let said = String::from_utf8_lossy(&cut.stderr).into_owned();
+        let claim = |artifacts: &std::path::Path| {
+            std::fs::read_to_string(artifacts.join("first-failure.claim"))
+                .map_err(|error| format!("{}: no claim: {error}", artifacts.display()))
+        };
+        let refused = said.contains("; retained kept the earlier failure: ");
+        if cut.status.success() || !refused || claim(&blocked)? != claim(&artifacts)? {
+            return Err(format!(
+                "a worker whose bundle write fails exited {}: {said}",
+                cut.status
+            ));
+        }
+        if !blocked.join("first-failure.input").is_file() {
+            return Err("a worker whose bundle write fails kept no input".into());
+        }
+        let full = dir.join("full");
+        std::fs::create_dir(&full).map_err(|error| error.to_string())?;
+        let short = limited(&[
+            "--fuzz".as_ref(),
+            "planted".as_ref(),
+            "--artifacts".as_ref(),
+            full.as_ref(),
+            "--".as_ref(),
+            "-handle_xfsz=0".as_ref(),
+            path.as_ref(),
+        ])?;
+        let said = String::from_utf8_lossy(&short.stderr).into_owned();
+        let refused = said.contains("; retained kept the earlier failure: File too large");
+        let kept = std::fs::read(full.join("first-failure.input"));
+        let kept = kept.is_ok_and(|kept| kept == input(0, 0));
+        if short.status.success() || !refused || !kept || claim(&full)? != claim(&artifacts)? {
+            return Err(format!(
+                "a worker whose bundle write is cut short exited {}: {said}",
+                short.status
+            ));
+        }
+        if let Ok(cut) = std::fs::symlink_metadata(full.join("first-failure.bundle")) {
+            return Err(format!(
+                "a bundle write cut short left {} bytes at the bundle's name",
+                cut.len()
+            ));
         }
         let replayed = worker(&[
             "--replay".as_ref(),
