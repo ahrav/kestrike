@@ -4208,6 +4208,7 @@
             "net::composed_tests::a_put_beside_a_partially_transmitted_get_publishes_only_after_its_held_write",
             "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains",
             "net::composed_tests::an_unproven_stop_beside_a_held_upload_retains_custody_and_blocks_the_close",
+            "net::composed_uncertain_reply_tests::a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_the_recovery",
             "net::coverage_tests::every_constraint_refuses_a_derivation_that_breaks_it",
             "net::coverage_tests::negative_control_a_reserve_check_with_wrapping_subtraction_admits_a_reserve_above_the_slots",
             "net::coverage_tests::production_refuses_a_chunk_longer_than_the_span",
