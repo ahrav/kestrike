@@ -212,8 +212,9 @@ Set by start for the owner alone:
                              file the owner read. It refuses ahead of its entry, so it writes no record of
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
-  KESTRIKE_CELL_IMAGE_SHA256 the SHA-256 of the executable start ran from, read through /proc/self/exe, 64
-                             lowercase hexadecimal digits. The owner exits 2 where the variable is unset, is
+  KESTRIKE_CELL_IMAGE_SHA256 the SHA-256 of the executable start ran from, read through the exe link of
+                             start's own process under /proc, 64 lowercase hexadecimal digits. The owner
+                             exits 2 where the variable is unset, is
                              not 64 lowercase hexadecimal digits or differs from the SHA-256 of the owner's
                              own executable, read the same way. It refuses ahead of its workload's read and
                              its entry, as above, so a file put at the executable's path between start's
