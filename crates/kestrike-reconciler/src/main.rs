@@ -147,13 +147,8 @@ fn refused_state(service: &Service, error: &StateError) {
 fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = run::serve(
-        service,
-        || aws::table(service),
-        instances,
-        volumes,
-        signal::boot_us,
-    );
+    let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
+    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
     match &exit {
         Exit::Stopped => {}
         Exit::State(error) => refused_state(service, error),
