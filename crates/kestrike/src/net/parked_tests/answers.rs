@@ -14,8 +14,9 @@
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; an
 //! owner that drains under a follower; a reader whose parked GETs fill
-//! its request share; and a peer's miss and hit beside its parked GETs
-//! under a pacer that frees no more tokens than their answers take.
+//! its request share; a peer's miss and hit beside its parked GETs
+//! under a pacer that frees no more tokens than their answers take; and
+//! a wake whose acquisition unwinds.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -29,6 +30,7 @@ use crate::net::put_tests::{Scene, request, scene, scene_built, scene_with};
 use crate::net::serve::ServeConfig;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
+use crate::storage::owner_fixture::INTERPOSE_BEFORE_RETAIN;
 use crate::storage::{Crc32c, RefusalReason, SubmitRefusal};
 
 use super::{NAME, finish_upload, get, open_upload, parked, uploaded};
@@ -1178,6 +1180,92 @@ fn a_paced_wake() {
 #[test]
 fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake() {
     a_paced_wake();
+}
+
+/// A wake's acquisition that unwinds leaves no answer of its request
+/// behind. A request of client 1 parks behind the open upload under the
+/// one-token pacer with a wait of 100 ms, and a frame of it arrives in
+/// every turn, so an answer stands queued behind the pacer when the fill
+/// publishes. In the next turn the retain of the wake's acquisition
+/// unwinds: the wake had taken the request's follower out of the parked
+/// table, and the follower drops with the unwind, so the owner holds the
+/// request parked no longer and no read is bound to it. The owner's next
+/// turn empties the queued answer. No PARKED frame leaves behind the
+/// unwind, a later frame of the request draws no answer, and the one frame
+/// the owner sends for the request is its `TimedOut` ERROR at its deadline.
+#[test]
+fn an_acquisition_that_unwinds_leaves_no_answer_of_its_request_queued() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let wait_ms = 100;
+        let frame = |scene: &mut Scene<'_, '_>| Header {
+            remaining_ms: wait_ms,
+            ..scene.get(1, at, NAME)
+        };
+        let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
+        let first = frame(&mut scene);
+        scene.inject(1, &first);
+        let sent = sent_in(&mut scene, 30);
+        assert!(
+            sent.len() == 1 && answers(&sent[0], at) && parked(&scene) == 1,
+            "premise: the GET parked and drew its answer: {sent:?}"
+        );
+        let published = scene.owner.put_report().published;
+        finish_upload(&mut scene, put, &object);
+        for _ in 0..400 {
+            if scene.owner.put_report().published > published {
+                break;
+            }
+            let duplicate = frame(&mut scene);
+            scene.inject(1, &duplicate);
+            let _ = sent_in(&mut scene, 1);
+        }
+        assert!(
+            scene.owner.put_report().published == published + 1 && parked(&scene) == 1,
+            "premise: the fill published and the wake has yet to visit its follower"
+        );
+        let before = scene.owner.report();
+        let duplicate = frame(&mut scene);
+        scene.inject(1, &duplicate);
+        INTERPOSE_BEFORE_RETAIN.with(|hook| {
+            hook.set(Some(|_| {
+                std::panic::resume_unwind(Box::new("the acquisition unwound"))
+            }));
+        });
+        let turned = std::panic::AssertUnwindSafe(|| sent_in(&mut scene, 1));
+        let unwound = std::panic::catch_unwind(turned).is_err();
+        let fired = INTERPOSE_BEFORE_RETAIN.with(|hook| hook.take().is_none());
+        let (queued, shared, ..) = counts(&scene, &before);
+        let table = scene.owner.parked_view();
+        assert!(
+            unwound
+                && fired
+                && scene.owner.poisoned()
+                && (table.count, scene.owner.report().parked.woke) == (0, 0)
+                && queued + shared == 1,
+            "premise: the turn unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {unwound}, hook fired {fired}, {} parked, {queued} queued and {shared} shared in the turn",
+            table.count
+        );
+        let before = scene.owner.report();
+        let duplicate = frame(&mut scene);
+        scene.inject(1, &duplicate);
+        let turns = deadline + 60 - scene.turn;
+        let behind = sent_in(&mut scene, turns);
+        assert_eq!(
+            counts(&scene, &before),
+            (0, 0, 0, 1),
+            "a frame of the request behind the unwind draws no answer"
+        );
+        let named: Vec<_> = (behind.iter())
+            .map(|sent| (sent.kind, sent.request, sent.status))
+            .collect();
+        assert_eq!(
+            named,
+            [(Kind::Error, at, Status::TimedOut as u16)],
+            "behind the unwind the owner sends the request's ERROR at its deadline and no PARKED frame"
+        );
+    });
 }
 
 /// The planted owner queues an answer for each of the three duplicates.
