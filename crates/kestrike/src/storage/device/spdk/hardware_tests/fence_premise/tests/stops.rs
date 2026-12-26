@@ -10,7 +10,7 @@ use super::super::handoff::Handoff;
 use super::super::reading::Word;
 use super::super::session::{holding, pair, settle};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
-use super::{MS, PLAN, Rig, status};
+use super::{Lines, MS, PLAN, Rig, status};
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
 
@@ -38,14 +38,39 @@ struct Stopped {
     stamped: Option<u64>,
 }
 
+/// A side's output that keeps each line for the rig and moves the rig's clock by a millisecond at each: a
+/// line of the record that takes time on the side's clock.
+struct Moving(Lines, Rc<Cell<u64>>);
+
+impl std::io::Write for Moving {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.1.set(self.1.get() + MS);
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [`stopped_saying`] with the side's lines on the rig's own output, at which the clock stands still.
+fn stopped(stop: Stop) -> Stopped {
+    stopped_saying(stop, false)
+}
+
 /// The holder's one trial at depth two through `holding`, `settle` and the side's end, as the case on the bound
 /// volume runs them. Past the twentieth millisecond the first of its two writes ends with the preempt's abort
 /// status and the second with success, in one poll, so the round that meets the fence sets one write up behind
 /// the first refused completion, on the region's second unit. The device keeps that write past the collection's
-/// thirty seconds, and the stop, whose patience is fifty milliseconds, meets it as `stop` says.
-fn stopped(stop: Stop) -> Stopped {
+/// thirty seconds, and the stop, whose patience is fifty milliseconds, meets it as `stop` says. Where `moving`,
+/// the side's output is a [`Moving`] one.
+fn stopped_saying(stop: Stop, moving: bool) -> Stopped {
     let (rig, [holder, _]) = Rig::new();
-    let mut side = rig.side(1, 9, PLAN);
+    let lines: Box<dyn std::io::Write> = match moving {
+        true => Box::new(Moving(rig.lines.clone(), Rc::clone(&rig.pace.now))),
+        false => Box::new(rig.lines.clone()),
+    };
+    let mut side = rig.side_saying(1, 9, PLAN, lines);
     let mut table = rig.table(holder, 2);
     let (device, stopping) = (rig.pace.devices[0].clone(), Rc::new(Cell::new(false)));
     let (served, mut fenced, mut kept) = (Rc::clone(&stopping), false, None);
@@ -178,6 +203,28 @@ fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_witho
         assert_eq!(said.contains(&landing), serves, "{said}");
         assert_eq!(said.contains("LANDING"), serves, "{said}");
     }
+}
+
+/// The stop's first part returns the quiesce's own time and none of the time its trial's line took. The side's
+/// output moves the clock by a millisecond at each line, and the stop's first part says the trial's `TRIAL` and
+/// its `LANDING` behind its quiesce: the record's end line, which follows them, stands two milliseconds behind
+/// the served write's terminal. The quiesce took one turn to that terminal, and one turn is what the stop's
+/// first part returns for the stop of the driver to take from its patience.
+#[test]
+fn the_stops_first_part_returns_the_time_of_its_quiesce_and_none_of_its_trials_line() {
+    let ended = stopped_saying(Stop::Serves, true);
+    let [_, _, line, end] = ended.lines.as_slice() else {
+        panic!("a header, the trial ahead of the stop, the trial and an end");
+    };
+    let rows = line["writes"]["rows"].as_array().expect("the rows");
+    let served = rows.last().and_then(|row| row[6].as_u64());
+    let closed = end["end"]["clocks"]["monotonic_ns"].as_u64();
+    assert_eq!(
+        served.map(|served| served + 2 * MS),
+        closed,
+        "the premise: the trial's two lines moved the clock behind the quiesce"
+    );
+    assert_eq!(ended.quiesced, Some(MS));
 }
 
 /// A reservation command past its step's deadline is a command the trial is still owed: the trial is kept back

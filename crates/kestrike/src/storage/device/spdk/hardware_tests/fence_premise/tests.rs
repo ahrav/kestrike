@@ -51,9 +51,10 @@ mod tapping;
 mod waiting;
 
 /// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both
-/// hosts' devices execute and post what they hold.
+/// hosts' devices execute and post what they hold. A case shares the clock's reading with an output that moves
+/// it at a line.
 struct Stepped {
-    now: Cell<u64>,
+    now: Rc<Cell<u64>>,
     devices: [SimControl; 2],
     script: RefCell<Box<dyn FnMut(u64)>>,
 }
@@ -150,7 +151,7 @@ impl Rig {
             arenas: [arena(), arena()],
             registry,
             pace: Stepped {
-                now: Cell::new(0),
+                now: Rc::new(Cell::new(0)),
                 devices: [first, second],
                 script: RefCell::new(Box::new(|_| {})),
             },
