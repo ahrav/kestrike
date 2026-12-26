@@ -2343,6 +2343,37 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
     );
 }
 
+/// A receiver in angle brackets that is no path to `Command` names another type, whose `new`
+/// starts nothing. Behind such a receiver the count of `<` and `>` alone reads the list
+/// behind `new`, and a list that it brings to the list's own end by a miscount shows no
+/// start. The list of the last row holds a comparison in braces ahead of an arrow: the
+/// count alone closes the `<` of the one at the `>` of the other and so reaches the `>`
+/// at which the reading with the brackets and the arrow ends the list as well. Behind a
+/// function pointer that returns the type, the call behind that list draws no line: a
+/// reader that asks what the receiver is only where the two readings end the list apart
+/// never asks here, and refuses it. The first three rows are controls, and each line is
+/// written by hand. The list behind a path receiver draws its line, which a reader that
+/// draws no line behind such a list passes. The list behind a type argument of another
+/// receiver keeps its line: that receiver may be an alias of its argument, and a reader
+/// that takes each receiver that is no path for another type passes a start. And a list
+/// that the count alone reads as the other reading does keeps its line behind the function
+/// pointer: a reader that draws no line behind any list of such a receiver passes it.
+#[test]
+fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() {
+    let compared = "::new::<{ 1 < 2 }, fn() -> u8>(\"python3\");";
+    for (receiver, list, drawn) in [
+        ("<std::process::Command>", compared, true),
+        ("Alias::<Command>", compared, true),
+        ("<fn() -> Command>", "::new::<u8>(\"python3\");", true),
+        ("<fn() -> Command>", compared, false),
+    ] {
+        let start = format!("    {receiver}{list}");
+        let expected: Vec<&str> = drawn.then_some(start.as_str()).into_iter().collect();
+        let lines = launched(&format!("fn run() {{\n{start}\n}}\n"));
+        assert_eq!(lines, expected, "{receiver}{list}");
+    }
+}
+
 /// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
 /// and one that ends in U+0045 U+0301 are one name, and the reader holds no table of composed
 /// forms: a name spelled with a byte above 127 leaves open which name it is, and the finding is

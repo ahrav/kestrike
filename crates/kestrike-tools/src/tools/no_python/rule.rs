@@ -814,7 +814,12 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
 /// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
-/// `<&Command>::new::<fn() -> u8>("python3")` passes. A trait object is such a type also
+/// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
+/// draws its line. One list is read otherwise behind the second receiver: where both
+/// readings end it at one `>` and it holds a `<` that the two close apart, the count alone
+/// reached that end by a miscount, and the call draws no line, as in
+/// `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")`, whose comparison the count
+/// alone closes at the arrow. A trait object is such a type also
 /// where its trait's path opens with `::`, as in `<dyn ::api::Command>`: the word `dyn` is
 /// read as the keyword it is from the 2018 edition on, so in a source of the 2015 edition,
 /// where a module may bear that name, a start behind `<dyn::api::Command>` and a list with
@@ -839,7 +844,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// which [`matched`] makes for a source with a start or with a `$(` in a `use` that asks
 /// where a group ends, the piece that
 /// opens each group, for a source with a start that asks which `<` the `>` behind its
-/// receiver closes, the places of its
+/// receiver closes, the count up to each piece of the `<` that the two readings close
+/// apart, for a source with a start behind a receiver that is no path, ahead of a list
+/// that both readings end at one `>`, the places of its
 /// findings and its lines,
 /// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
 /// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
@@ -1288,6 +1295,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // the matching for the first start that asks which `<` the `>` behind its receiver
     // closes, and charged to the room as the other lists are.
     let mut openers: Option<Vec<usize>> = None;
+    // For each piece, how many `<` up to it the two readings of the matching close apart. It
+    // is made of the matching for the first start that asks whether the count of `<` and `>`
+    // alone reads a list as the other reading does, and charged to the room as the other
+    // lists are.
+    let mut apart: Option<Vec<usize>> = None;
     // Whether the piece at `end` is the mark of a repetition `$(..)` that opens behind the
     // `<` at `open`: its `)` stands directly ahead of the mark, or ahead of a separator
     // that `repeats` reads. `list` holds the piece that opens each group.
@@ -1359,7 +1371,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // `<std::process::Command>::new` and `<<Runner as Tool>::Command>::new`, where the
         // `<` of `Factory::<Command>::new` opens the list of another type. What stands
         // between the two is a path that ends in `Command`: a reference to it, as in
-        // `<&Command>::new`, names another type, whose `new` is not the start.
+        // `<&Command>::new`, names another type, whose `new` is not the start. The reader asks
+        // what the brackets hold wherever `Command` stands in them ahead of a list, whichever
+        // `>` the two readings end that list at. Where both end it at one `>`, behind
+        // brackets that open behind no `::` and hold no path to `Command`, the count alone
+        // stands where it reads the list as the other reading does. A list that holds a `<`
+        // which the two readings close apart reaches its own end by a miscount: in
+        // `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")` the count alone closes
+        // the comparison's `<` at the arrow's `>`. The call behind such a list is the `new`
+        // of that other type and draws no line. Behind a type argument the count alone is
+        // read in every list: `Factory::<Command>` may be an alias of its argument.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -1369,7 +1390,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         }
         let plain = generics(&mut groups, &mut room, colons + 3, false)?;
         let mut whole = generics(&mut groups, &mut room, colons + 3, true)?;
-        if whole != plain && colons != index + 1 {
+        let listed = whole != plain || plain != colons + 3;
+        if listed && colons != index + 1 {
             if openers.is_none() {
                 let ends = groups.as_deref().unwrap_or_default();
                 let mut list = Vec::new();
@@ -1384,12 +1406,25 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 openers = Some(list);
             }
             let list = openers.as_deref().unwrap_or_default();
-            let own = list.get(index + 1).is_some_and(|&open| {
-                open < pieces.len()
-                    && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
-                    && path(list, open, index)
+            let open = list.get(index + 1).copied().filter(|&open| {
+                open < pieces.len() && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
             });
-            if !own {
+            if !open.is_some_and(|open| path(list, open, index)) {
+                if open.is_some() && whole == plain {
+                    if apart.is_none() {
+                        let ends = groups.as_deref().unwrap_or_default();
+                        let (mut counts, mut count) = (Vec::new(), 0_usize);
+                        for (at, [alone, read]) in ends.iter().enumerate() {
+                            count += usize::from(mark(at, b'<') && alone != read);
+                            kept(&mut counts, count, &mut room)?;
+                        }
+                        apart = Some(counts);
+                    }
+                    let counts = apart.as_deref().unwrap_or_default();
+                    if counts[whole - 1] > counts[colons + 5] {
+                        continue;
+                    }
+                }
                 whole = plain;
             }
         }
