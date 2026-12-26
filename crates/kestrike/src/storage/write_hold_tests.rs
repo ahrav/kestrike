@@ -503,6 +503,9 @@ fn a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_ex
         low_units: units as u64,
         min_free_slots: 1,
         retired_units: charge as u64,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let storage = wide_from(2, &config);
     let buffers = arena_with(4, 9);

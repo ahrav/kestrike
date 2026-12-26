@@ -133,7 +133,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use super::allocation::{AllocationId, Owned, RetireOutcome, abandon};
+use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, abandon};
 use super::budget::{WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
@@ -1306,7 +1306,7 @@ impl<P: Platform> Resident<'_, P> {
         // anchor, so `refs >= 1`.
         let counted = super::coverage::register(&self.storage.pool().journal_words().epochs);
         // SAFETY: as above; the registration is a plain count and no part of the anchor's proof.
-        unsafe { retire_anchored(self.storage, self.id, false, counted) }
+        unsafe { retire_anchored(self.storage, self.id, Departure::Unmapped, counted) }
     }
 }
 
@@ -1331,7 +1331,7 @@ impl<P: Platform> Resident<'_, P> {
 pub(crate) unsafe fn retire_anchored<P: Platform>(
     storage: &Storage<P>,
     id: AllocationId,
-    evicted: bool,
+    departure: Departure,
     counted: Option<u64>,
 ) -> RetireOutcome {
     let pool = storage.pool();
@@ -1371,7 +1371,7 @@ pub(crate) unsafe fn retire_anchored<P: Platform>(
     // the slot record still names this object: a park here means the
     // gate was unavailable, never that the slot moved on, and the stamp
     // above always lands on this object's slot.
-    abandon(pool, id, Owned::Resident, ANCHORED, evicted, counted).0
+    abandon(pool, id, Owned::Resident, ANCHORED, departure, counted).0
 }
 
 #[cfg(test)]

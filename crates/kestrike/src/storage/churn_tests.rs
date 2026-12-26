@@ -831,6 +831,9 @@ pub(super) fn churn_storage(geometry: Geometry, collide: bool) -> &'static Stora
         low_units: geometry.low_units(),
         min_free_slots: MIN_FREE_SLOTS,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let config = StorageConfig {
         body_cap: BODY_CAP,

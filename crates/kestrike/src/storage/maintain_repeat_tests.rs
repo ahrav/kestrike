@@ -317,6 +317,9 @@ fn two_calls_with_no_return_between_them_leave_one_unit_of_the_retired_allowance
         low_units: 10,
         min_free_slots: 1,
         retired_units: allowance,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }));
     for n in 1..=12 {
         publish(&storage, key(n), u64::MAX, &[n; 100]);
@@ -377,6 +380,9 @@ fn a_retired_charge_past_the_allowance_refuses_the_victim_and_keeps_the_gate() {
         low_units: 2,
         min_free_slots: 1,
         retired_units: largest,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }));
     let invalidated = largest as u8 + 1;
     for n in 1..=invalidated + 2 {
@@ -492,6 +498,9 @@ fn a_call_at_4096_steps_takes_its_most_victims_within_the_budget_bound_and_alloc
         low_units: 590,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let body_cap = super::publish_tests::storage_config(slots).body_cap;
     let mut storage = storage_arena(units, Some(marks), body_cap, 1, 0, slots);
@@ -635,6 +644,9 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
             low_units: 590,
             min_free_slots: 1,
             retired_units: u64::MAX,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         },
     );
     let buffers = arena_with(4, 9);

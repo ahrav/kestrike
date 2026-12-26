@@ -92,7 +92,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::allocation::{AllocationId, RetireOutcome};
+use super::allocation::{AllocationId, Departure, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
 use super::os::Platform;
@@ -287,29 +287,36 @@ impl<P: Platform> Storage<P> {
         let mut report = EvictReport::default();
         let mut ahead = POLICY_NONE;
         let refuse_replacing = true;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
-            if !admit(tables, budget) {
-                return None;
-            }
-            let visits = funded_visits(budget, reserve);
-            let chosen = select(tables, live, visits, &mut report, &mut ahead);
-            pay_visits(budget, report.visited);
-            // A discretionary victim's whole charge must fit the retired
-            // allowance beside the charge already retired; a victim that
-            // does not, a member when selected, takes the hand, so the next
-            // step examines it first.
-            chosen.filter(|victim| {
-                report.units = tables.held_units(victim.id.slot().0) as usize;
-                let fits = fits_allowance(tables, live, report.units as u64);
-                if !fits {
-                    report.beyond_allowance = true;
-                    let slot = victim.id.slot().0 as u32;
-                    tables.queue().set_hand(slot);
-                    ahead = slot;
+        let departure = Departure::Evicted;
+        let framed = self.framed_step(
+            live,
+            refuse_replacing,
+            departure,
+            budget,
+            |tables, budget| {
+                if !admit(tables, budget) {
+                    return None;
                 }
-                fits
-            })
-        })?;
+                let visits = funded_visits(budget, reserve);
+                let chosen = select(tables, live, visits, &mut report, &mut ahead);
+                pay_visits(budget, report.visited);
+                // A discretionary victim's whole charge must fit the retired
+                // allowance beside the charge already retired; a victim that
+                // does not, a member when selected, takes the hand, so the next
+                // step examines it first.
+                chosen.filter(|victim| {
+                    report.units = tables.held_units(victim.id.slot().0) as usize;
+                    let fits = fits_allowance(tables, live, report.units as u64);
+                    if !fits {
+                        report.beyond_allowance = true;
+                        let slot = victim.id.slot().0 as u32;
+                        tables.queue().set_hand(slot);
+                        ahead = slot;
+                    }
+                    fits
+                })
+            },
+        )?;
         self.prefetch_past_hand(live, ahead);
         report.commit = framed.commit;
         report.stale_marks = framed.stale_marks;
@@ -332,6 +339,7 @@ impl<P: Platform> Storage<P> {
         &self,
         live: &Pool,
         refuse_replacing: bool,
+        departure: Departure,
         budget: &mut WorkBudget,
         choose: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> Option<Victim>,
     ) -> Result<Framed, EvictError> {
@@ -366,7 +374,7 @@ impl<P: Platform> Storage<P> {
             if let Some(interpose) = INTERPOSE_BEFORE_COMMIT.with(std::cell::Cell::take) {
                 interpose();
             }
-            let commit = self.commit(live, &victim, refuse_replacing, budget);
+            let commit = self.commit(live, &victim, refuse_replacing, departure, budget);
             #[cfg(test)]
             if let Some(observe) = OBSERVE_COMMIT.with(std::cell::Cell::get) {
                 observe(victim.id, Some(commit));
@@ -421,6 +429,7 @@ impl<P: Platform> Storage<P> {
         live: &Pool,
         victim: &Victim,
         refuse_replacing: bool,
+        departure: Departure,
         budget: &mut WorkBudget,
     ) -> Commit {
         let Victim {
@@ -429,7 +438,10 @@ impl<P: Platform> Storage<P> {
         } = *victim;
         match self.remove_exact(fingerprint, victim, refuse_replacing, COMMIT_TRIES, budget) {
             Ok(retirement) => {
-                let retirement = retirement.record_evicted();
+                let retirement = match departure {
+                    Departure::Expired => retirement.record_expired(),
+                    Departure::Evicted | Departure::Unmapped => retirement.record_evicted(),
+                };
                 if retirement == RetireOutcome::Parked {
                     live.pending_mark()
                         .set(victim.slot().0, victim.incarnation());

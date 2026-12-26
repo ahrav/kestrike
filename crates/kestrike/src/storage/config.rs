@@ -153,23 +153,33 @@ pub struct StorageConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     /// `page_size` is zero, not a power of two, or too large for a layout.
-    InvalidPageSize { page_size: usize },
+    InvalidPageSize {
+        page_size: usize,
+    },
     /// `metadata_cap` is `None`.
     MissingMetadataCap,
     /// `object_rights` is below two, which leaves a joined publication no
     /// room for the publisher's right beside its row's retained right, or
     /// `object_rights + 1` exceeds the slot word's 18-bit count,
     /// `2^18 - 1`, so the anchor would overflow it.
-    InvalidObjectRights { object_rights: usize },
+    InvalidObjectRights {
+        object_rights: usize,
+    },
     /// `Mmax` or `Bmax` exceeds the header's 32-bit length field.
     MaxLayoutOverflow,
     /// `Mmax + Bmax`, the largest object's payload, exceeds the combined
     /// ceiling `limit`, 512 MiB.
-    ObjectTooLarge { len: u64, limit: u64 },
+    ObjectTooLarge {
+        len: u64,
+        limit: u64,
+    },
     /// The window holding the largest local header and the first payload
     /// byte ends at byte `end` of its extent, past `limit`, the most bytes
     /// one extent charges, 256 KiB.
-    FirstWindowMisfit { end: u64, limit: u64 },
+    FirstWindowMisfit {
+        end: u64,
+        limit: u64,
+    },
     /// `volume.raw_bytes` is zero.
     ZeroRawBytes,
     /// `volume.slot_count` is zero.
@@ -179,9 +189,13 @@ pub enum ConfigError {
     /// `volume.feed` fails [`FeedContract::validate`](super::FeedContract::validate).
     Feed(super::FeedError),
     /// `volume.raw_bytes` is not a whole number of [`IO_UNIT`]s.
-    RawBytesNotUnitMultiple { raw_bytes: usize },
+    RawBytesNotUnitMultiple {
+        raw_bytes: usize,
+    },
     /// The volume holds more than `2^37` units.
-    VolumeTooLarge { units: u64 },
+    VolumeTooLarge {
+        units: u64,
+    },
     /// `volume.metadata_units` is zero.
     ZeroMetadataUnits,
     /// `volume.metadata_units` is at least the volume's units, leaving no payload unit.
@@ -205,9 +219,14 @@ pub enum ConfigError {
     },
     /// The slot count `O` exceeds the era stamps reserved above the terminal
     /// band, `u64::MAX - 2^63`.
-    SlotCountExceedsEraReserve { slot_count: usize, limit: u64 },
+    SlotCountExceedsEraReserve {
+        slot_count: usize,
+        limit: u64,
+    },
     /// `volume.slot_count` reaches the slot count bound `2^31 - 1`.
-    TableIndexLimit { slot_count: usize },
+    TableIndexLimit {
+        slot_count: usize,
+    },
     /// `volume.reserve_units` is zero.
     ZeroReserve,
     /// The clean reserve plus the largest object's charged units exceeds
@@ -222,13 +241,25 @@ pub enum ConfigError {
     /// and `c` the units of the largest object's first extent. The upper
     /// bound is the empty volume's placeable units, the most headroom any
     /// volume holds.
-    LowUnitsOutOfRange { low_units: u64 },
+    LowUnitsOutOfRange {
+        low_units: u64,
+    },
     /// `min_free_slots` lies outside `1..O`.
-    MinFreeSlotsOutOfRange { min_free_slots: usize },
+    MinFreeSlotsOutOfRange {
+        min_free_slots: usize,
+    },
     /// `retired_units` lies below `Cmax`, the largest object's charged units.
     RetiredUnitsBelowLargest {
         retired_units: u64,
         record_units: u64,
+    },
+    ApartUnitsBelowLargest {
+        apart_units: u64,
+        record_units: u64,
+    },
+    SpareRightsOutOfRange {
+        spare_rights: usize,
+        object_rights: usize,
     },
     /// `volume.nodes` names no node.
     EmptyNodes,
@@ -236,7 +267,10 @@ pub enum ConfigError {
     ZeroReadOps,
     /// `volume.block_roots` passes `limit`, the most roots whose granules a
     /// `u32` block index names.
-    BlockRoots { block_roots: usize, limit: usize },
+    BlockRoots {
+        block_roots: usize,
+        limit: usize,
+    },
     /// `volume.record` failed its own checks.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     Record(super::record::RecordConfigError),
@@ -244,10 +278,15 @@ pub enum ConfigError {
     /// carries no watermarks.
     FloorWithoutWatermarks,
     /// `R + promises × Cmax + T` exceeds `u64::MAX`.
-    FloorOverflow { promises: u32 },
+    FloorOverflow {
+        promises: u32,
+    },
     /// The structural floor exceeds `ceiling`, the largest `low_units`
     /// validation admits.
-    FloorExceedsCeiling { floor: u64, ceiling: u64 },
+    FloorExceedsCeiling {
+        floor: u64,
+        ceiling: u64,
+    },
 }
 
 /// A configuration that passed [`StorageConfig::validate`].
@@ -338,6 +377,14 @@ impl StorageConfig {
             let record = self.volume.record.validate().map_err(ConfigError::Record)?;
             let largest = largest_geometry(metadata_cap, self.body_cap, &record)?;
             let (geometry, record_units) = validate_volume(&self.volume, &largest)?;
+            if let Some(marks) = self.volume.maintenance
+                && marks.spare_rights >= self.object_rights
+            {
+                return Err(ConfigError::SpareRightsOutOfRange {
+                    spare_rights: marks.spare_rights,
+                    object_rights: self.object_rights,
+                });
+            }
             (record, largest, record_units, geometry)
         };
         Ok(ValidatedConfig {
@@ -481,6 +528,12 @@ fn validate_volume(
         if marks.retired_units < record_units {
             return Err(ConfigError::RetiredUnitsBelowLargest {
                 retired_units: marks.retired_units,
+                record_units,
+            });
+        }
+        if marks.apart_units < record_units {
+            return Err(ConfigError::ApartUnitsBelowLargest {
+                apart_units: marks.apart_units,
                 record_units,
             });
         }
@@ -878,6 +931,9 @@ mod tests {
                     low_units,
                     min_free_slots,
                     retired_units: u64::MAX,
+                    apart_units: u64::MAX,
+                    read_units: 0,
+                    spare_rights: 0,
                 })
             })
         };
@@ -1148,6 +1204,9 @@ mod tests {
                     low_units,
                     min_free_slots: 1,
                     retired_units: u64::MAX,
+                    apart_units: u64::MAX,
+                    read_units: 0,
+                    spare_rights: 0,
                 });
             })
         };
@@ -1251,6 +1310,9 @@ mod tests {
                         low_units,
                         min_free_slots: 1,
                         retired_units: u64::MAX,
+                        apart_units: u64::MAX,
+                        read_units: 0,
+                        spare_rights: 0,
                     });
                 })
             };
@@ -1306,6 +1368,9 @@ mod tests {
                     low_units,
                     min_free_slots: 1,
                     retired_units,
+                    apart_units: u64::MAX,
+                    read_units: 0,
+                    spare_rights: 0,
                 });
             })
         }

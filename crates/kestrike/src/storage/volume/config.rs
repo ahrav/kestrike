@@ -156,6 +156,10 @@ pub struct VolumeWatermarks {
     /// At `T = Cmax` a victim of `Cmax` units fills the allowance, and every
     /// fill refuses with pressure while the retired charge remains at `T`.
     pub retired_units: u64,
+    /// The bound `S` on the domain's `apart_units`. `StorageConfig::validate` requires `S >= Cmax`.
+    pub apart_units: u64,
+    pub read_units: u64,
+    pub spare_rights: usize,
 }
 
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.

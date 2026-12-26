@@ -139,7 +139,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocation::AllocationId;
-use super::allocation::{Owned, retire_held};
+use super::allocation::{Departure, Owned, retire_held};
 use super::blocks::BlockArena;
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::HeldPhase;
@@ -159,7 +159,7 @@ use super::recovery::{NO_RECORD, epoch_of, reusable};
 use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, EVICTED, LINKED, RETIRED, STATE};
+use super::word::{self, ABANDONED, ANCHORED, DETACHED, EVICTED, LINKED, RETIRED, STATE};
 
 /// Eligibility to return one allocation, valid for exactly its incarnation
 /// and only against the storage that issued it. Obtained only by consuming an
@@ -531,7 +531,15 @@ impl<P: Platform> Storage<P> {
         };
         let mut tables = access.tables();
         if from == HeldPhase::Resident && (self.volume_attached() || tables.step(slot) != 0) {
-            let retired = retire_held(pool, &mut tables, id, Owned::Resident, 0, false, None);
+            let retired = retire_held(
+                pool,
+                &mut tables,
+                id,
+                Owned::Resident,
+                0,
+                Departure::Unmapped,
+                None,
+            );
             if !retired {
                 park(pool, slot, id.incarnation());
                 access.release();
@@ -1073,6 +1081,14 @@ impl Walk<'_, '_> {
         }
     }
 
+    #[inline(always)]
+    fn may_move_apart(&self, pass: Pass, sighted: u64, slot: usize) -> bool {
+        pass == Pass::Retired
+            && sighted & DETACHED != 0
+            && self.pool.image.read_limit != 0
+            && !self.tables.is_apart(slot)
+    }
+
     /// The return work a visit of `slot` in `pass` covers before it touches
     /// the slot: the walk's `bound`, which covers any one extent's return,
     /// plus [`SEQUENCE_VISIT`] for a sequence the pass returns, whose final
@@ -1243,8 +1259,15 @@ impl Walk<'_, '_> {
                 } else {
                     None
                 };
-                let retired =
-                    retire_held(pool, self.tables, id, Owned::Resident, 0, false, counted);
+                let retired = retire_held(
+                    pool,
+                    self.tables,
+                    id,
+                    Owned::Resident,
+                    0,
+                    Departure::Unmapped,
+                    counted,
+                );
                 if retired && self.attached {
                     self.awaiting += 1;
                 }
@@ -1357,10 +1380,12 @@ impl Walk<'_, '_> {
         // soon as its journal block does not: only then is the evicted bit
         // cleared. Until then the eviction stays in flight, so the slot is
         // still counted when its last right goes and it waits for its block.
-        let anchor_gone = released || sighted & (ANCHORED | EVICTED) == EVICTED;
+        let anchor_gone = released
+            || sighted & (ANCHORED | EVICTED) == EVICTED
+            || sighted & (ANCHORED | RETIRED | DETACHED) == RETIRED | DETACHED;
         if sighted & RETIRED == 0 || anchor_gone {
             let rights_alone = anchor_gone && reusable(0, position, self.prefix, self.closed);
-            observe_held(self.tables, sighted, slot, rights_alone);
+            observe_held(self.tables, pool, sighted, slot, rights_alone);
         }
     }
 }
@@ -1459,6 +1484,7 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
         let sighted = self.records[slot].ident.load(Ordering::Acquire);
         if held_in_place(self.pass, sighted, slot)
             && !self.walk.records_retirement(self.pass, sighted, slot)
+            && !self.walk.may_move_apart(self.pass, sighted, slot)
         {
             return true;
         }
@@ -1632,7 +1658,13 @@ fn release_anchor(pool: &Pool, slot: usize, sighted: u64, certified: u64) -> Opt
 /// longer in flight, and its `EVICTED` bit and units are cleared here,
 /// once.
 #[inline(always)]
-fn observe_held(tables: &mut Tables<'_>, sighted: u64, slot: usize, rights_alone: bool) {
+fn observe_held(
+    tables: &mut Tables<'_>,
+    pool: &Pool,
+    sighted: u64,
+    slot: usize,
+    rights_alone: bool,
+) {
     let resident = match word::state(sighted) {
         SlotState::Resident => true,
         SlotState::Retired if rights_alone => false,
@@ -1647,7 +1679,25 @@ fn observe_held(tables: &mut Tables<'_>, sighted: u64, slot: usize, rights_alone
     if rights_alone {
         let units = tables.held_units(slot);
         tables.queue().release_evicted(slot, units);
+        let held = u64::from(units);
+        if !resident
+            && !tables.is_apart(slot)
+            && held <= pool.image.read_limit
+            && tables.apart_fits(held, pool.image.apart_limit)
+        {
+            tables.uncharge(slot, units, false);
+            tables.charge_apart(slot, units);
+            #[cfg(test)]
+            if PLANT_RETURN_HELD.with(std::cell::Cell::get) {
+                super::reserve::return_planted(tables, pool, slot);
+            }
+        }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT_RETURN_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Which owned state a record is in, or `None` for a free or quarantined slot

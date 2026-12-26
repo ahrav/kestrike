@@ -1,0 +1,362 @@
+//! On a journaled tenure, `T` limits `retired_units` and `S` limits `apart_units`.
+
+use std::sync::atomic::Ordering;
+
+use super::super::super::evict::Commit;
+use super::super::super::evict_tests::generous;
+use super::super::super::lookup::LookupError;
+use super::super::super::lookup_tests::lookup;
+use super::super::super::publication_tests::{drain as serve, payload, reserved};
+use super::super::super::publish_tests::{TRIES, budget, key};
+use super::super::super::release::PLANT_RETURN_HELD;
+use super::super::super::test_platform::TestPlatform;
+use super::super::super::volume_fixture::{Device, arena_with};
+use super::super::super::writable::{FillReserveError, WritableFill};
+use super::super::super::{EXTENT_PAYLOAD, Storage};
+use super::super::config::VolumeWatermarks;
+use super::sim_tests::{sequence_storage, storage_changed, storage_with, tenure};
+use super::suffix_sim_tests::{expiring, fail_first_write, publish, settle};
+use crate::storage::budget::WorkBudget;
+
+const SECOND: u64 = 1_000_000_000;
+
+fn marks(retired_units: u64, apart_units: u64, read_units: u64) -> VolumeWatermarks {
+    VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units,
+        apart_units,
+        read_units,
+        spare_rights: 0,
+    }
+}
+
+fn charges(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
+    let mut access = storage.live_pool().unwrap().lock().unwrap();
+    let mut tables = access.tables();
+    let domain = *tables.domain;
+    let charges = (
+        domain.retired_units,
+        domain.apart_units,
+        tables.free_units(),
+    );
+    access.release();
+    charges
+}
+
+fn sweep(storage: &Storage<TestPlatform>) -> (Option<Commit>, bool) {
+    let report = storage.expire_step(&mut generous()).unwrap();
+    (report.commit, report.at_bound)
+}
+
+fn removed(swept: (Option<Commit>, bool)) -> bool {
+    matches!(swept, (Some(Commit::Evicted { .. }), false))
+}
+
+fn doomed<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    names: std::ops::RangeInclusive<u8>,
+) {
+    for n in names {
+        drop(expiring(storage, dev, n, SECOND));
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    serve(storage);
+    storage.platform.ticks(&[Some(SECOND)]);
+}
+
+fn complete<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    n: u8,
+    mut fill: WritableFill<'s, 'a, TestPlatform>,
+) {
+    dev.fill(&mut fill, &payload(&key(n), &[n; 40]));
+    drop(
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap(),
+    );
+    for shard in 0..2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(shard), 8, &mut budget)
+            .unwrap();
+    }
+}
+
+fn held(storage: &Storage<TestPlatform>, free: u64) -> Result<(), String> {
+    let now = charges(storage).2;
+    if now == free {
+        return Ok(());
+    }
+    Err(format!(
+        "a unit returned under a right: {free} free units became {now}"
+    ))
+}
+#[test]
+fn an_expiry_wave_at_the_least_allowance_refuses_no_fill_while_the_pool_stands_free() {
+    let storage = storage_with(1, Some(marks(1, 8, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    doomed(&storage, &mut dev, 1..=4);
+    let free = charges(&storage).2;
+    for n in 1..=4 {
+        assert!(removed(sweep(&storage)), "resident {n} of the wave");
+    }
+    assert_eq!(
+        charges(&storage),
+        (0, 4, free),
+        "the wave's units stand apart from T = 1 and unreturned"
+    );
+    let fills: Vec<_> = (11..=13)
+        .map(|n| reserved(&storage, &key(n), &[n; 40]).map(|fill| (n, fill)))
+        .collect::<Result<_, _>>()
+        .expect("no fill is refused beside the wave");
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            domain.free_units,
+            domain.claimable_units,
+            domain.reserve_units
+        ),
+        (free - 3, free - 4, 1),
+        "three claims of one unit leave R free"
+    );
+    for (n, fill) in fills {
+        complete(&storage, &mut dev, n, fill);
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 0, free + 1),
+        "the four units returned behind their blocks"
+    );
+    let mut reader = storage.register().unwrap();
+    for n in 1..=4 {
+        assert_eq!(
+            lookup(&mut reader, &key(n), 4).err(),
+            Some(LookupError::Missing)
+        );
+    }
+}
+
+#[test]
+fn an_expiry_removal_keeps_its_unit_until_its_block_is_durable_and_refuses_no_fill_meanwhile() {
+    let storage = storage_with(1, Some(marks(1, 8, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    doomed(&storage, &mut dev, 1..=1);
+    let free = charges(&storage).2;
+    let lsn = storage.with_suffix(|log| log.head()).unwrap();
+    assert!(removed(sweep(&storage)));
+    fail_first_write(&mut dev, lsn);
+    serve(&storage);
+    let prefix = dev.volume.journal_words.prefix.load(Ordering::Acquire);
+    assert!(prefix <= lsn, "premise: the REMOVE block is not durable");
+    assert_eq!(
+        charges(&storage),
+        (0, 1, free),
+        "I2: the unit waits for its REMOVE block"
+    );
+    let fill =
+        reserved(&storage, &key(11), &[11; 40]).expect("no fill is refused while the unit waits");
+    complete(&storage, &mut dev, 11, fill);
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 0, free),
+        "the unit returned once its block persisted"
+    );
+}
+
+#[test]
+fn at_its_bound_the_sweep_rests_and_a_lookup_refuses_each_expired_resident() {
+    let storage = storage_with(1, Some(marks(1, 2, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    doomed(&storage, &mut dev, 1..=4);
+    let free = charges(&storage).2;
+    assert!(removed(sweep(&storage)) && removed(sweep(&storage)));
+    assert_eq!(sweep(&storage), (None, true), "S = 2 units is used up");
+    assert_eq!(charges(&storage), (0, 2, free));
+    let mut reader = storage.register().unwrap();
+    let refusals: Vec<_> = (1..=4)
+        .filter_map(|n| lookup(&mut reader, &key(n), 4).err())
+        .collect();
+    let expired = |refusal: &&LookupError| **refusal == LookupError::Expired;
+    assert_eq!(
+        (refusals.len(), refusals.iter().filter(expired).count()),
+        (4, 2),
+        "no expired resident is served: two are removed and two refuse Expired"
+    );
+    let fill = reserved(&storage, &key(11), &[11; 40]).expect("no fill is refused at the bound");
+    complete(&storage, &mut dev, 11, fill);
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert!(
+        removed(sweep(&storage)),
+        "the sweep goes on once units returned"
+    );
+}
+#[test]
+fn a_claim_at_the_bound_refuses_clean_reserve_and_succeeds_once_the_removals_return() {
+    const RESERVE: u64 = 60;
+    let storage = storage_changed(|config| {
+        config.volume.reserve_units = RESERVE;
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: RESERVE + 1,
+            ..marks(1, 2, 1)
+        });
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 3..=5 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    doomed(&storage, &mut dev, 1..=2);
+    assert_eq!(
+        charges(&storage).2,
+        RESERVE,
+        "premise: five residents leave R free"
+    );
+    assert!(removed(sweep(&storage)) && removed(sweep(&storage)));
+    assert_eq!(sweep(&storage), (None, true), "S = 2 units is used up");
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            domain.retired_units,
+            domain.in_flight_units,
+            domain.claimable_units
+        ),
+        (0, 2, 0),
+        "the removals count in flight and no unit is claimable above R"
+    );
+    assert_eq!(
+        reserved(&storage, &key(11), &[11; 40]).err(),
+        Some(FillReserveError::CleanReserve),
+        "the claim is refused for the units it lacks, with R kept"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(charges(&storage), (0, 0, RESERVE + 2));
+    let fill = reserved(&storage, &key(11), &[11; 40])
+        .expect("the claim succeeds once the removals returned");
+    complete(&storage, &mut dev, 11, fill);
+}
+
+#[test]
+fn a_right_held_invalidated_object_leaves_the_allowance_once_its_block_is_durable() {
+    let storage = storage_with(1, Some(marks(1, 4, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let lease = publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    let mut budget = WorkBudget::new(1 << 20);
+    storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (1, 0, free),
+        "the removal charges T while its block is unwritten"
+    );
+    assert_eq!(
+        reserved(&storage, &key(11), &[11; 40]).err(),
+        Some(FillReserveError::RetiredPressure),
+        "a refusal whose cause is the unwritten removal at T = 1"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 1, free),
+        "the lease alone holds the unit, apart from T"
+    );
+    held(&storage, free).unwrap();
+    let fill = reserved(&storage, &key(11), &[11; 40])
+        .expect("no fill is refused for a unit a right holds");
+    complete(&storage, &mut dev, 11, fill);
+    drop(lease);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 0, free),
+        "the unit returned once the right was gone"
+    );
+}
+
+#[test]
+fn negative_control_a_right_held_unit_returned_early_is_caught() {
+    let storage = storage_with(1, Some(marks(1, 4, 1)));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let lease = publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    let mut budget = WorkBudget::new(1 << 20);
+    storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    PLANT_RETURN_HELD.with(|plant| plant.set(true));
+    serve(&storage);
+    PLANT_RETURN_HELD.with(|plant| plant.set(false));
+    assert_eq!(
+        held(&storage, free),
+        Err(format!(
+            "a unit returned under a right: {free} free units became {}",
+            free + 1
+        ))
+    );
+    drop(lease);
+}
+#[test]
+fn a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_extent_by_extent() {
+    let storage = sequence_storage();
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let empty = charges(&storage).2;
+    let body = vec![7; EXTENT_PAYLOAD as usize + 1];
+    let lease = publish(&storage, &mut dev, &key(1), &body).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let free = charges(&storage).2;
+    let units = empty - free;
+    let mut budget = WorkBudget::new(1 << 20);
+    storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (units, 0, free),
+        "both extents charge T while the removal's block is unwritten"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, units, free),
+        "both extents moved once and the lease holds them"
+    );
+    held(&storage, free).unwrap();
+    drop(lease);
+    let mut returns = Vec::new();
+    while charges(&storage).1 != 0 {
+        assert!(returns.len() < 4, "the extents return: {returns:?}");
+        storage.service(&mut generous()).unwrap();
+        let (retired, apart, now) = charges(&storage);
+        assert_eq!(
+            (retired, apart + now),
+            (0, units + free),
+            "each unit counts once: apart or free"
+        );
+        returns.push(now);
+    }
+    assert_eq!(
+        (returns.len(), returns.last()),
+        (2, Some(&empty)),
+        "one extent a visit: {returns:?}"
+    );
+}

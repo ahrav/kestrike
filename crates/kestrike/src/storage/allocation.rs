@@ -294,7 +294,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         let Some(pool) = self.storage.live_pool() else {
             return true;
         };
-        abandon(pool, self.id, Owned::Filling, 0, false, None).1
+        abandon(pool, self.id, Owned::Filling, 0, Departure::Unmapped, None).1
     }
 
     /// Binds the slot's record for `key` and `expires_at_ticks` with the
@@ -464,6 +464,14 @@ pub(crate) enum Owned {
     Resident,
 }
 
+/// `Departure` classifies how a resident's mapping ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Departure {
+    Unmapped,
+    Evicted,
+    Expired,
+}
+
 impl Owned {
     fn slot_state(self) -> SlotState {
         match self {
@@ -530,7 +538,7 @@ pub(crate) fn abandon(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    evicted: bool,
+    departure: Departure,
     counted: Option<u64>,
 ) -> (RetireOutcome, bool) {
     pool.prefetch_slot(id.slot.0);
@@ -543,7 +551,7 @@ pub(crate) fn abandon(
             id,
             from,
             marks,
-            evicted,
+            departure,
             counted,
         );
         access.release();
@@ -580,7 +588,7 @@ pub(crate) fn retire_held(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    evicted: bool,
+    departure: Departure,
     counted: Option<u64>,
 ) -> bool {
     let slot = id.slot.0;
@@ -588,6 +596,10 @@ pub(crate) fn retire_held(
     if !describes(pool, from_state, id) {
         return false;
     }
+    let (evicted, expired) = (
+        departure != Departure::Unmapped,
+        departure == Departure::Expired,
+    );
     if tables.step(slot) != 0 {
         let Ok(mut capture) = pool.capture_membership_guard() else {
             return false;
@@ -636,7 +648,11 @@ pub(crate) fn retire_held(
         }
     };
     tables.mark_retired(slot);
-    tables.domain.retired_units += u64::from(units);
+    if expired && tables.apart_fits(u64::from(units), pool.image.apart_limit) {
+        tables.charge_apart(slot, units);
+    } else {
+        tables.domain.retired_units += u64::from(units);
+    }
     match from {
         Owned::Filling => {
             // Reserved bytes reach retired through resident, in this

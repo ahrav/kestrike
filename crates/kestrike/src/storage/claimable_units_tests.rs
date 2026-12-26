@@ -58,6 +58,9 @@ fn filled(residents: u8) -> Storage<TestPlatform> {
         low_units: R + PROMISED,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     volume.block_roots = 1;
     volume.alloc_search_words = crate::storage::work_bound(UNITS as u64, SLOTS, 64);

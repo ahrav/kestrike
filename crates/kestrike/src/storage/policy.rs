@@ -99,6 +99,10 @@ use super::word::{self, DETACHED, EVICTED, LINKED, POLICY};
 /// reaches it.
 pub(crate) const POLICY_NONE: u32 = u32::MAX;
 
+/// A retired slot's `next` link holds this value exactly while the slot's
+/// units count in the domain's `apart_units`.
+pub(crate) const POLICY_APART: u32 = u32::MAX - 1;
+
 /// One slot's policy fields as the queue reaches them: the head-side link
 /// and the lifetime word that holds the policy bits. The volume's
 /// [`Record`] in production; a Loom model supplies its own, with the word
@@ -175,15 +179,13 @@ pub(crate) struct Domain {
     /// final return subtracts its own, and the bit's clearing subtracts the
     /// rest.
     pub in_flight_units: u64,
-    /// Units of every retired slot's extents not yet returned, the retired
-    /// charge the allowance `T` bounds: each retirement adds the slot's held
-    /// units and each return of a retired extent subtracts its own. It
-    /// counts an extent from retirement to return, whatever holds it. An
+    /// An
     /// abandonment that parks, finding the gate busy, and that no retirement
     /// absorbs returns from its owned phase without retiring: its units stay
     /// charged to that phase, outside this count, and its slot counts in the
     /// pending marks.
     pub retired_units: u64,
+    pub apart_units: u64,
 }
 
 impl Domain {
@@ -196,6 +198,7 @@ impl Domain {
         in_flight: 0,
         in_flight_units: 0,
         retired_units: 0,
+        apart_units: 0,
     };
 }
 

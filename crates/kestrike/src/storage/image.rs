@@ -459,6 +459,8 @@ pub(crate) struct PoolImage {
     /// The retired allowance `T`, or `u64::MAX` for a storage without
     /// watermarks, which no retired charge reaches.
     pub retired_limit: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
 }
 
 impl PoolImage {
@@ -492,6 +494,12 @@ impl PoolImage {
             retired_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.retired_units),
+            apart_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.apart_units),
+            read_limit: volume
+                .maintenance
+                .map_or(u64::MAX, |marks| marks.read_units),
         })
     }
 

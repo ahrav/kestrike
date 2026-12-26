@@ -158,7 +158,7 @@
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::allocation::RetireOutcome;
+use super::allocation::{Departure, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 #[cfg(test)]
 use super::completed::Completed;
@@ -445,29 +445,33 @@ impl<'s, P: Platform> Retirement<'s, P> {
 
     /// Records the retirement.
     pub(super) fn record(self) -> RetireOutcome {
-        self.record_as(false)
+        self.record_as(Departure::Unmapped)
     }
 
     pub(super) fn record_evicted(self) -> RetireOutcome {
-        self.record_as(true)
+        self.record_as(Departure::Evicted)
+    }
+
+    pub(super) fn record_expired(self) -> RetireOutcome {
+        self.record_as(Departure::Expired)
     }
 
     #[inline(always)]
-    fn record_as(self, evicted: bool) -> RetireOutcome {
+    fn record_as(self, departure: Departure) -> RetireOutcome {
         // `Drop` must not run after this body: a panic inside it would
         // otherwise bump the era and stamp the slot a second time.
         let this = std::mem::ManuallyDrop::new(self);
         let counted = this.counted;
         // SAFETY: `id` was issued for its pool; the anchor the pair held is
         // this obligation's, and only this call marks it as awaiting grace.
-        unsafe { retire_anchored(this.storage, this.id, evicted, counted) }
+        unsafe { retire_anchored(this.storage, this.id, departure, counted) }
     }
 }
 
 impl<P: Platform> Drop for Retirement<'_, P> {
     fn drop(&mut self) {
         // SAFETY: as for `record`.
-        unsafe { retire_anchored(self.storage, self.id, false, self.counted) };
+        unsafe { retire_anchored(self.storage, self.id, Departure::Unmapped, self.counted) };
     }
 }
 

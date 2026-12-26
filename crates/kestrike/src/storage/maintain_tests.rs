@@ -38,6 +38,9 @@ fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
         low_units,
         min_free_slots,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }
 }
 
@@ -1887,6 +1890,9 @@ fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
         low_units: 64,
         min_free_slots: 1,
         retired_units: u64::MAX,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     });
     let config = StorageConfig {
         metadata_cap: Some(64),
@@ -1947,6 +1953,9 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
             low_units: 2,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         });
         StorageConfig {
             volume,
@@ -1982,6 +1991,9 @@ fn allowance() -> Storage<TestPlatform> {
         low_units: 2,
         min_free_slots: 1,
         retired_units: cmax,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     }))
 }
 
@@ -2078,6 +2090,9 @@ fn one_retired_beside(wide: bool) -> (Storage<TestPlatform>, u64, usize, u64) {
         low_units: crate::failover::records::FIRST_SLOT_UNIT + cmax,
         min_free_slots: 1,
         retired_units: cmax,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = storage_capped(UNITS, Some(marks), WIDE_BODY);
     publish_big(&storage, 1);
@@ -2270,6 +2285,9 @@ fn run_storage(low_units: u64, retired_units: u64) -> Storage<TestPlatform> {
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         }),
         THREE,
         1,
@@ -2778,6 +2796,9 @@ fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Ve
         low_units,
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     let storage = storage_capped(UNITS, Some(marks), crate::storage::IO_UNIT + 1);
     let wide = vec![0; crate::storage::IO_UNIT + 1];

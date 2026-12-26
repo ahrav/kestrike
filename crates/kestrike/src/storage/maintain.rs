@@ -105,9 +105,8 @@
 //! call's victim overshoots the watermark as the read that drove it counts
 //! it, so the placeable units that settle after returns land can exceed the
 //! watermark by more. A step at a watermark does not run. An eviction step
-//! whose remaining members are all held stops without a victim. Expired
-//! residents are removed whatever the watermarks, so expiry can add to in
-//! flight beyond that bound. Maintenance never claims a reservation:
+//! whose remaining members are all held stops without a victim.
+//! Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
 //! The stage loop runs each stage at most once; Expiry selects at most one
@@ -334,6 +333,9 @@ pub struct DomainReport {
     pub retired_units: u64,
     /// The retired allowance `T`.
     pub retired_limit: u64,
+    pub apart_units: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
     /// The longest run of free units.
     pub longest_run: u64,
 }
@@ -1204,6 +1206,9 @@ impl<P: Platform> Storage<P> {
             pending_mark: self.pool.pending_mark().is_pending(),
             retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
+            apart_units: domain.apart_units,
+            apart_limit: marks.apart_units,
+            read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
         }
     }

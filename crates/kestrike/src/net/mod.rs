@@ -273,6 +273,8 @@ mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod overload_allowance_tests;
+#[cfg(test)]
 mod owner_deep_read_tests;
 #[cfg(test)]
 mod owner_device_return_tests;

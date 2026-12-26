@@ -236,6 +236,8 @@
 {"enum":"storage::config::ConfigError","variant":"LowUnitsOutOfRange","sites":[["storage/config.rs","validate_volume","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},
 {"enum":"storage::config::ConfigError","variant":"MinFreeSlotsOutOfRange","sites":[["storage/config.rs","validate_volume","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},
 {"enum":"storage::config::ConfigError","variant":"RetiredUnitsBelowLargest","sites":[["storage/config.rs","validate_volume","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},
+{"enum":"storage::config::ConfigError","variant":"ApartUnitsBelowLargest","sites":[["storage/config.rs","validate_volume","struct"]],"state":"unmeasured"},
+{"enum":"storage::config::ConfigError","variant":"SpareRightsOutOfRange","sites":[["storage/config.rs","StorageConfig::validate","struct"]],"state":"unmeasured"},
 {"enum":"storage::config::ConfigError","variant":"EmptyNodes","sites":[["storage/config.rs","validate_volume","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},
 {"enum":"storage::config::ConfigError","variant":"ZeroReadOps","sites":[["storage/config.rs","validate_volume","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},
 {"enum":"storage::config::ConfigError","variant":"BlockRoots","sites":[["storage/config.rs","validate_volume","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:storage-config-in-bounds"},

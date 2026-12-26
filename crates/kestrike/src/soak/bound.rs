@@ -533,10 +533,14 @@ pub(super) fn storage_config(
             .map_err(|error| format!("storage config: {error:?}"))
     };
     let unwatched = validate(&storage_config)?;
+    let largest = unwatched.largest_geometry().total_units();
     let marks = VolumeWatermarks {
         low_units: unwatched.placeable_ceiling(),
         min_free_slots: 1,
-        retired_units: 2 * unwatched.largest_geometry().total_units() + 1,
+        retired_units: 2 * largest + 1,
+        apart_units: 2 * largest + 1,
+        read_units: largest,
+        spare_rights: 0,
     };
     storage_config.volume.maintenance = Some(marks);
     let marks = VolumeWatermarks {
