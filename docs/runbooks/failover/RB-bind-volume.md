@@ -2483,7 +2483,9 @@ What the read does not see:
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
 - **Action:** read the owner's lines at once, and at the same minute ask the owner's operator for the
-  confirmation and the account below and to hold new starts of the owner from that request: the step has one
+  confirmation and the account below and to hold new starts of the owner from that request, and ask whoever
+  can restore or maintain `{bind_state_dir}` for the vouch below and to hold the directory from that request:
+  the step has one
   clock, which runs from the print of the refusal, and
   the words are asked beside the reads and not behind them. A custody notice in the lines ends the step at
   once, by the Deviation's first clause, with what is in hand: no second read is waited for, and the record
@@ -2593,8 +2595,10 @@ What the read does not see:
   that the directory, its record and the device's assignment are vouched unreplaced from that read through
   the release's return: no restore and no maintenance of `{bind_state_dir}` or of its mappings file, no other
   write of them, and the volume attached at the address step 3's read named. Whoever can restore or maintain
-  the directory vouches for it to this operator and holds it so until this operator reports the release
-  returned. Where that is not vouched, the binding is left alone and the step escalates; a second read of the
+  the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
+  so from the request until this operator reports the release
+  returned or the step ended with none. Where that is not vouched, the binding is left alone and the step
+  escalates; a second read of the
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
@@ -2619,11 +2623,13 @@ What the read does not see:
   no veto, and the release prints
   `released` and exits 0 within `{bind_wait}`.
 - **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
-  its unit. At entry: the first read of the lines, and the requests for the confirmation and the account.
+  its unit. At entry: the first read of the lines, and the requests for the confirmation, the account and the
+  vouch for the directory.
   At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
   processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
   behind the print: the first read, the second read and the read of the processes complete, and the
-  confirmation and the account given. A bound that is missed, a read started ahead of its due time and a
+  confirmation, the account and the vouch given. A bound that is missed, a read started ahead of its due time
+  and a
   print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
   and on a word that did not come. The hold on new starts, which the request at entry asks for, stays in
   force through the
@@ -2662,7 +2668,8 @@ What the read does not see:
     boot, printed other lines than the Expected invariant's or a line of no answer in a value's place, an item
     of step 3's Deviation stands open,
     a bind or a release of `{bind_state_dir}` ran since that read, or the directory, its record and the
-    device's assignment are not vouched unreplaced from that read through the release's return. Run no
+    device's assignment are not vouched unreplaced, inside the clock's bound, from that read through the
+    release's return. Run no
     release, start no new bind, leave
     the bind and every process as they are, and escalate to `{escalation_owner}` with what is in hand: the
     owner's lines, the reads of this step and what step 3 recorded.
