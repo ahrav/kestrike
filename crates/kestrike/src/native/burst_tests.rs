@@ -1990,7 +1990,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(containment.count(), 0);
 }
 
-/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison.
+/// An uncertain post returns the quarantined datagram in its count, as taken from the caller, and the quarantined chain returns through the next turn's recovery, which clears the poison.
 #[test]
 fn an_uncertain_post_recovers_on_the_next_turn() {
     let mut f = fixture();
@@ -2005,7 +2005,11 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(
+        f.burst.send(&[datagram]),
+        Ok(1),
+        "the count holds the quarantined datagram"
+    );
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 1);
     f.burst.reclaim();
     assert!(!f.burst.poisoned());
