@@ -233,7 +233,7 @@
     The branches below read the receipt's `attempt` and `phase`, which `kestrike-record 'replacement#<shard>'`
     prints in its `attempt:` and `phase:` lines ([reading a store record](README.md#reading-a-store-record)). A
     receipt that cannot be read or decoded stops every volume under the token: escalate to `{escalation_owner}`
-    with the item's `val` and `ver`. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
+    with the lines its read printed, the `ver:` and `val:` lines among them where the commands printed them. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
     or `created` with its volume for the phases the branches name `Open`, `Issued` and `Created`:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.

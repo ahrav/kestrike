@@ -485,6 +485,7 @@ type Read = Result<Option<Rc<ScopeViews>>, Fault>;
 
 /// One build a placed read of the admission asks: the test build on a host of `arch` that the
 /// citing lane runs, as `mode` names it.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Build {
     pub arch: Arch,
@@ -493,6 +494,7 @@ pub(super) struct Build {
 
 /// The kind of build a lane's command compiles its tests in. Each sets the options of
 /// [`LANE_OPTIONS`] as the workspace lane has them, but for the options it is named for.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Mode {
     /// The workspace lane's test build, which the lanes that name no build of their own run.
@@ -511,23 +513,28 @@ pub(super) enum Mode {
 }
 
 /// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
+#[cfg(target_os = "linux")]
 static GATE_ATTRIBUTE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*{}", &ATTRIBUTE[1..])));
 
 /// The head of a direct `cfg` attribute in masked code, through the parenthesis that opens its
 /// predicate.
+#[cfg(target_os = "linux")]
 static GATE_CFG: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 
 /// The tail of a direct `cfg` attribute behind its predicate.
+#[cfg(target_os = "linux")]
 static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){SPACE}*\]\z")));
 
 /// The `cfg` that the build script of a package sets for a build under address sanitizer,
 /// by the package's directory: each flag is its own package's, and the build of another
 /// package declares none of it.
+#[cfg(target_os = "linux")]
 pub(super) const SANITIZED: [(&str, &str); 2] =
     [("kestrike", "kestrike_asan"), ("spdk-sys", "spdk_sys_asan")];
 
+#[cfg(target_os = "linux")]
 impl Build {
     /// The name a reader keeps this build's scopes under.
     pub(super) fn name(self) -> &'static str {
