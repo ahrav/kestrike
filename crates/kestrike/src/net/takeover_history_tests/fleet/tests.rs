@@ -4387,6 +4387,48 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
     );
 }
 
+#[test]
+fn a_saturated_page_excludes_a_captured_object_at_every_version() {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::encode_entries;
+    const T: Tenure = Tenure { g: 3, a: 12 };
+    let excluded = |saturated| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        let mut cell = fleet.cells.into_iter().next().expect("a cell");
+        let page = cell.world.page_key(1);
+        let mut client = crate::storage::store_tests::client(&cell.world.records);
+        let read = client.read::<CoveragePage>(page).expect("a seeded page");
+        let entries = encode_entries(&[(object_key(1), super::super::interval())]);
+        let value = CoveragePage {
+            fence: super::degraded::fence_of(T),
+            saturated,
+            entries,
+        };
+        client.replace(&read, value).expect("the page commits");
+        cell.unsettled.push((1, page, T));
+        cell.settle_held(T);
+        assert!(cell.invalidated.contains(&1));
+        let cut = crate::oracle::CutId(u64::MAX);
+        cell.world.events.push(super::super::Event::Captured {
+            n: 1,
+            label: crate::oracle::Label(101),
+            units: (0, 0),
+            cut,
+            version: 1,
+        });
+        let activated = super::super::Event::Activate {
+            tenure: T,
+            cut: Some(cut),
+        };
+        cell.world.events.push(activated);
+        assert_eq!(cell.captured_version(T, 1), Some(1));
+        cell.excludes(T, 1)
+    };
+    assert_eq!((excluded(false), excluded(true)), (false, true));
+}
+
 /// A fresh activation's retry is bound to the replacement it installed: after a failed role
 /// read over the replacement the record names active, for the member the record names owner, the activation retries
 /// from a later round; once the record names another volume active or another owner, the retry flag is no longer

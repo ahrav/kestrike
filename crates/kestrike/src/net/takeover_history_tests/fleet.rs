@@ -2853,6 +2853,7 @@ struct Cell {
     /// Whether the boot tenure acknowledged its FILL and its INVALIDATE.
     acknowledged: bool,
     invalidated: BTreeSet<u8>,
+    saturated: BTreeSet<u8>,
     /// Each INVALIDATE a tenure held and has not acknowledged: its object, its coverage page's key, and the tenure
     /// that held it. `Cell::close` resolves the entries of the tenure it closes.
     unsettled: Vec<(u8, Key, Tenure)>,
@@ -3157,6 +3158,7 @@ impl Cell {
             holder: placement.owner,
             acknowledged: false,
             invalidated: suffixed.iter().map(|&(_, n, _)| n).collect(),
+            saturated: BTreeSet::new(),
             unsettled: Vec::new(),
             lost_at: None,
             pages: record.pages.get(),
@@ -3489,7 +3491,9 @@ impl Cell {
             }
             if saturated {
                 let on_page = (self.world.objects.iter()).map(|object| object.n);
-                excluded.extend(on_page.filter(|&m| self.page_key(m) == page));
+                let on_page: Vec<u8> = on_page.filter(|&m| self.page_key(m) == page).collect();
+                self.saturated.extend(&on_page);
+                excluded.extend(on_page);
             }
             excluded.sort_unstable();
             excluded.dedup();
@@ -3565,10 +3569,11 @@ impl Cell {
     }
 
     fn excludes(&self, tenure: Tenure, n: u8) -> bool {
+        if self.saturated.contains(&n) || !self.invalidated.contains(&n) {
+            return self.saturated.contains(&n);
+        }
         let version = self.captured_version(tenure, n).unwrap_or_default();
-        let covered =
-            version == 0 || super::interval().contains(crate::storage::CacheVersion(version));
-        covered && self.invalidated.contains(&n)
+        version == 0 || super::interval().contains(crate::storage::CacheVersion(version))
     }
 
     fn activated_cut(&self, tenure: Tenure) -> Option<crate::oracle::CutId> {
