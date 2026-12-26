@@ -7897,6 +7897,102 @@ fn a_lock_given_through_a_shared_link_is_refused() {
     );
 }
 
+/// A lock given through its owner's own link, in a private directory. `led` re-points that link and runs the
+/// check; `away` moves the locked directory aside and puts another private directory at its saved path.
+struct Linked {
+    setup: Setup,
+    above: PathBuf,
+    link: PathBuf,
+}
+
+impl Linked {
+    fn new() -> Self {
+        use std::os::unix::fs::{DirBuilderExt, symlink};
+        let mut setup = Setup::new();
+        let above = setup.state.with_extension("linked");
+        fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+        let link = above.join("state");
+        symlink(&setup.state, &link).unwrap();
+        setup.lock = OwnerLock::acquire(&setup.root).unwrap();
+        setup.lock = OwnerLock::acquire(&link).unwrap();
+        Self { setup, above, link }
+    }
+
+    fn led(&self, to: &Path) -> Result<u32, AdmissionError> {
+        fs::remove_file(&self.link).unwrap();
+        std::os::unix::fs::symlink(to, &self.link).unwrap();
+        self.setup.lock.check_authority_directory()
+    }
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        let link = fs::remove_file(&self.link);
+        let above = fs::remove_dir(&self.above);
+        if !std::thread::panicking() {
+            link.and(above).unwrap();
+        }
+    }
+}
+
+/// The directory check holds the lock's saved canonical path to the directory the lock holds, whatever the path
+/// the lock was given by leads to. The locked directory is moved aside, another private directory takes its
+/// saved path, and the owner's link, which the lock was given by, is led to the moved directory: the given path
+/// still ends at the lock's directory, the saved path at another, and the check refuses. A check that held the
+/// given path's end alone would admit it.
+#[test]
+fn the_directory_check_holds_the_saved_path_where_the_given_path_still_leads_to_the_locked_directory()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let linked = Linked::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let state = linked.setup.state.clone();
+    let at_its_path = linked.led(&state);
+    let aside = state.with_extension("aside");
+    fs::rename(&state, &aside).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let reaches = |path: &Path| fs::metadata(path).map(|entry| (entry.dev(), entry.ino()));
+    let saved_path_replaced = linked.led(&aside);
+    let given_still_reaches = reaches(&linked.link).ok() == reaches(&aside).ok();
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    assert_eq!(
+        (at_its_path, given_still_reaches, saved_path_replaced),
+        (Ok(owner), true, Err(AdmissionError::StateDirectory)),
+        "(the check with the locked directory at its saved path, the given path leads to the locked directory \
+         behind the move, the check with another private directory at the saved path)"
+    );
+}
+
+/// The directory check judges the path its lock was given by and does not hold where that path ends: the lock
+/// holds its directory by descriptor, and the saved canonical path is what the check holds to it. With the
+/// owner's own link led to another private directory behind the acquisition, the check admits the lock, whose
+/// records go on in the directory it holds. With the link's directory opened to others, the given path is one
+/// another user can lead elsewhere, and the check refuses. A check that held the given path's end to the lock's
+/// directory would refuse the first; one that walked the saved path alone would admit the second.
+#[test]
+fn the_directory_check_judges_the_given_path_and_does_not_hold_where_it_ends() {
+    use std::os::unix::fs::DirBuilderExt;
+    let linked = Linked::new();
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let elsewhere = linked.setup.state.with_extension("elsewhere");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&elsewhere)
+        .unwrap();
+    let led_elsewhere = linked.led(&elsewhere);
+    fs::set_permissions(&linked.above, fs::Permissions::from_mode(0o777)).unwrap();
+    let through_a_shared_directory = linked.setup.lock.check_authority_directory();
+    fs::set_permissions(&linked.above, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir(&elsewhere).unwrap();
+    assert_eq!(
+        (led_elsewhere, through_a_shared_directory),
+        (Ok(owner), Err(AdmissionError::StateDirectory)),
+        "(the check with the owner's own link led to another private directory, the same with the link's \
+         directory open to its group and others)"
+    );
+}
+
 /// No case can give a thread another user than its thread-group leader's, which takes a capability over a
 /// second mapped user, so the rule is held in its source: the file reads the user it judges a state directory
 /// by once, as the owner of `/proc/thread-self`, and no code of it names an entry of `/proc/self`.
