@@ -16,7 +16,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
-    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
+    INSTANCE, LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
     assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
@@ -3870,14 +3870,30 @@ fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
         fs::read_to_string(&page).unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let listed = |row: &str| {
         let hex = row.split('`').find_map(|cell| cell.strip_prefix("0x"))?;
-        Some(super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`"))
+        let kind = super::local_fs::Magic::from_str_radix(hex, 16).expect("a row's `f_type`");
+        let name = row.split('|').nth(1).expect("a row's file system");
+        Some((name.trim().to_owned(), kind))
     };
     let rows = page.lines().filter(|line| line.starts_with('|'));
     let mut listed: Vec<_> = rows.filter_map(listed).collect();
+    let named: [(&str, super::local_fs::Magic); 7] = [
+        ("tmpfs", libc::TMPFS_MAGIC),
+        ("ext2, ext3, ext4", libc::EXT4_SUPER_MAGIC),
+        ("XFS", libc::XFS_SUPER_MAGIC),
+        ("Btrfs", libc::BTRFS_SUPER_MAGIC),
+        ("F2FS", libc::F2FS_SUPER_MAGIC),
+        ("bcachefs", libc::BCACHEFS_SUPER_MAGIC),
+        ("overlayfs", libc::OVERLAYFS_SUPER_MAGIC),
+    ];
+    let mut named: Vec<_> = named.map(|(name, kind)| (name.to_owned(), kind)).to_vec();
     let mut local = super::local_fs::LOCAL.to_vec();
+    let mut numbers: Vec<_> = listed.iter().map(|(_, kind)| *kind).collect();
     listed.sort_unstable();
+    named.sort_unstable();
+    numbers.sort_unstable();
     local.sort_unstable();
-    assert_eq!(listed, local, "the page's table against the walk's list");
+    assert_eq!(numbers, local, "the page's table against the walk's list");
+    assert_eq!(listed, named, "each row's name beside its number");
 }
 
 #[test]
@@ -4034,13 +4050,11 @@ fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error
                 (cause.kind(), line(refusal.path())),
                 "call {call} of {target:?}"
             );
-            if call == 0 {
-                assert_eq!(refusal.path(), target, "the first call is the lookup");
-            } else if *target == state {
-                let entries = state.ancestors().count();
-                let walked = state.ancestors().nth((call - 1) % (3 * entries) / 3);
-                assert_eq!(Some(refusal.path()), walked, "call {call} names its entry");
-            }
+            assert_eq!(
+                refusal.path(),
+                target,
+                "call {call} names the directory the run was given"
+            );
             steps.push((target, *step));
         }
     }
@@ -4818,11 +4832,28 @@ const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 /// `linkdown` and a carrier flag that changed still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
-    let two = format!("{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n");
+    let line = |address: &str, flags: &str| {
+        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+    };
+    let other = line("10.0.2.5", "noprefixroute ");
+    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
+    let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
+    // The reordering preserves each prefix's primary.
     let two_reordered = format!(
-        "3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n{}",
+        "{other}{}{seven}{six}",
         ENS6_ADDRESS.replace("3000sec", "2990sec")
     );
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
+    // route listing the same under either primary.
+    let promoted = [
+        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
+        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+    ]
+    .map(|pair| {
+        let [first, second] =
+            pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
+        format!("{ENS6_ADDRESS}{first}{second}")
+    });
     let routes =
         "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.9.0.0/16 via 10.0.1.1\n";
     let routes_reordered = "10.9.0.0/16 via 10.0.1.1 linkdown\n10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -4836,6 +4867,8 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
             [Some(routes.to_owned()), Some(second_routes.to_owned())].into(),
         );
         drop(queued);
+        let witness = Some(LOOPBACK_LOCAL.to_owned());
+        (binder.kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), witness);
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
@@ -4844,6 +4877,11 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
         ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        (
+            "a prefix's secondary promoted to its primary",
+            promoted,
+            routes,
+        ),
         (
             "a changed broadcast address",
             [

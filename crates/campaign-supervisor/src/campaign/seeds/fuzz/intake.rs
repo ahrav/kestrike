@@ -55,7 +55,9 @@ use super::super::{Error, KEY_BOUND, KEYS, OTHER, escaped, held, key};
 use super::{BOUNDS, Ended, Filing, Job, Session, Slot, entry, form, opening, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
+use crate::store::{
+    Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable, not_a_directory,
+};
 
 mod report;
 
@@ -186,13 +188,12 @@ impl From<Unhanded> for Error {
     }
 }
 
-/// `opened_under` classifies `NotADirectory` and `ELOOP` as entry
-/// refusals (`Unhanded::Another`) and all other open errors as host
-/// faults (`Unhanded::Fault`).
+/// `opened_under` classifies a refusal that [`not_a_directory`] accepts as
+/// another entry (`Unhanded::Another`) and every other open error as a host
+/// fault (`Unhanded::Fault`).
 fn opened_under(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Unhanded> {
     dir.subdirectory(name).map_err(|error| {
-        let other = error.kind() == io::ErrorKind::NotADirectory
-            || error.raw_os_error() == Some(libc::ELOOP);
+        let other = not_a_directory(&error);
         let refusal = unopened(name, error);
         match other {
             true => Unhanded::Another(refusal),
@@ -486,14 +487,7 @@ impl Evidence {
     /// `standing` returns [`Error::Held`] when a captured name refers to a
     /// different file.
     fn standing(&self, artifacts: &HeldDir) -> Result<(), Error> {
-        for (name, captured) in &self.read {
-            let standing = artifacts.opened(name);
-            let standing = standing.map_err(|error| unread(name, &error))?;
-            if standing.map(|opened| opened.identity()) != *captured {
-                return Err(changed(name));
-            }
-        }
-        Ok(())
+        stood(artifacts, &self.read)
     }
 
     /// # Errors
@@ -511,6 +505,17 @@ impl Evidence {
         }
         Ok(bytes)
     }
+}
+
+fn stood(artifacts: &HeldDir, read: &[(OsString, Option<Identity>)]) -> Result<(), Error> {
+    for (name, captured) in read {
+        let standing = artifacts.opened(name);
+        let standing = standing.map_err(|error| unread(name, &error))?;
+        if standing.map(|opened| opened.identity()) != *captured {
+            return Err(changed(name));
+        }
+    }
+    Ok(())
 }
 
 fn unread(file: &OsStr, error: &Unreadable) -> Error {
@@ -774,8 +779,12 @@ type Rows = BTreeMap<String, Vec<Value>>;
 
 fn listed(base: &HeldDir) -> Result<Rows, Error> {
     let list = base.listed(&entry("findings.jsonl"));
-    let list = list.map_err(Unreadable::from)?;
-    list.as_ref().map_or(Ok(Rows::new()), rows)
+    let Some(list) = list.map_err(Unreadable::from)? else {
+        return Ok(Rows::new());
+    };
+    let rows = rows(&list)?;
+    list.sync().map_err(held)?;
+    Ok(rows)
 }
 
 fn rows(list: &ListFile<'_>) -> Result<Rows, Error> {
@@ -2047,7 +2056,9 @@ impl Session<'_> {
             .collect();
         if stale {
             failure.artifacts.sync_filesystem().map_err(held)?;
-            let kept = owned.drain(..).filter(|(_, read)| read.is_some());
+            owned.retain(|(_, read)| read.is_some());
+            stood(&failure.artifacts, &owned)?;
+            let kept = owned.drain(..);
             failure
                 .skipped
                 .borrow_mut()
