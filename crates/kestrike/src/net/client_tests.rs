@@ -1437,8 +1437,8 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         self.end.reclaim();
     }
 
-    fn paused(&self) -> bool {
-        self.end.paused()
+    fn recovered(&self) -> bool {
+        self.end.recovered()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

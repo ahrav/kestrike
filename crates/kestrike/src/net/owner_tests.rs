@@ -5447,8 +5447,8 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.reclaim();
     }
 
-    fn paused(&self) -> bool {
-        self.0.paused()
+    fn recovered(&self) -> bool {
+        self.0.recovered()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

@@ -1052,8 +1052,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
         self.under.reclaim();
     }
 
-    fn paused(&self) -> bool {
-        self.under.paused()
+    fn recovered(&self) -> bool {
+        self.under.recovered()
     }
 
     /// FLOW and PREPARED hold for every datagram an end hands over: the wire slot the transport reads is the
