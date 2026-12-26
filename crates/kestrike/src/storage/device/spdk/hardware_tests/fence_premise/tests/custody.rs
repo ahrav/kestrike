@@ -329,9 +329,9 @@ fn the_witness_returns_where_standard_error_refuses_its_line_and_the_stop_is_pro
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = "scripted:witness-refused-diagnostics";
-        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        let (_registration, mut table, tokens) = scripted(&arena, registration, address);
         script_disable(1);
         let mut out = Vec::with_capacity(tokens.len());
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
@@ -372,9 +372,9 @@ fn the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_take
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = "scripted:stop-read-diagnostics";
-        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        let (_registration, mut table, tokens) = scripted(&arena, registration, address);
         script_disable(1);
         let mut out = Vec::with_capacity(tokens.len());
         let (mut reader, writer) = std::io::pipe().unwrap();
@@ -421,9 +421,9 @@ fn the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = "scripted:witness-line-behind-the-first-stop-call";
-        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        let (_registration, mut table, tokens) = scripted(&arena, registration, address);
         script_disable(1);
         let mut out = Vec::with_capacity(tokens.len());
         let (reader, writer) = piped().unwrap();
@@ -478,9 +478,9 @@ fn a_stop_whose_standard_error_takes_no_line_spends_one_bound_and_is_proven() {
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = "scripted:stop-unread-diagnostics";
-        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        let (_registration, mut table, tokens) = scripted(&arena, registration, address);
         script_disable(8);
         let mut out = Vec::with_capacity(tokens.len());
         let (reader, writer, filled) = pipe_at_capacity();

@@ -424,6 +424,36 @@ fn tabled<'a, 'l, N: Native>(
     }
 }
 
+/// [`tabled`] for a standing case, under the stop policy within [`PATIENCE`]: a refused table ends the driver it
+/// hands back through the shared proven stop, and the case then fails as [`Unready::end`] fails it.
+#[cfg(test)]
+fn table_of<'a, 'l, N: Native>(
+    held: (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    arena: &'a BufferArena<TestPlatform>,
+    depth: u16,
+) -> (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>) {
+    let tabled = tabled(held, arena, depth, Refused::Stops(PATIENCE));
+    tabled.unwrap_or_else(|unready| unready.end("the case's"))
+}
+
+/// The volume `attach` gave over a driver that leased from `registration`, with that registration. A refused
+/// attach hands its driver back: the driver and `registration` end through the shared proven stop within
+/// [`PATIENCE`], and the case then fails as [`Unready::end`] fails it.
+#[cfg(test)]
+fn volume_of<'a, V, N: Native>(
+    attach: Result<V, (impl std::fmt::Debug, SpdkDisk<'_, N>)>,
+    registration: ArenaRegistration<'a>,
+) -> (ArenaRegistration<'a>, V) {
+    match attach {
+        Ok(volume) => (registration, volume),
+        Err((refusal, disk)) => {
+            let reason = format!("the volume's attach: {refusal:?}");
+            let unready = Refused::Stops(PATIENCE).stopped(reason, (disk, registration));
+            unready.end("the case's")
+        }
+    }
+}
+
 /// Registers the arena, attaches a driver under `config` as the pair `own`, maps and verifies, and enables the
 /// driver's reservation commands. It issues no medium command: a caller reads the canary or passes a gate value
 /// before its first read or write.
@@ -1102,7 +1132,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     // A volume over a fresh driver round-trips a record.
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
     let (registration, disk) = start(&lock, &env, &arena);
-    let mut volume = Volume::attach(
+    let attach = Volume::attach(
         &storage,
         &arena,
         disk,
@@ -1111,9 +1141,8 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
         8,
         TICK,
         &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .unwrap();
+    );
+    let (registration, mut volume) = volume_of(attach, registration);
     open_polled(&mut volume, 1 << 20);
     let first = volume.session();
     let old = round_trip(&storage, &mut volume, 9);
@@ -1122,7 +1151,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     // A cold start under the next, higher session trusts nothing the first one wrote.
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
     let (registration, disk) = start(&lock, &env, &arena);
-    let mut volume = Volume::attach(
+    let attach = Volume::attach(
         &storage,
         &arena,
         disk,
@@ -1131,9 +1160,8 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
         8,
         TICK,
         &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .unwrap();
+    );
+    let (registration, mut volume) = volume_of(attach, registration);
     open_polled(&mut volume, 1 << 20);
     let stale = RawRead {
         session: volume.session(),
@@ -1522,11 +1550,9 @@ fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
     eprintln!("pins: {}", pins());
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
+    let attached = start(&lock, &env, &arena);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+    let (registration, mut table) = table_of(attached, &arena, depth);
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let tokens = dispatch_of(&mut table, &arena, reads, writes);
@@ -1612,19 +1638,23 @@ struct InjectedEnd {
 }
 
 /// Arms an error injection for one read, submits the read through a table
-/// over `disk`, and polls until its terminal arrives, cancelling it once
+/// over the attached driver of `held`, and polls until its terminal arrives, cancelling it once
 /// `expire` passes to model an application deadline; then removes the
 /// injection. The expired read must keep its slot and buffer incarnation.
+/// Returns the registration of `held` with the table: a table the arena or
+/// the driver refuses ends the driver through the shared proven stop.
 #[cfg(test)]
 fn injected_read<'a>(
     arena: &'a BufferArena<TestPlatform>,
-    disk: SpdkDisk<'a>,
+    held: (ArenaRegistration<'a>, SpdkDisk<'a>),
     do_not_submit: bool,
     mut expire: Option<Duration>,
-) -> (SpdkTable<'a, 'a, super::native::Spdk>, InjectedEnd) {
-    let mut table = CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
+) -> (
+    ArenaRegistration<'a>,
+    SpdkTable<'a, 'a, super::native::Spdk>,
+    InjectedEnd,
+) {
+    let (registration, mut table) = table_of(held, arena, 4);
     let rc = table
         .driver()
         .inject(OPC_READ, do_not_submit, 2_000_000, 1, INTERNAL_ERROR);
@@ -1665,6 +1695,7 @@ fn injected_read<'a>(
     eprintln!("injection removed");
     let (variant, op, status) = end;
     (
+        registration,
         table,
         InjectedEnd {
             expired,
@@ -1694,8 +1725,9 @@ fn injected(status: Option<DeviceStatus>) -> bool {
 fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
-    let (table, end) = injected_read(&arena, disk, true, Some(Duration::from_millis(200)));
+    let attached = start(&lock, &env, &arena);
+    let expire = Some(Duration::from_millis(200));
+    let (registration, table, end) = injected_read(&arena, attached, true, expire);
     eprintln!("adapter-only evidence (synthetic, do_not_submit): {end:?}");
     assert!(end.expired);
     assert_eq!((end.variant, end.op), ("Abandoned", Operation::Read));
@@ -1717,8 +1749,8 @@ fn an_expired_read_held_by_a_synthetic_delay_ends_at_its_late_terminal() {
 fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     let (lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
-    let (table, end) = injected_read(&arena, disk, false, None);
+    let attached = start(&lock, &env, &arena);
+    let (registration, table, end) = injected_read(&arena, attached, false, None);
     eprintln!("submitted status rewrite (do_not_submit false): {end:?}");
     assert_eq!(
         (end.expired, end.variant, end.op),
@@ -1786,12 +1818,8 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
         |supervisor| Watchdog::reserve(Duration::from_millis(100), supervisor),
         || (bound(), arena_on(TestPlatform::linux(), 16, 5)),
         |(lock, env), arena| {
-            let (registration, disk) = start(lock, env, arena);
             let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-            let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-                .map_err(|(error, _)| error)
-                .unwrap();
-            (registration, table)
+            table_of(start(lock, env, arena), arena, depth)
         },
         Reserved::begin,
     );
@@ -1887,39 +1915,42 @@ fn stall_escalates<B, N, W, R>(
     drop(guard);
 }
 
-/// A scripted table that holds no command, its driver leased from `registration`; its polls complete every
-/// command unless the script queues poll results.
+/// A scripted table that holds no command, its driver leased from `registration`, which is handed back beside
+/// the table; its polls complete every command unless the script queues poll results. A table the arena
+/// refuses ends the driver it hands back through the shared proven stop.
 #[cfg(test)]
 fn scripted_table<'a>(
     arena: &'a BufferArena<TestPlatform>,
-    registration: &mut ArenaRegistration<'_>,
+    mut registration: ArenaRegistration<'a>,
     address: &str,
-) -> SpdkTable<'a, 'a, Scripted> {
+) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, Scripted>) {
     SCRIPT.take();
-    let mut disk =
-        SpdkDisk::<Scripted>::scripted_leased(address, limits(CONFIG.queue_depth), registration);
+    let queue = limits(CONFIG.queue_depth);
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, queue, &mut registration);
     disk.set_reservation_limits(crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap());
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(SPAN).unwrap());
     drop(probe);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap()
+    table_of((registration, disk), arena, depth)
 }
 
 /// A scripted table holding the dispatched schedule, its driver leased
-/// from `registration`; its polls complete
+/// from `registration`, which is handed back beside it; its polls complete
 /// every command unless the script queues poll results.
 #[cfg(test)]
 fn scripted<'a>(
     arena: &'a BufferArena<TestPlatform>,
-    registration: &mut ArenaRegistration<'_>,
+    registration: ArenaRegistration<'a>,
     address: &str,
-) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
-    let mut table = scripted_table(arena, registration, address);
+) -> (
+    ArenaRegistration<'a>,
+    SpdkTable<'a, 'a, Scripted>,
+    Vec<CommandToken>,
+) {
+    let (registration, mut table) = scripted_table(arena, registration, address);
     let tokens = dispatch_of(&mut table, arena, READS, WRITES);
-    (table, tokens)
+    (registration, table, tokens)
 }
 
 /// Two completion polls without completions, one for the witness pick and
@@ -1946,8 +1977,9 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let (mut table, tokens) = scripted(&arena, &mut registration, "scripted:outstanding-stop");
+    let registration = registration_tests::ready(&env, &arena);
+    let (_registration, mut table, tokens) =
+        scripted(&arena, registration, "scripted:outstanding-stop");
     assert!(table.driver_witness().leased);
     script_disable(1);
     let mut out = Vec::with_capacity(tokens.len());
@@ -2000,10 +2032,10 @@ fn a_read_the_first_stop_call_completes_still_certifies_the_disable() {
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let (mut table, tokens) = scripted(
+    let registration = registration_tests::ready(&env, &arena);
+    let (_registration, mut table, tokens) = scripted(
         &arena,
-        &mut registration,
+        registration,
         "scripted:partly-completed-outstanding-stop",
     );
     let (en, _) = masks();
@@ -2053,12 +2085,9 @@ fn an_unproven_outstanding_stop_fails_with_every_buffer_held() {
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let (mut table, tokens) = scripted(
-        &arena,
-        &mut registration,
-        "scripted:unproven-outstanding-stop",
-    );
+    let registration = registration_tests::ready(&env, &arena);
+    let (_registration, mut table, tokens) =
+        scripted(&arena, registration, "scripted:unproven-outstanding-stop");
     assert!(table.driver_witness().leased);
     script_disable(4);
     let mut out = Vec::with_capacity(tokens.len());
@@ -2105,12 +2134,9 @@ fn an_early_drain_fails_the_outstanding_witness() {
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let (mut table, tokens) = scripted(
-        &arena,
-        &mut registration,
-        "scripted:drained-outstanding-stop",
-    );
+    let registration = registration_tests::ready(&env, &arena);
+    let (_registration, mut table, tokens) =
+        scripted(&arena, registration, "scripted:drained-outstanding-stop");
     assert!(table.driver_witness().leased);
     let mut out = Vec::with_capacity(tokens.len());
     assert_eq!(
@@ -2230,7 +2256,7 @@ fn faulted(
     let authority = crate::soak::tenure_authority(lock);
     let (registration, disk) = start_with(lock, env, arena, config);
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
-    let mut volume = Volume::attach(
+    let attach = Volume::attach(
         &storage,
         arena,
         disk,
@@ -2239,9 +2265,8 @@ fn faulted(
         8,
         TICK,
         &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .unwrap();
+    );
+    let (registration, mut volume) = volume_of(attach, registration);
     open_polled(&mut volume, 1 << 20);
     let guard = AbortOnUnwind;
     let (key, payload) = ([7u8; 32], bytes(40 + 2 * 16384 + 5, 7));
@@ -2593,16 +2618,18 @@ fn a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_cus
     under_fault(Fault::Stop);
 }
 
+/// A volume over a scripted driver that `configure` prepared, leased from `registration`, which is handed back
+/// beside the volume. A refused attach ends the driver it hands back through the shared proven stop.
 #[cfg(test)]
 fn scripted_volume<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
-    registration: &mut ArenaRegistration<'_>,
+    mut registration: ArenaRegistration<'a>,
     address: &str,
     configure: impl FnOnce(&mut SpdkDisk<'a, Scripted>),
-) -> SpdkVolume<'s, 'a, 'a, Scripted> {
+) -> (ArenaRegistration<'a>, SpdkVolume<'s, 'a, 'a, Scripted>) {
     SCRIPT.take();
-    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(8), registration);
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(8), &mut registration);
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(SPAN).unwrap());
     drop(probe);
@@ -2612,7 +2639,7 @@ fn scripted_volume<'s, 'a>(
         geometry.capacity,
         geometry.max_transfer,
     ));
-    let mut volume = Volume::attach(
+    let attach = Volume::attach(
         storage,
         arena,
         disk,
@@ -2623,11 +2650,10 @@ fn scripted_volume<'s, 'a>(
         8,
         TICK,
         &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .unwrap();
+    );
+    let (registration, mut volume) = volume_of(attach, registration);
     open_polled(&mut volume, 64);
-    volume
+    (registration, volume)
 }
 
 #[test]
@@ -2636,12 +2662,12 @@ fn a_timeout_the_driver_reported_reaches_the_fault_rows_while_the_volume_serves(
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
+    let registration = registration_tests::ready(&env, &arena);
     let storage = heap_storage_on(RAW, 3 * 16384);
-    let mut volume = scripted_volume(
+    let (_registration, mut volume) = scripted_volume(
         &storage,
         &arena,
-        &mut registration,
+        registration,
         "scripted:fis-timeout",
         |disk| disk.report_timeout(7),
     );
@@ -2654,12 +2680,12 @@ fn refilling_one_key_past_its_fill_records_and_raw_capacity_publishes_every_fill
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
+    let registration = registration_tests::ready(&env, &arena);
     let storage = heap_storage_on(RAW, 3 * 16384);
-    let mut volume = scripted_volume(
+    let (_registration, mut volume) = scripted_volume(
         &storage,
         &arena,
-        &mut registration,
+        registration,
         "scripted:fis-refill",
         |_| {},
     );
@@ -2682,8 +2708,9 @@ fn a_drained_table_shuts_to_a_driver_that_proves_its_stop_for_teardown() {
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
     );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let (mut table, tokens) = scripted(&arena, &mut registration, "scripted:drained-teardown");
+    let registration = registration_tests::ready(&env, &arena);
+    let (registration, mut table, tokens) =
+        scripted(&arena, registration, "scripted:drained-teardown");
     let mut out = Vec::with_capacity(tokens.len());
     assert_eq!(table.poll(&mut out).delivered, 8);
     drop(out);
@@ -2889,7 +2916,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         "no read before the volume's gate"
     );
     drop(buffer);
-    let mut volume = Volume::attach(
+    let attach = Volume::attach(
         &storage,
         &arena,
         disk,
@@ -2898,9 +2925,8 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         8,
         TICK,
         &mut EngineBudget::new(1 << 24),
-    )
-    .map_err(|(error, _)| error)
-    .unwrap();
+    );
+    let (registration, mut volume) = volume_of(attach, registration);
     open_polled(&mut volume, 1 << 20);
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     while volume.authority_state() != crate::failover::serving::State::Serving {

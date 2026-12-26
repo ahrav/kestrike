@@ -48,8 +48,8 @@ fn attached<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, Scripted>) {
-    let mut registration = registration_tests::ready(env, arena);
-    let table = scripted_table(arena, &mut registration, "scripted:stall-stand-in");
+    let registration = registration_tests::ready(env, arena);
+    let (registration, table) = scripted_table(arena, registration, "scripted:stall-stand-in");
     script_disable(0);
     (registration, table)
 }

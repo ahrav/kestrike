@@ -276,9 +276,9 @@ fn an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_e
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = "scripted:unproven-stop-refused-diagnostics";
-        let (mut table, tokens) = scripted(&arena, &mut registration, address);
+        let (_registration, mut table, tokens) = scripted(&arena, registration, address);
         script_disable(4);
         let mut out = Vec::with_capacity(tokens.len());
         witness(&mut table, &mut out).unwrap();
@@ -341,8 +341,8 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
                 Environment::detached(),
                 arena_on(TestPlatform::heap(4096), 16, 5),
             );
-            let mut registration = registration_tests::ready(&env, &arena);
-            let mut table = scripted_table(&arena, &mut registration, address);
+            let registration = registration_tests::ready(&env, &arena);
+            let (registration, mut table) = scripted_table(&arena, registration, address);
             let (rig, _) = Rig::new();
             let mut side = rig.side(1, 9, PLAN);
             side.form = Form::Restart;
@@ -470,9 +470,9 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = format!("scripted:restart-{history}");
-        let mut table = scripted_table(&arena, &mut registration, &address);
+        let (registration, mut table) = scripted_table(&arena, registration, &address);
         let (rig, _) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         side.form = Form::Restart;
@@ -586,9 +586,9 @@ fn the_restarts_disable_counts_the_writes_still_held_and_names_a_returned_failur
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
         );
-        let mut registration = registration_tests::ready(&env, &arena);
+        let registration = registration_tests::ready(&env, &arena);
         let address = format!("scripted:restart-veto-{history}");
-        let mut table = scripted_table(&arena, &mut registration, &address);
+        let (registration, mut table) = scripted_table(&arena, registration, &address);
         let (rig, _) = Rig::new();
         let mut side = rig.side(1, 9, PLAN);
         side.form = Form::Restart;
