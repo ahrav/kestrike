@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
-use super::exits::WHERE;
+use super::exits::{WHERE, host_tmp_takes_a_worktree};
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -264,8 +264,18 @@ fn above(directory: &Path, entry: &Path) -> bool {
     })
 }
 
+/// With `TMPDIR` unset or empty the tool takes `/tmp` for its scratch directory, and a push that
+/// selects the row then runs it in a worktree under the checkout's `target/pre-push.d`, which the
+/// tool makes with mode 0700 and leaves empty. The case runs where `host_tmp_takes_a_worktree`
+/// reads that the tool takes the host's `/tmp`. Where it reads otherwise, as under an id map other
+/// than the initial one, the tool can refuse the push at its scratch check, ahead of the row, and
+/// the case prints the reason and ends.
 #[test]
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
+    if let Err(reason) = host_tmp_takes_a_worktree() {
+        eprintln!("skipped: the host's /tmp is not used: {reason}");
+        return;
+    }
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
     for value in [None, Some("")] {
