@@ -573,12 +573,30 @@ fn scratch(name: &str) -> std::path::PathBuf {
     )
 }
 
+/// Removes the default ACL of `dir`. A directory's default ACL sets each new entry's mode in the process's
+/// mask's place, and a scratch directory inherits one from the base it is made under, so a case that holds a
+/// create in `dir` to the mask removes it first.
+///
+/// # Panics
+///
+/// If `dir` holds a NUL byte, or if the removal fails otherwise than by finding none (`ENODATA`, or `ENOTSUP`
+/// on a file system with no ACLs).
+fn remove_default_acl(dir: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+}
+
 /// Takes the owner's write bit from the mode a create asks for, through the process's mask, and establishes
 /// that the mask narrows a create in `dir`. A directory's default ACL sets each new entry's mode in the mask's
 /// place, and a scratch directory inherits one from the base it is made under, so the default ACL of `dir` is
-/// removed first. A file then created in `dir` at mode 0600, with no change of mode behind its create, must
-/// read mode 0400. Returns the earlier mask. The caller runs in a child of its own, since the mask is the
-/// whole process's.
+/// removed first ([`remove_default_acl`]). A file then created in `dir` at mode 0600, with no change of mode
+/// behind its create, must read mode 0400. Returns the earlier mask. The caller runs in a child of its own,
+/// since the mask is the whole process's.
 ///
 /// # Panics
 ///
@@ -586,14 +604,8 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// (`ENODATA`, or `ENOTSUP` on a file system with no ACLs), or if the file created under the mask does not
 /// read mode 0400.
 pub(crate) fn narrowing_mask(dir: &std::path::Path) -> libc::mode_t {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
-    // SAFETY: both names are NUL-terminated and outlive the call.
-    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
-    let error = std::io::Error::last_os_error();
-    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
-    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+    remove_default_acl(dir);
     // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
     let earlier = unsafe { libc::umask(0o200) };
     let probe = dir.join("unadjusted");
@@ -776,8 +788,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
     });
 }
 
-/// After name validation, a record write attempts to unlink `<name>.tmp` before creating its staging file there.
-/// A write to `backup` can therefore unlink a record named `backup.tmp`, or `backup.TMP` in a case-folding directory.
 /// Each writer refuses a name ending in the suffix, in any ASCII case, with `InvalidInput` ahead of its first step.
 #[test]
 fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
@@ -847,6 +857,43 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
          text, the inode) of the entries at the name and at its staging name)"
     );
 
+    fn undeviced() -> Mappings {
+        Mappings {
+            nvme: None,
+            ..sample(None)
+        }
+    }
+    fn counted(dir: &Path) -> usize {
+        let entries: Result<Vec<_>, _> = fs::read_dir(dir).unwrap().collect();
+        entries.unwrap().len()
+    }
+    let encoders: [(&str, Writer); 2] = [
+        ("write", |dir, name| undeviced().write(&dir.join(name))),
+        ("write_in", |dir, name| {
+            undeviced().write_in(&HeldDirectory::open(dir)?, OsStr::new(name))
+        }),
+    ];
+    let seen = encoders.map(|(writer, write)| {
+        let dir = scratch("staging-name-unencoded");
+        let refusals = ["backup.tmp", "backup"].map(|name| {
+            write(&dir, name)
+                .map_err(|error| (error.kind(), error.to_string().contains("\".tmp\"")))
+        });
+        let entries = counted(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        (writer, refusals, entries)
+    });
+    let refusals = [
+        Err((ErrorKind::InvalidInput, true)),
+        Err((ErrorKind::InvalidInput, false)),
+    ];
+    assert_eq!(
+        seen,
+        [("write", refusals, 0), ("write_in", refusals, 0)],
+        "(the writer, a record with no device at a staging name and at a record's name: the error's kind \
+         and whether it names the suffix, the directory's entries)"
+    );
+
     let mut seen = Vec::new();
     let mut expected = Vec::new();
     for (writer, write) in writers {
@@ -862,18 +909,16 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());
-            let names: Vec<_> = fs::read_dir(&dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
+            let entries = counted(&dir);
+            let named = fs::symlink_metadata(dir.join(name)).is_ok_and(|entry| entry.is_file());
             fs::remove_dir_all(&dir).unwrap();
-            seen.push((writer, name, written, names));
-            expected.push((writer, name, Ok(()), vec![name.into()]));
+            seen.push((writer, name, written, entries, named));
+            expected.push((writer, name, Ok(()), 1, true));
         }
     }
     assert_eq!(
         seen, expected,
-        "(the writer, the name, the write, the directory's entries)"
+        "(the writer, the name, the write, the directory's entries, a regular file answers the name)"
     );
 
     let dir = scratch("absent-parent");
@@ -1018,7 +1063,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStrExt;
-    let staging = OsStr::from_bytes(b"backup\xff.tmp");
+    let staging = OsStr::from_bytes(b"backup.t\xffmp\xff");
     let record = OsStr::from_bytes(b"backup\xff.tm");
     let mut seen = Vec::new();
     for held in [true, false] {
@@ -1053,8 +1098,6 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
 }
 
 /// Reserving `.tmp` in every ASCII case keeps record names distinct from staging names.
-/// Writing `backup` attempts to unlink `backup.tmp` even when the directory is empty.
-/// Reserving staging names protects published records from another write's staging unlink.
 #[test]
 fn serial_writes_of_a_staging_name_and_of_its_record_leave_every_published_record_standing() {
     use super::held_directory::HeldDirectory;
@@ -1842,6 +1885,137 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
     );
 }
 
+/// `write_kept_answered` composes the steps of `write_kept` in the same order and returns the written file
+/// beside the writer's answer. Over an untroubled write, a directory sync that fails, a look behind the
+/// rename that reads another file, and that look ahead of a directory sync that fails as well, the two reach
+/// the same steps with the same outcomes, return the same
+/// result by kind, cause, errno and text, and leave the same bytes at the record's name. The look that reads
+/// another file answers ahead of the failed sync in both. Behind an error that
+/// follows the rename, the file that `write_kept_answered` hands back is the one the write staged, by device
+/// and inode: the entry at the record's name where the sync failed, and the file that the planted entry
+/// displaced where the look read another file.
+#[test]
+fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_staged() {
+    use super::record_step::{RecordStep, Scripted, scripted_run};
+    use super::{Unconfirmed, Unsynced};
+    use std::os::unix::fs::MetadataExt;
+    type Cause = (Option<Unconfirmed>, bool);
+    let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let read = |error: &std::io::Error| {
+        let cause: Cause = (Unconfirmed::of(error), Unsynced::of(error));
+        (error.kind(), cause, error.raw_os_error(), error.to_string())
+    };
+    // One write under a script. With `swapped`, another writer's file takes the staged file's place as the
+    // rename is reached, so the rename installs that file and the writer's look behind it reads another file.
+    let run = |answered: bool, outcomes: Vec<(RecordStep, Scripted)>, swapped: bool| {
+        let dir = scratch("answered");
+        let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+        Mappings::write_bytes(&path, b"the earlier record").unwrap();
+        let staged = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, replace) = (std::rc::Rc::clone(&staged), staging.clone());
+        let observe = move |step| {
+            if step == RecordStep::Rename {
+                seen.set(fs::symlink_metadata(&replace).ok().map(identity));
+                if swapped {
+                    fs::remove_file(&replace).unwrap();
+                    fs::write(&replace, b"another writer's file").unwrap();
+                }
+            }
+        };
+        let ((file, answer), reached) = scripted_run(&outcomes, observe, || match answered {
+            false => match Mappings::write_kept(&path, b"the written record") {
+                Ok(file) => (Some(file), Ok(())),
+                Err(error) => (None, Err(error)),
+            },
+            true => match Mappings::write_kept_answered(&path, b"the written record") {
+                Ok((file, answer)) => (Some(file), answer),
+                Err(error) => (None, Err(error)),
+            },
+        });
+        let named = fs::symlink_metadata(&path).map(identity).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        // The record is the one entry that the write leaves in the case's own directory.
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        let handed = file.map(|file| identity(file.metadata().unwrap()));
+        let staged = staged.get().expect("the rename was reached");
+        let answer = answer.map_err(|error| read(&error));
+        (reached, answer, bytes, (handed, staged, named))
+    };
+    let full = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC));
+    type Row = (
+        &'static str,
+        Vec<(RecordStep, Scripted)>,
+        bool,
+        Option<Cause>,
+    );
+    let rows: [Row; 4] = [
+        ("an untroubled write", vec![], false, None),
+        (
+            "a directory sync that fails",
+            vec![full],
+            false,
+            Some((None, true)),
+        ),
+        (
+            "a look that reads another file",
+            vec![],
+            true,
+            Some((Some(Unconfirmed::Installed), false)),
+        ),
+        (
+            "a look that reads another file ahead of a directory sync that fails",
+            vec![full],
+            true,
+            Some((Some(Unconfirmed::Installed), false)),
+        ),
+    ];
+    for (row, outcomes, swapped, refusal) in rows {
+        let failed = !outcomes.is_empty();
+        let kept = run(false, outcomes.clone(), swapped);
+        let answered = run(true, outcomes, swapped);
+        assert_eq!(
+            answered.0.contains(&(full.0, Some(full.1))),
+            failed,
+            "{row}: the scripted failure of the directory sync was reached"
+        );
+        assert_eq!(
+            (&answered.0, &answered.1, &answered.2),
+            (&kept.0, &kept.1, &kept.2),
+            "{row}: (the steps reached, the result, the bytes at the record's name)"
+        );
+        let steps: Vec<_> = answered.0.iter().map(|reached| reached.0).collect();
+        assert_eq!(
+            steps,
+            [
+                RecordStep::Create,
+                RecordStep::Write,
+                RecordStep::FileSync,
+                RecordStep::Link,
+                RecordStep::Rename,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync,
+            ],
+            "{row}: the write's steps in the writer's order"
+        );
+        let cause = answered.1.as_ref().err().map(|read| read.1);
+        assert_eq!(cause, refusal, "{row}: the cause the answer carries");
+        let (handed, staged, named) = answered.3;
+        assert_eq!(handed, Some(staged), "{row}: the file handed back");
+        assert_eq!(
+            named == staged,
+            !swapped,
+            "{row}: the entry at the record's name"
+        );
+        let (file, _, _) = kept.3;
+        assert_eq!(
+            file.is_some(),
+            refusal.is_none(),
+            "{row}: write_kept's file"
+        );
+    }
+}
+
 #[test]
 fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_at_that_name() {
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -2073,7 +2247,7 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
 /// file at its creation: the form sets the staging file's mode through a descriptor of it and reads it back
 /// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
 /// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
-/// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
+/// a plain create at mode 0600 beside them, with no change of mode behind it, reads the mode the mask
 /// left, which shows that the mask took the bit. Under a mask that removes both owner read and write
 /// permissions, each form publishes a file with mode 0600. The body runs in a child of its own,
 /// since the mask is the whole process's.
@@ -2084,7 +2258,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
         std::time::Duration::from_secs(60),
         || {
             use super::held_directory::HeldDirectory;
-            use std::os::unix::fs::MetadataExt;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
             const WRITTEN: &[u8] = b"the written record";
             let names = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
                 let listed = fs::read_dir(dir).unwrap();
@@ -2094,6 +2268,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
             };
             for mask in [0o200, 0o400, 0o600] {
                 let dir = scratch(&format!("create-mode-{mask:o}"));
+                remove_default_acl(&dir);
                 let held = HeldDirectory::open(&dir).unwrap();
                 // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
                 // the changed mask.
@@ -2102,19 +2277,23 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
                     Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
                     Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
                 ];
-                let replaced = Mappings::write_bytes(&dir.join("replaced"), WRITTEN);
+                let plain = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("plain"));
                 // SAFETY: as above.
                 unsafe { libc::umask(earlier) };
                 let mode = |name: &str| {
                     let found = fs::metadata(dir.join(name)).ok();
                     found.map(|found| format!("{:o}", found.mode() & 0o7777))
                 };
-                replaced.expect("the replacing write");
+                plain.expect("the plain create");
                 let left = format!("{:o}", 0o600 & !mask);
                 assert_eq!(
-                    mode("replaced"),
+                    mode("plain"),
                     Some(left),
-                    "mask {mask:o}: the mask takes its bits at the staging file's creation"
+                    "mask {mask:o}: the mask takes its bits at a file's creation"
                 );
                 for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
                     created.unwrap_or_else(|refused| panic!("mask {mask:o}, {name}: {refused}"));
@@ -2211,6 +2390,94 @@ fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_st
                     assert_eq!(names, ["record"], "{form}, the seam {kept}: nothing staged");
                 }
             }
+        },
+    );
+}
+
+/// The replacing write publishes a file of mode 0600 whatever the process's mask took from the staging file
+/// at its creation: the shared body sets the staging file's mode through its unnamed descriptor, ahead of the
+/// write and of the link. Under a mask that takes the owner's write bit, and under one that takes the owner's
+/// read bit, a plain create at mode 0600 reads the mode the mask left, which shows that the mask took the bit.
+/// Each replacing entry, by a path and in a held directory, stages a file that reads 0600 as its staging name
+/// links it and publishes it at mode 0600, and the authority's reader of a private record returns the written
+/// bytes. The body runs in a child of its own, since the mask is the whole process's.
+#[test]
+fn a_replacing_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_replacing_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::mappings::LINKED;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            const WRITTEN: &[u8] = b"the written record";
+            type Write = fn(&std::path::Path, &HeldDirectory) -> std::io::Result<()>;
+            let forms: [(&str, Write); 2] = [
+                ("by-path", |dir, _| {
+                    Mappings::write_bytes(&dir.join("by-path"), WRITTEN)
+                }),
+                ("in-held", |_, held| {
+                    Mappings::write_bytes_in(held, "in-held".as_ref(), WRITTEN)
+                }),
+            ];
+            let octal = |mode: u32| format!("{:o}", mode & 0o7777);
+            let mut seen = Vec::new();
+            let mut expected = Vec::new();
+            for mask in [0o277, 0o400] {
+                let dir = scratch(&format!("replace-mode-{mask:o}"));
+                remove_default_acl(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                // the changed mask.
+                let earlier = unsafe { libc::umask(mask) };
+                let plain = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(dir.join("plain"))
+                    .and_then(|file| file.metadata())
+                    .map(|meta| octal(meta.mode()));
+                let written = forms.map(|(name, write)| {
+                    let staged = std::rc::Rc::new(std::cell::Cell::new(None));
+                    let (at, linked) = (dir.join(format!("{name}.tmp")), staged.clone());
+                    LINKED.set(Some(Box::new(move || {
+                        linked.set(fs::metadata(&at).ok().map(|meta| meta.mode()));
+                    })));
+                    (name, write(&dir, &held), staged.take())
+                });
+                // SAFETY: as above.
+                unsafe { libc::umask(earlier) };
+                assert_eq!(
+                    plain.ok(),
+                    Some(octal(0o600 & !mask)),
+                    "mask {mask:o}: premise: a plain create at mode 0600 takes its mode from the mask"
+                );
+                for (name, written, staged) in written {
+                    let path = dir.join(name);
+                    let published = fs::metadata(&path).ok().map(|meta| octal(meta.mode()));
+                    let read = super::private_read(&path, WRITTEN.len(), super::fixture::euid());
+                    seen.push((
+                        (mask, name),
+                        written.map_err(|error| error.kind()),
+                        (staged.map(octal), published),
+                        read.ok(),
+                    ));
+                    let private = Some("600".to_owned());
+                    expected.push((
+                        (mask, name),
+                        Ok(()),
+                        (private.clone(), private),
+                        Some(WRITTEN.to_vec()),
+                    ));
+                }
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            assert_eq!(
+                seen, expected,
+                "((the mask, the entry), the write, (the staging file's mode as its name links it, the published \
+                 file's mode), the bytes the private reader returns)"
+            );
         },
     );
 }

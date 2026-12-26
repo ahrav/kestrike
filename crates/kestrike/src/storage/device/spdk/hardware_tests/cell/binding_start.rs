@@ -849,10 +849,90 @@ pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }
 
-pub(crate) fn unstaged(target: &Path) {
-    let mut staged = target.to_owned().into_os_string();
-    staged.push(".tmp");
-    let _ = fs::remove_file(staged);
+/// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of
+/// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,
+/// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails
+/// the step ahead of `call`. A short outcome panics at every step.
+fn stepped<T>(
+    _at: bind::record_step::RecordStep,
+    call: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    #[cfg(test)]
+    {
+        let scripted = SCRIPT.with(|script| {
+            let mut script = script.borrow_mut();
+            let script = script.as_mut()?;
+            (script.observe)(_at);
+            let next = script.outcomes.iter().position(|(step, _)| *step == _at);
+            let outcome = next.map(|next| script.outcomes.remove(next).1);
+            script.reached.push((_at, outcome));
+            outcome
+        });
+        match scripted {
+            Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
+            Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
+            Some(Scripted::Pass) | None => {}
+        }
+    }
+    call()
+}
+
+/// `Staged` passes each write of the staging file through the step `Write`, so a write of no byte reaches no
+/// step, as under the start commit's writer.
+struct Staged<'f>(&'f File);
+
+impl io::Write for Staged<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut file = self.0;
+        stepped(bind::record_step::RecordStep::Write, || {
+            io::Write::write(&mut file, bytes)
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `written` writes `bytes` to `path` through the harness's own writer and returns the written file beside the
+/// result of the directory's open and sync behind the rename, so the file is handed back also where that
+/// result is an error. An outer error precedes a completed rename and hands no file back.
+///
+/// The writer takes the steps of the start commit's `Mappings::write_kept` in that writer's order and with its
+/// mode, but for its unlink and its cleanup. It reaches that writer's first step, `TemporaryUnlink`, for the
+/// script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that
+/// stands at the staging name ahead of the write is not removed. It creates the staging file at `path` with
+/// `.tmp` behind it exclusively: an entry that stands at the staging name refuses the write with
+/// `AlreadyExists` and stays, a file that an ended write left there included. It writes the bytes, syncs the
+/// file, renames it over `path`, and opens and syncs the directory. Behind a failed write, file sync or rename
+/// it unlinks the staging name where one look, with no link followed, reads the device and inode of the file
+/// this call created; the look and the unlink are two calls, and an entry that takes the staging name between
+/// them is unlinked. Behind the rename it unlinks nothing and takes no look at `path`.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    use bind::record_step::RecordStep;
+    let mut staging = path.as_os_str().to_owned();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let _ = stepped(RecordStep::TemporaryUnlink, || Ok(()));
+    let file = stepped(RecordStep::Create, || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&staging)
+    })?;
+    let renamed = io::Write::write_all(&mut Staged(&file), bytes)
+        .and_then(|()| stepped(RecordStep::FileSync, || file.sync_all()))
+        .and_then(|()| stepped(RecordStep::Rename, || fs::rename(&staging, path)));
+    if let Err(error) = renamed {
+        let own = fs::symlink_metadata(&staging).and_then(|entry| Ok((entry, file.metadata()?)));
+        if own.is_ok_and(|(entry, own)| (entry.dev(), entry.ino()) == (own.dev(), own.ino())) {
+            let _ = fs::remove_file(&staging);
+        }
+        return Err(error);
+    }
+    Ok((file, Mappings::sync_directory_of(path)))
 }
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {

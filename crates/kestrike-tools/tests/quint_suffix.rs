@@ -603,6 +603,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", base)
         .env("SUFFIX_PROBES", &probes);
     let child = bounded(command, Duration::from_secs(45));
     require_absent(
@@ -1197,6 +1198,7 @@ wait "$worker"
         .env_clear()
         .env("PATH", base)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", base)
         .env("REPLAY_HOME", base)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

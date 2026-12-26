@@ -256,20 +256,25 @@ fn spread(k: usize, n: usize) -> u64 {
 /// `1000 + 1000 * c + j` microseconds from their intended send and its writes `9000 + j`; the wire's hits last
 /// `100 + 2000 * c + 2 * j` and its fills `5000 + 2 * j`, `j` counting the rows of the operation and class from
 /// 0. The two files differ in their steps, so a sum of one file's quantile and the other's median tells which
-/// file gave which. Each rate part holds its rows at equal gaps over exactly one second: 250 at depth 1; at
-/// depth 4 the volume holds 1,000 reads and 400 writes, the wire 500 hits and 800 fills.
+/// file gave which. Each rate part holds its rows over exactly one second: 250 at depth 1; at depth 4 the
+/// volume holds 1,000 reads and 400 writes, the wire 500 hits and 800 fills. The wire's rows stand at equal
+/// gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the raw volume
+/// case starts them: a batch starts where its first row stands at equal gaps and is in flight for half of its
+/// rows' gaps, so at depth 4 the 250 batches of reads start 4,000 microseconds apart and last 2,000, and the
+/// 100 batches of writes start 10,000 apart and last 5,000.
 pub(crate) fn samples(which: Which, seed: u64) -> String {
     samples_for(which, seed, 1)
 }
 
 /// [`samples`] for the workload whose rate parts span `saturation_s` seconds: each rate part holds the same
-/// rows at equal gaps over exactly that span.
+/// rows over exactly that span.
 pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String {
     samples_at(which, seed, (4, saturation_s))
 }
 
-/// [`samples_for`] for the workload whose rate parts have the depth `concurrency`: the parts hold the same rows,
-/// of which no two are in flight together, under that depth.
+/// [`samples_for`] for the workload whose rate parts have the depth `concurrency`: the parts hold the same
+/// rows under that depth. No two of the wire's are in flight together. The volume's start in batches of the
+/// depth, and the last batch of a part whose rows the depth does not divide holds the rows left.
 pub(crate) fn samples_at(
     which: Which,
     seed: u64,
@@ -335,21 +340,59 @@ pub(crate) fn samples_at(
         };
         let (begin_us, op) = (end_us + 10, if index < 3 { below } else { above });
         let gap = saturation_s * 1_000_000 / rows[index - 1];
+        // The rows that start together: the part's depth on the volume, and one on the wire.
+        let batch = match which {
+            Which::Volume => depth,
+            Which::Wire => 1,
+        };
         let bound = bound(which);
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{bound}}}\n"
         ));
         for k in 0..rows[index - 1] {
-            let (start, class) = (begin_us + k * gap, section[k as usize % section.len()]);
+            // The batch's first row and its count of rows: the depth's, or the rows left.
+            let first = k / batch * batch;
+            let together = batch.min(rows[index - 1] - first);
+            let (start, class) = (begin_us + first * gap, section[k as usize % section.len()]);
             text.push_str(&format!(
                 "[{start},{start},{},\"{op}\",{class},\"ok\"]\n",
-                start + gap / 2
+                start + together * gap / 2
             ));
         }
         end_us = begin_us + saturation_s * 1_000_000;
         text.push_str(&closing_line(which, name, end_us));
     }
     text
+}
+
+/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
+/// and of its closing line among the file's lines, counted from 0, and its begin.
+pub(crate) fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
+    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
+    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
+    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
+    let at = place(&opening).expect("the part's opening line");
+    let closed = place(&closing).expect("the part's closing line");
+    let begin = stamped(text.lines().nth(at).expect("the part's opening line")).1;
+    (at, closed, begin)
+}
+
+/// The volume's fixture file of seed 3 with the rows of its part `name`, a part at depth 4, one behind
+/// another, as a wire's part holds them: row `k` starts `k` gaps behind the part's begin and ends half a gap
+/// behind its start, the gap being the part's second over its rows. No two of the rows are in flight
+/// together: the trace of a run that kept one row in flight, whatever depth the part states.
+pub(crate) fn serial(name: &str) -> String {
+    let text = samples(Which::Volume, 3);
+    let (at, closed, begin_us) = part_of(&text, name, 4);
+    let gap = 1_000_000 / (closed - at - 1) as u64;
+    let relaid = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
+        Some(k) if index < closed => {
+            let start = begin_us + k as u64 * gap;
+            with_stamps(line, [start, start, start + gap / 2]).expect("a row") + "\n"
+        }
+        _ => format!("{line}\n"),
+    };
+    text.lines().enumerate().map(relaid).collect()
 }
 
 /// The volume's fixture file of seed 3 with `extra` rows more in its last part, each started a microsecond
@@ -1463,14 +1506,18 @@ fn a_file_is_read_against_the_tape_of_its_header_s_workload_and_seed() {
 /// that ends as the next starts is read, and one that ends a microsecond later is refused at that next row.
 /// At depth 4 four rows in flight together that end out of the order they started are read, and a fifth row
 /// that starts with those four in flight is refused. A row that ended leaves its room while an older row is
-/// still in flight: one slow row among rows that end is read, and four slow rows, each started behind a row
-/// that ended, refuse the row that starts with the four in flight. Line 3,005 is the first row of the part at
-/// depth 1 and line 3,257 the first of the part at depth 4.
+/// still in flight. On the wire, whose rows start one behind another, one slow row among rows that end is
+/// read, and four slow rows, each started behind a row that ended, refuse the row that starts with the four
+/// in flight, at line 3,264. On the volume the rows start in batches of four. A slow row of the first batch is
+/// still in flight when the second batch starts, so that batch's fourth row, at line 3,264, starts with four
+/// in flight and is refused. Of the four slow rows the last, the second batch's third row at line 3,263,
+/// starts with the three before it and the batch's second row in flight and is refused. Line 3,005 is the
+/// first row of the part at depth 1 and line 3,257 the first of the part at depth 4.
 #[test]
 fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
-    for (which, single, rate) in [
-        (Which::Volume, "read-1", "read"),
-        (Which::Wire, "hit-1", "hit"),
+    for (which, single, rate, slowed_at) in [
+        (Which::Volume, "read-1", "read", [Some(3264), Some(3263)]),
+        (Which::Wire, "hit-1", "hit", [None, Some(3264)]),
     ] {
         let text = samples(which, 3);
         let second = stamps(line(&text, 3006))[1];
@@ -1497,25 +1544,119 @@ fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
             (3261, reason.clone())
         );
         // A slow row ends as the eighth row behind it starts, so it stays in flight while the seven rows
-        // between start and end, each ahead of the next: more rows than the depth take the room the rows
-        // that ended left, with the oldest row still in flight.
+        // between start. On the wire each of the seven ends ahead of the next: more rows than the depth take
+        // the room the rows that ended left, with the oldest row still in flight.
         let slow = |rows: &[usize]| {
             rows.iter().fold(text.clone(), |text, &at| {
                 let eighth = stamps(line(&text, at + 8))[1];
                 ended(&text, at, eighth)
             })
         };
-        assert!(
-            read(which, &slow(&[3257])).is_ok(),
-            "one slow row and seven rows that end behind it"
-        );
-        let slowed = slow(&[3257, 3259, 3261, 3263]);
+        let full = |at: Option<usize>| at.map(|at| (at, reason.clone()));
+        let refused = |text: &str| {
+            let refused = read(which, text).err();
+            refused.map(|refused| (refused.line, refused.reason))
+        };
         assert_eq!(
-            refusal(which, &slowed),
-            (3264, reason),
-            "four slow rows in flight, each started behind a row that ended"
+            refused(&slow(&[3257])),
+            full(slowed_at[0]),
+            "one slow row and the seven rows behind it"
+        );
+        assert_eq!(
+            refused(&slow(&[3257, 3259, 3261, 3263])),
+            full(slowed_at[1]),
+            "four slow rows in flight"
         );
     }
+}
+
+/// A volume's rate part holds none of its first rows, the part's depth of them, ended ahead of the start of
+/// the last of them: the raw volume case starts the depth's rows ahead of the part's first pick of
+/// completions. The fixture's part `read`, at depth 4, starts its first four rows at its begin, at the lines
+/// 3,257 to 3,260, and ends them 2,000 microseconds behind it. With the fourth row started as the three
+/// before it end, the file is read: a row that ends in the microsecond of the depth-th start is one the case
+/// can write. With one of the three rows ahead of it ended a microsecond sooner, each of them in turn, the
+/// file is refused at the fourth row's line, where the reader first holds that start.
+#[test]
+fn a_volume_s_rate_part_ends_no_row_ahead_of_the_start_of_its_depth_th_row() {
+    let text = samples(Which::Volume, 3);
+    let [_, begin, end] = stamps(line(&text, 3257));
+    assert_eq!(stamps(line(&text, 3260)), [begin, begin, end]);
+    // The fourth row starts as the first three end, and ends as the second batch starts.
+    let next = stamps(line(&text, 3261))[1];
+    let edge = changed(&text, 3260, |line| with_stamps(line, [end, end, next]));
+    let read = read(Which::Volume, &edge);
+    assert!(read.is_ok(), "three ends at the fourth start: {read:?}");
+    let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the raw volume case starts ahead of the part's first pick of completions";
+    for early in 3257..=3259 {
+        assert_eq!(
+            refusal(Which::Volume, &ended(&edge, early, end - 1)),
+            (3260, reason.to_owned()),
+            "the row at line {early} ends ahead of the fourth start"
+        );
+    }
+}
+
+/// The trace of a run that kept one row in flight is no part of a volume at depth 4: the fixture's part
+/// `read` with its rows one behind another, each ended ahead of the next one's start, is refused at its
+/// fourth row, line 3,260, the first line at which the reader holds the start of the depth-th row, and so is
+/// its part `write`, at line 4,514. The
+/// part's rows keep their count, their classes and the part's span, and no two of them are in flight, so
+/// no other rule of the reader refuses the file. The same trace is a part the reader takes at depth 1, as
+/// the fixture's part `read-1` holds it, and on the wire at depth 4, as the fixture's part `hit` holds it:
+/// the wire's pinger may leave fewer rows than its depth in flight.
+#[test]
+fn a_volume_s_rate_part_of_rows_one_behind_another_is_refused_at_its_depth_th_row() {
+    let text = serial("read");
+    let (first, second) = (stamps(line(&text, 3257)), stamps(line(&text, 3258)));
+    assert!(
+        first[2] < second[1],
+        "the first row ends ahead of the second"
+    );
+    let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the raw volume case starts ahead of the part's first pick of completions";
+    assert_eq!(refusal(Which::Volume, &text), (3260, reason.to_owned()));
+    let reason = reason.replace("the part read", "the part write");
+    assert_eq!(refusal(Which::Volume, &serial("write")), (4514, reason));
+    for (which, at) in [(Which::Volume, 3005), (Which::Wire, 3257)] {
+        let text = samples(which, 3);
+        let (first, second) = (stamps(line(&text, at)), stamps(line(&text, at + 1)));
+        assert!(
+            first[2] < second[1],
+            "the fixture's rows one behind another"
+        );
+        assert!(read(which, &text).is_ok());
+    }
+}
+
+/// `text` without its lines `dropped`, counted from 1.
+fn without(text: &str, dropped: std::ops::RangeInclusive<usize>) -> String {
+    let kept = text.lines().enumerate();
+    let kept = kept.filter(|(index, _)| !dropped.contains(&(index + 1)));
+    kept.map(|(_, line)| format!("{line}\n")).collect()
+}
+
+/// A volume's rate part that holds a row holds its depth of rows or more: the raw volume case starts the
+/// depth's rows ahead of the part's first pick of completions. The fixture's part `read`, at depth 4, with
+/// its first three rows alone is refused at its closing line, which then stands at line 3,260; with its
+/// first four rows alone, its depth, and with no row it is read. A part with no row is one whose first turn
+/// began at or behind its span's end. The wire's part `hit` with its first three rows alone is read: the
+/// wire's parts have no floor.
+#[test]
+fn a_volume_s_rate_part_of_fewer_rows_than_its_depth_is_refused_at_its_closing_line() {
+    // The part's rows stand from line 3,257 on, 1,000 of them on the volume and 500 on the wire.
+    let first = |which: Which, rows: usize, held: usize| {
+        let text = without(&samples(which, 3), 3257 + held..=3256 + rows);
+        let read = read(which, &text).map(|raw| raw.rate(false).samples().len());
+        read.map_err(|refused| (refused.line, refused.reason))
+    };
+    let reason = "closes the part read with 3 rows, and the raw volume case starts the part's depth of 4 ahead of its first pick of completions";
+    assert_eq!(
+        first(Which::Volume, 1000, 3),
+        Err((3260, reason.to_owned()))
+    );
+    assert_eq!(first(Which::Volume, 1000, 4), Ok(4));
+    assert_eq!(first(Which::Volume, 1000, 0), Ok(0));
+    assert_eq!(first(Which::Wire, 500, 3), Ok(3));
 }
 
 /// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
@@ -1613,21 +1754,23 @@ fn a_row_of_the_volume_s_open_part_takes_its_class_s_commands_of_the_queue() {
 }
 
 /// The rows of a part stand in the order they started. Two rows of a part at depth 4 that exchange their stamps,
-/// with no two rows in flight together, are refused at the second. An open row that starts in the microsecond
+/// the first ended ahead of the second's start, are refused at the second: the part's eighth and ninth rows,
+/// at the lines 3,264 and 3,265, which on the volume are the last row of its second batch and the first of
+/// its third. An open row that starts in the microsecond
 /// of the row behind it is read, and one that starts a microsecond later is refused at the row behind it.
 #[test]
 fn the_rows_of_a_part_stand_in_the_order_they_started() {
     let reason = "starts ahead of the row before it";
     for which in [Which::Volume, Which::Wire] {
         let text = samples(which, 3);
-        let (first, second) = (stamps(line(&text, 3257)), stamps(line(&text, 3258)));
+        let (first, second) = (stamps(line(&text, 3264)), stamps(line(&text, 3265)));
         assert!(
             first[2] < second[1],
             "the first row ends ahead of the second"
         );
-        let exchanged = changed(&text, 3257, |line| with_stamps(line, second));
-        let exchanged = changed(&exchanged, 3258, |line| with_stamps(line, first));
-        assert_eq!(refusal(which, &exchanged), (3258, reason.to_owned()));
+        let exchanged = changed(&text, 3264, |line| with_stamps(line, second));
+        let exchanged = changed(&exchanged, 3265, |line| with_stamps(line, first));
+        assert_eq!(refusal(which, &exchanged), (3265, reason.to_owned()));
         let [intended, _, end] = stamps(line(&text, 3));
         let next = stamps(line(&text, 4))[1];
         let started = |start: u64| {
@@ -1823,7 +1966,7 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
 /// starts as they end, so that none is in flight at its start, is refused at its line: four rows end at or
 /// behind the span, and it does too. A fifth row that starts a microsecond behind their end is refused as a
 /// start behind such an end, and so is the second of two rows where the first ends behind the span and the
-/// second starts behind that end, though the part holds one row in flight at a time. The end that bounds the
+/// second starts behind that end, though the two rows are not in flight together. The end that bounds the
 /// starts is the earliest of those ends and not the last one read: of three rows whose first two start in
 /// the span's last microsecond and end five and nine microseconds behind the span, the third, started six
 /// microseconds behind it, is refused at its line on both files. A reader that keeps the last such end takes
@@ -3172,39 +3315,31 @@ fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
         lines[3009].starts_with("{\"page\":\"open\"")
             && lines[3012].starts_with("{\"part\":\"read-1\"")
     );
-    let without = |from: usize, count: usize| {
-        let kept = lines
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| !(from..from + count).contains(at));
-        kept.map(|(_, line)| format!("{line}\n"))
-            .collect::<String>()
-    };
     let unread = |at: &str, name: &str| {
         format!(
             "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
         )
     };
     assert_eq!(
-        refusal(Which::Volume, &without(3009, 3)),
+        refusal(Which::Volume, &without(&held, 3010..=3012)),
         (3010, unread("open", "read-1"))
     );
     // The part `read-1` holds 250 rows, so its closing line is line 3,264 and its close reading follows.
     assert!(lines[3263].starts_with("{\"part\":\"read-1\",\"end_us\""));
     assert_eq!(
-        refusal(Which::Volume, &without(3264, 3)),
+        refusal(Which::Volume, &without(&held, 3265..=3267)),
         (3265, unread("close", "read-1"))
     );
     let last = lines.len();
     assert_eq!(
-        refusal(Which::Volume, &without(last - 3, 3)),
+        refusal(Which::Volume, &without(&held, last - 2..=last)),
         (last - 2, unread("close", "write"))
     );
     let mix = {
         "is a page line, and the file holds none at its first part: a volume's file holds both readings of the statistics page at every part or a page line at none".to_owned()
     };
     // The same file with no reading at its open part: the first page line stands ahead of the part `read-1`.
-    let later = without(1, 3);
+    let later = without(&held, 2..=4);
     let later = later.replacen(&page_lines("close", (6_021_001, 6_021_002, 2)), "", 1);
     assert_eq!(refusal(Which::Volume, &later), (3004, mix.clone()));
     // The file without page lines holds 4,911 lines: a page line behind its last part stands at line 4,912.

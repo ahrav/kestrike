@@ -4,7 +4,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::num::{NonZeroU16, NonZeroU32};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -18,19 +17,18 @@ mod local_fs;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "support/written.rs"]
+mod written;
+
 use file_size_limit::capped;
-use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::evidence::Pair;
-use kestrike::failover::identity::{Exhid, Incarnation, Key};
-use kestrike::failover::loss::{Phase, Receipt, Request};
 use kestrike::failover::records::{
-    Ancestry, AttachmentEvent, CoveragePage, CreationSource, EventKind, Execution, Host, LABEL_ID,
-    Label, LabelState, Layout, Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair,
-    SHARD_MAX, ShardRecord, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+    Ancestry, CoveragePage, Execution, LABEL_ID, Label, LabelState, Reach, Record, SHARD_MAX,
+    ShardRecord, Suffix, TenureBinding, VolumeRecord,
 };
-use kestrike::failover::standbys::{Census, Zone};
-use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::ITEM_LIMIT;
+use written::{
+    Written, census_value, instance, page, receipt, shard_record, standby_record, volume_record,
+};
 
 const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#<shard>";
 const NAMESPACE: &str = "07070707070707070707070707070707";
@@ -57,82 +55,6 @@ fn fed(command: &mut Command, input: &[u8]) -> (std::io::Result<()>, Output) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn shard() -> Shard {
-    Shard::new(7).unwrap()
-}
-
-fn volume(name: &str) -> VolumeId {
-    VolumeId::new(name).unwrap()
-}
-
-fn host(number: u64) -> Host {
-    Host::new(number).unwrap()
-}
-
-fn instance() -> InstanceId {
-    InstanceId::new("i-0123456789abcdef0").unwrap()
-}
-
-fn layout() -> Layout {
-    Layout {
-        units: 64,
-        slots: 4,
-        slot_units: 3,
-        entries: 65,
-    }
-}
-
-fn shard_record() -> ShardRecord {
-    ShardRecord {
-        shard: shard(),
-        generation: ShardGeneration::new(3).unwrap(),
-        active: volume("vol-0a"),
-        owner: host(11),
-        attempts: 4,
-        spare: Some((volume("vol-0b"), host(12))),
-        checkpoint: None,
-        cut: 0,
-        pages: NonZeroU16::new(2).unwrap(),
-        page_cap: NonZeroU32::new(4096).unwrap(),
-        namespace: Namespace::new([7; 16]).unwrap(),
-        ancestry: Ancestry::default(),
-        standby: None,
-        reach: Reach::Shared,
-        label: None,
-        binding: None,
-    }
-}
-
-fn standby_record() -> ShardRecord {
-    let session = |epoch: u64| (3 << 32) | epoch;
-    ShardRecord {
-        checkpoint: Some(NamedCheckpoint {
-            slot: 1,
-            session: session(6),
-            capture: 2,
-            units: 5,
-        }),
-        cut: 100,
-        ancestry: Ancestry::new(&[
-            Suffix {
-                session: session(6),
-                start: 100,
-                certified: 150,
-                end: 200,
-            },
-            Suffix {
-                session: session(8),
-                start: 200,
-                certified: 250,
-                end: 300,
-            },
-        ])
-        .unwrap(),
-        standby: Some(host(13)),
-        ..shard_record()
-    }
 }
 
 const FORMAT_ID: [u8; 16] = [
@@ -164,95 +86,6 @@ fn single_reach_value() -> Vec<u8> {
         .map(|label: Label| (label.state, label.id.bytes()));
     assert_eq!(id, Some((LabelState::Pending, FORMAT_ID)));
     assert_eq!(decoded.binding, record.binding);
-    value
-}
-
-fn volume_record() -> VolumeRecord {
-    let event = |seq, kind, number, instance| AttachmentEvent {
-        seq,
-        kind,
-        host: host(number),
-        era: 2,
-        instance,
-    };
-    VolumeRecord {
-        volume: volume("vol-0a"),
-        state: VolumeState::Active,
-        source: CreationSource::Provisioned,
-        lineage: Lineage::None,
-        modification: None,
-        layout: layout(),
-        next: 3,
-        forced: false,
-        fence: 0,
-        pairs: vec![
-            RecordedPair {
-                host: host(11),
-                pair: Pair {
-                    exhid: Exhid::new([0xab; 16]).unwrap(),
-                    key: Key::attachment(Incarnation::new(2).unwrap()),
-                },
-                attach: 1,
-            },
-            RecordedPair {
-                host: host(12),
-                pair: Pair {
-                    exhid: Exhid::new([0xcd; 16]).unwrap(),
-                    key: Key::attachment(Incarnation::new(3).unwrap()),
-                },
-                attach: 2,
-            },
-        ],
-        events: vec![
-            event(1, EventKind::Attach, 11, Some(instance())),
-            event(2, EventKind::Ended, 12, InstanceId::new("i-0a1b2c3d")),
-        ],
-        shard: Some(shard()),
-    }
-}
-
-fn receipt() -> Receipt {
-    Receipt {
-        request: Request {
-            namespace: Namespace::new([7; 16]).unwrap(),
-            shard: shard(),
-            generation: ShardGeneration::new(4).unwrap(),
-        },
-        layout: layout(),
-        attempt: 2,
-        phase: Phase::Created(volume("vol-0c")),
-        held: true,
-        released: false,
-        fence: None,
-    }
-}
-
-fn page() -> CoveragePage {
-    CoveragePage {
-        fence: 9,
-        saturated: false,
-        entries: (0..40).collect(),
-    }
-}
-
-fn census_value() -> Vec<u8> {
-    let (version, zone, count) = (1u16, 3u16, 2u16);
-    let mut value = b"STBY".to_vec();
-    for half in [version, zone, count] {
-        value.extend(half.to_be_bytes());
-    }
-    for (shard, generation, owner, attempts, host) in
-        [(7u32, 3u32, 11u64, 4u32, 12u64), (9, 5, 21, 2, 22)]
-    {
-        value.extend(shard.to_be_bytes());
-        value.extend(generation.to_be_bytes());
-        value.extend(owner.to_be_bytes());
-        value.extend(attempts.to_be_bytes());
-        value.extend(host.to_be_bytes());
-    }
-    let census = Census::decode(&value).unwrap();
-    assert_eq!(census.zone(), Zone(3));
-    assert_eq!(census.len(), 2);
     value
 }
 
@@ -777,6 +610,52 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     reason = "this target expects the lines of its own binary's formats alone"
 )]
 mod version;
+
+fn takes(sample: &Written) -> bool {
+    let output = decode(&[sample.key], &sample.value);
+    let stderr = text(&output.stderr);
+    match output.status.code() {
+        Some(0) => true,
+        Some(1) if stderr.contains("do not decode as the record of") => false,
+        other => panic!("{}: exit {other:?}: {stderr}", sample.key),
+    }
+}
+
+#[test]
+fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version_prints() {
+    use kestrike::failover::rollout::Family;
+    let printed = text(&decode(&["--version"], b"").stdout);
+    let mut written = Vec::new();
+    for line in printed.lines().skip(1) {
+        let (family, (low, high)) =
+            version::read_range(line).unwrap_or_else(|| panic!("{line} names no read range"));
+        let samples = written::written(family).unwrap_or_else(|| panic!("{line} has no samples"));
+        let versions: Vec<u32> = samples.iter().map(|sample| sample.version).collect();
+        let taken: Vec<u32> = (samples.iter().filter(|sample| takes(sample)))
+            .map(|sample| sample.version)
+            .collect();
+        let ranged: Vec<u32> = (versions.iter().copied())
+            .filter(|version| (low..=high).contains(version))
+            .collect();
+        assert_eq!(
+            taken, ranged,
+            "{line}: of the written versions {versions:?} the decoder takes the first list and the printed \
+             range holds the second"
+        );
+        written.push((family, versions));
+    }
+    assert_eq!(
+        written,
+        [
+            (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
+            (Family::VolumeRecord, vec![2, 3, 4]),
+            (Family::CoveragePage, vec![1]),
+            (Family::Census, vec![1]),
+            (Family::Receipt, vec![1]),
+            (Family::AttachmentEra, vec![1, 2, 3, u32::MAX]),
+        ]
+    );
+}
 
 #[test]
 fn version_answers_with_the_build_s_revision_and_the_record_formats_ahead_of_the_key() {

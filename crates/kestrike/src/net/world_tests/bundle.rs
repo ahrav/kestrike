@@ -1539,19 +1539,21 @@ fn held(scenario: &Scenario) -> [(&'static str, u64); HELD.len()] {
         plan.short_link,
         plan.lose_upload,
     ];
-    let (attempts, source) = match plan.world {
-        WorldKind::Cluster(shape) => (shape.upload_attempts(), shape.source_bytes()),
+    let (attempts, source, depth) = match plan.world {
+        WorldKind::Cluster(shape) => (
+            shape.upload_attempts(),
+            shape.source_bytes(),
+            shape.disk_depth(),
+        ),
         WorldKind::Mixed | WorldKind::Recovery(_) | WorldKind::Fleet(_) => (
             u64::from(plan.puts + plan.retries),
             u64::from(plan.source_bytes),
+            crate::storage::owner_fixture::DEPTH,
         ),
     };
     [
         ("actors", actors.len() as u64),
-        (
-            "disk_depth",
-            u64::from(crate::storage::owner_fixture::DEPTH),
-        ),
+        ("disk_depth", u64::from(depth)),
         (
             "scripted",
             (scripted.into_iter().filter(|&on| on).count() + plan.script.len()) as u64,
