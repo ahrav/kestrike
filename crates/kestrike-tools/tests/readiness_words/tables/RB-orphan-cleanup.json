@@ -47,7 +47,7 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Required access"}],
    "in": ["A build's declared format set, which step 1 compares: `kestrike-inspect format-set`, run from that build",
-          "A build's declared format set, which step 1 compares: the word `build` of the build's own program",
+          "Each other program of the build prints that set by its own word `format-set`",
           "TBD - BLOCKS EXECUTION"]},
   {"case": "a_committed_cleanup_proves_an_untagged_retired_volume_by_the_scan",
    "document": "docs/runbooks/failover/RB-orphan-cleanup.md",

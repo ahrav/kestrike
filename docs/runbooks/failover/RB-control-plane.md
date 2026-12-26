@@ -56,11 +56,12 @@
   output and names its cause on standard error, and a run that exits 5 names there the first failure of a
   listing that failed
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
-- The command `build` is no service and the unit never starts it. It reads no configuration, opens neither the
-  state directory nor the store table and sends no request: it prints on standard output the SHA-256 of the
-  executable it was started from and the format set that build declares, and exits 0, 1 where it could not read
-  its executable, which it prints as `build=unread` ahead of the same family lines, or could not write its print,
-  and 2 for a word behind `build`, with no print, except `--version` and `-V`, which answer the version. No step
+- The command `format-set` is no service and the unit never starts it. It reads no configuration, opens neither
+  the state directory nor the store table and sends no request: it prints on standard output the format set its
+  build declares, under the SHA-256 of the executable it was started from and in the form
+  `kestrike-inspect format-set` prints its own, and exits 0, or 2 where it could not read its executable, with no
+  set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
+  `-V`, which answer the version. No step
   of this runbook runs it
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory

@@ -156,9 +156,9 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 `kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
 what to do. What follows states the soak's inputs and lines as its code holds them.
 
-- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `build` as the
-  one word prints the SHA-256 of the program's executable and the format set it declares and exits 0, or 1 where
-  the executable could not be read or the print could not be prepared or written, and `--version` or `-V` at any
+- Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, `format-set` as
+  the one word prints the format set the build declares under the SHA-256 of the program's executable and exits 0,
+  or 2 where the executable could not be read, with no set, or the set could not be written, and `--version` or `-V` at any
   place among the words prints the build's revision and one line for each format the soak reads or writes. Any
   other word exits 2 on a line that names it, ahead of either mode.
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that

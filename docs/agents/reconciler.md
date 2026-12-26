@@ -12,7 +12,7 @@ call.
 path of the configuration file. `check` and `install` also take the
 absolute path of a candidate directory file and, where given, of a kept
 copy to compare it with, and `install` takes the candidate's digest and
-the absolute path of the directory lock file. `build` takes no argument:
+the absolute path of the directory lock file. `format-set` takes no argument:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
@@ -21,7 +21,7 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
 kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory.json
-kestrike-reconciler build
+kestrike-reconciler format-set
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
@@ -372,25 +372,29 @@ version word is answered ahead of the parse.
   new file, and 10 where the new file was put in place and the run could
   not confirm it. A file size limit below a file's length ends the write
   with `File too large` at exit 9 and by no signal.
-- `build` prints the build of the executable it was started from: one line
-  `build=` with the SHA-256 of that executable as 64 lowercase hexadecimal
-  digits, then one line `family=<name> reads=<low>-<high> writes=<low>-<high>`
-  for each of the 21 format families, in the order of `Family::ALL` in
+- `format-set` prints the format set the build of its executable declares,
+  in the form `kestrike-inspect format-set` prints its own: the line
+  `format-set=1`, the line `executable-sha256=` with the SHA-256 of the
+  executable it was started from as 64 lowercase hexadecimal digits, then
+  one line `family=<name> reads=<low>-<high> writes=<low>-<high>` for each
+  of the 21 format families, in the order of `Family::ALL` in
   `crates/kestrike/src/failover/rollout/formats.rs`, with the versions that
   build reads and writes, each bound a decimal number
-  (`crates/kestrike/src/failover/rollout/print.rs` states the text). It
+  (`set_text` in `crates/kestrike/src/version.rs` writes the text). It
   reads no configuration and no file a configuration names, opens neither
   the state directory nor the store table, takes no lock and sends no
   request, so a user who may read and execute the executable runs it, on a
   host that shows the kernel's process files at `/proc`, beside a running
-  service and on a host with no configuration. It exits 0, or 1
-  where it could not read its executable, which it prints as `build=unread`
-  ahead of the same family lines, or could not write its print. A word
-  behind `build` is a refused command line: exit 2 with the usage and no
-  print, except `--version` and `-V`, which answer the version. The print
+  service and on a host with no configuration. It exits 0, or 2 where it
+  could not read its executable, and then prints no set, or could not
+  write its set; one line on standard error,
+  `kestrike-reconciler: format-set: ` and the cause, says which. A word
+  behind `format-set` is a refused command line: exit 2 with the usage and
+  no set, except `--version` and `-V`, which answer the version. The set
   is of the file the command was started from: it does not
-  say which build a running service runs. `kestrike-inspect formats compare`
-  and `kestrike-inspect formats compatible` read such prints from files.
+  say which build a running service runs. `kestrike-inspect format-compare`
+  reads two such sets from files, and `kestrike-inspect formats compare`
+  a file of several.
 
 `init`, `run` and `verdict` check the configuration file, then the
 directory file, then
@@ -955,9 +959,9 @@ shard.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, `--help` or `-h` printed the usage, or `build` printed the build of its executable. |
-| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. `build` exits 1 where it could not read its executable, and then prints `build=unread`, or could not write its print. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, `--help` or `-h` printed the usage, or `format-set` printed the set its executable's build declares. |
+| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `format-set`: it could not read its executable, and then prints no set, or could not write its set. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
