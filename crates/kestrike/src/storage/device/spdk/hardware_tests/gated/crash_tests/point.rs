@@ -105,6 +105,47 @@ fn killed_by<W: Made>(
     point: State,
     armed: hold::Armed,
 ) -> Killed<W> {
+    killed_behind(cycle, rig, (point, armed), false)
+}
+
+fn pages(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let store = dir.join(crate::soak::STORE_DIR);
+    let page = |name: &String| {
+        let numbers = name.strip_prefix("page-");
+        numbers.is_some_and(|rest| {
+            rest.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        })
+    };
+    let names = std::fs::read_dir(&store).expect("the store's directory");
+    let mut pages: Vec<(String, Vec<u8>)> = names
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(page)
+        .filter_map(|name| Some((std::fs::read(store.join(&name)).ok()?, name)))
+        .map(|(bytes, name)| (name, bytes))
+        .collect();
+    pages.sort();
+    pages
+}
+
+fn paged_since(dir: &Path, opened: &[(String, Vec<u8>)]) {
+    let begun = Reading::now();
+    while pages(dir) == opened {
+        assert!(
+            begun.elapsed() < SPAN,
+            "the store took no coverage page behind the open: the invalidation's page did not land \
+             while the owner stood parked"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn killed_behind<W: Made>(
+    cycle: &Cycle,
+    rig: &mut Sim<'_>,
+    (point, armed): (State, hold::Armed),
+    paged: bool,
+) -> Killed<W> {
     let given = given(point);
     cycle.started(1, &given);
     let flags = flags();
@@ -138,8 +179,15 @@ fn killed_by<W: Made>(
     let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
     let tenure = (1, ceiling(point), &devices);
+    let dir = cycle.dir().to_path_buf();
     let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
-        filled_until(exercise, &given, kill)
+        let opened = pages(&dir);
+        let ahead = || {
+            if paged {
+                paged_since(&dir, &opened);
+            }
+        };
+        filled_until(exercise, &given, kill, &ahead)
     });
     Killed {
         tenured,
@@ -165,7 +213,12 @@ impl<C: Call> Call for Cut<'_, C> {
     }
 }
 
-fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+fn filled_until(
+    exercise: &Exercise,
+    given: &Given,
+    kill: &AtomicBool,
+    ahead: &(dyn Fn() + Sync),
+) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at a point");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
@@ -191,6 +244,9 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
             std::thread::sleep(Duration::from_millis(1));
         }
         let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
+        if live {
+            ahead();
+        }
         kill.store(true, Ordering::Release);
         (fill.join().unwrap(), live)
     });
@@ -526,7 +582,8 @@ fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_ackn
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed::<W>(&cycle, &mut rig, point);
+    let armed = hold::Armed::Pointed(point);
+    let first = killed_behind::<W>(&cycle, &mut rig, (point, armed), true);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
     let gone = cycle.acts.steps().nth(at.unwrap()).unwrap();
@@ -910,6 +967,7 @@ fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_r
         let _reached = super::super::owner_tests::reached_by_one_host(kind);
         a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over::<Alone>();
         a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over::<Alone>();
+        a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over::<Alone>();
         a_point_s_check_is_no_result_where_every_key_is_missing_over::<Alone>();
         an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Alone>();
         a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
