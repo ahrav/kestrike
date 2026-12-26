@@ -472,15 +472,19 @@ nomination of that shard at that `(g, owner, E)`, and the loop ends no owner
 on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
 with one difference: where the quorum of the probers has lapsed, the
-nomination stands while the probe cycle that reached the quorum holds and
-the agent's own suspicion of the owner needs no second observer class. It is
-a reading alone: it mints no witness and starts no takeover. A vote that
-reads the owner alive, a detector window that reads it alive and an
-unobserved window each end the cycle, and the owner's heartbeats turn the
-suspicion gray, which one observer class does not nominate on. The reading
-therefore ends about two detector windows behind an owner's return, later
-where messages are lost, and the owner keeps its attach on every report
-sealed from then on.
+nomination stands while the probe cycle that reached the quorum holds, the
+host reads itself healthy, its clock is trusted, neither the agent's own
+suspicion of the owner nor a vote that still counts needs a second observer
+class, and no healthy heartbeat of the owner reached the agent within about
+one detector window (`Watch::hears`). It is a reading alone: it mints no
+witness and starts no takeover. A vote that reads the owner alive, a
+detector window that reads it alive and an unobserved window each end the
+cycle, and the owner's heartbeats turn the suspicion gray, which one
+observer class does not nominate on. The reading therefore ends with the
+owner's first healthy heartbeat where the quorum has lapsed, and about two
+detector windows behind its return where the quorum stands, later where
+messages are lost. The owner keeps its attach on every report sealed from
+then on.
 
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A
@@ -1414,14 +1418,20 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 6` for schema 6. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
 the tag. The status line and `status.json` carry the same fields under
-every schema, and the `format` of `status.json` numbers that document
-alone.
+every schema but for the member `part` of `status.json`, which holds the
+members of the schema that the writing build seals: a build that seals
+schema 7 prints `part.owners_lost_unfenced` and
+`part.owners_lost_unfenced_replaced`, and a document that lacks them was
+written by a build of an earlier schema, between an upgrade and the new
+run's first publish or behind a rollback, so a reader takes an absent
+member as unread and never as zero. The `format` of `status.json` numbers
+that document alone and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -1453,8 +1463,10 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
-accepts no status of the zone from that start on, so `status-absent` fires
-after its window and every other row that reads the status stays quiet,
+accepts no status of the zone from that start on. Where it accepted a
+status of that writer and zone ahead of the start, `status-absent` fires
+after its window; at a zone's first start it stays quiet, so the row's
+silence shows no reader. Every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before the
 first start of a reconciler executable in a zone, read the schema that
 executable seals from that executable, with `--version` run from the file
@@ -1479,7 +1491,10 @@ two builds of one schema can carry two catalogs. A start behind a stop, a
 failure or a boot takes no reader check: it runs the file at the unit's
 path, and it is a first start only where the same change placed another
 file there. Where the evaluator holds no reader of the schema a run
-seals, `status-absent` fires and the service keeps running. An executable
+seals, the service keeps running, and `status-absent` fires only for a
+writer and zone of which the evaluator accepted a status ahead of the
+silence, so the check ahead of the install is the one guard at a zone's
+first start. An executable
 that answers `--version` with `unknown command` and exit 2 is of a build
 earlier than that answer, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
