@@ -3118,17 +3118,17 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
 }
 
 #[test]
-fn a_run_whose_tool_is_silent_for_two_and_a_half_seconds_polls_three_times_or_more() {
+fn a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more() {
     exact_child::run(
-        "bind::tool_tests::a_run_whose_tool_is_silent_for_two_and_a_half_seconds_polls_three_times_or_more",
+        "bind::tool_tests::a_run_whose_tool_is_silent_for_five_and_a_half_seconds_polls_four_times_or_more",
         CHILD_DEADLINE,
         || {
-            let silent = Duration::from_millis(2500);
+            let silent = Duration::from_millis(5500);
             let rows = [
-                ("open", spawn_sh("read line; exec sleep 2.5")),
+                ("open", spawn_sh("read line; exec sleep 5.5")),
                 (
                     "closed",
-                    spawn_sh("read line; exec >&- 2>&-; exec sleep 2.5"),
+                    spawn_sh("read line; exec >&- 2>&-; exec sleep 5.5"),
                 ),
             ];
             let replies = Mutex::new(Replies::default());
@@ -3146,13 +3146,13 @@ fn a_run_whose_tool_is_silent_for_two_and_a_half_seconds_polls_three_times_or_mo
             });
             let wrong: Vec<_> = (seen.iter())
                 .filter(|(_, ran, took, polls)| {
-                    ran.as_deref() != Ok("") || *took < silent || *polls < 3
+                    ran.as_deref() != Ok("") || *took < silent || *polls < 4
                 })
                 .collect();
             assert!(
                 wrong.is_empty(),
                 "(the output pipes, the run's answer, its time from the input, its polls): a \
-                 run whose tool stays silent for {silent:?} makes three polls or more, each of \
+                 run whose tool stays silent for {silent:?} makes four polls or more, each of \
                  which waits a second at most: {wrong:?}"
             );
         },
