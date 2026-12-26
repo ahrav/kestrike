@@ -92,7 +92,7 @@ pub struct ZoneLoop<S, L> {
     actuated: u64,
     requests: actuate::Requests,
     clean: reclaim::Clean,
-    shown: reclaim::Shown,
+    doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
@@ -178,7 +178,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             actuated: 0,
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
-            shown: reclaim::Shown::new(),
+            doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
