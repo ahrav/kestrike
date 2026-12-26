@@ -197,8 +197,8 @@ fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
 /// Whether the entry bytes `next` block every version of every key that the entry bytes `prior` block.
 ///
 /// `blocks_all` matches retained chunks in order and judges each other interval of `prior` against the union of its
-/// key's intervals in `next`. `prior` bytes that fail to decode have an unknown blocked set, which equal bytes alone
-/// preserve.
+/// key's intervals in `next`. When `prior` ends in a partial entry, `next` must equal `prior`. `next` must retain each
+/// inverted interval of `prior`.
 pub(crate) fn blocks_all(next: &[u8], prior: &[u8]) -> bool {
     #[cfg(test)]
     if SHRINKS.with(std::cell::Cell::get) {

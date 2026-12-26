@@ -6,7 +6,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, Entry, Fencing, Held, Interval, KeyHash, Limits, Marks, Progress,
+    Coverage, Draft, ENTRY_LEN, Entry, Fencing, Held, Interval, KeyHash, Limits, Marks, Progress,
     REMOVAL_SHARE, decode_entries, encode_entries, merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
@@ -655,8 +655,39 @@ fn a_page_succeeds_another_exactly_when_it_blocks_every_version_the_other_blocke
 }
 
 #[test]
+fn a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates() {
+    let whole = encode_entries(&[([7; 32], interval(2, 6))]);
+    let partial = [&whole[..], &[1; 5]].concat();
+    let mut inverted = [&whole[..], &whole[..]].concat();
+    inverted[ENTRY_LEN + 32] = 9;
+    assert_eq!(decode_entries(&partial), None);
+    assert_eq!(decode_entries(&inverted), None);
+    for entries in [partial, inverted] {
+        let prior = CoveragePage {
+            entries,
+            ..CoveragePage::default()
+        };
+        let raised = CoveragePage {
+            fence: 1,
+            ..prior.clone()
+        };
+        let saturated = CoveragePage {
+            saturated: true,
+            ..CoveragePage::default()
+        };
+        let dropped = CoveragePage {
+            entries: whole.clone(),
+            ..prior.clone()
+        };
+        let verdicts = [&prior, &raised, &saturated, &dropped].map(|next| next.succeeds(&prior));
+        let blocked = Err(SuccessorRule::Blocked);
+        assert_eq!(verdicts, [Ok(()), Ok(()), Ok(()), blocked]);
+    }
+}
+
+#[test]
 fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits() {
-    let mut rng = SplitMix64::new(0x5276);
+    let mut rng = SplitMix64::new(0xB10C_CED0);
     let (first, second) = (key(&mut rng, 0), key(&mut rng, 0));
     let prior = [(first, 2, 6), (second, 4, 4), (first, 7, 9)];
     let rows: [(&str, u64, bool, Spans<'_>); 12] = [

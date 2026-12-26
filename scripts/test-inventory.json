@@ -5511,6 +5511,7 @@
             "storage::cache::coverage::tests::a_page_succeeds_another_exactly_when_it_blocks_every_version_the_other_blocked",
             "storage::cache::coverage::tests::a_page_write_merges_its_entries_in_order",
             "storage::cache::coverage::tests::a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits",
+            "storage::cache::coverage::tests::a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates",
             "storage::cache::coverage::tests::stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing",
             "storage::cache::tests::a_close_racing_issuance_refuses_and_keeps_the_bit",
             "storage::cache::tests::issuance_is_one_shot_and_allocation_free",
