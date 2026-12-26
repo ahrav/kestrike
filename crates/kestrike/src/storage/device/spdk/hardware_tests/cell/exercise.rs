@@ -1229,7 +1229,9 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
+    let patience = R::PATIENCE;
+    let rule = format!("an eighth of the limit holds twice the rig's patience, {patience:?}");
+    Reader::held("LIMIT_S", limit_s, &rule, closes(limit_s, patience))
 }
 
 pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {

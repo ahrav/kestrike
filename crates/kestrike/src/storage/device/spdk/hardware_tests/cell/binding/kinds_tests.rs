@@ -34,7 +34,7 @@ const VOLUME_ID: &str = "vol-0123456789abcdef0";
 const VOLUME_SERIAL: &str = "vol0123456789abcdef0";
 const SPARE_SERIAL: &str = "AWS1F2E3D4C5B6A7981";
 const OTHER_BDF: &str = "0000:00:1e.0";
-const UNNAMED_VOLUME: &str = "KESTRIKE_CELL_VOLUME: the cache's name beside KESTRIKE_CELL_SERIAL or, under kind hdd, the volume ID of an st1 volume without it";
+const UNNAMED_VOLUME: &str = "KESTRIKE_CELL_VOLUME is not set: the cache's name beside KESTRIKE_CELL_SERIAL or, under kind hdd, the volume ID of an st1 volume without it";
 
 const CACHE_NAME: &str = "vol-0a1b2c3d4e5f60718";
 const LOCAL_SERIAL: &str = "AWS1F2E3D4C5B6A7980";
@@ -5937,7 +5937,8 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
         name if name == kind_name => Some(std::ffi::OsString::from_vec(vec![b'h', 0xff])),
         name => var(&local)(name),
     });
-    assert_eq!(broken.unwrap_err(), nvme_or_hdd);
+    let torn = "KESTRIKE_CELL_KIND: h\u{fffd}: a value in UTF-8: nvme or hdd";
+    assert_eq!(broken.unwrap_err(), torn);
     let cache =
         format!("{volume}: the cache's name, vol- and 1 to 17 lowercase hexadecimal digits");
     for given in ["vol-0A1B2C3D4E5F60718", "vol-0a1b2c3d4e5f607180"] {

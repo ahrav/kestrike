@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::json::{self, Field, Value};
 use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
@@ -117,7 +117,8 @@ KESTRIKE_CELL_CLASS with both, ahead of the state directory's creation. Every ot
 RECORD shows the difference. A build of the start commit's form, whose binding crate states no patch set,
 writes the word start-form in both members and refuses no class by them.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
-by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
+by its variable's name, the value's lossy decoding and that rule, for this and each other KESTRIKE_CELL variable):
+a regular file of at most 1 MiB,
 its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 and optionally write_join, each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32, u32); an
@@ -556,7 +557,7 @@ impl Reader<'_> {
     ///
     /// # Errors
     ///
-    /// The name of the variable that is malformed, or of the one that is missing beside the other.
+    /// `launch` requires exactly 32 lowercase hexadecimal digits in the identifier and returns [`Self::refused`] on a format error. A malformed `STATE_ID` refusal names `STATE_ID`; when only one variable in the pair is set, the refusal names the missing variable.
     pub(crate) fn launch(&self) -> Result<Option<Launch>, String> {
         let number = |text: &str| {
             let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
@@ -566,7 +567,8 @@ impl Reader<'_> {
         match (self.set("LAUNCH")?, self.set("STATE_ID")?) {
             (None, None) => Ok(None),
             (Some(id), Some(state)) => {
-                Self::held("LAUNCH", Launch::formed(&id))?;
+                let rule = "32 lowercase hexadecimal digits";
+                Self::held("LAUNCH", &id, rule, Launch::formed(&id))?;
                 let state = (state.split_once(':'))
                     .and_then(|(device, inode)| Some((number(device)?, number(inode)?)));
                 let state = state.ok_or_else(|| Self::name("STATE_ID"))?;
@@ -581,57 +583,87 @@ impl Reader<'_> {
         format!("KESTRIKE_CELL_{short}")
     }
 
-    /// # Errors
-    ///
-    /// `set` returns the variable's name when the provider holds a value that is not UTF-8. An absent variable is `Ok(None)`.
-    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
-        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
-        value.transpose().map_err(|_| Self::name(short))
+    /// `refused` formats a refusal as `KESTRIKE_CELL_{short}: {shown(value)}: {rule}`.
+    pub(crate) fn refused(short: &str, value: &str, rule: &str) -> String {
+        format!("{}: {}: {rule}", Self::name(short), shown(value))
     }
 
+    /// # Errors
+    ///
+    /// `set` returns [`Self::refused`] with the lossy decoding of a value that is not UTF-8. An absent variable is `Ok(None)`.
+    pub(crate) fn set(&self, short: &str) -> Result<Option<String>, String> {
+        let value = (self.0)(&Self::name(short)).map(OsString::into_string);
+        (value.transpose())
+            .map_err(|value| Self::refused(short, &value.to_string_lossy(), "a value in UTF-8"))
+    }
+
+    /// # Errors
+    ///
+    /// `text` propagates errors from [`Self::set`] and returns `Err("KESTRIKE_CELL_{short} is not set")` for an absent variable.
     pub(crate) fn text(&self, short: &str) -> Result<String, String> {
-        self.set(short)?.ok_or_else(|| Self::name(short))
+        (self.set(short)?).ok_or_else(|| format!("{} is not set", Self::name(short)))
     }
 
     pub(crate) fn number(&self, short: &str) -> Result<u64, String> {
         let text = self.text(short)?;
         let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        (plain.then(|| text.parse::<u64>().ok()).flatten()).ok_or_else(|| Self::name(short))
+        let number = plain.then(|| text.parse::<u64>().ok()).flatten();
+        let rule = format!("a whole number of digits alone, at most {}", u64::MAX);
+        number.ok_or_else(|| Self::refused(short, &text, &rule))
     }
 
     pub(crate) fn path(&self, short: &str) -> Result<PathBuf, String> {
-        let path = PathBuf::from(self.text(short)?);
-        (path.is_absolute())
-            .then_some(path)
-            .ok_or_else(|| Self::name(short))
+        Self::absolute(short, self.text(short)?)
     }
 
-    pub(crate) fn held(short: &str, holds: bool) -> Result<(), String> {
-        holds.then_some(()).ok_or_else(|| Self::name(short))
+    pub(crate) fn absolute(short: &str, text: String) -> Result<PathBuf, String> {
+        Self::held(
+            short,
+            &text,
+            "an absolute path",
+            Path::new(&text).is_absolute(),
+        )?;
+        Ok(PathBuf::from(text))
+    }
+
+    pub(crate) fn held(
+        short: &str,
+        value: impl std::fmt::Display,
+        rule: &str,
+        holds: bool,
+    ) -> Result<(), String> {
+        holds
+            .then_some(())
+            .ok_or_else(|| Self::refused(short, &value.to_string(), rule))
     }
 
     pub(crate) fn run(&self) -> Result<String, String> {
         let run = self.text("RUN")?;
-        Self::held("RUN", super::ledger::named(&run))?;
+        let rule = "1 to 64 of A-Z a-z 0-9 . _ -";
+        Self::held("RUN", &run, rule, super::ledger::named(&run))?;
         Ok(run)
     }
 
     pub(crate) fn device(&self) -> Result<PathBuf, String> {
         let node = self.text("DEVICE")?;
         let named = node.strip_prefix("/dev/").is_some_and(node_name);
-        Self::held("DEVICE", named)?;
+        let rule = "/dev/<name> with a name of letters and digits";
+        Self::held("DEVICE", &node, rule, named)?;
         Ok(PathBuf::from(node))
     }
 
     pub(crate) fn bytes(&self) -> Result<u64, String> {
         let bytes = self.number("BYTES")?;
-        Self::held("BYTES", bytes > 0 && bytes.is_multiple_of(4096))?;
+        let whole = bytes > 0 && bytes.is_multiple_of(4096);
+        Self::held("BYTES", bytes, "a multiple of 4096 above 0", whole)?;
         Ok(bytes)
     }
 
     pub(crate) fn limit_s(&self) -> Result<u64, String> {
         let limit_s = self.number("LIMIT_S")?;
-        Self::held("LIMIT_S", (1..=MAX_LIMIT_S).contains(&limit_s))?;
+        let rule = format!("1 to {MAX_LIMIT_S} seconds");
+        let inside = (1..=MAX_LIMIT_S).contains(&limit_s);
+        Self::held("LIMIT_S", limit_s, &rule, inside)?;
         Ok(limit_s)
     }
 }
@@ -650,9 +682,6 @@ impl Inputs {
         }
     }
 
-    /// # Errors
-    ///
-    /// The name of the first variable that is missing or malformed, in the usage text's order.
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let Base {
@@ -668,19 +697,20 @@ impl Inputs {
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let commit = reader.text("COMMIT")?;
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        Reader::held("COMMIT", commit.len() == 40 && commit.bytes().all(hex))?;
+        let formed = commit.len() == 40 && commit.bytes().all(hex);
+        Reader::held("COMMIT", &commit, "40 lowercase hexadecimal digits", formed)?;
         let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
         let class = reader.text("CLASS")?;
-        Reader::held("CLASS", CLASSES.contains(&class.as_str()))?;
+        let rule = "baseline, noise, characterization or candidate";
+        Reader::held("CLASS", &class, rule, CLASSES.contains(&class.as_str()))?;
         let targets = match (class == "candidate", reader.set("TARGETS")?) {
-            (true, Some(targets)) => Some(PathBuf::from(targets)),
+            (true, Some(targets)) => Some(Reader::absolute("TARGETS", targets)?),
             (false, None) => None,
             _ => return Err(Reader::name("TARGETS")),
         };
-        let absolute = |targets: &PathBuf| targets.is_absolute();
-        Reader::held("TARGETS", targets.as_ref().is_none_or(absolute))?;
-        let shape = reader.set("SHAPE")?.map(PathBuf::from);
-        Reader::held("SHAPE", shape.as_ref().is_none_or(absolute))?;
+        let shape = reader.set("SHAPE")?;
+        let shape = shape.map(|shape| Reader::absolute("SHAPE", shape));
+        let shape = shape.transpose()?;
         let step = reader.set("STEP")?.map(|pair| descriptors(&pair));
         let step = step.map(|pair| pair.ok_or_else(|| Reader::name("STEP")));
         let step = step.transpose()?;
@@ -711,6 +741,22 @@ impl Inputs {
 
 pub(crate) fn node_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+const SHOWN_BYTES: usize = 200;
+
+/// `shown` escapes control characters in the longest UTF-8 prefix of `value` that fits in `SHOWN_BYTES` bytes. When truncation occurs, `shown` appends ` (the first {kept} of {total} bytes)` using the byte counts before escaping.
+fn shown(value: &str) -> String {
+    let kept = &value[..value.floor_char_boundary(SHOWN_BYTES)];
+    let escaped = |character: char| match character.is_control() {
+        true => character.escape_default().collect(),
+        false => character.to_string(),
+    };
+    let mut shown: String = kept.chars().map(escaped).collect();
+    if kept.len() < value.len() {
+        shown += &format!(" (the first {} of {} bytes)", kept.len(), value.len());
+    }
+    shown
 }
 
 fn pages(count: &str) -> Option<u64> {

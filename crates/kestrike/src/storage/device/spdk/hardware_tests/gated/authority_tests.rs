@@ -404,11 +404,14 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
         worded(&mut cycle, &words);
         let why = stated(&cycle.var()).unwrap_err();
         let name = Reader::name(named);
-        assert!(why.starts_with(&name), "{row:?}: {why}");
-        assert!(
-            why == name || text.contains(&why),
-            "{row:?}: the case's own text states the rule of {why}"
-        );
+        let given = words.iter().find(|(short, _)| *short == named);
+        match given.and_then(|(_, word)| *word) {
+            None => assert_eq!(why, format!("{name} is not set"), "{row:?}"),
+            Some(_) => assert!(
+                why.starts_with(&name) && text.contains(&why),
+                "{row:?}: the case's own text states the rule of {why}"
+            ),
+        }
         let root = (own_euid(), (0, &host));
         assert_eq!(prepared(&cycle.var(), root, &mut out), 2, "{row:?}");
         assert!(untouched(), "{row:?}");
@@ -425,7 +428,8 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
     let root = (own_euid(), (0, &host));
     let stated_name = Reader::name("STATE");
     let given = cycle.vars.remove(&stated_name).unwrap();
-    assert_eq!(stated(&cycle.var()), Err(stated_name.clone()));
+    let unset = format!("{stated_name} is not set");
+    assert_eq!(stated(&cycle.var()), Err(unset));
     assert_eq!(prepared(&cycle.var(), root, &mut out), 2, "no state word");
     // `<state>/owner.sock` fits a Unix socket address at 107 bytes and not at 108.
     let room = cycle.state.parent().unwrap().to_owned();

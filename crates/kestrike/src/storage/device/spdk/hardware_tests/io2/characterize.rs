@@ -495,7 +495,7 @@ pub(super) fn fio_named_by(
     fio_listed(var, regular(list))
 }
 
-/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It returns `Err("KESTRIKE_CELL_FIO")` if either requirement fails, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
+/// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It propagates the error of `Reader::path` for a path that is unset, not UTF-8 or not absolute, and returns `Err("KESTRIKE_CELL_FIO")` if the mount list cannot be read, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
 pub(super) fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,

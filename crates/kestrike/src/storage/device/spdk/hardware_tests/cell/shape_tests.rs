@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::device::{io_shape, requested};
 use super::inputs::{USAGE, Workload};
-use super::inputs_tests::{admitted as variables_of, refusal};
+use super::inputs_tests::{EMPTIED, admitted as variables_of, refusal};
 use super::measure::cell_checked;
 use super::measure_tests::{
     GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, on_low_cpus, provenance, released,
@@ -647,7 +647,8 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     let (whole, file) = shaped(&scratch);
     let at = |name: &str| scratch.path().join(name).to_str().unwrap().to_owned();
     let named = Some(VARIABLE.to_owned());
-    assert_eq!(refusal(&whole, &[("SHAPE", "shape.json")]), named);
+    let relative = Some(format!("{VARIABLE}: shape.json: an absolute path"));
+    assert_eq!(refusal(&whole, &[("SHAPE", "shape.json")]), relative);
     assert_eq!(refusal(&whole, &[("SHAPE", &at("absent.json"))]), named);
     assert_eq!(refusal(&whole, &[("SHAPE", &at("."))]), named);
     std::fs::write(&file, DEFAULT).unwrap();
@@ -711,7 +712,8 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     let plain = at("state/shape.json");
     std::fs::write(&plain, DEFAULT).unwrap();
     assert_eq!(refusal(&whole, &[("SHAPE", &plain)]), None);
-    assert_eq!(refusal(&whole, &[("SHAPE", "")]), named);
+    let empty = Some(format!("{VARIABLE}: : an absolute path"));
+    assert_eq!(refusal(&whole, &[("SHAPE", "")]), empty);
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let odd = [scratch.path().as_os_str().as_bytes(), b"/odd-\xff.json"].concat();
     let odd = std::ffi::OsString::from_vec(odd);
@@ -725,16 +727,19 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         true => Some(odd.clone()),
         false => whole.get(asked).cloned().map(Into::into),
     };
-    assert_eq!(on_low_cpus(|| cell_checked(&raw).err()), named);
+    let torn = Some(format!("{VARIABLE}: {lossy}: a value in UTF-8"));
+    assert_eq!(on_low_cpus(|| cell_checked(&raw).err()), torn);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
             true => Some(std::ffi::OsString::new()),
             false => whole.get(asked).cloned().map(Into::into),
         };
-        assert_eq!(
-            on_low_cpus(|| cell_checked(&empty).err()).as_ref(),
-            Some(name)
-        );
+        let short = name.strip_prefix("KESTRIKE_CELL_").unwrap();
+        let row = EMPTIED.iter().find(|(listed, _)| *listed == short);
+        let (_, rule) = row.expect("a variable of the usage text");
+        let rule = rule.expect("a required variable's rule");
+        let refused = format!("{name}: : {rule}");
+        assert_eq!(on_low_cpus(|| cell_checked(&empty).err()), Some(refused));
     }
 }
 
