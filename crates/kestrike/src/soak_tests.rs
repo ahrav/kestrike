@@ -2311,3 +2311,6 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
     assert_eq!(covered, [true; 24], "a row for each kind");
     assert_eq!(causes.len(), rows.len(), "each row words its own cause");
 }
+
+#[path = "soak_first_failure_points.rs"]
+mod first_failure_points;
