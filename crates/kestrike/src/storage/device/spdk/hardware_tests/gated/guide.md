@@ -1633,7 +1633,8 @@ the words of the tenure's end, then `: ` and the kind of the first controller ev
 held when the owner handed it back for its stop, `Reset`, `Abort`, `QueueDelete` or `DeviceRequest`, then
 `; a stop was requested` where the owner had read a stop request of its unit by its tenure's end. A tenure
 whose device the kernel asked the driver to release, with no stop requested, states
-`Exit::Rerun(ControllerEvent): DeviceRequest`. A cause with no kind is that of a tenure whose driver was not
+`Exit::Rerun(ControllerEvent): DeviceRequest`. A cause with no kind is that of a tenure whose driver held no
+controller event at its stop, whose writes record latched, or whose driver was not
 handed back; the words `Exit::Rerun(ControllerEvent)` alone stand for each of the four kinds and do not show
 the request. The end record does not say whether the driver's stop was proven. The case states `former_end`: `cause`, that member or null where the end record states
 none, and `at`, the end record's modification time in whole seconds by this host's clock. `former_end` is
@@ -1666,7 +1667,8 @@ and not that the former sent no byte. `RESULT` and the report carry `former`, wh
 judged the former owner: `judged` as `answered` with `replies`, or `judged` as `ended` with `cause` and `at`.
 The member stands where rule 6 judged the former by one of the two: under the event arm, where the check
 passes or reads `check:6`. Under `check:6-silent`, under the control arm and behind a failure of rules 1 to 3
-they carry no such member. A pass with a former that ended shows that the former's last recorded
+they carry no such member. A `check:6` for a line behind the boundary carries none either where the former
+left an ask unanswered and the record states no end that rule 6 takes. A pass with a former that ended shows that the former's last recorded
 acknowledgment is not behind its end, whose instant the record gives as `former_end.at`, that the product
 ended its tenure on the request for its device, and that its ledger holds no line behind `last_seq`. The kind
 in the cause shows the request: a cause with no kind does not show it, and does not pass. A pass with a

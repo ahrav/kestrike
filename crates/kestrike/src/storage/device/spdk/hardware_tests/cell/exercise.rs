@@ -376,7 +376,9 @@ Optional:
                              the former: judged answered with its replies, or judged ended with the
                              cause and the instant. It stands under the event arm where the check
                              passes or reads check:6; under check:6-silent, under the control arm and
-                             behind a failure of rules 1 to 3 RESULT holds no such member. A pass by
+                             behind a failure of rules 1 to 3 RESULT holds no such member, and
+                             neither under a check:6 of a former that left an ask unanswered
+                             where the record states no such end. A pass by
                              the former's end shows that the former's last recorded acknowledgment is
                              not behind its end, whose instant the record gives, that the product
                              ended its tenure on the request for its device, which the kind states,

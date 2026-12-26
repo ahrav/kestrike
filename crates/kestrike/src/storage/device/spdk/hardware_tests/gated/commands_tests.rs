@@ -4222,7 +4222,7 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",
-        "        halted_event(),\n",
+        "        halted_event().filter(|_| !latched),\n",
         "        stop_requested,\n",
         "    ));\n",
     );
@@ -4240,6 +4240,17 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
         1,
         "the event is kept ahead of the quiesce"
     );
+    let stopped = concat!(
+        "    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {\n",
+        "        self.halt(disk.into_inner())\n",
+        "    }\n",
+    );
+    assert_eq!(
+        device.matches(stopped).count(),
+        1,
+        "the gated tenure's stop reaches the halt that keeps the event"
+    );
+    assert_eq!(device.matches("self.halt(disk.into_inner())").count(), 1);
     assert_eq!(device.matches("disk.quiesce()").count(), 1);
     let quiesce = device.find("disk.quiesce()").unwrap();
     let halted = device

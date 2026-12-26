@@ -1208,7 +1208,7 @@ fn tenure(
     let stop_requested = requested.load(Ordering::Acquire);
     road.caused(cause(
         tenured.ended.as_deref(),
-        halted_event(),
+        halted_event().filter(|_| !latched),
         stop_requested,
     ));
     if let Some(readying) = readying.borrow().as_ref() {
