@@ -1881,23 +1881,33 @@ fn a_panic_under_the_block_sets_the_mask_back() {
 }
 
 /// A wait whose cutoff has passed reads the leader's state once and returns at once, whatever budget a
-/// fresh clock would grant, so a budget counted from an earlier reading adds no time back.
+/// fresh clock would grant, so a budget counted from an earlier reading adds no time back. A wait
+/// consults its `ended` predicate behind each read that leaves time and ahead of the pause that
+/// follows, so a wait that returns with the predicate unconsulted made one read and no pause. The
+/// case holds the return to that and to no count of seconds: beside other cases the one read has
+/// taken more than a second. The predicate ends a wait that consults it, and the child sleeps an
+/// hour, so that it outlasts its start and the read.
 #[test]
 fn a_wait_to_a_passed_cutoff_returns_at_once() {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new("sleep")
-        .arg("30")
+        .arg("3600")
         .process_group(0)
         .spawn()
         .expect("the child starts");
     let cutoff = Instant::now().checked_sub(Duration::from_secs(1));
-    let start = Instant::now();
-    let state = super::leader_left_by(child.id(), cutoff, PAUSE, &|| false);
-    let took = start.elapsed();
+    let consulted = std::cell::Cell::new(false);
+    let state = super::leader_left_by(child.id(), cutoff, PAUSE, &|| {
+        consulted.set(true);
+        true
+    });
     child.kill().expect("the child is killed");
     child.wait().expect("the child is reaped");
     assert_eq!(state.expect("the state reads"), super::Leader::Running);
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(
+        !consulted.get(),
+        "the wait went on past its first read of a passed cutoff"
+    );
 }
 
 /// A wait to a passed cutoff calls its step once and returns that step's `None` without consulting its

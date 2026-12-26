@@ -497,7 +497,7 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
-struct Opens(fs::File, u32);
+pub(crate) struct Opens(fs::File, u32);
 
 /// `opens_in` counts the `IN_OPEN` records in `events`, the bytes of one read of an inotify
 /// queue. It returns `Err` when a record's mask includes `IN_Q_OVERFLOW`: dropped events
@@ -534,7 +534,7 @@ fn unavailable(error: &std::io::Error) -> bool {
         .is_some_and(|code| codes.contains(&code))
 }
 
-fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
+pub(crate) fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
     match watch {
         Ok(opens) => Some(opens),
         Err(error) if unavailable(&error) => {
@@ -550,7 +550,7 @@ impl Opens {
         Opens::of(path, libc::IN_OPEN)
     }
 
-    fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
+    pub(crate) fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
         // SAFETY: the call takes flags alone and returns a new descriptor or -1.
@@ -570,7 +570,7 @@ impl Opens {
 
     /// `taken` drains the queue and returns the number of events whose masks share at least one
     /// bit with the watch mask.
-    fn taken(&mut self) -> usize {
+    pub(crate) fn taken(&mut self) -> usize {
         use std::io::Read;
         let (mut events, mut opens) = ([0_u8; 4096], 0);
         loop {
@@ -1791,6 +1791,8 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("pub const W: u16 = r#type as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("pub const W: u16 = union as u16;\npub type T = r#as::Thing;", "line 2 names as"),
         ("const W: u16 = r#fn as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("const W: u16 = union as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("static P: *const Vec<regex::Regex> = std::ptr::null();", "line 1 names regex"),
         ("let pair = (r#impl < regex, regex::Regex::new(\"a\"));", "line 1 names regex"),
     ]
     .into_iter()

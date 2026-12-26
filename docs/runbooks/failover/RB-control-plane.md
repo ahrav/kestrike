@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -800,7 +800,7 @@
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
-      `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
+      `LossTicks`, `TickFloor`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
       microseconds, which is 1000 where one millisecond is the approved period, since the check admits a
@@ -810,7 +810,8 @@
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
-      above `report_period_us`), `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
+      above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
+      `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
       `Overflow`, `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
@@ -1301,6 +1302,15 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
   it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
+  A `<d>` above the sum of the silent window, one report period and one tick period (`silent=`,
+  `report_period_us=` and `tick_us=` of the line `times in force` that the same invocation printed at its
+  start; 80 s at a report period of 10 s and the default `tick_us`) on each tick: at that tick length the loop
+  reads no standby's nomination, so a loop that acts starts no new takeover fence, and a takeover whose owner's
+  attach is live waits while the ticks stay that long. A fence whose end is written and a mark that stands need
+  no nomination. A `<d>` above the fresh window (`fresh=` of that line) on each tick: the loop reads no named
+  standby silent at that tick length. The spacing of two tick starts decides both, and `<d>` is a lower reading
+  of it ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). Where that line of the
+  invocation is not in the journal, record the sum as unread. State these readings in the escalation.
   Leave the unit running.
 - The unit is active and the journal holds a line on a slow publish, on the tick of the late status or the one
   ahead of it: the tick's reads ended and its publish or its print took long, so the status came late with no
