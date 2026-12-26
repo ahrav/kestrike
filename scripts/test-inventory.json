@@ -1517,6 +1517,7 @@
             "failover::rollout::tests::rules::a_delivery_of_an_unsent_transfer_on_a_view_no_tick_read_is_refused_past_the_progress_bound",
             "failover::rollout::tests::rules::a_delivery_on_a_view_no_tick_read_grades_the_rows_on_that_view",
             "failover::rollout::tests::rules::control_finished_builds_unread_fails_the_finished_release_scenario",
+            "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
             "failover::rollout::tests::rules::each_basic_evidence_clause_keeps_the_first_action_unreleased",
             "failover::rollout::tests::rules::each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared",
             "failover::rollout::tests::rules::exits_that_share_an_operation_id_across_hosts_each_charge_the_handoff_cap",
