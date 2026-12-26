@@ -121,6 +121,31 @@ fn a_lock_entry_removed_behind_its_lock_is_made_and_locked_again() {
 }
 
 #[test]
+fn an_unswept_acquisition_whose_lock_entry_is_removed_makes_none_and_leaves_a_staging_file() {
+    let dir = scratch("removed-unswept");
+    let _live = Live::enter();
+    let (entry, stage) = (dir.join("bind.lock"), dir.join("authority.tmp"));
+    fs::write(&entry, "").unwrap();
+    fs::write(&stage, "").unwrap();
+    let acted = Rc::new(Cell::new((0, false)));
+    let (ran, at) = (Rc::clone(&acted), entry.clone());
+    let ahead = ahead_of("ownerLockLook", move || {
+        let (runs, _) = ran.get();
+        ran.set((runs + 1, fs::remove_file(&at).is_ok()));
+    });
+    let taken = OwnerLock::acquire_unswept(&dir);
+    drop(ahead);
+    let stands = (inode(&entry).is_some(), inode(&stage).is_some());
+    let acquire = kind(taken);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (acted.get(), acquire, stands),
+        ((1, true), Err(io::ErrorKind::NotFound), (false, true)),
+        "((act runs, the entry removed), acquire, (a lock entry stands, the staging file stands))"
+    );
+}
+
+#[test]
 fn a_holder_of_the_file_lock_alone_on_the_name_refuses_an_acquisition_whose_file_lost_the_name() {
     let dir = scratch("file-alone");
     let _live = Live::enter();

@@ -1260,14 +1260,14 @@ fn a_kept_and_a_removed_line_show_each_byte_of_their_directory_outside_printable
     drop(lock);
     fs::remove_dir_all(&dir).unwrap();
     let named = Path::new(std::ffi::OsStr::from_bytes(
-        b"/run/k\xc3\xa9b\xc2\xa0\xff \"s\\",
+        b"/run/k\xc3\xa9b\xc2\xa0\xff \"s\\\n\x7f'",
     ));
     let mut lines: Vec<String> = report
         .iter()
         .map(|line| line.located(named, "act").to_string())
         .collect();
     lines.sort();
-    let shown = r#" in /run/k\xc3\xa9b\xc2\xa0\xff \"s\\: "#;
+    let shown = r#" in /run/k\xc3\xa9b\xc2\xa0\xff \"s\\\n\x7f\': "#;
     let opens = [
         format!("kept the staging entry \"mappings.tmp\"{shown}"),
         format!("removed the staging entry \"authority.tmp\"{shown}"),
