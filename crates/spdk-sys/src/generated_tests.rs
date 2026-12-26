@@ -609,7 +609,7 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
 /// the metadata directory the build script reads: the one `SPDK_PKG_CONFIG_PATH` names, or
 /// `/usr/local/lib/pkgconfig` where the variable is unset. The reader the build asks through
 /// starts the queries and checks each answer.
-fn install_answers() -> Answers {
+pub(crate) fn install_answers() -> Answers {
     let directory = crate::select_tests::install_metadata();
     answers(asked(&directory, &BUILD)).unwrap()
 }

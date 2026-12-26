@@ -457,7 +457,23 @@
       "sha256": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
     },
     "endbind.qnt": {
-      "properties": [],
+      "properties": [
+        "BindsInTheEndingWrite",
+        "BoundTakesNoSecond",
+        "EndBinds",
+        "EndBindsAFreeInstance",
+        "EndReturnsBehindItsWriteBack",
+        "EndedTakesNone",
+        "GoneNamesItsInstance",
+        "KindMovesForward",
+        "NoLiveAttachTakesNone",
+        "NoRowRefuses",
+        "OneEntryBindsAnInstance",
+        "RefusedWritesNothing",
+        "TakenRefuses",
+        "WitnessHolds",
+        "safety"
+      ],
       "sha256": "105db07d140b1697fd2a3a1885f9829157e72cdc283e8a33ee2671eacfa0c8a0"
     },
     "episode.qnt": {
