@@ -10700,6 +10700,10 @@
             "long_ticks::a_tick_that_stood_still_between_two_reads_restarts_the_error_run",
             "unread_shards::each_lost_volume_pages_once_while_ticks_leave_a_shard_unread",
             "unjudged_volumes::a_volume_in_state_error_with_no_status_value_pages_at_its_second_listing",
+            "unjudged_volumes::a_volume_the_listing_omits_raises_volume_unjudged_at_its_36th_status_and_no_page",
+            "unjudged_volumes::a_status_value_that_arrives_within_35_statuses_raises_no_ticket_and_the_36th_raises_one",
+            "unjudged_volumes::a_deleted_lost_volume_ends_the_page_s_firing_and_raises_volume_unjudged_36_statuses_on",
+            "unjudged_volumes::a_volume_listing_that_fails_counts_every_volume_unknown_and_raises_no_volume_unjudged",
             "format_set::format_set_prints_the_reconciler_s_set_and_reads_no_configuration",
             "format_set::format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set"
           ]

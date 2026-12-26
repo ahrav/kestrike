@@ -2563,6 +2563,7 @@
     "unit-disputed",
     "volume-lost",
     "volume-slot-bound",
+    "volume-unjudged",
     "write-failed",
     "write-failed-byte"
    ],

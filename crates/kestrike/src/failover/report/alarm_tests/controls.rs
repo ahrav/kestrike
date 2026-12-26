@@ -507,6 +507,11 @@ pub(crate) fn volume_unnamed() -> Twin<Option<u64>> {
     }
 }
 
+/// The fault and clean controls set `zones.volumes.unknown` to 1 and 0, respectively.
+pub(crate) fn volume_unjudged() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// The tag refusals of two successive statuses: one forged report between them, and none.
 pub(crate) fn report_forged() -> Twin<[u32; 2]> {
     Twin {
@@ -1031,7 +1036,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 106] = [
+    let rows: [(&'static str, Build); 107] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1314,6 +1319,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let unnamed = volume_unnamed().pick(f);
             zones(span(row), |_, z| {
                 (z.flags.volumes, z.unnamed_volumes) = (true, unnamed)
+            })
+        }),
+        ("volume_unjudged", |row, f| {
+            let unknown = volume_unjudged().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances, z.flags.volumes) = (true, true, true);
+                z.volumes[status::health_at(None)] = unknown;
             })
         }),
         ("report_forged", |row, f| {
