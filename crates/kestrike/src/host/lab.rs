@@ -89,11 +89,8 @@
 //! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
 //! emptied store.
 //!
-//! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
-//! with their reasons:
+//! Each run's record states two limits of the soak's file store:
 //!
-//! - A record file or the watermark that is bind-mounted into the store directory is not told from the
-//!   directory's own files.
 //! - A slot whose writeback failed can be read back from the page cache as durable by a later descriptor.
 //! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
 //!
