@@ -1178,7 +1178,7 @@
           "violation": "is no person the operator file {file} lists for a role slot of the step's Action item"
         }
       ],
-      "reference": "the names of the fixture runbook's Action item and the signers written into each fixture record, held against the tool's exit status and lines as a caller reads them"
+      "reference": "the role slots of the fixture runbook's Action item, the persons of the operator file and the signers written into each fixture record, held against the tool's exit status and lines as a caller reads them"
     },
     {
       "id": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
