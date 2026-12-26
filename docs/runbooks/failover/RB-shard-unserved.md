@@ -146,7 +146,7 @@ shard, and hears nothing of it while its clock stands still.
 | Class `Fresh`, attempts above 0, and neither fired | The owner is lost and no takeover finished | [RB-blocker](RB-blocker.md#a-stopped-takeover) |
 | Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
 | Class `Served` with `unserved_past` true, or with a number in `unserved_us` on the first document behind a start's warm-up, and the owner's entry reads `entries.withheld` true | The owner withholds and answers every read as a miss | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
-| Class `Served` with `unserved_past` true, or with such a number on that document, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag or the number can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
+| Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
 | Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
 
 ### Step 3: Read a volume record that names another shard

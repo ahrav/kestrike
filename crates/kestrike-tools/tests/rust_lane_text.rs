@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -437,14 +437,6 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
     );
 }
 
-/// The fuzz host links one native install into each archive it builds, and the archive build checks the
-/// first patch alone. The host's guide therefore holds the comparison of the patch set between the
-/// install's revision and the checked-out one, over the directory the install script takes its patch set
-/// from. The command stands once in the guide, in the step that checks the revision out: behind the
-/// checkout and ahead of the archive build's command. That step states what each exit status asks for and
-/// what the comparison holds for. The step that builds the install states where each build of it starts,
-/// when the kept commit id is deleted and kept, and what a host without one does. The paragraph on
-/// following `main` names the comparison of the step that holds it.
 #[test]
 fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -1414,7 +1406,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));

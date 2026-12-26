@@ -223,7 +223,14 @@ fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
-    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
+    let exit = run::serve(
+        service,
+        table,
+        instances,
+        volumes,
+        signal::boot_us,
+        run::wall_us,
+    );
     match &exit {
         Exit::Stopped => {}
         Exit::State(error) => refused_state(service, error),
