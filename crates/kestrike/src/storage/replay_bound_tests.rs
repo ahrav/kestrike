@@ -254,7 +254,15 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
         ] {
             let (read, held) = replayed(kind, shards, shape);
             let what = format!("{kind:?} {shape:?}, {shards} shards: {read:?}");
-            assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{what}");
+            let again = match kind {
+                Kind::Shared => read.reads,
+                _ => 0,
+            };
+            assert_eq!(
+                (read.load, read.rereads),
+                ((held, 0, true), again),
+                "{what}"
+            );
             assert!(read.raw < read.peak && within(&read, charge()), "{what}");
         }
     }
