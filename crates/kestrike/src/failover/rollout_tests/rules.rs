@@ -6292,7 +6292,7 @@ fn second_restart_between_basic_and_full_evidence(spacing_us: u64) -> (World, Ga
 fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared()
  {
     type Spoil = fn(&mut World, u32);
-    let cases: [(&str, Spoil, Reason); 7] = [
+    let cases: [(&str, Spoil, Reason); 8] = [
         (
             "takeover recovery",
             |world, at| {
@@ -6339,6 +6339,21 @@ fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_
             "device hold",
             |world, at| {
                 let state = (ShardState::Protected, Some(Blocker::DeviceFailureHold));
+                world.states.insert(shard(at), state);
+            },
+            Reason::RestartRefused,
+        ),
+        (
+            "an active volume whose record names another shard",
+            |world, at| {
+                let volume = world.records[&shard(at)].active;
+                let state = (
+                    ShardState::NamedElsewhere {
+                        volume,
+                        shard: shard(2),
+                    },
+                    Some(Blocker::VolumeNamedElsewhere),
+                );
                 world.states.insert(shard(at), state);
             },
             Reason::RestartRefused,
