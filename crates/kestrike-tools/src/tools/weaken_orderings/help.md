@@ -572,7 +572,35 @@ file under `crates/kestrike/src` whose tokens hold no `mod` keyword and
 no attribute with `path` before `=`; and, in a file under
 `crates/kestrike/src/bin`, where Cargo builds a file as the root of a
 binary, a module declaration with no body, an attribute with `path`
-before `=` or an `include!`. The stop is coarse: one such construct anywhere
+before `=` or an `include!`. One binary root is exempt from that last
+construct and from the construct of a target outside
+`crates/kestrike/src`: a file directly in `crates/kestrike/src/bin`
+whose top, doc comments aside, holds `#[path = "FILE"] mod name;` with
+no other attribute and no visibility, and `fn main` whose body is the
+one call `name::main()`, and nothing else. The exemption holds while
+the check, on each run, follows that declaration through every file it
+reaches and finds no load that returns into `crates/kestrike/src`. A
+reached file holds none of the constructs above that are read from a
+file's tokens and no `include!` at all, and each of its module
+declarations with no body stands at its top and is followed, under a
+`cfg` as without one: a path attribute to its target from the file's own
+directory, and a bare `mod name;` to the one of `name.rs` and
+`name/mod.rs` that exists in the directory that file's bare
+declarations load from.
+Each file followed is a regular file, with a name that ends in `.rs`
+where a path attribute names it and no symbolic link at any component of
+its path, stands outside `crates/kestrike/src`, is reached by one
+declaration alone and can be read. Neither the root nor a file it
+reaches is a file the kernel package includes. Where one of these fails,
+the root's construct stands as it does for every other binary root, and
+the check exits 1 where the catalog lacks a file the stop makes
+production. One failure gives no stop: a path attribute of a reached
+file whose target leaves the checkout ends the check with exit 2, as a
+crate source's attribute does. An ordering in a reached
+file is no site: the scoped files are those the kernel package includes.
+A macro that another crate defines and whose expansion declares a
+module is not read, in a reached file as in a file under
+`crates/kestrike/src`. The stop is coarse: one such construct anywhere
 under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the

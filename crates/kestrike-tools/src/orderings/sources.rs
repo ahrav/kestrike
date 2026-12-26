@@ -55,8 +55,15 @@
 //! classification read and that
 //! holds neither a `mod` keyword nor an attribute with `path` before `=`; and, in a source under
 //! `bin` of the source directory, a `mod name;` declaration, an attribute with `path` before
-//! `=`, or an `include!`. A judged path attribute whose target leaves the checkout ends the
-//! classification in every source the classifier tokenizes. For a judged attribute inside an
+//! `=`, or an `include!`. One binary root is exempt from the last construct and from the
+//! construct of its attribute's target outside the source directory: a source directly in `bin`
+//! whose top holds `#[path = "..."] mod name;` and a `main` that forwards to that module, and
+//! nothing else, while [`walked`] follows the declaration through every file it reaches and
+//! finds each outside the crate's source directory, and the package includes neither the root
+//! nor a file it reaches. An ordering in a reached file is no site: the classification lists
+//! the files the package includes and no other. A judged path attribute whose target leaves the
+//! checkout ends the classification in every source the classifier tokenizes and in every file
+//! [`walked`] reads. For a judged attribute inside an
 //! inline module, [`scope_files`] scans the crate's source directory and resolves
 //! the target from the file's directory and from its stem directory, each extended by the inline
 //! modules' names, and a placement outside the checkout ends the classification; for a file
@@ -2121,6 +2128,10 @@ struct Survey {
     /// The refusal of the first judged path attribute, in component order, whose target
     /// [`placed`] refuses.
     outside: Option<Outside>,
+    /// The stop's line where no binary root is exempt: `stop` wherever [`walked`] lifted no stop.
+    kept: Option<String>,
+    /// Each exempt binary root and the files [`walked`] reached from it.
+    reached: BTreeSet<String>,
 }
 
 /// `surveyed` lists the crate's source directory under `tree` once with [`seen`] and reads each
@@ -2147,12 +2158,17 @@ struct Survey {
 /// in a file directly in the source directory nor names, by one escape-free cooked literal of
 /// plain components from its file's directory, a judged source whose [`Held::declares`] is
 /// false; and, for a source under `bin` of the source directory, the line of [`Held::loads`].
+/// For a source directly in `bin` whose [`Held::shim`] is set and whose declaration [`walked`]
+/// follows to its end, the stop's line passes over the last construct and over the target
+/// outside the source directory. [`Survey::kept`] holds the line with those two counted, and
+/// [`Survey::reached`] the root and the files reached.
 ///
 /// # Errors
 ///
 /// `surveyed` returns an error of [`seen`] or [`is_file`], the error of [`Outside::into_error`] for
 /// the source directory or a source that leaves `tree`, the error of a read that `read` refuses as
-/// outside the checkout, and an error of kind [`io::ErrorKind::InvalidData`] for a path holder
+/// outside the checkout, an error of [`walked`], and an error of kind
+/// [`io::ErrorKind::InvalidData`] for a path holder
 /// whose tree-relative path contains invalid UTF-8.
 fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::Result<Survey> {
     let directory = confined(tree, Path::new(CRATE)).map_err(Outside::into_error)?;
@@ -2217,11 +2233,12 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         sources.push(path);
     }
     let results = judged(&pending, workers);
-    let read: BTreeMap<&Path, &Held> = sources
+    let known: BTreeMap<&Path, &Held> = sources
         .iter()
         .map(PathBuf::as_path)
         .zip(results.iter().map(|held| &**held))
         .collect();
+    let mut lifted = Vec::new();
     for (path, held) in sources.iter().zip(&results) {
         let relative = path.strip_prefix(tree).unwrap_or(path).to_string_lossy();
         let module = relative.as_ref();
@@ -2269,7 +2286,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
                         _ => return None,
                     }
                 }
-                read.get(file.as_path()).copied()
+                known.get(file.as_path()).copied()
             });
             if named.is_none_or(|named| named.declares) {
                 first = first.into_iter().chain([(*line, INCLUDES)]).min();
@@ -2280,21 +2297,116 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         {
             first = first.into_iter().chain([(line, BINARY)]).min();
         }
-        stops.extend(first.map(|(line, construct)| (path.clone(), line, construct)));
-    }
-    survey.stop = stops.into_iter().min().map(|(path, line, construct)| {
-        let place = path.strip_prefix(tree).unwrap_or(&path).display();
-        let line = if line == 0 {
-            String::new()
+        let stop = first.map(|(line, construct)| (path.clone(), line, construct));
+        let exempt = if held.shim && parent(module) == format!("{CRATE}/bin") {
+            walked(tree, read, module, held)?
         } else {
-            format!(":{line}")
+            None
         };
-        format!(
-            "{place}{line}: {construct}; no file is excluded, and each file the declarations \
-             would exclude counts as production"
-        )
-    });
+        match exempt {
+            Some(files) => {
+                survey.reached.extend(files);
+                lifted.extend(stop);
+            }
+            None => stops.extend(stop),
+        }
+    }
+    let named = |stops: &[(PathBuf, usize, &str)]| {
+        stops.iter().min().map(|(path, line, construct)| {
+            let place = path.strip_prefix(tree).unwrap_or(path).display();
+            let line = if *line == 0 {
+                String::new()
+            } else {
+                format!(":{line}")
+            };
+            format!(
+                "{place}{line}: {construct}; no file is excluded, and each file the declarations \
+                 would exclude counts as production"
+            )
+        })
+    };
+    survey.stop = named(&stops);
+    stops.extend(lifted);
+    survey.kept = named(&stops);
     Ok(survey)
+}
+
+/// Whether a component of `path` under `root`, the file's own name among them, is a symbolic
+/// link, each component taken as the operating system opens `path` as written.
+fn linked(root: &Path, path: &str) -> bool {
+    let mut walked = root.to_owned();
+    path.split('/').any(|component| {
+        walked.push(component);
+        walked.is_symlink()
+    })
+}
+
+/// The binary root `module` and the files its one declaration reaches, or `None` where a load
+/// keeps the root's stop. `shim` is the root's [`Held`] value. `walked` places and inspects each
+/// reached file under `tree`, where the survey lists the root, and reads it through `read`,
+/// which holds each read to the checkout.
+///
+/// Each file read holds no construct of [`Held::stop`] and no `include!`, and each of its module
+/// declarations with no body stands at its top and is followed, whatever `cfg` it stands under.
+/// [`aimed`] places a path attribute's target from the file's own directory, and its name ends
+/// in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that exists, from
+/// the file's own directory in a file a path attribute loads and from `HOME/name` in the file
+/// that a bare `mod name;` loads from `HOME`. Each file followed is a regular file, has no
+/// symbolic link among the components of its path as written, stands outside the crate's source
+/// directory, is reached by one declaration alone, is read, and holds no lone `\r`.
+///
+/// # Errors
+///
+/// The error of [`Outside::into_error`] for a path attribute whose target [`aimed`] refuses, and
+/// the error of a read that `read` refuses as outside the checkout.
+fn walked(
+    tree: &Path,
+    read: Reader<'_>,
+    module: &str,
+    shim: &Arc<Held>,
+) -> io::Result<Option<BTreeSet<String>>> {
+    let mut reached = BTreeSet::from([module.to_owned()]);
+    let mut open = vec![(module.to_owned(), String::new(), Arc::clone(shim))];
+    while let Some((file, home, held)) = open.pop() {
+        if held.stop.is_some() || !held.includes.is_empty() || !held.flat {
+            return Ok(None);
+        }
+        let base = parent(&file);
+        let mut loads = Vec::new();
+        for (line, _, target) in &held.paths {
+            let placed = aimed(tree, &file, *line, &base, target).map_err(Outside::into_error)?;
+            let Some(place) = placed.filter(|_| name(target).ends_with(".rs")) else {
+                return Ok(None);
+            };
+            loads.push((under(&base, target), parent(&place), place));
+        }
+        for bare in &held.bare {
+            let files = [format!("{bare}.rs"), format!("{bare}/mod.rs")];
+            let mut found = files
+                .into_iter()
+                .map(|file| joined(&home, &file))
+                .filter(|file| fs::symlink_metadata(tree.join(file)).is_ok());
+            let (Some(place), None) = (found.next(), found.next()) else {
+                return Ok(None);
+            };
+            loads.push((place.clone(), joined(&home, bare), place));
+        }
+        for (written, home, place) in loads {
+            let regular = fs::symlink_metadata(tree.join(&place)).is_ok_and(|file| file.is_file());
+            let inside = place.starts_with(&format!("{CRATE}/"));
+            if !regular || inside || linked(tree, &written) || !reached.insert(place.clone()) {
+                return Ok(None);
+            }
+            let text = match read(&place) {
+                Ok(text) if lone_return(&text).is_none() => newlines(text),
+                Err(error) if Outside::of(&error).is_some() => return Err(error),
+                _ => return Ok(None),
+            };
+            let held = judged(&[(Sha256::digest(text.as_bytes()).into(), text)], 1);
+            open.push((place, home, Arc::clone(&held[0])));
+        }
+    }
+    Ok(Some(reached))
 }
 
 /// `seen` appends each non-directory entry under `directory` to `found` as `(path, is_symlink)`
@@ -2382,6 +2494,35 @@ struct Held {
     /// The line of the first module declaration with no body, attribute with `path` directly
     /// before `=`, or `include!` among the tokens.
     loads: Option<usize>,
+    /// The name of each module declaration with neither a body nor a path attribute.
+    bare: Vec<String>,
+    /// True where each module declaration with no body stands among the items of the file's top.
+    flat: bool,
+    /// True where [`forwards`] holds and `paths` holds one attribute, the declaration's: the root
+    /// of a program whose files stand elsewhere.
+    shim: bool,
+}
+
+/// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
+/// and `fn main` whose body is the one call `name::main()` with no argument, and nothing else.
+fn forwards(text: &str, tokens: &Tokens) -> bool {
+    let word = |entry: &Entry| match bracket(entry) {
+        Some(_) => "",
+        None => &text[entry.range()],
+    };
+    let mut top = direct_entries(tokens, None);
+    top.retain(|(_, entry)| !matches!(entry.kind(), Token::DocComment));
+    let words: Vec<&str> = top.iter().map(|(_, entry)| word(entry)).collect();
+    let ["#", "", "mod", name, ";", "fn", "main", "", result @ .., ""] = words.as_slice() else {
+        return false;
+    };
+    let call = direct_entries(tokens, top.last().map(|(body, _)| *body));
+    let called: Vec<&str> = call.iter().map(|(_, entry)| word(entry)).collect();
+    result.iter().all(|word| !word.is_empty() && *word != ";")
+        && matches!(called.as_slice(), [module, "::", "main", ""] if module == name)
+        && call
+            .last()
+            .is_some_and(|(arguments, _)| direct_entries(tokens, Some(*arguments)).is_empty())
 }
 
 /// [`Held`] of `text`, a crate source with each `\r\n` as `\n` and no lone `\r`.
@@ -2396,6 +2537,9 @@ fn held(text: &str) -> Held {
                 includes: Vec::new(),
                 declares: true,
                 loads: None,
+                bare: Vec::new(),
+                flat: false,
+                shim: false,
             };
         }
     };
@@ -2428,12 +2572,19 @@ fn held(text: &str) -> Held {
     let entries = tokens.entries();
     let names: BTreeMap<usize, &Declaration> =
         read.items.iter().map(|item| (item.keyword, item)).collect();
+    let bodiless = || read.items.iter().filter(|item| item.body.is_none());
     let mut found = Held {
         stop: None,
+        shim: paths.len() == 1 && forwards(text, &tokens),
         paths,
         includes: Vec::new(),
         declares: false,
         loads: None,
+        bare: bodiless()
+            .filter(|item| item.paths.is_empty())
+            .map(|item| item.name.clone())
+            .collect(),
+        flat: bodiless().all(|item| item.scoped && item.prefix.is_empty()),
     };
     let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).collect();
     for (at, entry) in entries.iter().enumerate() {
@@ -2957,7 +3108,8 @@ impl Classifier<'_> {
 /// load from each ancestor directory for a declaration inside inline modules, for an included
 /// file until either standing is production and for a module file until its bare standing is.
 /// The classifier lists files that declarations exclude as production when [`surveyed`] reports
-/// a stop line, which [`Scope::stop`] returns. The classifier refuses each unreadable module file
+/// a stop line, which [`Scope::stop`] returns, and when the package includes an exempt binary
+/// root or a file [`walked`] reached from one, where the stop line is [`Survey::kept`]. The classifier refuses each unreadable module file
 /// in a searched directory by name, and the
 /// file takes the standing its other declarations give it, in neither list when they give none.
 /// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
@@ -3032,6 +3184,7 @@ pub fn scope_files(
             classifier.holders.push(holder);
         }
     }
+    let mut files = Vec::new();
     for path in package_walk(package, root)? {
         let resolved = resolve(&path)?;
         if resolved.starts_with(resolve(package)?) {
@@ -3045,22 +3198,18 @@ pub fn scope_files(
             continue;
         };
         let relative = pure(&text_of(relative)?);
+        if survey.reached.contains(&relative) {
+            classifier.scope.stop.clone_from(&survey.kept);
+        }
         classifier.included.clone_from(&relative);
         let ([bare, attributed], searched) = classifier.declared(&relative, false)?;
         match first(bare, attributed) {
-            Some(Standing::Production) => classifier.scope.included.push(relative),
+            Some(Standing::Production) => files.push((relative, false)),
             Some(Standing::Elsewhere) => classifier.once(format!(
                 "{relative} is declared only by a path attribute outside its module files and the \
                  crate root, in a file whose place in the crate the scope rule does not read"
             )),
-            Some(Standing::Excluded) => {
-                let listed = if classifier.scope.stop.is_some() {
-                    &mut classifier.scope.included
-                } else {
-                    &mut classifier.scope.excluded
-                };
-                listed.push(relative);
-            }
+            Some(Standing::Excluded) => files.push((relative, true)),
             Some(Standing::Unreadable) => {}
             None => {
                 let listed: Vec<String> = searched
@@ -3076,7 +3225,15 @@ pub fn scope_files(
             }
         }
     }
-    Ok(classifier.scope)
+    let mut scope = classifier.scope;
+    for (file, excluded) in files {
+        if excluded && scope.stop.is_none() {
+            scope.excluded.push(file);
+        } else {
+            scope.included.push(file);
+        }
+    }
+    Ok(scope)
 }
 
 /// Why [`references`] read no references.
