@@ -70,12 +70,23 @@ fn handed<'l>(mut port: EnaPort<'l>, lines: &'l Handoff) -> EnaPort<'l> {
     port
 }
 
+/// A scripted driver reset and the error number its restart step ends with.
+type Reset = (libc::c_int, i32);
+
+/// The driver's reset fails, so the step ends behind the log's hand-over.
+const FAILED: Reset = (-libc::EIO, libc::EIO);
+
+/// The driver's reset returns zero. Over a log that names no placement the step then ends at its placement
+/// check, so the row shows a reset that returned zero and no restart that succeeded.
+const UNPLACED: Reset = (0, libc::ENOTSUP);
+
 /// One recovery of a detached port whose writer is `lines`, through its transport's reclaim, the call an
-/// owner's poll makes each turn. The scripted driver's re-initialization writes `log` and fails, so the step
-/// ends behind the log's hand-over with no native call, and the recovery leaves the link down behind a
-/// second proven stop. `returned` is told how long the reclaim took as the reclaim returns, ahead of the
-/// fixture's own checks and its undoing.
-fn recovered(lines: &Handoff, log: &str, returned: impl FnOnce(Duration)) {
+/// owner's poll makes each turn. The scripted driver's re-initialization writes `log` and returns `rc`, and
+/// the step ends with the error number `error` and no native call: behind the log's hand-over where the
+/// reset failed ([`FAILED`]), at the placement check where it returned zero ([`UNPLACED`]). Either way the
+/// restart fails and the recovery leaves the link down behind a second proven stop. `returned` is told how
+/// long the reclaim took as the reclaim returns, ahead of the fixture's own checks and its undoing.
+fn recovered(lines: &Handoff, log: &str, (rc, error): Reset, returned: impl FnOnce(Duration)) {
     let (env, packets) = (Environment::detached(), mock::arena());
     let mut registration = ready(&env, packets);
     let dir = Dir::new(0x0406, Some(true));
@@ -84,11 +95,8 @@ fn recovered(lines: &Handoff, log: &str, returned: impl FnOnce(Duration)) {
         entry: 128,
         push: 96,
     };
-    let port = restartable(&dir, &mut registration, false, Arc::clone(&supervisor)).driver_reset(
-        attached,
-        -libc::EIO,
-        log,
-    );
+    let port = restartable(&dir, &mut registration, false, Arc::clone(&supervisor))
+        .driver_reset(attached, rc, log);
     let port = handed(port, lines);
     let pools = [
         mock::arena_pool(packets, PoolKind::PacketHeader, Role::Header).state,
@@ -104,7 +112,7 @@ fn recovered(lines: &Handoff, log: &str, returned: impl FnOnce(Duration)) {
     returned(began.elapsed());
     assert_eq!(burst.link(), Link::Down, "the restart failed");
     let report = burst.report();
-    assert_eq!((report.resets, report.restart_error), (1, Some(libc::EIO)));
+    assert_eq!((report.resets, report.restart_error), (1, Some(error)));
     let mut port = burst.into_port();
     let proof = port.stop_proof().expect("the failed restart stopped");
     registration.device_stopped(proof).unwrap();
@@ -139,7 +147,7 @@ fn a_recovery_s_reclaim_returns_while_standard_error_takes_no_byte() {
             let ended = exact_child::on_standard_error(stalled.as_fd(), move || {
                 let error = io::stderr().as_fd().try_clone_to_owned().unwrap();
                 let lines = Handoff::over(File::from(error), "reset-log-waits", 16, 4096).unwrap();
-                recovered(&lines, LOG, |took| {
+                recovered(&lines, LOG, FAILED, |took| {
                     let _ = returned.send(took);
                 });
                 lines.finish(DEADLINE)
@@ -190,10 +198,12 @@ impl Write for OneLineAWrite {
 /// line ([`OneLineAWrite`]), so a hand-over whose writes end anywhere but behind a line's feed fails. The
 /// first log holds a line of 1,500 bytes, an empty line and two lines that differ in their last byte alone;
 /// its expected bytes are the log's own. The second log ends without a line feed, and its last line arrives
-/// with one, as the writer's every line does. The third log holds a line of the writer's bound, 4,096 bytes
+/// with one, as the writer's every line does; it is the log of a driver reset that returned zero, where the
+/// others are logs of a reset that failed. The third log holds a line of the writer's bound, 4,096 bytes
 /// with its feed, then a line one byte longer and a short line: the writer has room for all three, takes the
 /// first and the last and refuses the longer one whole, counted once, and no byte of it reaches the stream
-/// or descriptor 2.
+/// or descriptor 2. The fourth log is empty, as a capture's is where its stream did not open: the writer is
+/// offered no line.
 #[test]
 fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes_none_of_it() {
     exact_child::run(ARRIVES, 2 * DEADLINE, || {
@@ -202,17 +212,19 @@ fn a_reset_log_reaches_its_start_s_writer_line_for_line_and_standard_error_takes
         let at_the_bound = format!("{}\n", "a".repeat(4095));
         let past = format!("{at_the_bound}{}\nshort\n", "b".repeat(4096));
         let around = format!("{at_the_bound}short\n");
-        for (log, arrives, taken, refused) in [
-            (whole.as_str(), whole.as_str(), 5, 0),
-            ("one\ntwo", "one\ntwo\n", 2, 0),
-            (past.as_str(), around.as_str(), 2, 1),
+        for (log, reset, arrives, taken, refused) in [
+            (whole.as_str(), FAILED, whole.as_str(), 5, 0),
+            ("one\ntwo", UNPLACED, "one\ntwo\n", 2, 0),
+            (past.as_str(), FAILED, around.as_str(), 2, 1),
+            ("", FAILED, "", 0, 0),
         ] {
             let kept = Kept::default();
             let stream = OneLineAWrite(kept.clone());
             let lines = Handoff::over(stream, "reset-log-arrives", 16, 4096).unwrap();
             let (mut error, writes) = pipe();
-            let recovery =
-                exact_child::on_standard_error(writes.as_fd(), || recovered(&lines, log, |_| ()));
+            let recovery = exact_child::on_standard_error(writes.as_fd(), || {
+                recovered(&lines, log, reset, |_| ());
+            });
             drop(writes);
             recovery.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             let ended = lines.finish(DEADLINE);
@@ -250,7 +262,7 @@ fn a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted() {
             let (mut error, writes) = pipe();
             let mut took = None;
             let recovery = exact_child::on_standard_error(writes.as_fd(), || {
-                recovered(&lines, &log, |reclaim| took = Some(reclaim));
+                recovered(&lines, &log, FAILED, |reclaim| took = Some(reclaim));
             });
             drop(writes);
             recovery.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
