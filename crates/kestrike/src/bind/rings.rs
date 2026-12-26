@@ -246,12 +246,15 @@ impl Host {
     /// registered that `matches` accepts, once each, in ascending order:
     /// the last path component of each slot `fdinfo` lists, an empty slot's
     /// placeholder included where the kernel prints one. The list can hold
-    /// more than the names, as [`Scan`] states. The pass reads
-    /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`]; an unreadable or unparsable release, and a release of
+    /// more than the names, as [`Scan`] states. The pass judges by
+    /// `release`, the text of `sys/kernel/osrelease` as its caller read it,
+    /// for
+    /// [`Scan`]; no release or an unparsable one, and a release of
     /// Linux 6.15 whose patch level does not read as above 0 or that names
     /// a release candidate, reads as one that prints the `UserFiles` count
-    /// outside the ring's lock, as [`counts_under_lock`] states.
+    /// outside the ring's lock, as [`counts_under_lock`] states. The pass
+    /// opens the release by no name of its own: the in-use check hands it
+    /// the text it read through the file it kept and judged.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -825,34 +828,36 @@ struct Pass {
     moved: bool,
 }
 
-/// The kernel facts [`Host::registered_through`] reads on entry, which every
+/// The kernel facts [`Host::registered_through`] takes on entry, which every
 /// [`Reader`] of its rounds shares.
 #[derive(Clone, Copy)]
 pub(super) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
-    /// Whether the release `sys/kernel/osrelease` names reads as one that
+    /// Whether the release the caller read from `sys/kernel/osrelease`
+    /// reads as one that
     /// prints a ring's `UserFiles` count only under the ring's lock, as
     /// [`counts_under_lock`] states.
     counts_under_lock: bool,
 }
 
 impl Kernel {
-    /// The facts of the host at `proc`, with the release read by its name.
-    /// `_release` is the text of the kernel's release as the caller read
-    /// it.
-    pub(super) fn of(proc: &Path, _release: Option<&str>) -> Self {
+    /// The facts of the host at `proc` under `release`, the text of the
+    /// kernel's release as the caller read it. No release reads as one
+    /// that prints the count outside the lock.
+    pub(super) fn of(proc: &Path, release: Option<&str>) -> Self {
         Self {
             kcmp: numbers_tasks_as_kcmp(proc),
-            counts_under_lock: Host::read(&proc.join("sys/kernel/osrelease"))
-                .is_some_and(|release| counts_under_lock(&release)),
+            counts_under_lock: release.is_some_and(counts_under_lock),
         }
     }
 
-    /// [`of`](Self::of) for a case that plants a release.
+    /// [`of`](Self::of) with the release read by its name, for a case that
+    /// plants one.
     #[cfg(test)]
     pub(super) fn read(proc: &Path) -> Self {
-        Self::of(proc, None)
+        let release = Host::read(&proc.join("sys/kernel/osrelease"));
+        Self::of(proc, release.as_deref())
     }
 }
 

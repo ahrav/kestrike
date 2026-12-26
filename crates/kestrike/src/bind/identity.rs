@@ -54,7 +54,8 @@ pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
 #[cfg(test)]
 pub(super) const PLANTED_BASE: &str = ".base-mount-id";
 /// The file a case plants in the directory of an evidence entry of a fixture
-/// to state the ID of the mount the entry's kept file stands on.
+/// to state the ID of the mount the entry's kept file stands on, which
+/// [`Host::kept_on`] reads there.
 #[cfg(test)]
 pub(super) const PLANTED_KEPT: &str = ".kept-mount-id";
 
@@ -2462,6 +2463,14 @@ impl Host {
     /// where a parent step on the way reaches the thread's root directory
     /// and a mount stands on that directory.
     ///
+    /// The answer is a verdict on the table as read. `shown` returns the
+    /// entry's path, and a caller that opens the entry by that path behind
+    /// the verdict reads what the name leads to then: a mount placed
+    /// between the two is outside the answer. A read that must not follow
+    /// such a mount keeps its file ahead of the table's read and holds it
+    /// to the mount the rule accepted, as [`evidence`](Self::evidence)
+    /// does for the entries below `proc` that a bind or a start rests on.
+    ///
     /// # Errors
     ///
     /// An error of a kind other than `NotFound` when a mount covers
@@ -2563,42 +2572,101 @@ impl Host {
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
     /// table read now; `None` when a mount covers it or it cannot be read.
+    /// The verdict is on the table as read: the text is read by the entry's
+    /// name behind it, so a mount placed between the two changes what is
+    /// read. [`evidence`](Self::evidence) reads through a file it kept.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    /// The first half of an evidence read of `entry`, a file below
-    /// [`proc`](Self::proc): what a caller takes ahead of the read of the
-    /// mount table the entry is judged by. It opens the entry and keeps the
-    /// name alone.
+    /// Opens `entry`, an evidence file below [`proc`](Self::proc), by its
+    /// name and keeps it. A caller keeps the file ahead of the read of the
+    /// mount table it is judged by, so what the name leads to behind the
+    /// open changes nothing of what [`kept_shown`](Self::kept_shown) reads.
+    /// The open follows no link of `proc` that leads to a held place and
+    /// not along a path, a descriptor link or a task's `root` among them,
+    /// in the entry or in the spelling of its base.
     ///
     /// # Errors
     ///
-    /// The error of the open.
+    /// The error of the open, `ELOOP` for such a link among them, and
+    /// `InvalidInput` for a file that is not regular.
     pub(super) fn keep<'a>(&self, entry: &'a Path) -> io::Result<Kept<'a>> {
-        Self::regular(entry).map(|_| Kept { entry })
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let file = opened(None, entry, flags, libc::RESOLVE_NO_MAGICLINKS)?;
+        if file.metadata()?.is_file() {
+            Ok(Kept { entry, file })
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        }
     }
 
-    /// The second half of an evidence read: the file of the entry of
-    /// `kept` where the entry is the kernel's own under `mounts`, opened by
-    /// the entry's name behind that verdict. `what` labels the entry as
-    /// [`judged`](Self::judged) does.
+    /// The file of `kept` where its entry is the kernel's own under
+    /// `mounts`, a table read behind the open, and the file stands on the
+    /// mount [`answer`](Self::answer) accepted for the entry. The caller
+    /// reads the kernel's text through the returned file and opens nothing
+    /// by the entry's name. A file opened under a mount that was gone when
+    /// the table was read stands on another mount than the accepted one and
+    /// is refused. `what` labels the entry as [`judged`](Self::judged)
+    /// does.
     ///
     /// # Errors
     ///
-    /// Those of [`judged`](Self::judged) and of the open.
+    /// An error of a kind other than `NotFound` when the entry is not below
+    /// `proc` alone, when a mount covers it, or when the kept file stands
+    /// on another mount than the accepted one or its mount cannot be read.
     pub(super) fn kept_shown(
         &self,
         mounts: &Mounts<'_>,
         what: &'static str,
         kept: Kept<'_>,
     ) -> io::Result<File> {
-        Self::regular(self.judged(mounts, what, kept.entry)?)
+        let entry = kept.entry;
+        (mounts.judged.borrow_mut()).push((entry.to_owned(), what));
+        let answer = if entry.starts_with(&self.proc) && !entry.starts_with(&self.sys) {
+            self.answer(mounts, &self.proc, "proc", entry)
+        } else {
+            Answer::Covered
+        };
+        if self.kept_on(&kept, answer) {
+            Ok(kept.file)
+        } else {
+            Err(io::Error::other("a mount covers the entry"))
+        }
+    }
+
+    /// Whether the file of `kept` stands on the mount `answer` accepted:
+    /// one `statx` on the descriptor, whose mount ID is the accepted
+    /// mount's. `false` for an entry `answer` refuses and for a mount ID
+    /// that cannot be read.
+    fn kept_on(&self, kept: &Kept<'_>, answer: Answer) -> bool {
+        // A fixture makes no mount, so a case's plant in the entry's
+        // directory states the mount the kept file stands on. Where a case
+        // plants none, the file stands on the mount the rule accepted.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            let planted = (kept.entry.parent()).map(|directory| directory.join(PLANTED_KEPT));
+            return match (answer, planted.map(fs::read_to_string)) {
+                (Answer::Covered, _) | (_, None) => false,
+                (Answer::Shown(id), Some(Ok(planted))) => planted.trim_end().parse() == Ok(id),
+                (Answer::Unplanted, Some(Ok(_))) => false,
+                (_, Some(Err(unplanted))) => unplanted.kind() == io::ErrorKind::NotFound,
+            };
+        }
+        match answer {
+            Answer::Shown(id) => mount_id(kept.file.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+                .is_some_and(|found| found.stx_mnt_id == id),
+            Answer::Covered => false,
+            #[cfg(test)]
+            Answer::Unplanted => false,
+        }
     }
 
     /// The file of the evidence `entry` below [`proc`](Self::proc), the
     /// kernel's own by the mount table read now: [`keep`](Self::keep) ahead
-    /// of the table's read, then [`kept_shown`](Self::kept_shown).
+    /// of the table's read, then [`kept_shown`](Self::kept_shown). A mount
+    /// placed behind the open changes nothing of what the caller reads
+    /// through the file.
     ///
     /// # Errors
     ///
@@ -2746,7 +2814,12 @@ impl Host {
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
-    fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
+    ///
+    /// An entry the rule passes is handed out with the mount that shows
+    /// it, [`Answer::Shown`]: the candidate on top on the entry's lookup,
+    /// the whole mount at `base` or the admitted bind. A read that kept
+    /// its file [holds it to that mount](Self::kept_on).
+    fn answer(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> Answer {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -2764,17 +2837,17 @@ impl Host {
             }
         });
         let Some(Some(resolved)) = resolved else {
-            return true;
+            return Answer::Covered;
         };
         // The lookup and the mount-point comparison need `base` to
         // canonicalize to `root.join(&named)`, so both use one base directory.
         let Some((root, named)) = self.placed(mounts, base) else {
-            return true;
+            return Answer::Covered;
         };
         let real = root.join(&named);
         let own_base = base == self.sys || base == self.proc;
         if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
-            return true;
+            return Answer::Covered;
         }
         // `real` is a name the table keeps for its life and the walk below
         // starts there, while the read starts at `base` as spelled. A
@@ -2782,20 +2855,20 @@ impl Host {
         // directory now. A base that names another directory, and an
         // identity the kernel does not report, count as covered.
         let Some((spelled, rooted)) = self.base_place(base) else {
-            return true;
+            return Answer::Covered;
         };
         if place_of(&real) != Some(spelled) {
-            return true;
+            return Answer::Covered;
         }
         let Ok(inside) = resolved.strip_prefix(&real) else {
-            return true;
+            return Answer::Covered;
         };
         let Some((places, left)) = entry
             .strip_prefix(base)
             .ok()
             .and_then(|below| lookups(root, &real, below))
         else {
-            return true;
+            return Answer::Covered;
         };
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
@@ -2817,12 +2890,12 @@ impl Host {
                     Err(_) => refused = true,
                 }
             }
-            let covered =
+            let answer =
                 self.covered_at(mounts, base, own, entry, origin, inside, &lookups, left)?;
-            Some(covered || refused)
+            Some(if refused { Answer::Covered } else { answer })
         };
-        if let Some(covered) = judge(&named) {
-            return covered;
+        if let Some(answer) = judge(&named) {
+            return answer;
         }
         // A fixture's base is a plain directory and its table names no
         // mount by an ID of the kernel's, so a case that plants no ID at
@@ -2830,16 +2903,22 @@ impl Host {
         // fixture shows the entry to such a case.
         #[cfg(test)]
         if self.unplanted(base) {
-            return false;
+            return Answer::Unplanted;
         }
         // One second pass at the most: an entry it does not pass stays
         // covered. Its origin is the mount whose root the directory held to
         // `real` above is, by the same `statx` record.
         (rooted.and_then(|id| Self::mounted_from(mounts, id, own)))
-            .is_none_or(|place| judge(&place).unwrap_or(true))
+            .and_then(|place| judge(&place))
+            .unwrap_or(Answer::Covered)
     }
 
-    /// [`covered`](Self::covered) with the table's places held against
+    /// Whether [`answer`](Self::answer) counts `entry` as covered.
+    fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
+        matches!(self.answer(mounts, base, own, entry), Answer::Covered)
+    }
+
+    /// [`answer`](Self::answer) with the table's places held against
     /// `named`, a place of `base` relative to the root. `inside` is the
     /// entry's resolved path below `base`. `lookups` holds, relative to
     /// `base`, the end of each descent below it on the way to the entry,
@@ -2847,7 +2926,8 @@ impl Host {
     /// earlier place where a name is looked up in that descent.
     /// `None` where no rule refuses the entry and no record of the table,
     /// reached or hidden, stands at or below `named` on that way, so that
-    /// no mount there answers for it. `left` is the walk's report that a
+    /// no mount there answers for it; otherwise the entry as covered, or
+    /// the mount on top there that shows it. `left` is the walk's report that a
     /// step of the lookup put it at a place outside `base`, which refuses
     /// the admitted bind as a `..` in the entry's own path does.
     #[expect(clippy::too_many_arguments)]
@@ -2861,7 +2941,7 @@ impl Host {
         inside: &Path,
         lookups: &[&Path],
         left: bool,
-    ) -> Option<bool> {
+    ) -> Option<Answer> {
         let table = &mounts.table;
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
         // `Some(at_base)` marks a candidate at or below `base`.
@@ -2903,7 +2983,7 @@ impl Host {
         let strays =
             !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
         if strays && indices.iter().any(|&index| mounts.on_root(index)) {
-            return Some(true);
+            return Some(Answer::Covered);
         }
         let hidden = mounts.hidden(&indices);
         let reached: Vec<usize> = (indices.iter().zip(&hidden))
@@ -2911,7 +2991,7 @@ impl Host {
             .map(|(&index, _)| index)
             .collect();
         if mounts.tied(&reached) {
-            return Some(true);
+            return Some(Answer::Covered);
         }
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
@@ -2919,13 +2999,13 @@ impl Host {
         if candidates.is_empty() {
             return (on_path.iter())
                 .any(|&(_, at_base)| at_base.is_some())
-                .then_some(true);
+                .then_some(Answer::Covered);
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
         Some(match mounts.on_top(&indices) {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
-                if at_base {
+                let covered = if at_base {
                     !table[top].whole(own) || !self.stands_on(base, table[top].id)
                 } else {
                     // The admitted bind is attached to the whole mount at
@@ -2938,9 +3018,14 @@ impl Host {
                         || !mounts.own_sys_bind(&candidates, top, own)
                         || !(mounts.parent(top))
                             .is_some_and(|whole| self.stands_on(base, table[whole].id))
+                };
+                if covered {
+                    Answer::Covered
+                } else {
+                    Answer::Shown(table[top].id)
                 }
             }
-            Top::Ambiguous | Top::Absent => true,
+            Top::Ambiguous | Top::Absent => Answer::Covered,
         })
     }
 
@@ -3653,13 +3738,15 @@ struct OpenHow {
     resolve: u64,
 }
 
-fn beneath(root: &File, at: &Path) -> io::Result<File> {
+/// Opens `at` through `openat2` with `flags`, resolved by the rules of
+/// `resolve`: from the directory `from` holds, or from the working directory
+/// and, for an absolute path, the root where `from` is `None`.
+fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
-        flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
-            .map_err(io::Error::other)?,
+        flags: u64::try_from(flags).map_err(io::Error::other)?,
         mode: 0,
-        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+        resolve,
     };
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
@@ -3667,12 +3754,14 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
-    // keeps open, and the size by value. It reads the NUL-terminated string
-    // at the path's address and `size` bytes at the address of `how`, one
-    // `open_how` record. Both stay alive and unchanged across the call, and
-    // `openat2` treats both buffers as read-only.
-    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
+    let from = from.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    // SAFETY: `openat2` takes the directory by value, `AT_FDCWD` or the
+    // descriptor of `from`, which that borrow keeps open, and the size by
+    // value. It reads the NUL-terminated string at the path's address and
+    // `size` bytes at the address of `how`, one `open_how` record. Both
+    // stay alive and unchanged across the call, and `openat2` treats both
+    // buffers as read-only.
+    let words = [Word::from(from), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
@@ -3681,6 +3770,14 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
     // SAFETY: a non-negative result is a descriptor the kernel opened for
     // this call, which nothing else owns.
     Ok(unsafe { File::from_raw_fd(opened) })
+}
+
+/// The directory `at` below `root`, opened as a path alone, with no link
+/// followed and no step above `root`.
+fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    opened(Some(root), at, flags, resolve)
 }
 
 /// The `statx` record of `path`, taken from `at`, where the kernel reports
@@ -4248,10 +4345,25 @@ enum Top {
     Ambiguous,
 }
 
-/// An evidence entry that [`Host::keep`] took ahead of the mount table's
-/// read: the name its file is read by.
+/// What [`Host::answer`] says of an entry.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// A mount covers the entry, or a rule refuses it.
+    Covered,
+    /// The entry is the kernel's own, shown by the mount with this ID: the
+    /// mount on top on the entry's lookup, which the rule accepted.
+    Shown(u64),
+    /// A test host over a fixture shows the entry to a case that planted no
+    /// mount ID at the base.
+    #[cfg(test)]
+    Unplanted,
+}
+
+/// An evidence file that [`Host::keep`] opened by its name ahead of the
+/// mount table's read, with the name it was opened by.
 pub(super) struct Kept<'a> {
     entry: &'a Path,
+    file: File,
 }
 
 /// `position` maps a table index to its place in `of`.
