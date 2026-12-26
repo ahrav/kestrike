@@ -765,7 +765,7 @@
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"step": "4", "field": "Action"}],
-   "in": ["the standby's takeover ended the hold. On each report read, reread the shard record by the rule above. While it still names that successor owner on the same active volume and generation, watch its entry at the tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation; for a different role follow step 3 on the new record. Keep the earlier takeover evidence as read."]},
+   "in": ["The record shows the owner and not the write that named it: where that restart held, at its bump or at its coverage fence, the standby's takeover ended the hold, and a planned transfer from a tenure that restart began writes the same record. On each report read, reread the shard record by the rule above. While it still names that successor owner on the same active volume and generation, watch its entry at the tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation; for a different role follow step 3 on the new record. Keep any earlier takeover evidence as read."]},
   {"case": "a_committed_handoff_decision_carries_the_first_fact_behind_busy_and_marks_a_receipt",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
