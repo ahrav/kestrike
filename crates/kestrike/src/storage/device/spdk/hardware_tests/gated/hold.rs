@@ -116,7 +116,7 @@ use super::super::cell::units::digest_formed;
 use super::instant::Instant;
 use super::owner::{Gated, Inside, Tenured};
 use super::reading::{Attached, Owed};
-use crate::bind::FreshRecords;
+use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
@@ -1728,7 +1728,7 @@ const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept",
 /// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
 /// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
 /// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule and the read share. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
+/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
 /// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
 /// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
@@ -1756,14 +1756,13 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "command": transfer.command,
         "block_write": rule,
         "read_share": share,
+        "kind": facts.kind.name(),
     })
 }
 
-/// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
-/// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
-/// lowercase hexadecimal, and an unknown block-write rule or read share. It builds the facts through the cache's own
-/// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
-/// structures is the one a driver's attach gives.
+/// `attested` requires the value forms that [`evidence`] writes, over its 13 members or over the 12 without `kind`.
+/// `attested` uses [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`] to decode Identify data the same way
+/// the driver does at attach.
 pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let stated = stated.as_object()?;
     let whole = |name: &str| stated.get(name)?.as_u64();
@@ -1793,6 +1792,10 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
     let share = stated.get("read_share")?.as_str()?;
     let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
+    let (kind, members) = match stated.get("kind") {
+        Some(kind) => (DeviceKind::parse(kind.as_str()?)?, 13),
+        None => (DeviceKind::Ebs, 12),
+    };
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -1801,11 +1804,11 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
             capacity: whole("capacity")?,
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
-        kind: crate::bind::DeviceKind::Ebs,
+        kind,
         block_write: *block_write,
         read_share: *read_share,
     };
-    (stated.len() == 12).then_some(facts)
+    (stated.len() == members).then_some(facts)
 }
 
 /// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the

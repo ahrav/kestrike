@@ -427,6 +427,66 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
     }
 }
 
+#[test]
+fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind() {
+    use crate::bind::DeviceKind;
+    use crate::storage::device::identify_fixture;
+    const MEMBERS: [&str; 13] = [
+        "block_write",
+        "boundary",
+        "capacity",
+        "command",
+        "controller",
+        "identified",
+        "kind",
+        "namespace",
+        "namespace_max",
+        "nsid",
+        "read_share",
+        "sector_size",
+        "serial",
+    ];
+    let stated = |kind| {
+        let mut facts = identify_fixture::facts(identify_fixture::EBS);
+        facts.kind = kind;
+        facts
+    };
+    for (kind, name) in [
+        (DeviceKind::Ebs, "ebs"),
+        (DeviceKind::Nvme, "nvme"),
+        (DeviceKind::Hdd, "hdd"),
+    ] {
+        let mut evidence = super::hold::evidence(&stated(kind));
+        let mut members: Vec<&String> = evidence.as_object().unwrap().keys().collect();
+        members.sort_unstable();
+        assert_eq!(members, MEMBERS, "{name}");
+        assert_eq!(evidence["kind"], name);
+        assert_eq!(super::hold::attested(&evidence), Some(stated(kind)));
+        evidence.as_object_mut().unwrap().remove("kind");
+        assert_eq!(
+            super::hold::attested(&evidence),
+            Some(stated(DeviceKind::Ebs)),
+            "{name}: twelve members"
+        );
+    }
+    let changed = |change: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let mut evidence = super::hold::evidence(&stated(DeviceKind::Nvme));
+        change(evidence.as_object_mut().unwrap());
+        super::hold::attested(&evidence)
+    };
+    for kind in [json!("NVME"), json!("ssd"), json!(null), json!(1)] {
+        let read = changed(&|facts| drop(facts.insert("kind".to_owned(), kind.clone())));
+        assert_eq!(read, None, "a kind of {kind}");
+    }
+    let renamed = changed(&|facts| {
+        let kind = facts.remove("kind").unwrap();
+        facts.insert("device_kind".to_owned(), kind);
+    });
+    assert_eq!(renamed, None, "a thirteenth member of another name");
+    let more = changed(&|facts| drop(facts.insert("kept".to_owned(), json!(1))));
+    assert_eq!(more, None, "a fourteenth member");
+}
+
 /// The `(start, length)` of each write the devices accepted, in their order.
 fn taken(devices: &[SimControl]) -> Vec<(u64, u64)> {
     let mut taken = Vec::new();
