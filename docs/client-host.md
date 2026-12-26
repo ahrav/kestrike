@@ -22,6 +22,20 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
 each host states its own.
 
+`--peer` and `--endpoint` name one owner process: its address, its base port
+and its endpoint identifier. A shard that moves to its standby, behind a
+takeover, a planned handoff or a drain of its owner's host, answers at the
+standby's address from then on, and the unit keeps the words it was started
+with. Where the former owner is gone or has closed its endpoint, the unit's
+requests for the shard fail until the shard returns to the owner at `--peer`,
+or the unit is started again with the successor's `--peer` and `--endpoint`
+over mappings that record a next hop for that address. A second unit of the
+same service, started toward the standby with a network interface, a state
+directory and a mappings file of its own, stands ready for that one move:
+its requests end `OwnerUnavailable` until the standby serves as the shard's
+owner. `docs/runbooks/failover/RB-handoff.md` lists under step C1 what a
+start toward a successor needs and which of it this tree gives no place for.
+
 `--mappings` names the file `kestrike-bind` wrote on this instance during
 the present boot. A start refuses mappings of another instance and of
 another boot. Its line for another boot clears no release and no bind: the

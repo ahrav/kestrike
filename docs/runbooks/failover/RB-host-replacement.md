@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -116,7 +116,11 @@
   single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
 - **Target proof:** the shard records that name the host owner.
-- **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time; wait for the moved
+- **Action:** hand off each one with [RB-handoff](RB-handoff.md) steps 1 to 4, one at a time, step C1 among
+  them: each moved shard answers at its target's address from its handoff on, and the old host takes no shard
+  back, so each client process of a moved shard is started toward the target, or a second client process of its
+  service stood ready toward it. What that start needs, and which of it reads `TBD - BLOCKS EXECUTION`, stands
+  in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that
   handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's
@@ -128,7 +132,8 @@
   reach (`Reach::Instance` or `Reach::Attached`) cannot be handed off at all: the loop names no standby for it,
   and neither a standby's takeover nor a fresh host recovers it (What the code does); do not retire the host.
 - **Retry or reconcile:** as that runbook.
-- **Rollback or roll-forward:** a second handoff.
+- **Rollback or roll-forward:** a second handoff, which moves the shard to the standby its record then names
+  and never to the drained host.
 - **Evidence:** as that runbook.
 
 ### Step 3: Add the replacement host
