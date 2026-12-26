@@ -79,6 +79,7 @@ pub(crate) fn bounds(hosts: u8) -> Bounds {
         rounds(400),
         rounds(40),
         0,
+        u64::MAX,
     );
     bounds.expect("the wave's gate bounds")
 }
@@ -148,7 +149,7 @@ fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
     opened.expect("the deploy phase opens");
-    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, now);
+    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), None, now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
 }
 
@@ -274,6 +275,8 @@ pub(crate) struct WaveLog {
     pub(crate) owners: Vec<(u64, u32, u64, u32)>,
     /// Each transfer a deploy phase released, in the order its gate released them.
     pub(crate) released: Vec<Released>,
+    pub(crate) admissions: Vec<crate::failover::rollout::Action>,
+    pub(crate) unreleased: Vec<(u16, crate::failover::rollout::Action)>,
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -1062,12 +1065,13 @@ impl<'c> Fleet<'c> {
             .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
         // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
-        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
+        // refused recovery but one of kind `fresh` on an entry that names no tenure and reads the phase `Starting`,
+        // on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
-                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
+                    use crate::failover::report::{Hold, Phase, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
@@ -1075,10 +1079,11 @@ impl<'c> Fleet<'c> {
                     let refused = report.entries.iter().any(|entry| {
                         let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
                             && entry.tenure.is_none();
+                        let starting = entry.phase == Some(Phase::Starting);
                         entry.shard == shard
                             && (entry.hold == Some(Hold::Held)
                                 || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
-                                    && !untenured_fresh))
+                                    && !(untenured_fresh && starting)))
                     });
                     refused.then_some(shard.get())
                 })
@@ -1231,6 +1236,7 @@ impl<'c> Fleet<'c> {
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
+                log.admissions.push(*action);
                 let target_state = (survey.observation().zone.as_ref().ok())
                     .and_then(|view| view.hosts.iter().find(|seen| seen.entry.host == target))
                     .map(|seen| seen.entry.state);
@@ -1288,6 +1294,11 @@ impl<'c> Fleet<'c> {
         // The transfers the zone's gate lists unreleased after this tick, each with its target and the round of the
         // tick that first listed it. A transfer the tick before listed and this one does not left flight.
         let gate = (self.reconcilers[r].zone_loop.as_ref()).and_then(|zone_loop| zone_loop.gate());
+        let transfers = (gate.into_iter().flat_map(|gate| gate.unreleased()))
+            .filter(|action| crate::failover::rollout::grade::target(action).is_some());
+        log.unreleased.retain(|(of, _)| *of != zone.0);
+        log.unreleased
+            .extend(transfers.map(|action| (zone.0, *action)));
         let before = self.waves.flying.remove(&zone.0).unwrap_or_default();
         let flying: BTreeMap<u32, (u64, u64)> = (gate.into_iter())
             .flat_map(|gate| gate.unreleased())
@@ -1862,9 +1873,11 @@ pub(crate) fn fault_witnesses(
     let mut witnesses = vec![(met, FAULT_MET)];
     match fault {
         HandoffFault::Refused => {
-            // The tenure's ledger bound the one request `Stale`, and the reports show no exit status.
-            let stale = log.bound == [crate::failover::planned::Binding::Stale];
-            witnesses.push((stale && statuses().next().is_none(), REQUEST_REFUSED));
+            // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger
+            // for each.
+            let stale = crate::failover::planned::Binding::Stale;
+            let refused = log.bound.len() > 1 && log.bound.iter().all(|bound| *bound == stale);
+            witnesses.push((refused && statuses().next().is_none(), REQUEST_REFUSED));
         }
         HandoffFault::Deadline
         | HandoffFault::Unpublished

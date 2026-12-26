@@ -1633,8 +1633,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
     cell.zone.fence_sent(&witness, owner, cell.now_us);
-    assert!(!cell.zone.clean.contains_key(&(lost.active, seq)));
-    assert!(cell.zone.clean.contains_key(&(lost.active, seq + 100)));
+    assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
+    assert!(
+        cell.zone
+            .clean
+            .contains_key(&(shard(1), lost.active, seq + 100))
+    );
     let sent = cell.zone.detached.get(&(lost.active, owner)).copied();
     assert!(sent.is_some_and(|sent| sent.returned_us.is_none()));
 }
@@ -1903,6 +1907,7 @@ enum Pending {
     None,
     Next,
     Current,
+    Unread,
 }
 
 /// SPARE-CLOSES-ATTACH: a spare the shard record names closes the active volume to an attach request only while
@@ -1916,7 +1921,12 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
     use super::super::turns::{sent, two_attaches_requesting};
     use crate::failover::loss::{Decision, Health, Receipt, Request, decide};
     use crate::failover::zone_loop::plan::Step;
-    for pending in [Pending::None, Pending::Next, Pending::Current] {
+    for pending in [
+        Pending::None,
+        Pending::Next,
+        Pending::Current,
+        Pending::Unread,
+    ] {
         let (mut cell, _, standby) = two_attaches_requesting();
         let survey = cell.survey();
         let spare = super::own_spare_of(&cell);
@@ -1946,6 +1956,9 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
             let stored = reconciler_client(cell.store()).create(key, receipt);
             assert!(stored.is_ok(), "{pending:?}");
         }
+        if pending == Pending::Unread {
+            cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+        }
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
         let attach = outcomes.iter().find(
@@ -1958,6 +1971,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
         let other = (cell.shard(2).active, instance(other.get()));
         let (requests, waits) = match pending {
             Pending::Next => (vec![other], Some(Verdict::Wait(Reason::Moved))),
+            Pending::Unread => (vec![other], Some(Verdict::Wait(Reason::Store))),
             Pending::None | Pending::Current => (vec![own, other], Some(Verdict::Advance)),
         };
         let mut sent_now = attach_requests(&cell, from);
@@ -1966,7 +1980,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
         requests.sort_by_key(|&(volume, instance)| (volume.as_str().to_owned(), instance));
         assert_eq!(sent_now, requests, "{pending:?}: {outcomes:?}");
         assert_eq!(verdict, waits, "{pending:?}");
-        let own_sent = usize::from(pending != Pending::Next);
+        let own_sent = usize::from(matches!(pending, Pending::None | Pending::Current));
         assert_eq!(sent(&outcomes, 1), own_sent, "{pending:?}");
         assert_eq!(sent(&outcomes, 2), 1, "{pending:?}: shard 2 names no spare");
     }
@@ -2476,6 +2490,16 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
 
 #[test]
 fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_on_every_tick() {
+    a_fence_s_two_detaches_each_find_a_call(false);
+}
+
+#[test]
+fn a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps()
+{
+    a_fence_s_two_detaches_each_find_a_call(true);
+}
+
+fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
@@ -2512,6 +2536,9 @@ fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_
             .count();
         if named {
             fenced.push((step.map(|step| step.verdict), attaches, detaches));
+        }
+        if recovers && fenced.len() == 1 {
+            cell.fixture.world.volume(before.active, in_use());
         }
         if fenced.len() == 2 {
             break;
@@ -2632,13 +2659,13 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     }
     let (_, attacher) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let moved = vec![(attacher, MoveId::new([7; 16]))];
     let restored = cell
         .zone
-        .rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+        .rebuild_deploy(Vec::new(), moved, None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     for tick in 0..3 {
         let from = cell.fixture.world.events().len();
@@ -3989,13 +4016,13 @@ fn a_version_moved_ahead_of_the_step_s_read_takes_its_origin_from_the_next_surve
 
 #[test]
 fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
-    crate::failover::loss::MARK_WRITER.set(false);
+    let writer_held = crate::failover::loss::WriterHeld::set();
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     let held = receipt(&cell, 1).unwrap();
     let key = Key::Replacement(shard(1));
     let stored = cell.store().0.borrow().current(&key).cloned().unwrap();
-    crate::failover::loss::MARK_WRITER.set(true);
+    drop(writer_held);
     assert!(!first.detaches.is_empty());
     assert_eq!(held.fence, None, "the held writer stores no mark");
     assert_eq!(stored.value.len(), crate::failover::loss::RECEIPT_LEN);
