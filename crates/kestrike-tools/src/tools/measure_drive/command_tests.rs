@@ -55,7 +55,8 @@ fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stoppe
     let stopped = scratch.0.join("stopped.jsonl");
     let (status, reason) = dried(&mut rig, &case.tape, &stopped).expect_err("the run stops");
     assert_eq!(status, 1, "{reason}");
-    assert!(reason.starts_with("the run stopped in steady"), "{reason}");
+    let stop = format!("the run stopped in steady at the GET of key {first}: differs at offset 0");
+    assert_eq!(reason, stop);
     let left = fs::read_to_string(&stopped).expect("the file stands as the driver wrote it");
     let last = left.lines().last().expect("a last line");
     assert!(
