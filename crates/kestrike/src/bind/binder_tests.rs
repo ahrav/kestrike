@@ -16,8 +16,8 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
-    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo,
-    neighbor_entry, release,
+    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -2248,10 +2248,6 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     );
 }
 
-/// Another owner's directory holds a record of the ENI. Between the bind's first lookup of that directory and its
-/// read of the record, the directory moves aside, or the link that names it is retargeted, and a directory whose
-/// record names another device takes the name. The bind refuses with `Mappings(Format("state directory"))` ahead
-/// of any driver write: the replacement's record is never read as the other owner's.
 #[test]
 fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuses_the_bind() {
     let mut seen = Vec::new();
@@ -2279,9 +2275,12 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
                 text.lines()
                     .any(|line| line == format!("eni.bdf={ENI_BDF}"))
             });
-        let elsewhere = super::mappings_tests::sample(None);
-        let names_another = elsewhere.first_bdf() != ENI_BDF
-            && elsewhere.write(&mappings_path(&replacement)).is_ok();
+        let record = mappings_path(&replacement);
+        let refused_alone = fs::write(&record, "format=4\n").is_ok()
+            && matches!(
+                Mappings::read(&record),
+                Err(MappingsError::Format(field)) if field != "state directory"
+            );
         let writes = binder.kernel.writes.borrow().len();
         let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
         let (ran, link, aside) = (
@@ -2316,7 +2315,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
         }
         seen.push((
             row,
-            (bound, copied, released, names_the_eni, names_another),
+            (bound, copied, released, names_the_eni, refused_alone),
             acted.get(),
             (refusal_of(&result), wrote, recorded, driver),
         ));
@@ -2336,7 +2335,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
             ("the directory moved aside", premise, (1, true), refused()),
             ("the link retargeted", premise, (1, true), refused()),
         ],
-        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the replacement's record names another device), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
+        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the reader refuses the replacement's record with another name than the state directory's), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
     );
 }
 
@@ -5687,25 +5686,6 @@ fn start_one_test_polled(
     })
 }
 
-fn assert_exited_children_wait() {
-    // SAFETY: all-zero bytes are a valid `sigaction`, and a null new action makes the call only store the current
-    // one in `current`.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current),
-            0
-        );
-        current
-    };
-    let ignored = current.sa_sigaction == libc::SIG_IGN;
-    let unwaited = current.sa_flags & libc::SA_NOCLDWAIT != 0;
-    assert!(
-        !ignored && !unwaited,
-        "premise: an exited child stays until this process waits; SIGCHLD reads ignored {ignored}, SA_NOCLDWAIT {unwaited}"
-    );
-}
-
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
     child_or_parent(id, "release-case", body, |base| {
         one_test_child(id, base, deadline)
@@ -7450,6 +7430,102 @@ fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     );
     assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
     assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+/// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
+/// kernel's driver, so a release clears the record with no bind ahead of it. The lines stand in the reverse of
+/// the writer's order, so these bytes are not the ones the decoded record encodes to.
+const EARLIER_RECORD: &str = "nvme.pci=1d0f:8061\n\
+    nvme.serial=vol0123456789abcdef0\n\
+    nvme.kind=ebs\n\
+    nvme.original_override=\n\
+    nvme.original_driver=nvme\n\
+    nvme.capacity=68719476736\n\
+    nvme.sector_size=512\n\
+    nvme.nsid=1\n\
+    nvme.bdf=0000:00:1f.0\n\
+    nvme.volume=vol-0123456789abcdef0\n\
+    wc.modules=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:4C1D2E3F4A5B6C7D8E9F0A1\n\
+    wc.patch=wc-1\n\
+    wc.config_sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+    wc.kernel=6.1.0-wc\n\
+    boot=6f2a9a1c-0000-4000-8000-000000000000\n\
+    instance=i-0123456789abcdef0\n\
+    format=4\n";
+/// The boot ID [`EARLIER_RECORD`] holds.
+const EARLIER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000000";
+/// The SHA-256 of the 575 bytes of [`EARLIER_RECORD`], as `sha256sum` prints it for a file that holds them.
+const EARLIER_RECORD_SHA256: &str =
+    "55a598b99f3995ff88b86e0da04ac57858527cdd35d454042fbdb0f6e0e94a45";
+
+/// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock,
+/// and of no earlier and no later read. Another record stands under the record's name until the step that
+/// reads it under the lock, and a copy of that other record is renamed over the name once the locked read has
+/// pinned its file. So a release that reported the digest of a read ahead of that step, or of a second read
+/// by the name behind the pin, would return the other record's, and one that reported the digest of the
+/// decoded record written again would return that of other bytes than the file held.
+#[test]
+fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let path = mappings_path(&binder.state_dir);
+    let other = EARLIER_RECORD.replace(EARLIER_BOOT, LATER_BOOT);
+    let staged = fixture.root.join("staged-record");
+    fs::write(&path, &other).unwrap();
+    fs::write(&staged, &other).unwrap();
+    let (at, from) = (path.clone(), staged.clone());
+    let ahead = super::replay_control::ahead_of("readRecord", move || {
+        fs::write(&at, EARLIER_RECORD).unwrap();
+        let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
+        super::held_directory::PINNED.set(Some(renamed));
+    });
+    let released = binder.release_digested(&[]).0;
+    drop(ahead);
+    assert_eq!(
+        released.map_err(|error| format!("{error:?}")),
+        Ok((
+            Released::Cleared {
+                boot: EARLIER_BOOT.to_owned()
+            },
+            EARLIER_RECORD_SHA256.to_owned()
+        )),
+        "the release clears the record put in place ahead of its locked read and returns that record's digest"
+    );
+    assert!(
+        !staged.exists(),
+        "the other record took the name behind the locked read's pin"
+    );
+    assert!(!path.exists(), "the release removed its record");
+}
+
+/// The hardware release case holds two digests: the one of the read it selects its device from and the one
+/// its release returns. Where other bytes replace the record between such a read and the release's read under
+/// the owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns.
+/// The replacement is the bound record with its first line last: other bytes that decode to the same record.
+#[test]
+fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_sha256() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let path = mappings_path(&binder.state_dir);
+    let (_, selected) = Mappings::read_digested(&path).unwrap();
+    let bound = fs::read_to_string(&path).unwrap();
+    let (first, rest) = bound.split_once('\n').unwrap();
+    let replacement = format!("{rest}{first}\n");
+    let beside = fixture.root.join("replacement");
+    fs::write(&beside, &replacement).unwrap();
+    let (_, replaced) = Mappings::read_digested(&beside).unwrap();
+    let at = path.clone();
+    let ahead = super::replay_control::ahead_of("readRecord", move || {
+        fs::write(&at, replacement).unwrap();
+    });
+    let (outcome, released) = binder.release_digested(&[]).0.unwrap();
+    drop(ahead);
+    assert_ne!(
+        selected, released,
+        "the caller's read and the release decoded different bytes"
+    );
+    assert_eq!((outcome, released), (Released::Restored, replaced));
 }
 
 #[test]

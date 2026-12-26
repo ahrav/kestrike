@@ -521,6 +521,7 @@ fn a_tree_peak_of_another_run_of_the_same_binary_is_named_as_another_run_s() {
 #[test]
 fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait() {
     use super::check::record;
+    use crate::verify_receipts::test_support::{fifo_at, unwaited};
     use std::os::unix::fs::symlink;
     let dir = crate::paths::tests::Scratch::new("peak-record");
     let whole = dir.0.join("whole");
@@ -544,11 +545,10 @@ fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait()
         Err("No such file or directory".to_owned())
     );
     let pipe = dir.0.join("pipe");
-    let named = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
-    // SAFETY: `named` is a NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    fifo_at(&pipe);
+    let read = pipe.clone();
     assert_eq!(
-        record(pipe.as_os_str(), 8),
+        unwaited(&pipe, move || record(read.as_os_str(), 8)),
         Err("it is no regular file".to_owned())
     );
 }
@@ -572,8 +572,8 @@ fn each_bound_is_held_over_every_matching_row() {
 
 #[test]
 fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first() {
-    let shape = " is not a file name, an end and a tree's peak in KiB, alone or ahead of an own peak \
-                 at most as large, parted by tabs: ";
+    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                 ahead of an own peak at most as large, parted by tabs: ";
     for row in [
         "kestrike-0a\texit 0\t5\t6",
         "kestrike-0a\texit 0\t5\t",
@@ -581,6 +581,15 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "kestrike-0a\texit 0\t\t4",
         "kestrike-0a\texit 0\t5\t+4",
         "kestrike-0a\texit 0",
+        "kestrike-0a\tsignal 9\t5\t4",
+        "kestrike-0a\tsignal 9\t5\t5",
+        "kestrike-0a\t\t5\t4",
+        "kestrike-0a\tsignal\t5\t4",
+        "kestrike-0a\texited\t5\t4",
+        "kestrike-0a\texit \t5\t4",
+        "kestrike-0a\texit 256\t5\t4",
+        "kestrike-0a\texit +1\t5\t4",
+        "kestrike-0a\texit 01\t5\t4",
     ] {
         let record = format!("other-1\texit 0\t9\t9\n{row}\n");
         let (code, line) = judged(&record, "other-[0-9a-f]+", 1, 1);
@@ -591,6 +600,8 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         );
         assert_eq!(line, refusal);
     }
+    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\nkestrike-0b\texit 255\t5\t4\n";
+    assert_eq!(judged(ended, "other-[0-9a-f]+", 1, 1).0, 0);
     let cut = "kestrike-0a\texit 0\t5\t4";
     assert!(
         judged(cut, "kestrike-[0-9a-f]+", 1, 1)
@@ -625,13 +636,22 @@ fn an_own_peak_is_one_to_nineteen_digits_and_a_line_feed_and_an_empty_file_holds
 }
 
 #[test]
-fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_stands() {
+fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_is_resolved() {
     use super::run::scratch_parent;
-    use std::path::Path;
-    assert_eq!(scratch_parent(None).unwrap(), Path::new("/tmp"));
-    assert_eq!(scratch_parent(Some("".into())).unwrap(), Path::new("/tmp"));
+    let default = std::fs::canonicalize("/tmp").unwrap();
+    assert_eq!(scratch_parent(None).unwrap(), default);
+    assert_eq!(scratch_parent(Some("".into())).unwrap(), default);
+    let scratch = crate::paths::tests::Scratch::new("peak-scratch-parent");
+    let real = std::fs::canonicalize(&scratch.0).unwrap().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink("real", scratch.0.join("link")).unwrap();
+    let linked = scratch.0.join("link").into_os_string();
+    assert_eq!(scratch_parent(Some(linked)).unwrap(), real);
+    let here = std::env::current_dir().unwrap();
     assert_eq!(
-        scratch_parent(Some("/var/tmp".into())).unwrap(),
-        Path::new("/var/tmp")
+        scratch_parent(Some("/proc/self/cwd".into())).unwrap(),
+        std::fs::canonicalize(&here).unwrap()
     );
+    assert_eq!(scratch_parent(Some(".".into())).unwrap(), here);
+    assert!(scratch_parent(Some(real.join("absent").into())).is_err());
 }

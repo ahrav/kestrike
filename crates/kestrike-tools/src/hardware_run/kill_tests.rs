@@ -553,6 +553,32 @@ fn a_group_left_killed_joins_the_held_rows_with_the_custody_its_marker_write_lef
     }
 }
 
+/// A group left killed for an entry that carries the member `device_stop` has that sentence
+/// behind its custody text, in the entry, in the held row and in the group's marker alike.
+///
+/// The case rejects a left-killed custody that drops the sentence: a ready case that outlived
+/// its grace and then its acknowledged SIGKILL would stand in the record with no word of its
+/// device functions.
+#[test]
+fn a_group_left_killed_keeps_its_entry_s_device_stop_behind_its_custody() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; no mappings file names its port";
+    let place = Place::new("kill-left-unproven");
+    let interrupt = Interrupt::new();
+    let mut lane = lane_in(&place, killing(), &interrupt, System);
+    let mut entry = entry();
+    entry.insert("device_stop", Value::String(Text::from(unproven)));
+    let left = lane.leave_killed(&mut entry, 4242, &Text::from("a reading"));
+    assert!(left.is_ok(), "{left:?}");
+    let custody = format!("unknown: a reading; the group is left for an operator; {unproven}");
+    assert_eq!(member(&entry, "custody"), text(&custody));
+    assert_eq!(lane.held(), [(4242, Text::from(custody.as_str()))]);
+    assert_eq!(
+        member(&marker(&place, "4242.json"), "custody"),
+        text(&custody)
+    );
+}
+
 #[test]
 fn a_kill_the_log_cannot_record_stands_in_the_entry_and_fails_the_role() {
     let place = Place::new("kill-unrecorded");
