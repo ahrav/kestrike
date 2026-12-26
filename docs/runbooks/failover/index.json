@@ -2675,12 +2675,17 @@
     },
     {
      "path": "crates/kestrike/src/failover/report/status/build.rs",
-     "symbol": "fn entry_class",
+     "symbol": "pub(crate) fn serves",
      "sha256": null
     },
     {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub fn create_shard",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub fn serve",
      "sha256": null
     }
    ],

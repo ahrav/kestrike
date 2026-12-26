@@ -1611,7 +1611,7 @@
   {"case": "a_committed_wave_states_that_its_hold_on_wide_shard_writes_reads_the_target_s_write_range_alone",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "count": {"Ok(Some(records)) if !records.record.storable() => {\n                shards.push(zone.unwritten(records));": 1}},
+   "count": {"Ok(Some(records)) if !records.record.storable() => {\n                let mut plan = zone.unwritten(records);": 1}},
   {"case": "a_committed_wave_states_that_its_hold_on_wide_shard_writes_reads_the_target_s_write_range_alone",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2", "field": "Action"}],
