@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of step 1's `check` line to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
