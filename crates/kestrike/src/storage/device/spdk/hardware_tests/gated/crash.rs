@@ -2582,9 +2582,8 @@ fn judged(
         };
         // The standing check names its first failure alone, so a later rule of an event could stand behind the
         // one that this rule replaces, and behind a refused open it compares no hit of an owner that answers.
-        let beyond = exercise.event != Event::Plain || (!accepted && reads.session.is_some());
-        let beyond =
-            beyond.then(|| "the rule on damage judges no event and no adopted owner".into());
+        let beyond = (exercise.event != Event::Plain || reads.adopted)
+            .then(|| "the rule on damage judges no event and no adopted owner".into());
         // A changed byte and a served invalidation are read from the check's own reads: they stand ahead of every
         // reason to withhold a result.
         let withheld = behind.unmade().or(unplaced).or(beyond);

@@ -1117,8 +1117,8 @@ cycles that damage the volume at rest. Every command of such a cycle is given on
 must name. It is started between a `stop` and the next gated `start`, when the kernel holds the block node, and
 prints `DAMAGE` with its record `cell-damage.<ordinal>`. A checkpoint kind takes the named checkpoint's last data
 unit, so a clean restart stands ahead of it: behind the pattern's own tenure the named checkpoint holds unit 0
-alone, which `damage` refuses. The owner of each start writes `cell-account.<ordinal>`, and
-`gated::crash::check` judges the misses by the two records.
+alone, which `damage` refuses. The owner of each start that reaches its tenure writes
+`cell-account.<ordinal>`, and `gated::crash::check` judges the misses by the two records.
 
 `damage` also runs behind `kill`, in the boot that follows it. The commands of that cycle are given the crash's
 instant `prefix-uncertified`: `fill` sends the pattern and one round of refills, and the owner holds once each of
