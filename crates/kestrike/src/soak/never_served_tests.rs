@@ -76,7 +76,7 @@ struct Jumping(Rc<Cell<u64>>);
 impl crate::storage::ServingClock for Jumping {
     fn now_us(&self) -> Option<u64> {
         let now = self.0.get();
-        self.0.set(now + 1);
+        self.0.set(now + RATE.get());
         Some(now)
     }
 }
@@ -496,6 +496,7 @@ const LONG: (usize, usize) = (600, AFTER);
 
 thread_local! {
     static GAP: Cell<usize> = const { Cell::new(1) };
+    static RATE: Cell<u64> = const { Cell::new(1) };
     static PATIENCE: Cell<Option<Duration>> = const { Cell::new(None) };
     static HOLD_FIRST: Cell<Hold> = const { Cell::new(Hold::None) };
 }
@@ -924,4 +925,43 @@ fn oar14_case_another_host_takes_the_reservation_while_the_run_recovers() {
             seen.withdrawal
         );
     }
+}
+
+#[test]
+fn oar14_n_a_report_inside_a_recovery_with_no_slow_command() {
+    let mut total = Sum::default();
+    for rate in [2, 3, 5, 10, 20, 40] {
+        RATE.set(rate);
+        let mut sum = Sum::default();
+        for seed in seeds() {
+            let clean = attempt(|| run(seed, Plant::None, NEVER, First::None, false, LONG));
+            let leg = format!("N{rate}-clean");
+            sum.add(row(&leg, seed, Plant::None, NEVER, First::None, &clean));
+            let Ok(clean) = clean else {
+                continue;
+            };
+            let (Some(serving), None) = (clean.first_serving, clean.named) else {
+                continue;
+            };
+            let leg = format!("N{rate}");
+            for plant in [Plant::Holder, Plant::Registrant] {
+                for at in 3..serving {
+                    for gap in [1, 3] {
+                        GAP.set(gap);
+                        for first in FIRSTS {
+                            if gap == 1 || first != First::None {
+                                sum.add(tried(&leg, seed, plant, at, first, false, LONG));
+                            }
+                        }
+                    }
+                    GAP.set(1);
+                }
+            }
+        }
+        println!("OAR14-SUM leg=N rate={rate} {sum:?}");
+        total.add(sum);
+    }
+    RATE.set(1);
+    println!("OAR14-TOTAL leg=N {total:?}");
+    assert!(!strict() || total.weaker + total.untrue == 0);
 }
