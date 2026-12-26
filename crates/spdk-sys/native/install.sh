@@ -394,13 +394,16 @@ stop_traps() {
         [ "$probes" -lt 50 ] || { kill -s KILL -- "-$group" 2>/dev/null || :; break; }
         sleep 0.1 && probes=$((probes + 1)) || probes=50
       done
-      wait "$group" 2>/dev/null || :
+      ! kill -s 0 "$group" 2>/dev/null || wait "$group" 2>/dev/null || :
     fi
-    [ -z "$tree" ] || rm -rf "$tree" || :
+    [ -z "$tree" ] || rm -rf "$tree" || echo "install.sh: the scratch tree $tree stays, its removal failed" >&2 || :
     [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops $work" >&2 || :' EXIT
   trap 'trap "" HUP INT TERM; stopped=HUP; exit 129' HUP
   trap 'trap "" HUP INT TERM; stopped=INT; exit 130' INT
   trap 'trap "" HUP INT TERM; stopped=TERM; exit 143' TERM
+  # The job inherits the ignored TTOU, so its writes pass on a terminal under `stty tostop`, which stops a
+  # background job at a write.
+  trap "" TTOU
 }
 
 # With `set -m`, the background `record` leads its process group, so `$!` is the process group ID.
@@ -496,6 +499,9 @@ build() {
   (
     # `cp`, `measure` and each other command of the copy inherit the ignored dispositions of HUP, INT and TERM.
     trap "" HUP INT TERM
+    # `setsid` starts each tool of the copy in a separate session. A signal sent to the script's process group
+    # reaches the members of that group alone.
+    TOOL=(command setsid --wait "${TOOL[@]:1}")
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
     # set the copy takes. `stage` and the directories above it, which `mkdir -p` made under that ACL, stay in
