@@ -466,8 +466,11 @@ thread_local! {
     /// Conversions this thread dispatches panic, for the containment tests.
     pub(super) static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
-    /// start, for the containment tests.
-    pub(super) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// start, for the containment tests and the cases of a bring-up held on that ending.
+    pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
+    /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
+    pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect for a negative control: each `spread` this thread calls drops a share's caught panic payload
     /// bare, outside any unwind boundary.
     pub(super) static BARE_PAYLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -495,9 +498,7 @@ thread_local! {
 /// judges version 0, is omitted, and its units stay free; an entry of other than one extent, a pair withheld for any
 /// other cause, a malformed pair other than the absent one included, a record length that names no payload within
 /// `max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`; every other entry
-/// restores. An entry of incarnation 0 that neither its absent pair nor the coverage omits refuses it `Unrestorable`
-/// ahead of the `Expired` rule.
-/// A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
+/// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
 /// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
 /// collision check at the marks groups its pairs by.
 pub(super) fn convert(job: Convert) -> Converted {
@@ -557,13 +558,13 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.omitted += 1;
                 continue;
             }
-            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
-                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
-                break;
-            }
             if deadline == Err(Withheld::Expired) {
                 out.expired += 1;
                 continue;
+            }
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
@@ -1787,6 +1788,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             marks.push(marked);
         }
+        #[cfg(test)]
+        let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }
