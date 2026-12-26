@@ -2961,7 +2961,7 @@ fn builder(mask: [bool; 4]) -> Serving {
     });
     Serving {
         capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
-        roll: mask[1].then_some(cap),
+        roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
         next_start: composed,

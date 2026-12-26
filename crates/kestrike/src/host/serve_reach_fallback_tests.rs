@@ -108,14 +108,14 @@ fn format_id(world: &World, media: &Media) -> FormatId {
     })
 }
 
-fn labeled(world: &World, label: Option<Label>) {
+pub(super) fn labeled(world: &World, label: Option<Label>) {
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label,
         ..record
     });
 }
 
-fn committed(id: FormatId) -> Option<Label> {
+pub(super) fn committed(id: FormatId) -> Option<Label> {
     Some(Label {
         state: LabelState::Committed,
         id,

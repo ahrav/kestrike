@@ -141,7 +141,7 @@ fn duties_on<'w>(
 ) -> super::capture_tests::CaptureDuties<'w> {
     if capture {
         let duties = capture_duties_under(stage, policy_every(1_000_000));
-        return duties.rolling(super::roll_tests::deadline());
+        return duties.rolling(super::roll_tests::deadline(), 0);
     }
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let gates = (
@@ -1222,7 +1222,7 @@ fn behind_the_stop(time_ceiling_ns: u64, asked: Option<Asked>) -> Behind {
     staged_over(spent_volume(), |mut stage| {
         let cap = super::roll_tests::deadline();
         let duties = capture_duties_under(&stage, policy_every(time_ceiling_ns));
-        let mut duties = duties.rolling(cap).requesting(key(), cap);
+        let mut duties = duties.rolling(cap, 0).requesting(key(), cap);
         let (store, storage) = (stage.store.clone(), stage.storage);
         super::roll_tests::reset();
         drop(bindings());

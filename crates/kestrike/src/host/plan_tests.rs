@@ -1149,8 +1149,8 @@ fn tenure(
             let policy = policy.expect("the start's budget holds the policy's side list");
             (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
         }
-        if let Some(roll) = roll {
-            duties.set_rolling(roll);
+        if let Some((cap, least_us)) = roll {
+            duties.set_rolling(cap, least_us);
         }
         duties
     });
@@ -1470,7 +1470,8 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
         headroom.limit(),
     );
     assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
-    assert_eq!(serving.roll.map(|roll| roll.cap_us()), Some(10_000_000));
+    let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
+    assert_eq!(roll, Some((10_000_000, 60_000_000)));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
     // The bounds are the storage's slots and not twice the keys: 400 keys of 300 KiB objects, which span two
     // extents and take three entries a key, give a pass of 1,200 over 1,200 slots.

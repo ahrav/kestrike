@@ -48,7 +48,7 @@ pub(super) fn started(kind: ExitKind) {
 }
 
 /// Clears the started kind, the count of starts and the resume reason a test reads.
-pub(super) fn reset() {
+pub(crate) fn reset() {
     STARTED.with(|cell| cell.set(None));
     STARTS.with(|cell| cell.set(0));
     RESUMED.with(|cell| cell.set(None));
@@ -60,12 +60,12 @@ pub(super) fn starts() -> u32 {
 }
 
 /// The kind of the last exit a machine started.
-pub(super) fn started_kind() -> Option<ExitKind> {
+pub(crate) fn started_kind() -> Option<ExitKind> {
     STARTED.with(Cell::get)
 }
 
 /// The reason of the last resume.
-pub(super) fn resumed_reason() -> Option<Resume> {
+pub(crate) fn resumed_reason() -> Option<Resume> {
     RESUMED.with(Cell::get)
 }
 
@@ -334,7 +334,7 @@ fn rolled_tenure(
 ) -> Exit {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (turns, mut raised) = (Cell::new(0), false);
         let (served, _) = stage.serve_until(
@@ -392,7 +392,7 @@ fn unnamed_until_the_bound() -> Vec<String> {
     staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let attempts = shard_record(&store).attempts;
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut churn = Churn::new();
         // The keys the GETs at the bound read: a warm object, then the key of the last refused FILL.
@@ -559,7 +559,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
             Dropped::Ceiling => 20_000_000,
             Dropped::Outage => NEVER,
         };
-        let mut duties = step_duties(&stage, Some(policy_every(ceiling))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(ceiling))).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let (mut turn, mut waiting_from) = (0_u64, 0_u64);
@@ -649,7 +649,7 @@ fn a_roll_s_certify_waits_for_the_page_completion_in_flight() {
     const SEALED_TURNS_HELD: u32 = 4;
     let (mut in_flight, mut sealed) = (false, 0_u32);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut held, mut planted) = (0_u32, false, false);
         let (served, _) = stage.serve_until(
@@ -707,7 +707,7 @@ fn a_roll_s_certify_waits_for_the_adoption_of_a_view() {
     const SEALED_TURNS_HELD: u32 = 4;
     let (mut beside, mut sealed) = (false, 0_u32);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut planted, mut held) = (0_u32, false, false);
         let (served, _) = stage.serve_until(
@@ -797,7 +797,7 @@ fn roll_beside_a_queued_result_left(
     };
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
         let deadline = Deadline::new(cap_us).unwrap();
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline);
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline, 0);
         let storage = stage.storage;
         let (mut raised, mut held, mut left, mut resumed) = (false, 0_u32, false, false);
         let (mut before, mut started_at) = (None, None::<u64>);
@@ -1047,7 +1047,7 @@ fn a_certify_lost_to_a_store_outage_resumes_in_place_and_the_roll_runs_again() {
 fn a_step_that_finds_the_capture_mutex_held_starts_no_roll_and_cancels_none() {
     STARTED.with(|cell| cell.set(None));
     let (unsampled, during_roll) = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut unsampled, mut during_roll, mut submitted) = (0_u32, 0_u32, false);
         let (served, _) = stage.serve_until(
@@ -1120,7 +1120,7 @@ fn roll_under_a_busy_seal() -> Vec<String> {
     let mut busy = BusySeal::default();
     let mut lost = None;
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut planted) = (0_u32, false);
         let (served, _) = stage.serve_until(
@@ -1213,7 +1213,7 @@ fn a_certify_that_withdraws_the_client_ends_the_incarnation_at_its_adoption() {
         );
         let mut duties = (duties.capturing(policy_every(NEVER), EngineBudget::unlimited()))
             .unwrap()
-            .rolling(deadline());
+            .rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut raised, mut armed, mut submitted) = (false, false, false);
         let (mut turn, mut adopted, mut exited) = (0_u64, None, None);
@@ -1265,7 +1265,7 @@ fn a_roll_whose_owner_withdrew_submits_no_certify() {
     use crate::storage::store::Key;
     use crate::storage::store_tests::shard;
     let (withdrawn, after) = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let shared = stage.store.clone();
         let commits = || shared.0.borrow().commit_count(&Key::Shard(shard()));
@@ -1321,7 +1321,7 @@ fn hits_through_the_roll() -> Vec<String> {
     let pending = RefCell::new(None::<(DrainStage, RequestId, Vec<u8>)>);
     let witnessed = RefCell::new(Vec::<DrainStage>::new());
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut raised = false;
         let (served, _) = stage.serve_until(
@@ -1421,7 +1421,8 @@ fn held_invalidates_through_the_roll(lost: bool) -> Vec<String> {
         let store = stage.store.clone();
         let paged = Paged::over(&store);
         let policy = Some(policy_every(NEVER));
-        let mut duties = step_duties_on(&stage, paged.clone(), policy, STEP_US).rolling(deadline());
+        let mut duties =
+            step_duties_on(&stage, paged.clone(), policy, STEP_US).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut held: Vec<(u16, Entry, usize)> = Vec::new();
         let (mut turn, mut raised, mut armed) = (0_u64, false, false);
@@ -1545,7 +1546,7 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
     let checked = Cell::new(false);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -1722,7 +1723,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
     reset();
     let checked = Cell::new(false);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -1830,7 +1831,7 @@ fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
 fn rolling_duties_without_a_capture_policy_start_no_roll() {
     STARTED.with(|cell| cell.set(None));
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, None).rolling(deadline());
+        let mut duties = step_duties(&stage, None).rolling(deadline(), 0);
         let attempts = shard_record(&stage.store).attempts;
         let (turns, opened) = (Cell::new(0_u32), Cell::new(false));
         let (served, _) = stage.serve_until(

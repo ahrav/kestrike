@@ -3045,3 +3045,6 @@ mod reach_fallback_tests;
 
 #[path = "serve_reach_spent_tests.rs"]
 mod reach_spent_tests;
+
+#[path = "serve_reach_roll_tests.rs"]
+mod reach_roll_tests;

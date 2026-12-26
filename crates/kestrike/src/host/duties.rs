@@ -428,6 +428,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     read: Option<Read<ShardRecord>>,
     writing: bool,
     open_at: u64,
+    /// `open_from` records the turn's `now` when `open` transitions from [`Open::Due`] to [`Open::Viewing`] or
+    /// [`Open::Stopped`].
+    open_from: Option<u64>,
     viewing: Option<Snapshot>,
     view_at: u64,
     /// The views the duties submitted this tenure; the completed view is number `views`, since one is outstanding at
@@ -561,6 +564,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             read: None,
             writing: false,
             open_at: 0,
+            open_from: None,
             viewing: None,
             view_at: 0,
             views: 0,
@@ -668,7 +672,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         }
         if !matches!(self.open, Open::Opened | Open::Stopped) {
-            self.advance(owner);
+            self.advance(owner, now);
         }
         // A queued View runs ahead of every other job, so no elective read is submitted while the withdrawn owner's
         // transfer waits on the lane; the reread a refused or unknown outcome asks for is submitted as usual.
@@ -725,7 +729,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Starts the open once the owner is `Live`, and stops an open under way once the owner closed to writes.
     #[inline(never)]
-    fn advance<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &Owner<'_, 'a, '_, P, D, T>) {
+    fn advance<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) {
         if self.open == Open::Due && owner.readiness() == Readiness::Live {
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
             self.open = match own && self.bounds.admitted().is_ok() {
@@ -733,6 +741,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 false => Open::Stopped,
             };
             self.baseline = Some(self.lane.tally());
+            self.open_from = Some(now);
         }
         if matches!(self.open, Open::Viewing | Open::Confirming | Open::Opening)
             && closed_to_writes(owner)

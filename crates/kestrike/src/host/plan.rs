@@ -312,6 +312,8 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
+/// A roll at the tenure's bound starts at least `ROLL_LEAST_US` microseconds after the tenure's open begins.
+const ROLL_LEAST_US: u64 = 60_000_000;
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
@@ -868,7 +870,7 @@ impl Plan {
             bounds: SUFFIX,
             periods,
             capture: Some((self.capture, EngineBudget::new(BUDGET))),
-            roll: Deadline::new(ROLL_US).ok(),
+            roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
             next_start: None,

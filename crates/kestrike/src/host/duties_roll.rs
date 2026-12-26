@@ -86,11 +86,12 @@ use super::super::lane::Job;
 use super::super::serve;
 use super::capture::Pass;
 use super::{Duties, Open};
+use crate::failover::planned::machine::standby_met;
 use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Planned, Position,
     Published, RequestKey, State as PlannedState, Step, Then, Transferred,
 };
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{ATTEMPTS_MAX, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::restart;
 use crate::failover::serving::{Cause, Event, State};
@@ -127,6 +128,7 @@ pub(super) struct Roll {
     /// The cap of a roll at the tenure's bound, for duties built through [`Duties::rolling`]; `None` starts no
     /// bound roll.
     roll_deadline: Option<Deadline>,
+    least_us: u64,
     planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
@@ -179,6 +181,7 @@ impl Roll {
     fn new() -> Self {
         Self {
             roll_deadline: None,
+            least_us: 0,
             planned: None,
             start_at: 0,
             ask_at: 0,
@@ -220,19 +223,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     /// nothing after it. A result a full reply ring dropped, or one lost after the transport took it, leaves that
     /// client's upload `Unknown` unless a replay of the retained terminal reaches the client before the withdrawal;
     /// the object stays in the retained cut under the INVALIDATE and expiry rules of every other object.
-    pub fn rolling(mut self, deadline: Deadline) -> Self {
-        self.set_rolling(deadline);
+    pub fn rolling(mut self, deadline: Deadline, least_us: u64) -> Self {
+        self.set_rolling(deadline, least_us);
         self
     }
 
     /// [`Duties::rolling`] on duties that stay where their caller keeps them, so an unwind of this builder leaves
     /// the duties, and the lane they hold, with that caller.
-    pub(in crate::host) fn set_rolling(&mut self, deadline: Deadline) {
+    pub(in crate::host) fn set_rolling(&mut self, deadline: Deadline, least_us: u64) {
         #[cfg(test)]
         super::tests::building(super::tests::Builder::Rolling);
-        self.rolling
-            .get_or_insert_with(|| Box::new(Roll::new()))
-            .roll_deadline = Some(deadline);
+        let roll = self.rolling.get_or_insert_with(|| Box::new(Roll::new()));
+        (roll.roll_deadline, roll.least_us) = (Some(deadline), least_us);
     }
 
     /// Takes planned requests sealed for this host under `key` as the owner's one request intake, each requested exit
@@ -598,21 +600,20 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {
             return false;
         };
-        let named = record.standby.is_some();
-        #[cfg(test)]
-        let named = named || {
-            use crate::failover::planned::machine::tests::{Plant, planted};
-            planted(Plant::StandbyIgnored)
-        };
+        let named = standby_met(record);
+        let aged = (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
+        let spared = record.attempts.saturating_add(2) <= ATTEMPTS_MAX;
         let suffixes = || {
             let session = owner.tenure().get();
             (holds(record, session) || self.cut_at_handoff(record, session)) != self.unopened()
         };
         named
+            && aged
             && roll.volume_read
             && self.reconciled(record)
             && now >= roll.start_at
             && restart::exhausted(record).is_ok()
+            && spared
             && self.open == Open::Opened
             && (self.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
             && owner.authority_state() == State::Serving
@@ -984,6 +985,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 *roll = Roll {
                     roll_deadline: roll.roll_deadline,
+                    least_us: roll.least_us,
                     start_at: now.saturating_add(self.periods.view_us),
                     attempt: roll.attempt,
                     certifying: roll.certifying,

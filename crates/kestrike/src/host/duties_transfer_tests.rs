@@ -599,7 +599,7 @@ fn requested_with(
                 .then(|| super::capture_tests::policy_every(NEVER));
             let duties = step_duties_on(&stage, answering, policy, STEP_US);
             let duties = match built.rolling {
-                true => duties.rolling(super::roll_tests::deadline()),
+                true => duties.rolling(super::roll_tests::deadline(), 0),
                 false => duties,
             };
             let mut slot = Some(duties.requesting(key(), deadline));
@@ -1596,7 +1596,7 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
         || crate::storage::warm_sim::storage(1),
         |mut stage| {
             let mut duties = step_duties(&stage, Some(super::capture_tests::policy_every(NEVER)))
-                .rolling(super::roll_tests::deadline());
+                .rolling(super::roll_tests::deadline(), 0);
             let read = Cell::new(None);
             stage.serve_until(
                 |_, _, stop| {
@@ -2080,7 +2080,10 @@ fn an_expired_pending_request_resumes_before_any_drain_and_a_later_builder_call_
         |_| {},
         |slot| {
             if phase == 0 && super::roll_tests::resumed_reason().is_some() {
-                let duties = slot.take().unwrap().rolling(super::roll_tests::deadline());
+                let duties = slot
+                    .take()
+                    .unwrap()
+                    .rolling(super::roll_tests::deadline(), 0);
                 *slot = Some(duties);
                 let duties = slot.as_mut().unwrap();
                 let record = *duties.read.as_ref().unwrap().value();
@@ -2503,7 +2506,10 @@ fn only_duties_built_through_rolling_roll_at_the_bound() {
         },
         crate::failover::planned::Deadline::new(1).unwrap(),
         |slot| {
-            let duties = slot.take().unwrap().rolling(super::roll_tests::deadline());
+            let duties = slot
+                .take()
+                .unwrap()
+                .rolling(super::roll_tests::deadline(), 0);
             *slot = Some(duties);
             slot.as_mut().unwrap().roll_due = true;
         },
@@ -5324,7 +5330,7 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
             let link = &crate::host::link::Link::default();
             let policy = Some(super::capture_tests::policy_every(NEVER));
             let mut duties = step_duties(&stage, policy)
-                .rolling(super::roll_tests::deadline())
+                .rolling(super::roll_tests::deadline(), 0)
                 .requesting(key(), super::roll_tests::deadline())
                 .linked(super::Linked {
                     link,

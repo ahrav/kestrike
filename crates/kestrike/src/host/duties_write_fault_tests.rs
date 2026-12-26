@@ -253,7 +253,7 @@ fn duties_of<'w>(
     .capturing(policy_every(plan.period_us), EngineBudget::unlimited())
     .unwrap();
     if plan.rolling {
-        duties = duties.rolling(super::roll_tests::deadline());
+        duties = duties.rolling(super::roll_tests::deadline(), 0);
     }
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
