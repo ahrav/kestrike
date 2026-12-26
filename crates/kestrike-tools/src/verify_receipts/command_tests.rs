@@ -707,3 +707,73 @@ fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
         );
     }
 }
+
+/// A refused reservation in the credit of an imported receipt is the command's fault, and no
+/// credit of the derived receipt in its place. The imported receipt binds an evidence file
+/// that stands with spaces behind it up to twice the thread's limit and that the derivation
+/// does not read, so the receipt differs from the derived one and the credit of the imported
+/// receipt is the first read of that file. Under the limit its buffer is refused the one
+/// reservation that would take it past the limit, room for one more chunk of 8,192 bytes, and
+/// the judgment ends with that read's fault. With the limit lifted the same receipt is judged
+/// and refused for differing from the derived one. A judgment that takes the fault as one of
+/// the imported receipt credits the derived receipt in its place and ends with refusals.
+#[test]
+fn a_refused_reservation_in_the_credit_of_an_imported_receipt_is_the_command_s_fault() {
+    use crate::environ::Environ;
+    use crate::verify_receipts::receipt::COMMITTED;
+    use crate::verify_receipts::test_support::{BUFFER_NO_ROOM, padded};
+
+    let scratch = Scratch::new("verify-receipts-second-credit-no-room");
+    let top = scratch.0.join("top");
+    let inventory = r#"{"qualified": {"isa-x86-64": {"target": "isa", "rows": []}}}"#;
+    for name in COMMITTED {
+        let path = top.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = if name == super::INVENTORY {
+            inventory
+        } else {
+            "committed\n"
+        };
+        fs::write(path, text).unwrap();
+    }
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let wide = padded("kept");
+    let extra = evidence.join("extra.txt");
+    fs::write(&extra, &wide).unwrap();
+    let receipt = scratch.0.join("receipt.json");
+    let bound = format!(
+        r#"{{"job": "isa-x86-64", "module": null, "inputs": {{"extra.txt": "{}"}}}}"#,
+        python::hexdigest(wide.as_bytes())
+    );
+    fs::write(&receipt, bound).unwrap();
+    let checkout = Checkout {
+        top: &top,
+        quint: Runner::new(Starts::own(&top)),
+        declaration: QuintDeclaration::new(&top),
+        catalog: json::parse(r#"{"records": []}"#).unwrap(),
+        inventory: json::parse(inventory).unwrap(),
+        fuzz: Vec::new(),
+        qualified: vec![Text::from("isa-x86-64")],
+    };
+    let (job, revision, environ) = (Text::from("isa-x86-64"), Text::from("r1"), Environ::new());
+    let credit = || {
+        let imported = Some(receipt.as_os_str());
+        let lane = ("credit", &job, None, evidence.as_path(), imported, true);
+        let judged = super::judged(&checkout, lane, Vec::new(), &revision, &environ);
+        let codes = |judged: super::Judged| -> Vec<&'static str> {
+            judged.refusals.iter().map(|refused| refused.code).collect()
+        };
+        judged
+            .map(codes)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let fault = format!("OSError: {}: {BUFFER_NO_ROOM}", extra.display());
+    assert_eq!(
+        refusals(|| heap::limited(ROOM, credit)),
+        (Err((fault, true)), 1)
+    );
+    let codes = credit().expect("with room the imported receipt is judged");
+    assert_eq!(codes.first(), Some(&"unbound-input"), "{codes:?}");
+}

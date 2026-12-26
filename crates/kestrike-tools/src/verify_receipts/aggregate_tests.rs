@@ -1765,3 +1765,144 @@ fn the_quint_lane_is_not_credited_from_a_lone_artifact_that_the_download_leaves_
     );
     assert_eq!(judges.counted(), (0, 0));
 }
+
+/// Children that answer as the aggregate's own do: each does its work in the case's process,
+/// [`ingest`] for a read and [`recredit`] over `judges` for a judgment, and hands the result
+/// on through the document a child prints and the parent's read of it. So a fault of the work
+/// reaches the aggregate as the crash that a child's fault gives it.
+struct Documented<'a> {
+    top: &'a Path,
+    judges: &'a dyn LaneJudges,
+}
+
+fn handed(what: String, result: Result<Value, Fault>) -> Result<Value, Crash> {
+    use crate::verify_receipts::contained::{child_document, child_value};
+    let code = u8::from(result.is_err());
+    let printed = json::line(&child_document(result));
+    child_value(&Text::from(what), code, printed.as_bytes())
+}
+
+impl Children for Documented<'_> {
+    fn elapsed(&mut self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn read(&mut self, evidence: &Path, reading: Reading, _: Limit) -> Result<Value, Crash> {
+        let callers =
+            |_: &[Text]| -> Result<Vec<Text>, Crash> { panic!("no barrier scan is judged") };
+        let read = ingest(self.top, evidence, &Text::from("r1"), reading, &callers);
+        handed(format!("reading {}", name(evidence)), read)
+    }
+
+    fn judge(&mut self, receipt: &Object, evidence: &Path, _: Limit) -> Result<Value, Crash> {
+        let inventory = Value::Object(Object::new());
+        let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
+        let expected = Expectation {
+            top: self.top,
+            inventory: &inventory,
+            revision: &revision,
+            run: &run,
+            attempt: &attempt,
+        };
+        let judged = recredit(self.judges, &expected, receipt, evidence);
+        let rows = judged.map(|refusals| reply_rows(&refusals));
+        handed(format!("judging {}", name(evidence)), rows)
+    }
+}
+
+/// Judges that derive the saved receipt of the artifact they are given, so the saved receipt
+/// is the derived one, and that credit it with no refusal behind a read of `wide` with the
+/// verifier's JSON reader.
+struct Crediting<'a> {
+    wide: &'a Path,
+}
+
+impl LaneJudges for Crediting<'_> {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        Ok(Vec::new())
+    }
+
+    fn derive(
+        &self,
+        _: &Checker,
+        _: Option<&Text>,
+        evidence: &Path,
+        _: &Text,
+        _: &Run,
+    ) -> Result<(Value, bool), Crash> {
+        let saved = crate::verify_receipts::shared::read_json(&evidence.join("receipt.json"))?;
+        Ok((saved, true))
+    }
+
+    fn credit(
+        &self,
+        _: &Value,
+        _: &Text,
+        _: Option<&Text>,
+        _: &Text,
+        _: &Path,
+    ) -> Result<Vec<Refused>, Fault> {
+        crate::verify_receipts::shared::read_json(self.wide)?;
+        Ok(Vec::new())
+    }
+}
+
+/// A refused reservation ends the aggregate as a fault behind a judgment and behind a read,
+/// and refuses no lane and leaves no artifact unread for it. The children hand each result on
+/// through a child's document, as the aggregate's own do. In the first row the lane's second
+/// judgment reads a valid file of 16,384 numbers in its credit; in the second the artifact's
+/// own receipt holds such an array, so the read of the artifact finds no room. Under the
+/// thread's limit the reader is refused the one reservation that takes the array past 4,096
+/// values, room for one more value, and the aggregate ends with the crash that names the
+/// child's work, the file and that reservation. With the limit lifted the same lane is
+/// complete in both rows. An aggregate that drops the mark behind a judgment reads the lane
+/// `credit refused: ['unbound-input']`, and one that drops it behind a read reads the lane's
+/// artifact as left unread; a second judgment that folds the fault into the lane's refusal,
+/// and a document that carries no mark, read the first row as `unbound-input` as well.
+#[test]
+fn a_refused_reservation_behind_a_judgment_or_a_read_ends_the_aggregate_and_refuses_no_lane() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    let scratch = Scratch::new("aggregate-no-room");
+    let lanes = scratch.0.join("lanes");
+    let artifact = "evidence-rc11-77-2";
+    let saved = receipt("rc11", None, NAMES, 2);
+    let document = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let room = no_room(&document);
+    let wide_file = scratch.0.join("wide.json");
+    fs::write(&wide_file, &document).unwrap();
+    let domains = domains(&[("rc11", None, Some(NAMES), None)]);
+    let judges = Crediting { wide: &wide_file };
+    let mut children = Documented {
+        top: &scratch.0,
+        judges: &judges,
+    };
+    let mut ended = |limit: Option<usize>| {
+        let mut judge = || {
+            let verdict = judged(&lanes, &domains, &mut children);
+            verdict.map(|verdict| reason(&verdict, "rc11"))
+        };
+        match limit {
+            Some(limit) => refusals(|| limited(limit, &mut judge)),
+            None => (judge(), 0),
+        }
+    };
+
+    plant(&lanes, artifact, &[("receipt.json", &saved)]);
+    let fault = format!(
+        "Crash: judging {artifact} failed: Crash: unreadable {}: {room}",
+        wide_file.display()
+    );
+    assert_eq!(ended(Some(ROOM)), (Err(fault), 1), "behind a judgment");
+    assert_eq!(ended(None), (Ok("complete".to_owned()), 0));
+
+    let widened = saved.replacen('{', &format!(r#"{{"samples": {}, "#, wide("0", "0")), 1);
+    plant(&lanes, artifact, &[("receipt.json", &widened)]);
+    let fault = format!(
+        "Crash: reading {artifact} failed: Crash: unreadable {}: {room}",
+        lanes.join(artifact).join("receipt.json").display()
+    );
+    assert_eq!(ended(Some(ROOM)), (Err(fault), 1), "behind a read");
+    assert_eq!(ended(None), (Ok("complete".to_owned()), 0));
+}

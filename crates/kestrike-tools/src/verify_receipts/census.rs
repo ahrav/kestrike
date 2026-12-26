@@ -37,11 +37,10 @@ fn crash(reason: String) -> Fault {
 }
 
 /// `no_room` is the crash of a parse of the tool's output that the allocator refused a
-/// reservation.
+/// reservation, a fault of [`Fault::no_room`].
 fn no_room(unfit: json::Unfit) -> Fault {
-    crash(format!(
-        "{SHOWN} printed an output whose read found no room: {unfit}"
-    ))
+    let room = format!("{SHOWN} printed an output whose read found no room: {unfit}");
+    Fault::no_room("Crash", room)
 }
 
 /// `admitted` is the catalog `classify-atomics` reads: each record [`check_shape`] passes, with

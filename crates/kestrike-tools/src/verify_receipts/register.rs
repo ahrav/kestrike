@@ -532,7 +532,7 @@ fn read_register(
             let record = if whole.is_empty() { "." } else { whole };
             if unreserved(&error) {
                 let listed = text!("unreadable register directory ", record);
-                return Err(Crash::new(text!(listed, ": ", error.to_string())).into());
+                return Err(Crash::no_room(text!(listed, ": ", error.to_string())).into());
             }
             refuse(record.into(), text!(UNLISTED, system(&error, None)));
             return Ok((found, nested));
@@ -560,7 +560,7 @@ fn read_register(
                 let record = text!(prefix, stem);
                 let read = object_of(directory, &name).map_err(|room| {
                     let entry = text!("unreadable register entry ", prefix, entry);
-                    Crash::new(text!(entry, ": ", room))
+                    Crash::no_room(text!(entry, ": ", room))
                 })?;
                 match read {
                     Ok(Some(file)) => found.keep(stem, file),

@@ -951,7 +951,7 @@ pub(super) fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value,
 fn metadata(printed: &[u8]) -> Result<Result<Value, json::Error>, Fault> {
     json::try_parse(&String::from_utf8_lossy(printed)).map_err(|unfit| {
         let room = "cargo metadata printed an output whose read found no room: ";
-        Fault::new("Crash", format!("{room}{unfit}"))
+        Fault::no_room("Crash", format!("{room}{unfit}"))
     })
 }
 

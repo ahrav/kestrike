@@ -312,7 +312,10 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// `aggregate` returns a `ValueError` fault for an expected revision, run or attempt that is
 /// false by Python's truth, a `Crash` fault for a `lanes` that is a symbolic link, a system
 /// fault where `lanes` cannot be listed, the crash of [`identity_gap`] and the fault of
-/// `blocks`.
+/// `blocks`. It returns the crash of an artifact's read, and the fault of [`rejudged`] for a
+/// lane's second judgment, where that crash is one of [`Crash::found_no_room`]: a refused
+/// reservation, a child's or this process's over a child's document, ends the aggregate, and
+/// is neither an artifact left unread nor a lane refused under `unbound-input`.
 pub fn aggregate(
     lanes: &Path,
     event: &str,
@@ -359,6 +362,7 @@ pub fn aggregate(
         let what = text!("reading ", name);
         let reading = Reading { selected, judge };
         let read = match children.read(&evidence, reading, share.limit) {
+            Err(crash) if crash.found_no_room() => return Err(crash.into()),
             _ if share.passed(children) => Artifact::unmarked(late(&what, share.allowed)),
             Ok(document) => Artifact::of(&what, document),
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
@@ -501,7 +505,7 @@ pub fn aggregate(
                     let codes = match codes {
                         Some(codes) if codes.is_empty() && !scanned => unbound(),
                         Some(codes) => codes.clone(),
-                        None => rejudged(children, ends, receipt, evidence),
+                        None => rejudged(children, ends, receipt, evidence)?,
                     };
                     if codes.is_empty() {
                         uncovered(receipt, domain)
@@ -568,23 +572,31 @@ fn unbound() -> Vec<Text> {
 /// `rejudged` returns the codes of the refusals the lane's second judgment gives, from a child
 /// bounded by the aggregate's time left. A judgment that returns no list of refusals, and one
 /// reached with no time left, gives the lane's own `unbound-input`.
+///
+/// # Errors
+///
+/// `rejudged` returns the fault of a judgment whose crash is one of
+/// [`Crash::found_no_room`], whenever the child ended: a refused reservation, the child's or
+/// this process's over the child's document, says nothing of the lane's evidence, so it is no
+/// refusal of the lane.
 fn rejudged(
     children: &mut dyn Children,
     ends: Duration,
     receipt: &Object,
     evidence: &Path,
-) -> Vec<Text> {
+) -> Result<Vec<Text>, Fault> {
     let Some(share) = Share::of(children, ends) else {
-        return unbound();
+        return Ok(unbound());
     };
-    let judged = children.judge(receipt, evidence, share.limit);
+    let judged = match children.judge(receipt, evidence, share.limit) {
+        Err(crash) if crash.found_no_room() => return Err(crash.into()),
+        judged => judged,
+    };
     if share.passed(children) {
-        return unbound();
+        return Ok(unbound());
     }
-    judged
-        .ok()
-        .and_then(|refusals| codes_of(&refusals))
-        .unwrap_or_else(unbound)
+    let codes = judged.ok().and_then(|refusals| codes_of(&refusals));
+    Ok(codes.unwrap_or_else(unbound))
 }
 
 /// What the `aggregate` command reports for a [`Verdict`].

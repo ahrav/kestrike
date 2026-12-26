@@ -536,7 +536,7 @@ fn written(out: &[u8]) -> Result<Judged, Fault> {
     let document = str::from_utf8(out).map_err(|_| unread())?;
     let read = json::try_parse(document.trim_end_matches('\n')).map_err(|unfit| {
         let room = "the selection judge wrote a document whose read found no room: ";
-        Fault::new("Crash", text!(room, unfit.to_string()))
+        Fault::no_room("Crash", text!(room, unfit.to_string()))
     })?;
     let Ok(Value::Object(mut document)) = read else {
         return Err(unread());

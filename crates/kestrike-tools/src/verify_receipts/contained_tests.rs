@@ -98,3 +98,37 @@ fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_missing_re
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(read(&no_json), blamed);
 }
+
+/// A fault of a refused reservation crosses the child's document with its mark, and no other
+/// fault gains one. The child writes the member `no_room` beside the fault, and the parent's
+/// crash for that document holds the mark and the child's words. A fault of the same words
+/// that is no refused reservation crosses without the member and without the mark, and a
+/// document whose member holds another value than true carries no mark. A document that left
+/// the member out, and a parent that read the mark from the fault's words, each fail a row.
+#[test]
+fn a_fault_of_a_refused_reservation_crosses_the_child_s_document_with_its_mark() {
+    let what = Text::from("judging evidence-x");
+    let reason = "run.txt: 8192 more bytes do not fit in memory";
+    let failed = format!("judging evidence-x failed: OSError: {reason}");
+    let read = |printed: &str| {
+        let crash = child_value(&what, 1, printed.as_bytes()).unwrap_err();
+        (crash.to_string(), crash.found_no_room())
+    };
+    let printed = |fault: Fault| json::line(&child_document(Err(fault)));
+
+    let marked = printed(Fault::no_room("OSError", reason));
+    assert_eq!(
+        marked,
+        format!(r#"{{"fault": "OSError: {reason}", "no_room": true}}"#)
+    );
+    assert_eq!(read(&marked), (failed.clone(), true));
+
+    let plain = printed(Fault::new("OSError", reason));
+    assert_eq!(plain, format!(r#"{{"fault": "OSError: {reason}"}}"#));
+    assert_eq!(read(&plain), (failed.clone(), false));
+
+    for other in ["false", "1", r#""true""#, "null"] {
+        let document = format!(r#"{{"fault": "OSError: {reason}", "no_room": {other}}}"#);
+        assert_eq!(read(&document), (failed.clone(), false), "{other}");
+    }
+}
