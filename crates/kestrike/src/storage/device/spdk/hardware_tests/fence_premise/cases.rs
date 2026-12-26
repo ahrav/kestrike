@@ -13,7 +13,8 @@
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
 //! Where that stop failed behind its proven disable, the side fails under an abort guard: the controller is
-//! disabled, proven so, and may still be attached with the arena registered, so no unwind unmaps the arena.
+//! disabled, proven so, and may still be attached with the arena registered, so nothing of the case runs on
+//! behind it.
 //! `restart_form` holds the restart's form.
 //! `own_key` holds the own key's form.
 //! Both of those attach under the pair of the local record, which each takes at its start through
@@ -45,7 +46,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
+use crate::storage::{BufferArena, CommandTable, Disk, ReservationLimits};
 
 mod own_key;
 mod restart_form;
@@ -76,19 +77,20 @@ fn inputs() -> Inputs {
 
 /// Opens the side `name` of `form` under `own` on this host, with its lines on a duplicate of descriptor 1
 /// that the side's record holds. The case opens its side ahead of its attach, so a descriptor 1 that cannot be
-/// duplicated ends the case with nothing attached.
+/// duplicated ends the case with nothing attached. The boot identifier of the record's header is read as the
+/// attach reads it (`Host::shown_instance_and_boot`), so a mount over an identifier ends the case here too.
 ///
 /// # Panics
 ///
-/// When the host's boot identifier does not read, when descriptor 1 cannot be duplicated, or as [`inputs`] and
-/// [`Side::open`] do.
+/// When the host's boot identifier does not read or a mount covers it, when descriptor 1 cannot be duplicated,
+/// or as [`inputs`] and [`Side::open`] do.
 fn open<'p>(
     (form, name): (Form, &str),
     (own, limits): (Pair, ReservationLimits),
     pace: &'p Wall,
     pairs: &[(&str, Pair)],
 ) -> Side<'p> {
-    let boot = Host::system().instance_and_boot();
+    let boot = Host::system().shown_instance_and_boot();
     let (_, boot) = boot.expect("the host's instance and boot identifier read");
     let steps = Steps::new(own, limits, pace);
     let lines = standard_output().expect("the side duplicates descriptor 1 ahead of its attach");
@@ -303,11 +305,12 @@ pub(super) fn alone(arguments: &[String]) -> Result<(), String> {
 /// The start of a case on the bound volume, in its one order. It refuses a start that is not [`alone`] on one
 /// test thread: ahead of that check it reads the process's arguments and nothing else, so a refused start has
 /// bound and attached nothing. It then runs `bind`, the case's binding step, and behind it blocks the file size
-/// signal on the case's thread, ahead of the side's record and of any attach: from there on a line past the
-/// file size limit is a refused write, which the record latches, and no signal, whose default action would end
-/// the process with the controller attached. The block stands behind the binding step, which takes the owner
-/// lock and starts the environment with nothing attached, so a signal there ends a process that holds no
-/// controller. Each case runs this as its first statement.
+/// signal on the case's thread, ahead of the side's record and of any attach: while the thread keeps the signal
+/// blocked, a line past the file size limit is a refused write, which the record latches, and the signal is
+/// not delivered, whose default action would end the process with the controller attached. The block stays to
+/// the case's end, since the signal of a refused write stays pending. The block stands behind the binding step,
+/// which takes the owner lock and starts the environment with nothing attached, so a signal there ends a
+/// process that holds no controller. Each case runs this as its first statement.
 ///
 /// # Panics
 ///
@@ -335,7 +338,7 @@ pub(super) fn holder() {
     let (registration, mut table, in_flight) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        unready.end("the holder's")
+        unready.end("the holder's bring-up failed")
     });
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
@@ -370,7 +373,7 @@ pub(super) fn issuer() {
     let (registration, disk) = attached.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        unready.end("the issuer's")
+        unready.end("the issuer's bring-up failed")
     });
     // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
     let guard = AbortOnUnwind;

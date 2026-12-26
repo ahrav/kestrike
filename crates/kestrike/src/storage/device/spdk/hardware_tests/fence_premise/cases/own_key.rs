@@ -7,7 +7,6 @@
 
 use std::time::Instant;
 
-use super::super::super::super::connect;
 use super::super::super::{AbortOnUnwind, arena_on, locked, started, stop_released};
 use super::super::own_key::fencing;
 use super::super::pace::Wall;
@@ -37,7 +36,7 @@ pub(in super::super) fn own_key() {
     let (registration, table, writes) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        unready.end("the own key's")
+        unready.end("the own key's bring-up failed")
     });
     // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
     let guard = AbortOnUnwind;

@@ -14,7 +14,7 @@ use crate::storage::device::spdk::attach_tests::{CONFIG, configure, configure_wi
 use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
-use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, masks, readied};
+use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, canaried, masks, readied};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, PoolKind};
 
@@ -70,7 +70,11 @@ fn a_step_that_fails_behind_the_attach_ends_its_driver_through_the_proven_stop()
             let Err(reason) = readied(scripted(BDF), registration, Refused::Stops(WITHIN)) else {
                 panic!("a refused map fails the bring-up");
             };
-            assert!(reason.words.starts_with("map and verify: "), "{reason}");
+            assert!(
+                reason.words.starts_with("map and verify: "),
+                "{}",
+                reason.words
+            );
             assert!(
                 !attached().contains(BDF),
                 "the proven stop detached the controller"
@@ -92,7 +96,7 @@ fn an_attach_that_fails_clean_returns_and_one_that_kept_its_controller_parks() {
             let Err(clean) = readied(refuses, registration, Refused::Stops(WITHIN)) else {
                 panic!("a refused attach fails the bring-up");
             };
-            assert!(clean.words.starts_with("attach: "), "{clean}");
+            assert!(clean.words.starts_with("attach: "), "{}", clean.words);
             let kept = std::thread::spawn(|| {
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let registration = registration_tests::registered(&env, &arena);
@@ -231,6 +235,37 @@ fn a_diagnostic_standard_error_refuses_is_dropped_and_the_bring_up_goes_on() {
     );
 }
 
+/// The canary's step of a bring-up hands a refused buffer to the shared proven stop: with every read buffer of
+/// the arena held behind an attach that passed, the canary's acquire is refused, the failure names that step
+/// with nothing kept, and the controller is detached behind its proven disable.
+#[test]
+fn a_canary_whose_buffer_the_arena_refuses_ends_its_driver_through_the_proven_stop() {
+    in_child(
+        "a_canary_whose_buffer_the_arena_refuses_ends_its_driver_through_the_proven_stop",
+        || {
+            const BDF: &str = "0000:ab:0e.0";
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let registration = registration_tests::registered(&env, &arena);
+            let held = readied(scripted(BDF), registration, Refused::Stops(WITHIN));
+            let Ok(held) = held else {
+                panic!("the bring-up attaches");
+            };
+            let taken = std::iter::from_fn(|| arena.acquire(PoolKind::ReadResponse).ok());
+            let taken: Vec<_> = taken.collect();
+            assert!(!taken.is_empty() && attached().contains(BDF));
+            let Err(unready) = canaried(held, &arena, Refused::Stops(WITHIN)) else {
+                panic!("a canary with no buffer fails the bring-up");
+            };
+            let named = unready.words.starts_with("the canary's buffer: ");
+            assert!(named && !unready.kept, "{}", unready.words);
+            assert!(
+                !attached().contains(BDF),
+                "the proven stop detached the controller"
+            );
+        },
+    );
+}
+
 /// Whether the calling thread blocks the file size signal.
 pub(super) fn blocks_the_file_size_signal() -> bool {
     let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -243,11 +278,11 @@ pub(super) fn blocks_the_file_size_signal() -> bool {
     }
 }
 
-/// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
-/// the process's file size limit, and the bring-up runs on a thread of its own that starts with the file size
-/// signal at its default action and unblocked: there a write past the limit ends the process. The bring-up
-/// passes both diagnostics and returns its driver with the signal blocked on its thread, the driver stops
-/// clean, and the file took no byte.
+/// A diagnostic past the file size limit is a refused write, and no signal is delivered. Standard error is a
+/// regular file at the process's file size limit, and the bring-up runs on a thread of its own that starts with
+/// the file size signal at its default action and unblocked: there a write past the limit ends the process.
+/// The bring-up passes both diagnostics and returns its driver with the signal blocked on its thread, the
+/// driver stops clean, and the file took no byte.
 #[test]
 fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
     in_child(
@@ -270,7 +305,8 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                 assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
                 assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
             }
-            let brought_up = |bdf: &'static str, refused: Refused| {
+            const BDF: &str = "0000:ab:13.0";
+            let brought_up = || {
                 let bring_up = move || {
                     let signal = crate::net::serving::only(libc::SIGXFSZ);
                     // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes
@@ -285,7 +321,8 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                     );
                     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                     let registration = registration_tests::registered(&env, &arena);
-                    let Ok((registration, disk)) = readied(scripted(bdf), registration, refused)
+                    let stops = Refused::Stops(WITHIN);
+                    let Ok((registration, disk)) = readied(scripted(BDF), registration, stops)
                     else {
                         panic!("the bring-up failed behind a diagnostic past the file size limit");
                     };
@@ -294,13 +331,11 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                         "the bring-up left the signal blocked on its thread"
                     );
                     assert!(connect::stop(disk, registration, WITHIN).is_ok());
-                    assert!(!attached().contains(bdf));
+                    assert!(!attached().contains(BDF));
                 };
                 std::thread::spawn(bring_up).join()
             };
-            let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
-                brought_up("0000:ab:13.0", Refused::Stops(WITHIN))
-            });
+            let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), brought_up);
             let stops = ran.expect("the bring-up was joined");
             assert!(stops.is_ok(), "the bring-up failed past the limit");
             let taken = std::fs::metadata(dir.join("standard-error")).unwrap().len();
@@ -332,7 +367,8 @@ fn a_failure_of_the_stop_behind_its_proven_disable_is_named_beside_the_step() {
     );
 }
 
-/// The variable that tells a child of the case below to script a refused detach.
+/// The variable that tells a child of the case below what its script answers the stop's detach: `refused` or
+/// `taken`. Each child is given one of the two, so neither takes a value from the case's own environment.
 const DETACH: &str = "KESTRIKE_FENCE_BRING_UP_DETACH";
 
 /// A stop that fails behind its proven disable is a failure of its own kind, and a case ends on it under an
@@ -356,7 +392,7 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
         let arena = arena_on(TestPlatform::heap(4096), 16, 5);
         let mut registration = registration_tests::ready(&env, &arena);
         let disk = scripted(BDF)(&mut registration).unwrap();
-        if std::env::var_os(DETACH).is_some() {
+        if std::env::var_os(DETACH).as_deref() == Some(OsStr::new("refused")) {
             SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
         }
         let held = (registration, disk);
@@ -364,16 +400,18 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
             panic!("a grant that leaves no write is refused");
         };
         report(&format!("kept {}", unready.kept));
-        unready.end("the child's")
+        unready.end("the child's bring-up failed")
     }
-    let ended = |detach: &[(&str, &OsStr)]| {
-        let child = ExactChild::spawn(&id, detach).expect("the child starts");
-        child.finish(Instant::now() + DEADLINE)
+    let ended = |detach: &str| {
+        let child = ExactChild::spawn(&id, &[(DETACH, OsStr::new(detach))]);
+        child
+            .expect("the child starts")
+            .finish(Instant::now() + DEADLINE)
     };
     let held = |lines: &[String], words: &str| lines.iter().any(|line| line.ends_with(words));
     let failure = "the child's bring-up failed: the table: ReservationReserve";
     let kept = format!("{failure}; behind the proven disable, the controller stayed attached");
-    let refused = ended(&[(DETACH, OsStr::new("refused"))]);
+    let refused = ended("refused");
     let Outcome::Crashed {
         signal,
         stdout,
@@ -387,7 +425,7 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
         held(stdout, "kept true") && held(stderr, &kept),
         "{refused:?}"
     );
-    let taken = ended(&[]);
+    let taken = ended("taken");
     let Outcome::Failed { stdout, stderr, .. } = &taken else {
         panic!("a failure with nothing kept ends its case by its unwind: {taken:?}");
     };
@@ -467,7 +505,10 @@ fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_prove
             let granted = tabled((registration, disk), &arena, (3, 2), Refused::Stops(WITHIN));
             let (registration, table, in_flight) = match granted {
                 Ok(tabled) => tabled,
-                Err(reason) => panic!("a grant of three beside two commands is taken: {reason}"),
+                Err(reason) => panic!(
+                    "a grant of three beside two commands is taken: {}",
+                    reason.words
+                ),
             };
             assert_eq!((table.report().depth, in_flight), (3, 1));
             assert!(connect::stop_table(table, registration, WITHIN).is_ok());
@@ -494,7 +535,10 @@ fn a_grant_beside_the_reservation_commands_is_the_count_of_writes_in_flight() {
             let granted = tabled(held, &arena, (6, 4), Refused::Stops(WITHIN));
             let (registration, table, in_flight) = match granted {
                 Ok(tabled) => tabled,
-                Err(reason) => panic!("a grant of six beside four commands is taken: {reason}"),
+                Err(reason) => panic!(
+                    "a grant of six beside four commands is taken: {}",
+                    reason.words
+                ),
             };
             assert_eq!((table.report().depth, in_flight), (6, 2));
             assert!(connect::stop_table(table, registration, WITHIN).is_ok());

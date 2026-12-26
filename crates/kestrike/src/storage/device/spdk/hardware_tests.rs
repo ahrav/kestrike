@@ -309,58 +309,75 @@ fn start_under<'a, 'l>(
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     let refused = Refused::Stops(PATIENCE);
     let attached = attach_as(lock, env, arena, (config, policy), (own, limits), refused);
-    let (registration, mut disk) = attached.unwrap_or_else(|unready| unready.end("the case's"));
-    let canary = arena.acquire(PoolKind::ReadResponse).unwrap();
-    match disk.canary(&registration, canary, Duration::from_secs(5)) {
-        Ok(read) => drop(read),
-        Err(error) => {
-            let reason = format!("the canary: {error:?}");
-            let unready = refused.stopped(reason, (disk, registration));
-            unready.end("the case's")
-        }
-    }
-    (registration, disk)
+    let attached = attached.and_then(|held| canaried(held, arena, refused));
+    attached.unwrap_or_else(|unready| unready.end("the case's bring-up failed"))
 }
 
-/// A bring-up of a case's driver that failed: the step that failed, in words, and what the bring-up left.
-#[derive(Debug)]
+/// The canary read of a bring-up: a read of the canary's range into a buffer of `arena`, within five seconds.
+/// The buffer's acquire is part of the step.
+///
+/// # Errors
+///
+/// Behind the stop of `refused`: the arena's refusal of the buffer, or the canary's own failure.
+#[cfg(test)]
+fn canaried<'a, 'l, N: Native>(
+    (registration, mut disk): (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    arena: &'a BufferArena<TestPlatform>,
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), Unready> {
+    let read = match arena.acquire(PoolKind::ReadResponse) {
+        Ok(canary) => disk
+            .canary(&registration, canary, Duration::from_secs(5))
+            .map_err(|error| format!("the canary: {error:?}")),
+        Err(refusal) => Err(format!("the canary's buffer: {refusal:?}")),
+    };
+    match read {
+        Ok(read) => {
+            drop(read);
+            Ok((registration, disk))
+        }
+        Err(reason) => Err(refused.stopped(reason, (disk, registration))),
+    }
+}
+
+/// A bring-up of a case's driver that failed, or a stop of it that failed behind its proven disable: the step
+/// that failed, in words, and whether it kept native state. The type gives no formatted form of itself, so a
+/// caller ends on it through [`Unready::end`] or reads both of its members.
 #[cfg(test)]
 struct Unready {
     /// The step that failed and why. Where a step of the shared proven stop failed in its turn, that step's
     /// failure follows behind the words `behind the proven disable`.
     words: String,
-    /// Whether the shared proven stop failed behind its proven disable. That is a failure of its own kind.
-    /// The controller is disabled, and proven so, so no stop is unproven and nothing parks. It is no detach
-    /// either: the controller can still be attached and the arena registered for the process's life. A case
-    /// that ends on it ends under an abort guard ([`Unready::end`]), so no unwind unmaps the arena under a
-    /// registration that may still stand.
+    /// Whether the failure kept native state that no later step of the case undoes: a registration that failed
+    /// and kept the arena held, or a shared proven stop that failed behind its proven disable. That stop's
+    /// failure is of its own kind. The controller is disabled, and proven so, so no stop is unproven and
+    /// nothing parks. It is no detach either: the controller can still be attached and the arena registered
+    /// for the process's life. A case that ends on a failure of this kind ends under an abort guard
+    /// ([`Unready::end`]), so no later step of the case runs over what the failure kept.
     kept: bool,
 }
 
 #[cfg(test)]
-impl std::fmt::Display for Unready {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.words)
-    }
-}
-
-#[cfg(test)]
 impl Unready {
-    /// The failure `words` of a bring-up that left no controller attached and no registration standing.
+    /// The failure `words` of a bring-up that left no controller attached. A registration can still stand
+    /// behind it: an attach that was refused clean returns with the arena registered.
     fn ended(words: String) -> Self {
         Self { words, kept: false }
     }
 
-    /// Ends a case on this failure of the bring-up `whose`, by an unwind that names it. Where the shared proven
-    /// stop failed behind its proven disable, the unwind runs under an abort guard and ends the process: the
-    /// case's arena is still mapped then, as a registration that may still stand needs it.
+    /// Ends a case on this failure, by an unwind that names it behind `what`. Where the failure kept native
+    /// state, the unwind runs under an abort guard and ends the process there. The abort comes ahead of
+    /// libtest's report of a captured panic, so the words of such a failure are first said as a diagnostic.
     ///
     /// # Panics
     ///
-    /// Always, with the failure's words.
-    fn end(self, whose: &str) -> ! {
+    /// Always, with `what` and the failure's words.
+    fn end(self, what: &str) -> ! {
         let _guard = self.kept.then_some(AbortOnUnwind);
-        panic!("{whose} bring-up failed: {self}")
+        if self.kept {
+            diagnose(format_args!("{what}: {}", self.words));
+        }
+        panic!("{what}: {}", self.words)
     }
 }
 
@@ -389,17 +406,38 @@ impl Refused {
         held: (SpdkDisk<'_, N>, ArenaRegistration<'_>),
     ) -> Unready {
         let Self::Stops(patience) = self;
-        let (disk, registration) = held;
-        match super::connect::stop(disk, registration, patience) {
-            Ok(watchdog) => {
-                drop(watchdog);
-                Unready::ended(reason)
-            }
+        match proven_stop(held, patience) {
+            Ok(()) => Unready::ended(reason),
             Err(teardown) => Unready {
-                words: format!("{reason}; behind the proven disable, {teardown}"),
+                words: format!("{reason}; {}", teardown.words),
                 kept: true,
             },
         }
+    }
+}
+
+/// Ends an attached driver and the registration it leased through the shared proven stop, within `patience`,
+/// which parks with both where the disable stays unproven. A case ends its driver through it where no table
+/// holds the driver.
+///
+/// # Errors
+///
+/// A step of the stop that failed behind its proven disable, as a failure of that kind ([`Unready::kept`]),
+/// in the words `behind the proven disable` and the step's own.
+#[cfg(test)]
+fn proven_stop<N: Native>(
+    (disk, registration): (SpdkDisk<'_, N>, ArenaRegistration<'_>),
+    patience: Duration,
+) -> Result<(), Unready> {
+    match super::connect::stop(disk, registration, patience) {
+        Ok(watchdog) => {
+            drop(watchdog);
+            Ok(())
+        }
+        Err(teardown) => Err(Unready {
+            words: format!("behind the proven disable, {teardown}"),
+            kept: true,
+        }),
     }
 }
 
@@ -433,7 +471,7 @@ fn table_of<'a, 'l, N: Native>(
     depth: u16,
 ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>) {
     let tabled = tabled(held, arena, depth, Refused::Stops(PATIENCE));
-    tabled.unwrap_or_else(|unready| unready.end("the case's"))
+    tabled.unwrap_or_else(|unready| unready.end("the case's bring-up failed"))
 }
 
 /// The volume `attach` gave over a driver that leased from `registration`, with that registration. A refused
@@ -449,7 +487,7 @@ fn volume_of<'a, V, N: Native>(
         Err((refusal, disk)) => {
             let reason = format!("the volume's attach: {refusal:?}");
             let unready = Refused::Stops(PATIENCE).stopped(reason, (disk, registration));
-            unready.end("the case's")
+            unready.end("the case's bring-up failed")
         }
     }
 }
@@ -474,8 +512,11 @@ fn attach_as<'a, 'l>(
     ),
     refused: Refused,
 ) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), Unready> {
-    let registration = ArenaRegistration::register(env, arena, policy)
-        .map_err(|error| Unready::ended(format!("register: {error:?}")))?;
+    let registration =
+        ArenaRegistration::register(env, arena, policy).map_err(|error| Unready {
+            words: format!("register: {error:?}"),
+            kept: error.retained,
+        })?;
     let host = crate::bind::Host::system();
     let attach = |registration: &mut ArenaRegistration<'_>| {
         SpdkDisk::attach_without_authority(&host, lock, registration, config, own, limits)
@@ -487,7 +528,8 @@ fn attach_as<'a, 'l>(
 /// `registration`, which is unmapped. Each of the two diagnostics is one write that standard error may refuse,
 /// and a refusal is dropped: an unwind there would end the process with the controller attached. The calling
 /// thread blocks the file size signal ahead of each write and keeps it blocked, so a diagnostic past the file
-/// size limit is such a refusal and no signal, whose default action would end the process the same way. A
+/// size limit is such a refusal, and the signal, whose default action would end the process the same way, is
+/// not delivered. A
 /// thread whose mask call fails writes neither diagnostic. The map, the verification and the enabling run
 /// whatever became of a diagnostic.
 ///
@@ -875,7 +917,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let refused = Refused::Stops(PATIENCE);
     let first = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
-        .unwrap_or_else(|failure| panic!("{failure}"));
+        .unwrap_or_else(|unready| unready.end("the first attach failed"));
     let facts = disk.attach_facts().expect("the attach's facts").clone();
     let depth = disk.geometry().queue_depth;
     let shape = AttachShape::granted(&disk, 8192);
@@ -891,7 +933,8 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
         "the selected table of {} fits the driver's depth of {depth}",
         shape.table_depth
     );
-    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    proven_stop((disk, registration), PATIENCE)
+        .unwrap_or_else(|unready| unready.end("the first driver's stop failed"));
     assert!(matches!(
         first.release(),
         Ok(crate::storage::Released::Complete)
@@ -907,7 +950,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let depth = u32::from(shape.table_depth);
     let (registration, disk) =
         attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
-            .unwrap_or_else(|failure| panic!("{failure}"));
+            .unwrap_or_else(|unready| unready.end("the second attach failed"));
     let again = disk.attach_facts().expect("the attach's facts").clone();
     crate::soak::complain(format_args!(
         "grant: again {:?} queue_depth {} serial {} nsid {}",
@@ -921,7 +964,8 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
         (facts.identity.serial, facts.identity.nsid)
     );
     assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
-    drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
+    proven_stop((disk, registration), PATIENCE)
+        .unwrap_or_else(|unready| unready.end("the second driver's stop failed"));
     assert!(matches!(
         second.release(),
         Ok(crate::storage::Released::Complete)
@@ -2880,7 +2924,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
     let storage = hardware_storage_on(RAW, 3 * 16384, 64);
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let mut registration = ArenaRegistration::register(
+    let registration = ArenaRegistration::register(
         &env,
         &arena,
         DmaPolicy {
@@ -2888,19 +2932,14 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         },
     )
     .unwrap();
-    let mut disk = SpdkDisk::<Spdk>::attach(
-        &host,
-        &lock,
-        &crate::bind::Imds::connect(60).unwrap(),
-        &mut registration,
-        CONFIG,
-        limits,
-    )
-    .unwrap();
+    let metadata = crate::bind::Imds::connect(60).unwrap();
+    let attach = |registration: &mut ArenaRegistration<'_>| {
+        SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
+    };
+    let attached = readied(attach, registration, Refused::Stops(PATIENCE));
+    let (registration, mut disk) =
+        attached.unwrap_or_else(|unready| unready.end("the production attach failed"));
     assert!(disk.medium_withheld(), "the attach closes the medium gate");
-    registration.map().unwrap();
-    registration.verify().unwrap();
-    disk.enable_reservations(&registration).unwrap();
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     // SAFETY: a refused read keeps the exclusive buffer with the caller.
     let refused = unsafe {
