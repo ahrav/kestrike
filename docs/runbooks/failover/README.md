@@ -927,29 +927,47 @@ names they sign with. The tool's help (`-h`) states that member's form.
 
 Three files go by the words operator file. The operator file of this section
 is the one the runbooks' names resolve from: `activation-records check` reads
-the two role slots' members in it and no other member, and the game-day
-catalog `verification/readiness/gamedays.json` names it in its prerequisite line
-`a staging environment with its accounts, hosts and principals named in the operator file outside the repository`.
-The host stop controller's `--operator` file and the FIS controller's operator
-contract are two other files, each written for its tool with keys of its own
-([the CI guide](../../agents/ci.md#the-host-stop-controller)).
+the two role slots' members in it and no other member. The host stop
+controller's `--operator` file and the FIS controller's operator contract are
+two other files, each written for its tool with keys of its own
+([the CI guide](../../agents/ci.md#the-host-stop-controller)); all three tools
+take their file under `--operator`. The game-day catalog
+`verification/readiness/gamedays.json` uses the words in the prerequisite line
+`a staging environment with its accounts, hosts and principals named in the operator file outside the repository`
+and names no file further; for GD-2 the host stop controller's file names the
+caller and the declared instances.
 
 The table lists every parameter the runbooks name. `Kept` says where a value
 comes from. `site`: the site fixes it, and the operator file holds it. `run`:
 one page or one planned action gives it, so the operator file holds no value
 for it and it resolves from that page or action. `record`: it is a reading the
-operator takes and keeps current. A length of time, a window, an interval and
-a deadline are written with their unit; a name that ends in `_us` counts
-microseconds. In a command, a name in braces behind `$` or `%` is the shell's
-or curl's own and no parameter. `{directory_edit}` stands in this README
-alone, which states it where
+operator takes and keeps current, on record outside the operator file. A
+length of time, a window, an interval and a deadline are written with their
+unit; a name that ends in `_us` counts microseconds. In a command, a name in
+braces behind `$` or `%` is the shell's or curl's own and no parameter.
+`{directory_edit}` stands in this README alone, which states it where
 [Editing the directory file](#editing-the-directory-file) uses it.
+
+Some `site` values are one zone's or one host's, and the operator file holds a
+value for each zone or host. A zone's: `{config}` and the five names of its
+fields, `{zone_name}` among them, `{directory_lock}`, `{reconciler_host}` with
+its `{reconciler_user}`, `{stall_window}` and, for a zone's return,
+`{instance_control}`, which is one host's for a stop of that host's instance.
+A host's: the names of the two rows on a host that binds a volume. The page or
+the planned action names the zone or the host, and each of these names
+resolves for that one.
+
+A row lifts no block. `{handoff_deadline}`, `{restart_wait}`, `{return_batch}`
+and the three controller names read `TBD - BLOCKS EXECUTION` in their runbooks
+until the owner sets the deadline, the supervisor's rerun period and the batch
+size and fixes the controller's contract: none has a value before that, and a
+step that needs one stops.
 
 | Parameter | What it is | Kept |
 | --- | --- | --- |
 | `{oncall}` | The person on call, who requests and executes. | site |
 | `{approver}` | The second person of a two-person step, a person other than the requester. A role slot of RB-activation's step 13: the help of `activation-records check` states its member of the operator file. | site |
-| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner. | site |
+| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner, who executes [RB-activation](RB-activation.md). | site |
 | `{escalation_owner}` | The escalation contact for the service. A role slot of RB-activation's step 13 as well, with its member stated by the same help. | site |
 | `{escalation_provider}`, `{escalation_store}`, `{escalation_security}`, `{escalation_network}` | The escalation contacts for the provider, the store, security and the network. | site |
 | `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
@@ -959,21 +977,26 @@ alone, which states it where
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
-| `{evidence_store}` | Where evidence is recorded. | site |
+| `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three conditional writes, its record version and its refusals, as that runbook's row Required access names them. | site |
 | `{report_viewer}` | The tool that shows an operator a host report. | site |
 | `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance and a zone's return use. | site |
 | `{origin_rate_source}` | The reader of the origin's request rate. | site |
 | `{deploy_controller}`, `{controller_stop}`, `{controller_abandon}` | The deploy controller, its command that stops a zone's deploy dispatch and its command that abandons an action. | site |
-| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`) and a client's state directory. | site |
-| `{wc_manifest}`, `{bind_checkout}`, `{no_iommu_allowlist}`, `{client_unit}`, `{lock_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, the no-IOMMU allowlist, a client's unit, and the units that start a process that takes the owner lock of `{bind_state_dir}`. | site |
+| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`) and, where the operator file names one, a client's state directory. | site |
+| `{wc_manifest}`, `{bind_checkout}`, `{client_unit}`, `{lock_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, a client's unit where the operator file names one, and the units that start a process that takes the owner lock of `{bind_state_dir}`. | site |
+| `{no_iommu_allowlist}` | The no-IOMMU allowlist: the hosts that bind with no guest IOMMU, for which the bind takes `--allow-no-iommu`. | site |
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
-| `{answer_wait}`, `{bind_wait}`, `{bypass_review_wait}`, `{completion_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{takeover_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits. | site |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits. A site sets `{bind_wait}` at or above the fit of four checks and three waits for the largest process table of its hosts, which the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states. | site |
+| `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
+| `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
+| `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
 | `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
-| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone. | site |
-| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. | site |
+| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, and a `{wave_progress_us}` at or below `{wave_window_us}`. | site |
 | `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
 | `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
-| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records. | record |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
 
 ## Evidence
 

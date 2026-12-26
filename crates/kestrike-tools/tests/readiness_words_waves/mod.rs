@@ -765,6 +765,27 @@ fn parameters(text: &str) -> Vec<&str> {
     found
 }
 
+fn first_cells(table: &str) -> (BTreeSet<&str>, Vec<String>) {
+    let (mut tabled, mut faults) = (BTreeSet::new(), Vec::new());
+    let rows = table.lines().filter_map(|line| line.strip_prefix('|'));
+    for (index, row) in rows.enumerate() {
+        let cell = row.split('|').next().unwrap_or_default().trim();
+        let names = parameters(cell);
+        let delimiter = index == 0
+            && cell.contains('-')
+            && cell.bytes().all(|byte| matches!(byte, b'-' | b':'));
+        if names.is_empty() && !delimiter {
+            faults.push(format!("a row's first cell holds no parameter: |{row}"));
+        }
+        for name in names {
+            if !tabled.insert(name) {
+                faults.push(format!("two first cells of the table hold {name}"));
+            }
+        }
+    }
+    (tabled, faults)
+}
+
 #[test]
 fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other() {
     assert_eq!(
@@ -772,6 +793,20 @@ fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_
             "`{a_1}` ${ctrl} %{http_code} {Not} {9x} { slot } {\"k\":1} {escalation_*} {open {b}{a_1}"
         ),
         ["{a_1}", "{b}", "{a_1}"]
+    );
+    let (names, lines) = first_cells(
+        "| :-- | --- |\n| `{a}`, `{b}` | of {c} | site |\n| plain words | of {d} | site |\n\
+         |  | empty | site |\n| --- | a later rule | site |\n| `{a}` | twice | run |\n\n{e} in no row\n",
+    );
+    assert_eq!(Vec::from_iter(names), ["{a}", "{b}"]);
+    assert_eq!(
+        lines,
+        [
+            "a row's first cell holds no parameter: | plain words | of {d} | site |",
+            "a row's first cell holds no parameter: |  | empty | site |",
+            "a row's first cell holds no parameter: | --- | a later rule | site |",
+            "two first cells of the table hold {a}",
+        ]
     );
     let row = words("runbooks", PARAMETERS, "parameters");
     let directory = string(at(&row, "directory"));
@@ -793,16 +828,7 @@ fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_
     );
     let path = string(at(&row, "table"));
     let table = region_text(&read(path), at(&row, "region"), path);
-    let (mut tabled, mut faults) = (BTreeSet::new(), Vec::new());
-    let cells = table
-        .lines()
-        .filter_map(|line| line.strip_prefix('|'))
-        .filter_map(|cells| cells.split('|').next());
-    for name in cells.flat_map(parameters) {
-        if !tabled.insert(name) {
-            faults.push(format!("two first cells of the table hold {name}"));
-        }
-    }
+    let (tabled, mut faults) = first_cells(&table);
     for (name, runbook) in &named {
         if !tabled.contains(name.as_str()) {
             faults.push(format!(

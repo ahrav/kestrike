@@ -3624,9 +3624,7 @@ and four time bounds. Two other files go by the same words and are no file of
 this controller: the FIS controller's operator contract, which its `--operator`
 names ([Hardware and FIS](#hardware-and-fis)), and the operator file that the
 failover runbooks resolve their names from
-([Parameters](../runbooks/failover/README.md#parameters)), which is the file a
-prerequisite line of the game-day catalog names for a staging environment's
-accounts, hosts and principals. Before the stop request the controller refuses a run
+([Parameters](../runbooks/failover/README.md#parameters)). Before the stop request the controller refuses a run
 while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
