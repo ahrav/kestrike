@@ -115,7 +115,7 @@ pub(in crate::storage::volume) fn tenure<'s, 'a>(
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
-pub(crate) const PREFIX: u64 = 40;
+const PREFIX: u64 = 40;
 
 /// The prefix units below the delta region of [`layout`]: `FIRST_SLOT_UNIT` and three slots of three units.
 const SLOTTED: u64 = crate::failover::records::FIRST_SLOT_UNIT + 9;
@@ -1610,7 +1610,7 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
     let invalidated = entries[7].key;
     acknowledged_invalidation(&records, invalidated);
     let before = manifest(&records);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     takeover(
         &records,
@@ -1635,7 +1635,7 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
             );
             assert!(!served.contains(&invalidated));
             assert_eq!(
-                store.borrow()[..PREFIX as usize * IO_UNIT],
+                store.borrow()[..self::prefix() as usize * IO_UNIT],
                 prefix[..],
                 "the prefix is unchanged"
             );
@@ -1807,11 +1807,14 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
     let (store, entries, named, writer) = tenure_a(3);
     let records = shard_store(named, true);
     let before = manifest(&records);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     // Owner and standby lost: nothing ran on the volume. The function outside the hosts names B.
     designate(&records, Some(b_host()));
     assert_eq!(manifest(&records), before);
-    assert_eq!(store.borrow()[..PREFIX as usize * IO_UNIT], prefix[..]);
+    assert_eq!(
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
+        prefix[..]
+    );
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -1843,7 +1846,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
     // Successor C crashes after its compare-and-swap, before its preempt.
     let (store, entries, named, writer) = tenure_a(3);
     let records = shard_store(named, true);
-    let prefix = store.borrow()[..PREFIX as usize * IO_UNIT].to_vec();
+    let prefix = store.borrow()[..self::prefix() as usize * IO_UNIT].to_vec();
     let reservation = a_holds_c_registered();
     reservation
         .borrow_mut()
@@ -1873,7 +1876,10 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         before,
         "the manifest survives the crash"
     );
-    assert_eq!(store.borrow()[..PREFIX as usize * IO_UNIT], prefix[..]);
+    assert_eq!(
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
+        prefix[..]
+    );
     let mut restarting = restart_tests::Card::new();
     restarting.entries = reservation.borrow().entries.clone();
     let refused = restart_tests::restart()
@@ -1932,7 +1938,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         "the takeover keeps the manifest"
     );
     assert_eq!(
-        store.borrow()[..PREFIX as usize * IO_UNIT],
+        store.borrow()[..self::prefix() as usize * IO_UNIT],
         prefix[..],
         "no RESET, no prefix write"
     );

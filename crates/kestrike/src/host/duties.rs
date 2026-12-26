@@ -1392,6 +1392,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 WriteRefused::Tenure
                 | WriteRefused::Chain
                 | WriteRefused::Layout
+                | WriteRefused::Bounds(_)
                 | WriteRefused::Manifest
                 | WriteRefused::Store(
                     StoreError::Successor(_)
@@ -1534,7 +1535,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             Err(WriteRefused::Store(_)) => self.read = None,
             // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists.
-            Err(WriteRefused::Tenure | WriteRefused::Layout) => self.open = Open::Stopped,
+            Err(WriteRefused::Tenure | WriteRefused::Layout | WriteRefused::Bounds(_)) => {
+                self.open = Open::Stopped;
+            }
             Err(_) => {}
         }
         #[cfg(test)]

@@ -3226,7 +3226,27 @@ impl<'w> Serving<'w> {
         bounds: crate::storage::checkpoint::SuffixBounds,
         ends: &[(u64, u64)],
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
-        use crate::storage::checkpoint::tests::open_suffix;
+        self.opened(records, bounds, ends, true)
+    }
+
+    fn open_suffix_under_refused_bounds(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> bool {
+        let opened = self.opened(records, bounds, ends, false);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn opened(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+        ruled: bool,
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        use crate::storage::checkpoint::tests::{open_suffix, open_suffix_under_refused_bounds};
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3237,13 +3257,13 @@ impl<'w> Serving<'w> {
         let layout = crate::storage::warm_sim::layout();
         let mut possible = PossiblyNamed::new((self.shard, session), layout, record.checkpoint);
         let own = crate::failover::retire::Target::of(&record);
-        let opened = open_suffix(
-            &mut host,
-            &mut possible,
-            (read, own),
-            (self.storage, ends),
-            bounds,
-        )
+        let (tenure, storing) = ((read, own), (self.storage, ends));
+        let opened = match ruled {
+            true => open_suffix(&mut host, &mut possible, tenure, storing, bounds),
+            false => {
+                open_suffix_under_refused_bounds(&mut host, &mut possible, tenure, storing, bounds)
+            }
+        }
         .0;
         match opened {
             Ok((_, opened)) => {

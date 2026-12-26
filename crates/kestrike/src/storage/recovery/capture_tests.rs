@@ -1954,7 +1954,13 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     };
     assert_eq!(
         (floor.check_floor(), floor.check_created()),
-        (Ok(()), Err(LayoutRefusal::NoDeltaBlock { units: 16 })),
+        (
+            Ok(()),
+            Err(LayoutRefusal::TooFewDeltaBlocks {
+                units: 16,
+                least: 22
+            })
+        ),
         "premise: the layout stands at its floor"
     );
     let few = Layout { slots: 2, ..floor };
@@ -1971,7 +1977,7 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     ];
     for (name, bound, proves) in rows {
         assert_eq!(
-            bound.check_created().is_ok(),
+            bound.check_floor().is_ok() && delta_blocks(&bound) > 0,
             proves,
             "{name}: premise: {bound:?}"
         );
