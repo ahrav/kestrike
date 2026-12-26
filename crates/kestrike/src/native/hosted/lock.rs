@@ -608,7 +608,7 @@ impl<T: Timer> Shared<T> {
                 Report::Admitted {
                     started,
                     admitted_us,
-                } => (!table.admitted(started, admitted_us)).then_some(Report::Admitted {
+                } => (!table.admitted(started, admitted_us)).then(|| Report::Admitted {
                     started,
                     admitted_us,
                 }),
@@ -628,7 +628,7 @@ impl<T: Timer> Shared<T> {
                     }
                 }
                 Report::Retired { started } => {
-                    (!table.retired(started)).then_some(Report::Retired { started })
+                    (!table.retired(started)).then(|| Report::Retired { started })
                 }
             };
             if let Some(report) = back {
