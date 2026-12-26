@@ -23,7 +23,7 @@ fn passing(config: &Config) -> Report {
     report
 }
 
-fn taken(report: &Report) -> Vec<(u32, u64)> {
+pub(super) fn taken(report: &Report) -> Vec<(u32, u64)> {
     let mut taken: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
         .filter(|attempt| attempt.refused.is_none())
         .map(|attempt| (attempt.shard, attempt.host))
@@ -53,7 +53,7 @@ fn hosted(config: &Config) -> (Fleet<'_>, Draws) {
 }
 
 /// `config`'s seeded fleet under its scenario's fault script, before its hosts start, and its recording draws.
-fn hosted_unstarted(config: &Config) -> (Fleet<'_>, Draws) {
+pub(super) fn hosted_unstarted(config: &Config) -> (Fleet<'_>, Draws) {
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
     (seeded.expect("a recorded topology"), draws)
