@@ -506,8 +506,9 @@ fn run_scene(
 }
 
 /// A start's words give every field of the bring-up cases' configuration,
-/// and each step refuses a missing, repeated, unknown or malformed word and
-/// a state directory or mappings file that is no absolute path.
+/// and each step refuses a missing, repeated, unknown or malformed word, a
+/// deadline word of zero and a state directory or mappings file that is no
+/// absolute path.
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -583,6 +584,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--engine-bytes", "16M"),
         ("--port", "70000"),
         ("--recovery-ms", "1s"),
+        // A watched deadline of zero, which each of the two words refuses as the hosted configuration refuses its field.
+        ("--recovery-ms", "0"),
+        ("--teardown-ms", "0"),
         ("--no-iommu", "maybe"),
     ] {
         let refused = with(name, value).expect_err("a word outside its grammar");
@@ -623,10 +627,11 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 }
 
 /// Each value a word admits gives its own field: the largest batch, the
-/// 1 GiB page, a host that may run without an IOMMU, each pool kind by its
-/// name, the receive ring's bound from the packet receive pool wherever it
-/// stands among the pools and zero where the words name none, and the
-/// peers in the order given.
+/// 1 GiB page, a host that may run without an IOMMU, one millisecond for
+/// each of the two deadlines, the least value their words state, each pool
+/// kind by its name, the receive ring's bound from the packet receive pool
+/// wherever it stands among the pools and zero where the words name none,
+/// and the peers in the order given.
 #[test]
 fn each_admitted_value_of_a_word_gives_its_own_field() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -634,12 +639,16 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
         ("--batch", "65535"),
         ("--page", "1G"),
         ("--no-iommu", "allowed"),
+        ("--recovery-ms", "1"),
+        ("--teardown-ms", "1"),
     ];
     let (_, start) = start_with("serve", state, ROUTED, &changed);
     assert_eq!(start.batch, 65535);
     assert_eq!(start.page, HugepageSize::OneGiB);
     assert!(start.dma.allow_no_iommu);
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
+    assert_eq!(start.recovery, Duration::from_millis(1));
+    assert_eq!(start.teardown, Duration::from_millis(1));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
@@ -4846,11 +4855,13 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// alone and an end record that reads no stage: more than one peer, a base
 /// port whose source ports pass the port numbers, a relative hugepage
 /// directory, a budget of one byte, which the entries' debit passes, no
-/// `read-response` pool, a recovery or a teardown deadline of zero, and a
+/// `read-response` pool, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. A
+/// deadline word of zero is no row here: the words' reader refuses it, so
+/// it reaches no check of the configuration.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4866,7 +4877,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
+    let rows: [(&str, Words, &str, &str); 10] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "a shard number of zero",
@@ -4928,18 +4939,6 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
-        ),
-        (
-            "a recovery deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
-            "unstarted",
-            "Config(Recovery)",
-        ),
-        (
-            "a teardown deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
-            "unstarted",
-            "Config(Teardown)",
         ),
         (
             "no valid arena",

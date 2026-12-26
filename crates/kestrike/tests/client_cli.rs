@@ -419,7 +419,8 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// on standard output and leaves the state directory it names as it was,
 /// the records an earlier start left there byte for byte: no
 /// first word, an unknown step, a start without one of its words, with an
-/// unknown word, with a word outside its grammar or with words behind `--`,
+/// unknown word, with a word outside its grammar, with a deadline word of
+/// zero or with words behind `--`,
 /// a stop without its words, and a check with a word it does not take or
 /// with a state directory that is no absolute path.
 #[test]
@@ -597,6 +598,13 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let mut malformed = good.clone();
     malformed[at + 1] = "4K".as_ref();
     lines.push(malformed);
+    // A start whose recovery or teardown deadline is zero: the word is refused where it is read, ahead of the locks and of the earlier start's records.
+    for deadline in ["--recovery-ms", "--teardown-ms"] {
+        let mut zero = good.clone();
+        let word = good.iter().position(|word| *word == deadline).unwrap();
+        zero[word + 1] = "0".as_ref();
+        lines.push(zero);
+    }
     let mut behind = start("start-fail", &dir, &mappings);
     behind.extend(["--", "true"].map(OsStr::new));
     lines.push(behind);
