@@ -170,7 +170,10 @@ pub fn run(options: &Watch) -> u8 {
     };
     while !signal::stopping() {
         match watcher.cycle() {
-            Ok(line) => println!("{line}"),
+            // The cycle retains its outcome if the stdout write fails.
+            Ok(line) => {
+                let _ = writeln!(std::io::stdout().lock(), "{line}");
+            }
             Err(Failure::Start(error)) => {
                 eprintln!("sim-host watch: {error}");
                 return 2;

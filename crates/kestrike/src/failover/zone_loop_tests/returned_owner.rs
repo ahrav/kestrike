@@ -154,31 +154,58 @@ fn a_nomination_that_ended_leaves_no_end_awaited_under_a_fence_bound_below_the_s
     assert_eq!(standing.first(), Some(&40), "a standing nomination");
 }
 
+fn ended_owner() -> (Cell, Host, Host) {
+    let (mut cell, owner, standby) = cell();
+    cell.drops = false;
+    cell.lose(owner.get());
+    nominated_tick(&mut cell, standby, Some(WINDOW));
+    let held = cell.volume(1);
+    assert!(held.ended(owner) && held.deposed(owner).is_none());
+    (cell, owner, standby)
+}
+
+fn marked_at_the_third_host_s_end(
+    (mut cell, owner, standby): (Cell, Host, Host),
+    age_us: Option<u64>,
+) -> bool {
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    let row = format!("a refusal of age {age_us:?}");
+    let (mut marked, mut alarms) = (Vec::new(), 0);
+    for _ in 0..120 {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, age_us);
+        if outcomes.iter().any(advanced_end(third)) {
+            marked.push(cell.volume(1).deposed(owner).is_some());
+        }
+        alarms += usize::from(outcomes.iter().any(alarmed(third, Reason::Fence)));
+    }
+    assert_eq!((marked.len(), alarms), (1, 0), "{row}");
+    let held = cell.volume(1);
+    assert!(held.fenced(third) && held.deposed(owner).is_some(), "{row}");
+    cell.clean();
+    marked[0]
+}
+
+const REFUSALS: [Option<u64>; 3] = [None, Some(5 * WINDOW), Some(61 * S)];
+
 #[test]
 fn a_third_host_behind_the_owner_s_mark_is_ended_and_marked_with_no_standing_nomination() {
-    for age_us in [None, Some(5 * WINDOW), Some(61 * S)] {
-        let (mut cell, owner, standby) = marked_owner();
-        let third = free_host(&cell, &[]);
-        attach(&mut cell, third);
-        let row = format!("a refusal of age {age_us:?}");
-        let (mut ends, mut alarms) = (0, 0);
-        for _ in 0..120 {
-            let (_, outcomes) = nominated_tick(&mut cell, standby, age_us);
-            ends += usize::from(outcomes.iter().any(advanced_end(third)));
-            alarms += usize::from(outcomes.iter().any(alarmed(third, Reason::Fence)));
-        }
-        assert_eq!((ends, alarms), (1, 0), "{row}");
-        let held = cell.volume(1);
-        assert!(held.fenced(third) && held.deposed(owner).is_some(), "{row}");
-        cell.clean();
+    for age_us in REFUSALS {
+        let marked = marked_at_the_third_host_s_end(marked_owner(), age_us);
+        assert!(marked, "a refusal of age {age_us:?}");
+    }
+}
+
+#[test]
+fn a_third_host_is_ended_ahead_of_the_mark_of_an_ended_owner_with_no_standing_nomination() {
+    for age_us in REFUSALS {
+        let marked = marked_at_the_third_host_s_end(ended_owner(), age_us);
+        assert!(!marked, "a refusal of age {age_us:?}");
     }
 }
 
 #[test]
 fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_measured_report() {
-    let (mut cell, _, standby) = marked_owner();
-    let third = free_host(&cell, &[]);
-    attach(&mut cell, third);
     let other = |change: fn(&mut VolumeEntry)| {
         move |cell: &Cell| {
             let mut entry = nomination(cell, FRESH_US);
@@ -206,24 +233,40 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
             Box::new(other(|entry| entry.named = Some(false))),
         ),
     ];
-    for (row, entries) in rows {
-        for _ in 0..4 {
-            let entries = entries(&cell);
-            let survey = cell.survey_of(|number| match number == standby.get() {
-                true => entries.clone(),
-                false => Vec::new(),
-            });
-            assert!(!plans_end(&survey, third), "{row}");
-            cell.actuate(&survey);
-            cell.after_actuate();
+    for marked in [true, false] {
+        let (mut cell, owner, standby) = match marked {
+            true => marked_owner(),
+            false => ended_owner(),
+        };
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        for (row, entries) in &rows {
+            let row = format!("the owner marked {marked}: {row}");
+            for _ in 0..4 {
+                let entries = entries(&cell);
+                let survey = cell.survey_of(|number| match number == standby.get() {
+                    true => entries.clone(),
+                    false => Vec::new(),
+                });
+                assert!(!plans_end(&survey, third), "{row}");
+                cell.actuate(&survey);
+                cell.after_actuate();
+            }
         }
+        let row = format!("the owner marked {marked}");
+        let nominate = |cell: &mut Cell| nominated_tick(cell, standby, None).0;
+        cell.ends = false;
+        let measured = nominate(&mut cell);
+        assert!(plans_end(&measured, third), "{row}: a measured report");
+        cell.silent.push(standby.get());
+        let kept = cell.fixture.world.reports.remove(&standby).unwrap();
+        let unread = nominate(&mut cell);
+        assert_eq!(verdict_of(&unread, standby), HostEvidence::Live);
+        assert!(!plans_end(&unread, third), "{row}: an unmeasured report");
+        cell.fixture.world.reports.insert(standby, kept);
+        let again = nominate(&mut cell);
+        assert_eq!(verdict_of(&again, standby), HostEvidence::Live);
+        assert!(!plans_end(&again, third), "{row}: the same report again");
+        assert_eq!(cell.volume(1).deposed(owner).is_some(), marked, "{row}");
     }
-    let nominate = |cell: &mut Cell| nominated_tick(cell, standby, None).0;
-    cell.ends = false;
-    assert!(plans_end(&nominate(&mut cell), third), "a measured report");
-    cell.silent.push(standby.get());
-    cell.fixture.world.reports.remove(&standby);
-    let unread = nominate(&mut cell);
-    assert_eq!(verdict_of(&unread, standby), HostEvidence::Live);
-    assert!(!plans_end(&unread, third), "an unmeasured report");
 }
