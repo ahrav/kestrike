@@ -1503,6 +1503,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// (SPARE-CLOSES-ATTACH).
     /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
     /// (BIND-LISTED).
+    /// `record_standby` returns [`ReconcileError::Conflict`] when the [`Attach::reserving`] result differs from
+    /// [`Attach::Open`], or when the owner has no live attach and `attach_fits` returns false.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -4016,7 +4018,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.storable()
 }
 
-fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
+pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
     shared(record)?;
     if record.active != volume {
         return Err(ReconcileError::Conflict);

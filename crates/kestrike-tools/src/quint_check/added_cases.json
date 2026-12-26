@@ -34,6 +34,7 @@
 {"family": "tenure", "name": "tenure-mutant-reclaim-arm-register-ignores-decided-preempt", "after": "tenure-run-armRegisterWaitsOutDecidedPreempt-reached", "outcome": "violation EndedPreemptSparesLiveAttach", "shard": 0},
 {"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt", "after": "tenure-mutant-reclaim-arm-register-ignores-decided-preempt", "outcome": "ok reclaimSafety", "shard": 0},
 {"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt", "after": "tenure-reclaim-afterDecidedPreempt", "outcome": "violation EndedPreemptSparesLiveAttach", "shard": 1},
-{"family": "tenure", "name": "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision", "after": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt", "outcome": "violation unreached", "shard": 1}
+{"family": "tenure", "name": "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision", "after": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt", "outcome": "violation unreached", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value", "outcome": "violation ClearIsAdmitted", "shard": 1}
 ]
 }
