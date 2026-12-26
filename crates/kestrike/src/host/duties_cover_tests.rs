@@ -1412,3 +1412,62 @@ fn a_store_that_answers_no_page_write_takes_sixteen_requests_and_then_one_a_view
         assert!(pair[1] - pair[0] >= SLOW_VIEW_US, "{times:?}");
     }
 }
+
+fn answered_to_one_peer() -> (usize, u64) {
+    use crate::host::serve::loop_tests::ROUND_CAP;
+    use crate::net::SessionState;
+    use crate::storage::store_tests::PAGES;
+    PAGES.with(|count| count.set(16));
+    ROUND_CAP.with(|cap| cap.set(20_000));
+    staged(|mut stage| {
+        let (mut duties, _) = page_duties(&stage);
+        duties.page_at = u64::MAX;
+        let (mut sent, mut answered) = (0_u64, 0_usize);
+        let dropped = Cell::new(0);
+        let (mut jobs, settled) = (0, Cell::new(None::<u64>));
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                while client.take_invalidated().is_some() {
+                    answered += 1;
+                }
+                for _ in 0..4 {
+                    if sent < 64 && client.invalidate(numbered(sent).0, 3, 5).is_ok() {
+                        sent += 1;
+                    }
+                }
+                if settled.get().is_some_and(|at| turn > at + 200) {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if owner.held_invalidations() == 64 && duties.page_at == u64::MAX {
+                    duties.page_at = 0;
+                }
+                let before = duties.paging;
+                let exit = duties.turn(owner, now);
+                jobs += usize::from(!before && duties.paging);
+                dropped.set(owner.serve_report().dropped_replies);
+                if jobs > 0 && owner.held_invalidations() == 0 && settled.get().is_none() {
+                    settled.set(Some(now / ROUND_US));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(jobs, 1, "one page job carries the sixteen pages");
+        (answered, dropped.get())
+    })
+}
+
+#[test]
+fn sixteen_pages_that_acknowledge_64_pairs_of_one_peer_in_one_turn_answer_every_pair() {
+    use crate::net::owner_drain_tests::{Plant, with_plant};
+    assert_eq!(crate::net::owner_tests::OWNER.serve.replies, 8);
+    assert_eq!(answered_to_one_peer(), (64, 0));
+    let unkept = with_plant(Plant::RefusedAnswerDropped, answered_to_one_peer);
+    assert_eq!(unkept.0, 8, "the answers a ring of 8 takes in the turn");
+}
