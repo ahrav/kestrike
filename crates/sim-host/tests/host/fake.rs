@@ -214,6 +214,16 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
+    // `findings.stop` starts a shell that inherits this command's output
+    // pipes and sends SIGTERM to the caller half a second later. The shell
+    // keeps the pipes open for another 0.2 seconds, delaying EOF.
+    if case.join("findings.stop").exists() {
+        let caller = std::os::unix::process::parent_id().to_string();
+        std::process::Command::new("sh")
+            .args(["-c", "sleep 0.5; kill -TERM \"$0\"; sleep 0.2", &caller])
+            .spawn()
+            .expect("the shell starts");
+    }
     0
 }
 

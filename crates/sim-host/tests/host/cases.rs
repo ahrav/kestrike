@@ -727,6 +727,10 @@ pub const CASES: &[(&str, fn())] = &[
         "retire_starts_no_child_behind_a_stop_request",
         retire_starts_no_child_behind_a_stop_request,
     ),
+    (
+        "retire_starts_no_dispose_behind_a_stop_that_follows_its_listing",
+        retire_starts_no_dispose_behind_a_stop_that_follows_its_listing,
+    ),
 ];
 
 const SIM_HOST: &str = env!("CARGO_BIN_EXE_sim-host");
@@ -4231,7 +4235,21 @@ fn linked_archive(case: &Case) -> Vec<u8> {
 
 fn each_refused_download_leaves_no_final_directory() {
     type Damage = fn(&mut Case, &str);
-    let variants: [(&str, Damage, &str); 8] = [
+    let variants: [(&str, Damage, &str); 9] = [
+        (
+            "archive-mode",
+            |case, build| {
+                let source = case.dir.join("sources/open");
+                fs::create_dir_all(source.join("archive")).expect("the archive directory");
+                fs::set_permissions(source.join("archive"), fs::Permissions::from_mode(0o755))
+                    .expect("its mode");
+                fs::write(source.join("archive/build"), "one").expect("the build record");
+                fs::write(source.join("archive/worker"), "worker").expect("the worker");
+                let tar = tar_of(&source, "archive");
+                case.put(&format!("builds/{build}/archive.tar"), &tar);
+            },
+            "archive has mode 755, and campaign takes an archive directory of mode 700 alone",
+        ),
         (
             "link",
             |case, build| {
@@ -10414,6 +10432,32 @@ fn retire_exits_2_where_the_listing_document_cannot_be_written() {
     assert!(
         printed.starts_with("sim-host retire: standard output: "),
         "the refusal names standard output: {printed}"
+    );
+}
+
+fn retire_starts_no_dispose_behind_a_stop_that_follows_its_listing() {
+    let case = Case::new("retire-stopped-behind-listing");
+    let (first, old, confirm) = moved_state(&case);
+    fs::write(case.dir.join("findings.stop"), "").expect("a stop behind the listing's exit");
+    let ended = retire(&case, &first, Some((old.as_str(), "f1")));
+    let printed = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(
+        (ended.status.code(), ended.stdout.as_slice()),
+        (Some(2), &[][..]),
+        "a dispose that starts behind a stop leaves its write unknown: {printed}"
+    );
+    assert_eq!(
+        printed,
+        "sim-host retire: a stop was requested, so no command of the build was started\n"
+    );
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose started behind the stop"
+    );
+    assert_eq!(
+        fs::read_dir(&confirm).expect("the confirm state").count(),
+        0,
+        "a disposition was written behind the stop"
     );
 }
 

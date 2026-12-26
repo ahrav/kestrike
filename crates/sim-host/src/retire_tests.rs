@@ -741,6 +741,10 @@ fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_disp
             "holds no one row of finding f1",
         ),
         (
+            json!({"findings": [{"id": "f2", "dispositions": []}], "release_blockers": []}),
+            "holds no one row of finding f1",
+        ),
+        (
             json!({"findings": [{"id": "f1", "dispositions": []},
                                 {"id": "f1", "dispositions": []}],
                    "release_blockers": []}),
@@ -767,12 +771,17 @@ fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_disp
         assert_eq!((out.as_str(), err.as_str()), ("", ""), "{listed}");
         assert_eq!(fixture.started(), listings, "{listed}: dispose started");
     }
-    fixture.history("f1", &json!([]));
+    let beside = json!({
+        "findings": [{"id": "f2", "resolved": true, "dispositions": [blocker, resolved]},
+                     {"id": "f1", "resolved": false, "dispositions": []}],
+        "release_blockers": [],
+    });
+    std::fs::write(fixture.state.join("history"), beside.to_string()).expect("the listing");
     let (ended, out, _) = fixture.run(Some((&campaign, "f1")));
     assert_eq!(
         (ended, out.as_str()),
         (Ok(0), "the disposition\n"),
-        "the history the call names"
+        "the history the call names, behind the row of another finding"
     );
     assert_eq!(fixture.started().len(), listings.len() + 2);
     fixture.history("f1", &json!([blocker]));

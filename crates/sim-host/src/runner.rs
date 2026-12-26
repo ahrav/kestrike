@@ -3474,6 +3474,8 @@ mod tests {
                 Ok(())
             }),
         });
+        std::fs::remove_file(build::record(&dir, &fetched.build))
+            .expect("the record leaves, as under a fetch that replaces the tree");
         runner.compose().expect("the stint composes");
         let kept = runner.fetched.clone();
         release.send(()).expect("the fetch returns");
@@ -4062,6 +4064,11 @@ mod tests {
         assert!(
             fetch_starts(&mut runner),
             "the fetch starts when the confirm has ended"
+        );
+        assert_eq!(
+            health_record(&dir).fetch_error,
+            None,
+            "the record names the wait of a fetch that has started"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

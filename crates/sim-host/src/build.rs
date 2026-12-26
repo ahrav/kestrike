@@ -120,9 +120,11 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Stamp {
 /// A file whose metadata is unchanged since its last digest is not read
 /// again.
 fn digest(path: &Path, bound: u64) -> Result<String, String> {
-    digest_with(path, bound, |file, length| {
-        file::sha256_open(&mut std::io::Read::take(file, length))
-    })
+    digest_with(path, bound, hashed)
+}
+
+fn hashed(file: &fs::File, length: u64) -> std::io::Result<String> {
+    file::sha256_open(&mut std::io::Read::take(file, length))
 }
 
 /// `digest_with` passes `hash` the open file and its byte length from the
@@ -991,6 +993,21 @@ mod tests {
             fs::set_permissions(shared, fs::Permissions::from_mode(0o700)).expect("the mode");
             assert_eq!(super::verify_recorded(&state, &build), Ok(commit.clone()));
         }
+        let record = super::record(&state, &build);
+        let kept = fs::read(&record).expect("the commit record");
+        fs::remove_file(&record).expect("the record leaves");
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o775)).expect("the mode");
+        assert_eq!(
+            super::verify_recorded(&state, &build),
+            Err(format!(
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 writable by its group or other users",
+                tree.display()
+            )),
+            "the record is read in a directory that another user can write"
+        );
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o700)).expect("the mode");
+        crate::file::replace(&record, &kept).expect("the commit record");
         let moved = state.join("moved");
         fs::rename(&archive, &moved).expect("the archive moves aside");
         std::os::unix::fs::symlink(&moved, &archive).expect("a link at the archive");
@@ -1050,9 +1067,13 @@ mod tests {
         let dir = scratch("digest-changed");
         let path = dir.join("campaign");
         crate::file::replace(&path, b"binary").expect("the file");
-        let read = |file: &fs::File, length: u64| {
-            crate::file::sha256_open(&mut std::io::Read::take(file, length))
-        };
+        let read = super::hashed;
+        let opened = fs::File::open(&path).expect("the file opens");
+        assert_eq!(
+            read(&opened, 3).expect("the read"),
+            crate::file::sha256(b"bin"),
+            "the read passes the length of the file's first status"
+        );
         let changed = Err(format!("{} changed while it was read", path.display()));
         // Backdating the modification time makes the same-length rewrite
         // detectable even on filesystems with coarse timestamps.
