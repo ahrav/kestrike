@@ -377,7 +377,7 @@ mod pmull {
             )
         };
     }
-    // A whole span's passes alternate between two sets of registers, so one pass gathers while the pass before it multiplies and a multiplication enters the processor's window with its factors under way: an even pass keeps its factors in v16 to v19, v24 and v25.
+    // A stride's passes alternate between two sets of registers, so one pass gathers while the pass before it multiplies and a multiplication enters the processor's window with its factors under way: an even pass keeps its factors in v16 to v19, v24 and v25.
     macro_rules! gather_a {
         ($first:literal, $second:literal) => {
             gather!(
@@ -493,7 +493,7 @@ mod pmull {
             }
         }
 
-        /// Adds the one pair `data`, under the masks `mask`, to the open span's sums.
+        /// Adds the one pair `data`, under the masks `mask`, to the open span's sums; the caller counts the pair.
         #[inline]
         #[target_feature(enable = "neon,aes")]
         fn pair(&mut self, data: &[u8; PAIR], mask: &[u8; PAIR]) {
@@ -512,7 +512,7 @@ mod pmull {
             self.middle[0] = veorq_u8(self.middle[0], veorq_u8(cross, other));
         }
 
-        /// Adds `count` passes of two pairs, 64 bytes at `data` under the 64 bytes at `masks` each, to the open span's sums, in one assembly loop of [`pass!`].
+        /// Adds `count` passes of two pairs, 64 bytes at `data` under the 64 bytes at `masks` each, to the open span's sums, in one assembly loop that gathers a pass and multiplies it.
         ///
         /// # Safety
         ///
@@ -604,7 +604,7 @@ mod pmull {
             }
         }
 
-        /// Closes the open span: the accumulator's four half products with `H` join the span's sums, which reduce once to the new accumulator, in one assembly block of 19 vector instructions that sum two values each.
+        /// Closes the open span: the accumulator's four half products with `H` join the span's sums, which reduce once to the new accumulator, in one assembly block of 20 vector instructions whose sums are two-way `eor` alone.
         ///
         /// The reduction is (low + middle·x^64 + high·x^128)·x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, in two carry-less multiplications by [`P1`]. With T0 to T3 the sum's 64-bit limbs, x^-64 = x^64 + P1 gives T·x^-64 = (T1 + V0) + (T2 + V1 + T0)·x^64 + T3·x^128 for V = T0·P1, and the same step on that sum with W = (T1 + V0)·P1 gives the result (T2 + V1 + T0 + W0) + (T3 + W1 + T1 + V0)·x^64. V starts from `low`, whose low half is T0, beside the limbs' sums.
         #[inline]

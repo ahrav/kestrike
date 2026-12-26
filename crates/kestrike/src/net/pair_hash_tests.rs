@@ -71,7 +71,7 @@ fn key(masks: &[(usize, [u8; 16])], h: [u8; 16]) -> [u8; PAIR_KEY_LEN] {
     key
 }
 
-/// The vector engine takes whole 1,024-byte strides without a branch and the rest of a span 64 bytes a pass, and a span closes at 2,048 bytes, so lengths 0 to 1100 give empty bodies, a partial last pair, an odd pair behind the passes and a whole stride; 1984 to 2120 give the bytes around a span's close; and the longer ones give two to four spans with a byte less and a byte more.
+/// The vector engine takes whole 1,024-byte strides without a branch and the rest of a span 64 bytes a pass, and a span closes at 2,048 bytes, so lengths 0 to 1100 give empty bodies, a partial last pair, an odd pair behind the passes and a whole stride; 1984 to 2120 give the bytes around a span's close; and the longer ones give two to four spans with a byte less and a byte more. A body under 1,024 bytes whose second slice is empty takes the engine's short entry, pair by pair, which the split at the body's length reaches; every other split takes the entry of the passes.
 #[test]
 fn both_engines_match_the_definition_at_every_length_and_split() {
     let mut rng = SplitMix64::new(0x0BA1_7000);
