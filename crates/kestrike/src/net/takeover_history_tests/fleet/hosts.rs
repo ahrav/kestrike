@@ -234,6 +234,12 @@ pub(crate) enum Scenario {
     /// The planned handoff of [`Scenario::PlannedHandoff`] under one fault cell of
     /// [`super::handoff_faults::HandoffFault`].
     HandoffFault(super::handoff_faults::HandoffFault),
+    /// The scenario combines [`Scenario::PlannedHandoff`] with a release wave.
+    /// Each host sets its agent's staleness bound to [`STALE_ROUNDS`](super::waves::STALE_ROUNDS) rounds.
+    HandoffWave {
+        /// `control_handoff` returns early while fewer than `round` rounds have passed since the hosts started.
+        round: u8,
+    },
     /// H5, standby of s2 and s4, crashes; once the loop reserved a replacement standby, zone 1's control plane goes
     /// down for [`PLANE_ROUNDS`](super::degraded::PLANE_ROUNDS) rounds, and H0 crashes inside the outage.
     PlaneOutage,
@@ -483,6 +489,7 @@ impl Scenario {
             Self::PlannedHandoff => 63,
             Self::PlannedHandoffEnded => 64,
             Self::HandoffFault(_) => 65,
+            Self::HandoffWave { .. } => 66,
             Self::Handoff => 34,
             Self::HandoffEnded => 35,
             Self::PastTarget => 36,
@@ -517,6 +524,7 @@ impl Scenario {
             Self::Wave { hosts } => hosts,
             Self::WaveCase(case) => case.code(),
             Self::HandoffFault(fault) => fault.code(),
+            Self::HandoffWave { round } => round,
             Self::Restart(cell) => cell.code(),
             Self::Takeover(cell) => cell.code(),
             Self::Successive(cell) => cell.code(),
@@ -695,7 +703,7 @@ impl Scenario {
     /// Whether the scenario runs the planned handoff, and whether its target's attach ends inside the transfer.
     pub(crate) fn hands_off(self) -> Option<bool> {
         match self {
-            Self::PlannedHandoff | Self::HandoffFault(_) => Some(false),
+            Self::PlannedHandoff | Self::HandoffFault(_) | Self::HandoffWave { .. } => Some(false),
             Self::PlannedHandoffEnded => Some(true),
             _ => None,
         }
@@ -714,6 +722,7 @@ impl Scenario {
         match self {
             Self::Wave { hosts } => Some((hosts, None)),
             Self::WaveCase(case) => Some((case.hosts(), Some(case))),
+            Self::HandoffWave { .. } => Some((1, None)),
             _ => None,
         }
     }
@@ -835,6 +844,7 @@ impl Scenario {
             Self::Cycles => verdict != "untouched shards",
             Self::Wave { .. }
             | Self::WaveCase(_)
+            | Self::HandoffWave { .. }
             | Self::EarlierFormat { .. }
             | Self::StandbyAcrossFlip => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
@@ -882,7 +892,8 @@ impl Scenario {
             | Self::PastTarget
             | Self::Wave { .. }
             | Self::PlannedHandoff
-            | Self::PlannedHandoffEnded => Vec::new(),
+            | Self::PlannedHandoffEnded
+            | Self::HandoffWave { .. } => Vec::new(),
             // The operator's act follows loop 0's survey and no trigger of the script: `Fleet::flip_across`.
             Self::StandbyAcrossFlip => Vec::new(),
             Self::HandoffFault(super::handoff_faults::HandoffFault::TargetDies) if !planted => {
@@ -3308,6 +3319,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             super::waves::handoff_witnesses(report)
         }
         Scenario::HandoffFault(fault) => super::waves::fault_witnesses(report, fault),
+        Scenario::HandoffWave { .. } => super::waves::behind_witnesses(report),
         Scenario::SharedStall => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
@@ -4112,6 +4124,9 @@ impl<'c> Fleet<'c> {
         let mut agent = agent.expect("the fleet's agent bounds");
         if let Some(grace) = self.grace_us.or_else(super::ended::grace) {
             agent.set_restart_grace(grace);
+        }
+        if matches!(self.config.scenario, Scenario::HandoffWave { .. }) {
+            agent.set_stale(super::waves::STALE_ROUNDS * ROUND_US);
         }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
