@@ -997,11 +997,11 @@ mod format_words {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
-        let [present, target, command] =
-            match options(["--present", "--target", "--command"], args) {
-                Ok(values) => values,
-                Err(message) => return refused(format!("{message}; {COMPARE}")),
-            };
+        let [present, target, command] = match options(["--present", "--target", "--command"], args)
+        {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {COMPARE}")),
+        };
         let (Some(present), Some(target)) = (present, target) else {
             return refused(format!("--present and --target are required; {COMPARE}"));
         };
