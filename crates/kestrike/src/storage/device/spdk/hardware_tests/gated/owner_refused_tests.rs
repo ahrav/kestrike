@@ -1,4 +1,11 @@
-use super::{Ending, HANDED, LANE_UNWOUND, Stopped, ended_of, refused};
+use super::super::owner_tests::{
+    Doubled, PATTERN, Run, local_file, rig, shape, shard_record, tenured_by, widened,
+};
+use super::{
+    AtomicBool, BOUNDS, Ending, HANDED, LANE_UNWOUND, Opened, Pattern, Put, Stopped, TestPlatform,
+    VolumeRecord, commands, ended_of, refused, sizing,
+};
+use crate::bind::authority_tests::owner_setup;
 use crate::failover::report::Phase;
 use crate::failover::restart::tests::volume_id;
 use crate::failover::retire::Target;
@@ -136,5 +143,104 @@ fn an_accepted_tenure_whose_store_lane_s_end_unwound_is_no_clean_tenure() {
     assert_eq!(
         ended_of(&Exit::Deposed, false, false).as_deref(),
         Some("Exit::Deposed")
+    );
+}
+
+/// The preparation holds the volume record it surveys to the layout its seeded arm built the storage for. On an
+/// empty store the tenure builds its storage for the sized layout, checks the pool on it and seeds the records;
+/// the start record's publish that names the seeded records stands between the seed's write and the survey's read.
+/// Inside that publish a second client of the store replaces the volume record with the layout of a longer
+/// pattern: the same slots, slot size and entry cap and a larger prefix, which the layout check accepts. The
+/// store's replace refuses a successor of another layout, so that client writes by the store's exact-version
+/// write with no successor rule. The tenure ends refused `sizing-carried`, with both layouts in its reason, ahead
+/// of every write of the fresh sequence: the shard record holds no attempt and the volume record no pair, no
+/// driver started, and the host-local record's file stands as it stood.
+///
+/// The tenure runs under a stop request that stands from its start, which the preparation does not read. A
+/// preparation that passes the replaced record leaves a tenure whose open is never accepted and that turns until
+/// a stop: under the request such a tenure ends at once, and the assertions below judge its code and what its
+/// sequence wrote.
+#[test]
+fn a_volume_record_replaced_between_the_seed_and_the_survey_is_refused_ahead_of_the_fresh_sequence()
+{
+    let setup = owner_setup();
+    let built = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS)
+        .unwrap()
+        .layout;
+    let longer = Pattern {
+        fills: 100 - PATTERN.invalidations,
+        ..PATTERN
+    };
+    let relaid = sizing::sized(&widened(&shape()), longer, &BOUNDS)
+        .unwrap()
+        .layout;
+    assert!(
+        relaid.units > built.units && sizing::carried(&relaid, &built).is_ok(),
+        "premise: the layout check accepts the replacing layout, whose prefix is larger"
+    );
+    let volume = volume_id();
+    let (client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    let client = std::sync::Mutex::new(client);
+    let replaced = std::sync::Mutex::new(None);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        let seeded = |start: serde_json::Value| {
+            (start["seeded"].as_array()).is_some_and(|seeded| !seeded.is_empty())
+        };
+        let names_the_seeded =
+            name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(seeded);
+        if names_the_seeded && replaced.lock().unwrap().is_none() {
+            let mut client = client.lock().unwrap();
+            let written = client.read_volume(volume).and_then(|read| {
+                let next = VolumeRecord {
+                    layout: relaid,
+                    ..read.value().clone()
+                };
+                client.replace_without_successor_rule(&read, next)
+            });
+            let written = written.map(|read| read.value().layout);
+            *replaced.lock().unwrap() = Some(written.map_err(|error| format!("{error:?}")));
+        }
+        commands::put(dir, name, bytes, form)
+    };
+    let local = local_file(&setup);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let requested = AtomicBool::new(true);
+    let run = Run {
+        publish: &publish,
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        replaced.into_inner().unwrap(),
+        Some(Ok(relaid)),
+        "premise: the volume record was replaced behind the seed's write: {tenured:?}"
+    );
+    let mut client = client.into_inner().unwrap();
+    let recorded = client.read_volume(volume).unwrap();
+    let wrote = (
+        shard_record(&setup).attempts,
+        recorded.value().pairs.len(),
+        (drivers.get(), rig.stops, rig.contained),
+        local_file(&setup) != local,
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), wrote),
+        (Opened::Refused, "sizing-carried", (0, 0, (0, 0, 0), false)),
+        "the refusal's code, and of the fresh sequence the shard record's attempts, the volume record's pairs, \
+         the driver's starts, stops and containments, and a host-local record's file installed anew: \
+         {tenured:?}"
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains(&format!("{relaid:?}")) && reason.contains(&format!("{built:?}")),
+        "the reason names the recorded layout and the built one: {tenured:?}"
+    );
+    assert_eq!(
+        recorded.value().layout,
+        relaid,
+        "the volume record stands as it was replaced"
     );
 }
