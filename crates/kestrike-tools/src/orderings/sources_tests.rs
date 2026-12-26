@@ -10735,6 +10735,44 @@ fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification()
     }
 }
 
+/// A lone carriage return in a reached file keeps the root's stop, and the file's path
+/// attributes are placed all the same, so the escape on its first line ends the
+/// classification: a walk that returns the stop as soon as it finds the carriage return reads
+/// the stop where the target leaves the checkout. With the target inside the checkout the
+/// same file keeps the stop: a walk that passes over the carriage return excludes the leaf. A
+/// line comment runs across a lone carriage return to the line feed, so an attribute's words
+/// behind one are comment: a walk that reads the carriage return as a line's end places a
+/// target that no declaration loads and ends with the error.
+#[test]
+fn a_reached_file_that_holds_a_lone_carriage_return_has_its_path_attributes_placed() {
+    let scope = |text: &str| {
+        let changes = [(GRANDCHILD, text), ("../../../far.rs", "")];
+        let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
+        let kernel = format!("#[path = \"../../{LEAF}\"]\nmod held;\n");
+        written(&root, &[("package/src/k.rs", kernel.as_str())]);
+        let read = |path: &str| read_decoded(&root, path);
+        scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .map(|scope| (scope.excluded().to_vec(), scope.stop().map(str::to_owned)))
+    };
+    let far = |ups: usize| format!("#[path = \"{}far.rs\"]\nmod far; \r", "../".repeat(ups));
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    assert_eq!(
+        scope(&far(4)).expect("the target stands in the checkout"),
+        (vec![], Some(stop.clone())),
+        "the target inside"
+    );
+    let comment = format!("// a note\r{}", far(5));
+    assert_eq!(
+        scope(&comment).expect("a comment holds no attribute"),
+        (vec![], Some(stop)),
+        "the attribute's words in a comment"
+    );
+    let error = scope(&far(5)).expect_err("the target leaves the checkout");
+    assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
+    let place = "crates/kestrike/program/adapter/grandchild.rs:1: the target ";
+    assert!(error.to_string().starts_with(place), "{error}");
+}
+
 /// One root: its label, the files written into the program's tree without its root, the stop's
 /// place under the crate's source directory and the construct the stop names.
 type Rooted = (
