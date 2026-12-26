@@ -243,14 +243,16 @@ impl HeldDirectory {
         Path::new(ANCHOR).join(self.0.as_raw_fd().to_string())
     }
 
-    /// Whether `path` has exactly the form [`anchored`](Self::anchored) gives: the entry of one descriptor of
-    /// the calling thread, [`ANCHOR`] with one name of decimal digits behind it. The kernel leads such an
-    /// entry to the descriptor's own directory, and no user's link or directory stands on the way.
+    /// Whether `path` is, byte for byte, a path [`anchored`](Self::anchored) gives: the entry of one
+    /// descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. The kernel leads such
+    /// an entry to the descriptor's own directory, and no user's link or directory stands on the way. A
+    /// spelling with anything more, a trailing `/` or a doubled one among them, is no such path.
     pub(crate) fn anchors(path: &Path) -> bool {
-        let number = path.strip_prefix(ANCHOR).ok().and_then(Path::to_str);
-        number.is_some_and(|number| {
-            !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
-        })
+        let spelled = path.as_os_str().as_bytes();
+        let number = spelled
+            .strip_prefix(ANCHOR.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b"/"));
+        number.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
     }
 
     /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.

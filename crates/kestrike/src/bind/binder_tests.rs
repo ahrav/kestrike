@@ -8315,9 +8315,9 @@ fn the_rule_refuses_a_caller_whose_user_reads_as_the_overflow_user_id() {
 
 /// A relative path is walked from the working directory, whose own path the walk takes from `/` and judges.
 /// On a thread with a working directory of its own: the walk of `state` ends at the working directory's
-/// `state`, a preparation makes its levels in the working directory, and with the working directory open to
-/// others the rule refuses `state` at the working directory. A walk that took a relative path from `/`, or
-/// judged nothing above it, would give none of the three.
+/// `state`, a preparation makes its levels in the working directory, and the rule refuses `state` at the
+/// working directory where that is open to others and at the directory above it where that one is. A walk
+/// that took a relative path from `/`, or judged the working directory alone, would not give the four.
 #[test]
 fn a_relative_path_is_walked_from_the_working_directory() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -8330,25 +8330,33 @@ fn a_relative_path_is_walked_from_the_working_directory() {
         .create(&state)
         .unwrap();
     let owner = euid();
+    let above = scratch.path().to_owned();
     let seen = std::sync::Mutex::new(None);
     super::fixture::in_own_working_directory(|| {
         std::env::set_current_dir(&base).unwrap();
         let relative = Path::new("state");
         let walked = super::binder::walked_state_dir(relative, owner).map(|walked| walked.path);
         let made = prepare_state_dir(Path::new("made/deeper"), owner).map_err(|error| error.kind());
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o777)).unwrap();
-        let shared = private_state_dir(relative, owner);
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
-        *seen.lock().unwrap() = Some((walked, made, shared));
+        let shared = |open: &Path| {
+            fs::set_permissions(open, fs::Permissions::from_mode(0o777)).unwrap();
+            let shared = private_state_dir(relative, owner);
+            fs::set_permissions(open, fs::Permissions::from_mode(0o700)).unwrap();
+            shared
+        };
+        *seen.lock().unwrap() = Some((walked, made, shared(&base), shared(&above)));
     });
     assert_eq!(
         (
             seen.into_inner().unwrap(),
             base.join("made/deeper").is_dir()
         ),
-        (Some((Ok(state), Ok(()), Err(base.clone()))), true),
+        (
+            Some((Ok(state), Ok(()), Err(base.clone()), Err(above))),
+            true
+        ),
         "((the walk's path of `state`, the preparation of `made/deeper`, the rule over `state` with the \
-         working directory open to others), the prepared directory stands in the working directory)"
+         working directory open to others, the same with the directory above it open to others), the \
+         prepared directory stands in the working directory)"
     );
 }
 
@@ -8388,11 +8396,13 @@ fn a_step_up_behind_a_link_leaves_the_directory_the_link_leads_to() {
 
 /// A preparation makes the levels of the path it was given, in the directory the walk stands in, and makes no
 /// level that a link's text names: through a link that leads to no entry it refuses that entry as unread and
-/// leaves it absent, and behind a link to a directory it makes the path's next level in that directory.
+/// leaves it absent, and behind a link to a directory it makes the path's next level in that directory. A
+/// regular file that a link's text names is refused as an entry, with no creation's error: the walk would
+/// have made no level there.
 #[test]
 fn a_preparation_makes_the_path_s_own_levels_and_none_that_a_link_s_text_names() {
     use super::binder::{PathFault, StateDirFault, StateDirRefusal};
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let scratch = private_scratch("linked-levels");
     let root = scratch.path();
     let owner = euid();
@@ -8428,6 +8438,23 @@ fn a_preparation_makes_the_path_s_own_levels_and_none_that_a_link_s_text_names()
         (Ok(()), true),
         "(the preparation of a level behind a link to a directory, the level standing in that directory)"
     );
+    fs::write(root.join("file"), b"").unwrap();
+    fs::set_permissions(root.join("file"), fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(root.join("file"), root.join("to-file")).unwrap();
+    for spelled in ["to-file", "to-file/state"] {
+        let error = prepare_state_dir(&root.join(spelled), owner).unwrap_err();
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        let unread = matches!(refusal.fault(), StateDirFault::Untrusted(PathFault::Unread));
+        assert_eq!(
+            (error.kind(), refusal.path(), unread),
+            (
+                io::ErrorKind::PermissionDenied,
+                root.join("file").as_path(),
+                true
+            ),
+            "{spelled}: (the preparation through a link to a regular file, the entry it names, as unread)"
+        );
+    }
 }
 
 /// The walk follows 40 links in one resolution, the kernel's own count, and refuses the 41st at that link. The
