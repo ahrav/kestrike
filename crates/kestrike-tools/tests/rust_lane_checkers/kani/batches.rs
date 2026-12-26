@@ -364,7 +364,8 @@ fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another
     assert_eq!(
         states,
         vec!["held"; 1 + fixture.pr.len() + 2],
-        "the listing, each batch and each arm of a comparison start under the lane's lock"
+        "the listing, each batch and each arm of a comparison start under the lane's exclusive \
+         lock, which refuses the stand-in's shared lock"
     );
 }
 

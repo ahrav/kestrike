@@ -416,7 +416,7 @@ fresh() {
         exit 101
     }
     [ -z "${STUB_LOCKS:-}" ] || {
-        if flock -n "$1.lock" true 2> /dev/null; then echo free; else echo held; fi >> "$STUB_LOCKS"
+        if flock -s -n "$1.lock" true 2> /dev/null; then echo free; else echo held; fi >> "$STUB_LOCKS"
     }
     [ -z "${STUB_BUILDS:-}" ] || printf '%s\n' "${CARGO_BUILD_BUILD_DIR-}" >> "$STUB_BUILDS"
 }
