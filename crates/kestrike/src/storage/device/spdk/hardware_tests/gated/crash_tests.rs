@@ -11504,79 +11504,91 @@ fn a_fill_whose_watcher_first_sees_the_record_behind_the_limit_of_its_wait_print
 }
 
 /// A fill ends also at an act that failed though its call returned a reply, and it prints no line for a record that
-/// its watcher first sees behind that end. The owner's record stands from the start and the first act is answered
-/// with a refusal. The watcher gets its first turn once the fill let its ledger go behind that answer and the
-/// fill's thread sleeps, which it does next in its join of the watcher.
+/// its watcher first sees behind that end. The owner's record stands from the start. The first act is answered with
+/// a refusal, or acknowledged with no row that the ledger could take. The watcher gets its first turn once the fill
+/// let its ledger go behind that answer and the fill's thread sleeps, which it does next in its join of the watcher.
 #[test]
-fn a_fill_that_ended_at_a_refused_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end()
+fn a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_first_sees_behind_that_end()
  {
+    use super::super::cell::ledger::FAILED_SYNCS;
     let instant = Instant::PayloadWrite;
-    let (held, unheld) = (
-        Given {
-            instant: Some(instant),
-            ..Given::default()
-        },
-        Given::default(),
-    );
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (exit, out, call, turned), parks) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-            assert_eq!(super::commands::armed(exercise, &held), 0);
-            let mut record = held_record(instant.word(), (1, 0), &[]);
-            record.session = connected(exercise);
-            let name = record_name("instant", 1);
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            let (begun, turned) = (Arc::new(AtomicBool::new(false)), Arc::default());
-            let task = std::fs::read_link("/proc/thread-self").unwrap();
-            let stat = Path::new("/proc").join(task).join("stat");
-            let (sent, noted, path) = (Arc::clone(&begun), Arc::clone(&turned), dir.to_owned());
-            let turn = move || {
-                let sleeps = || {
-                    let stat = std::fs::read_to_string(&stat).unwrap();
-                    (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('S'))
+    for refused in [true, false] {
+        let (held, unheld) = (
+            Given {
+                instant: Some(instant),
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (exit, out, call, turned), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                assert_eq!(super::commands::armed(exercise, &held), 0);
+                let mut record = held_record(instant.word(), (1, 0), &[]);
+                record.session = connected(exercise);
+                let name = record_name("instant", 1);
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                let (begun, turned) = (Arc::new(AtomicBool::new(false)), Arc::default());
+                let task = std::fs::read_link("/proc/thread-self").unwrap();
+                let stat = Path::new("/proc").join(task).join("stat");
+                let (sent, noted, path) = (Arc::clone(&begun), Arc::clone(&turned), dir.to_owned());
+                let turn = move || {
+                    let sleeps = || {
+                        let stat = std::fs::read_to_string(&stat).unwrap();
+                        (stat.rsplit_once(") ")).is_some_and(|(_, state)| state.starts_with('S'))
+                    };
+                    let ended = sent.load(Ordering::Acquire) && !ledger_locked(&path) && sleeps();
+                    AtomicBool::fetch_or(&noted, ended, Ordering::AcqRel);
+                    ended
                 };
-                let ended = sent.load(Ordering::Acquire) && !ledger_locked(&path) && sleeps();
-                AtomicBool::fetch_or(&noted, ended, Ordering::AcqRel);
-                ended
-            };
-            let (ahead, call) = (
-                || begun.store(true, Ordering::Release),
-                std::cell::OnceCell::new(),
-            );
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                let refusing = Unacked {
-                    call: commands::remote(exercise, acts, opening)?,
-                    refused: true,
+                let first = std::cell::OnceCell::new();
+                let begins = || begun.store(true, Ordering::Release);
+                let (ahead, first): (&dyn Fn(), _) = (&begins, &first);
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = match refused {
+                    true => {
+                        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                            let call = commands::remote(exercise, acts, opening)?;
+                            let call = Unacked { call, refused };
+                            Ok(Noting { call, ahead, first })
+                        };
+                        filling_behind(exercise, &held, connect, timing, &mut out, turn)
+                    }
+                    false => {
+                        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                            let call = commands::remote(exercise, acts, opening)?;
+                            Ok(Noting { call, ahead, first })
+                        };
+                        // The fill reaches the failing sync in its append behind the owner's acknowledgment.
+                        FAILED_SYNCS.set(1);
+                        filling_behind(exercise, &held, connect, timing, &mut out, turn)
+                    }
                 };
-                Ok(Noting {
-                    call: refusing,
-                    ahead: &ahead,
-                    first: &call,
-                })
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let exit = filling_behind(exercise, &held, connect, timing, &mut out, turn);
-            kill.store(true, Ordering::Release);
-            let out = String::from_utf8(out).unwrap();
-            (exit, out, call.into_inner(), turned.load(Ordering::Acquire))
-        });
-    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
-    assert_eq!(
-        (cycle.ledger().lines.len(), call, turned),
-        (0, Some((true, None)), true),
-        "the first act's call returned a reply, the act has no row, and the watcher's first turn came behind the \
-         fill's end"
-    );
-    assert_eq!(
-        (exit, out.as_str()),
-        (1, ""),
-        "a record of the fill's own start, instant and session, first seen behind the fill's end"
-    );
+                let unspent = FAILED_SYNCS.replace(0);
+                assert_eq!(unspent, 0, "refused {refused}: the append's sync failed");
+                kill.store(true, Ordering::Release);
+                let (out, call) = (String::from_utf8(out).unwrap(), first.get().cloned());
+                (exit, out, call, turned.load(Ordering::Acquire))
+            });
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        assert_eq!(
+            (cycle.ledger().lines.len(), call, turned),
+            (0, Some((true, None)), true),
+            "refused {refused}: the first act's call returned a reply, the act has no row, and the watcher's \
+             first turn came behind the fill's end"
+        );
+        assert_eq!(
+            (exit, out.as_str()),
+            (1, ""),
+            "refused {refused}: a record of the fill's own start, instant and session, first seen behind the \
+             fill's end"
+        );
+    }
 }
 
 /// The watcher takes the fill's word for a record that it relays and for nothing else: a turn that finds no record
