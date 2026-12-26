@@ -2804,9 +2804,9 @@ fn findings(files: &Files) -> Vec<String> {
 /// At the head the rule finds nothing, over a tree that holds a test and a fuzz target of the kernel crate
 /// beside the guard's manifests and `src/` trees. The planted case below fails where the tree lacks a build
 /// script, a Cargo configuration file, the fuzz package's manifest, a workflow, a hook, the lane script, a unit
-/// file or a test of the
-/// owner binary's package, since it plants in one of each; the walk's case holds the kinds of file the head
-/// has none of.
+/// file, a test of the
+/// owner binary's package or a test of the tools crate, since it plants in one of each; the walk's case holds
+/// the kinds of file the head has none of.
 #[test]
 fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
     let files = tree();
@@ -2821,7 +2821,8 @@ fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
 
 /// The walk beside the guard's sources reads one file of each kind it names and no other: a root, `crates`,
 /// crate and fuzz-package Cargo configuration, a workflow, a hook, a unit file, a build script, a test, an
-/// example, a benchmark, the fuzz package's manifest, a fuzz target, a test of the simulation host, a script and
+/// example, a benchmark, the fuzz package's manifest, a fuzz target, a test of the simulation host, a test of
+/// the tools crate, a script and
 /// a file below the scripts' directory, each with its
 /// text. A walk without one
 /// of its directories lacks that file here.
@@ -2836,6 +2837,7 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
         "crates/kestrike-aws/.cargo/config.toml",
         "crates/kestrike-aws/build.rs",
         "crates/kestrike-aws/owner.service",
+        "crates/kestrike-tools/tests/lane/text.rs",
         "crates/kestrike/benches/timed.rs",
         "crates/kestrike/examples/shown.rs",
         "crates/kestrike/fuzz/.cargo/config.toml",
@@ -2968,6 +2970,8 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 fn each_planted_opening_fails_its_own_clause() {
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
+    // A test of the tools crate, the cases of the lane's probe: a file whose cases start programs.
+    const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
     const ENTERS: &str = "fn main() -> ExitCode {";
     const HOST: &str = "impl HostGate {\n";
     const LAB_CONSTRUCTOR: &str = "    #[cfg(kestrike_lab)]\n    pub fn lab";
@@ -2997,7 +3001,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 166] = [
+    let plants: [(&str, &str, &str, &str); 167] = [
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -3882,6 +3886,12 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 4: crates/sim-host/tests/host/main.rs holds kestrike_lab, and the file can set a cfg",
         ),
         (
+            PROBE_CASES,
+            "",
+            "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");\n    build\n}\n",
+            "clause 4: crates/kestrike-tools/tests/lane_probe.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
             GATE,
             "",
             "impl super::Opened {\n    pub fn opened() -> Self {\n        Self { 0: () }\n    }\n}\n\n",
@@ -3991,7 +4001,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
     ];
     // The rows of clause 6, the lab guard's: a Cargo configuration file that sets the marker for every build, a
-    // source that names it, a build script that sets a variable under a name it does not spell, a second setting
+    // source that names it, a test of the tools crate that starts a build with it, a build script that sets a
+    // variable under a name it does not spell, a second setting
     // in the lane script and the step's one setting moved out of its assignment, the gate's file with the guard
     // removed, and the guard's own text under a second attribute, inside a comment, inside a module and inside a
     // comment beside an item of the guard's tokens that reads another variable.
@@ -3999,7 +4010,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
     let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
-    let marked: [(&str, &str, &str, &str); 10] = [
+    let marked: [(&str, &str, &str, &str); 11] = [
         (
             ".cargo/config.toml",
             "",
@@ -4011,6 +4022,12 @@ fn each_planted_opening_fails_its_own_clause() {
             ENTERS,
             "fn main() -> ExitCode {\n    let _setter = option_env!(\"KESTRIKE_LAB_SETTER\");",
             "clause 6: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names KESTRIKE_LAB_SETTER, and MARKER_SOURCES does not list the file",
+        ),
+        (
+            PROBE_CASES,
+            "",
+            "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"KESTRIKE_LAB_SETTER\", \"a-test\");\n    build\n}\n",
+            "clause 6: crates/kestrike-tools/tests/lane_probe.rs holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
         ),
         (
             "crates/kestrike/build.rs",

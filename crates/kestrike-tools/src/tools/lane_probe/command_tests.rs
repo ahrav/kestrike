@@ -85,21 +85,29 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
     assert_eq!(copy.kept, b"Compiling\nerror: first\nerror: second\n");
     assert_eq!(first.end(), Found::Line);
 
-    let stream = Pieces(vec![piece("Compiling\n"), piece("error: first\n")]);
+    let mut stream = Pieces(vec![
+        piece("Compiling\n"),
+        piece("error: fi"),
+        piece("rst\n"),
+    ]);
     let mut copy = Copy {
         kept: Vec::new(),
         left: 1,
     };
     let mut first = First::new(b"error", Wanted::Line(b"error: first"));
-    let (unread, unwritten) = relay(stream, &mut copy, &mut first);
+    let (unread, unwritten) = relay(&mut stream, &mut copy, &mut first);
     assert!(unread.is_none());
     let unwritten = unwritten.expect("the second write failed");
     assert_eq!(unwritten.raw_os_error(), Some(libc::EFBIG));
     assert_eq!(copy.kept, b"Compiling\n");
+    assert!(
+        stream.0.is_empty(),
+        "the stream is read to its end behind the failed write"
+    );
     assert_eq!(
         first.end(),
         Found::Line,
-        "the line behind the failed write is read"
+        "the line that ends behind the failed write is read whole"
     );
 }
 
