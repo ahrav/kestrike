@@ -2344,7 +2344,12 @@ values of a stopped unit, so enable the unit on each host that runs it.
 An upgrade, or a way back, on a host whose unit runs goes in this order.
 Keep the file that runs at a path that no unit starts, under the digest of
 the status reader entry's running-file record: the install removes its
-name, and the process holds the file only until it ends. Ahead of the
+name, and the process holds the file only until it ends. Copy it from
+`/proc/PID/exe`, with the unit's `MainPID` for `PID`, since behind an
+install that no restart followed the installed name holds another file;
+go on only where `sha256sum` of the copy prints that digest, and keep a
+copy of the installed unit file,
+`/etc/systemd/system/kestrike-reconciler.service`, beside it. Ahead of the
 install of a new executable, read where each input stands. A build that
 holds the rule of [State directory](#state-directory) refuses at its
 start, with exit 2, an input that an earlier build ran with in the state
@@ -2372,26 +2377,40 @@ step 3 of `docs/runbooks/failover/RB-control-plane.md` with the line. An
 that failed and shows no place. Six `outside` lines do not show that the
 start passes: `init` and `run` compare by device and inode number every
 directory that the walk of a path passes, and the read walks no path. It
-reads `outside` for three inputs that a start refuses: a link outside
-the state directory that leads through a link in it, a file outside it
-that has a second name at a name the service writes there, and a link in
-it that the configuration names through another path to that directory.
-Run the new executable's `verdict` as well, from the path it is staged
-at, which no unit starts, as the paragraph on the unit's restarts below
-states: its exit 2 holds the install too. Place the new file with
+reads `outside` for inputs that a start refuses, these among them: an
+input below a bind mount of the state directory or at a bind mount of a
+file the service writes there, a link outside the state directory whose
+target passes that directory by `..` or by a link in it, a file outside
+it that has a second name at a name the service writes there, and a link
+in it where the path that the configuration writes passes a link on its
+way to that directory. Run the new executable's `verdict` as well, from
+the path it is staged at, which no unit starts, as the paragraph on the
+unit's restarts below states: its exit 2 holds the install too. Place the
+new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
-and reload the service manager (`systemctl daemon-reload`). Restart the
-unit (`systemctl restart kestrike-reconciler`), since without a restart
-the former file runs until its next exit. Read the new run as step 3 of
-`docs/runbooks/failover/RB-control-plane.md` reads a start. Where that
-first run ends by exit 2 or 4 with a line that no run of the former file
-printed, the escalation owner that step names rules whether the kept file
-goes back, since the new line can name a true hazard; the kept file
-goes back only where `sha256sum` of it, read again at that time, prints
-the digest of its running-file record, which covers it under the status
-reader entry.
+with the site's own settings carried over, and reload the service manager
+(`systemctl daemon-reload`). Restart the unit
+(`systemctl restart kestrike-reconciler`), since without a restart the
+former file runs until its next exit. Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
+run prints its `status_schema=` line, take its running-file record, also
+where a record of the status reader entry covers the file: that step
+holds the file of a later start against the zone's latest running-file
+record. Where that first run ends by exit 2 or 4 with a line that no run
+of the former file printed, the escalation owner that step names rules
+whether the kept file goes back, since the new line can name a true
+hazard; the kept file goes back only where `sha256sum` of it, read again
+at that time, prints the digest of its running-file record, which covers
+it under the status reader entry. It goes back by the same acts, also
+where the unit is stopped: `install -m 0755` from the kept path, the kept
+unit file, the reload, the restart and the running-file record of the
+run behind it. On a stopped unit that restart is a start of that step,
+behind its read of the hold of step R1 of
+`docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
+read does not hold the return of a file that started with that input
+where it stands.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for

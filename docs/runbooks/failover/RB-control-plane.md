@@ -468,7 +468,8 @@
   that stands beside `{config}` makes and removes them, and the readings hold without it what it would
   show. Another file at the name shows in the two changes of the name, since a create, a link and a rename
   each stamp the change of the file they name on xfs and ext4; on a file system of another type, which
-  `findmnt -n -o FSTYPE -T {config}` prints, read that directory's change as well. Another directory in its
+  `sudo findmnt -n -o FSTYPE -T {config}` prints, read that directory's change as well. Another directory in
+  its
   place shows in the change of the directory above it. Read the resolution behind the two changes, and each
   of those directories from the nearest outward: a directory's change shows what was done to its entries,
   so each is read behind the entry it holds. Such a change moves with every entry made or removed in its
@@ -750,8 +751,9 @@
   by no read of this step ahead of that start and by no read of that run's Action. Ahead of the branches
   by exit status, read which file the next start runs: hold the SHA-256 of the file at
   the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints
-  for it, against the zone's running-file record
+  for it, against the zone's latest running-file record
   ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
+  Where the zone holds none, record the file's digest and that no record stands, and go on by exit status.
   Where the two differ, record both digests with the run's line: the reading names the file of the next
   start, the ended run's file stays unread, and a line that no run of the recorded file
   printed can be another file's own refusal, as of an input that stands in the state directory.

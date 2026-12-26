@@ -1211,7 +1211,8 @@ The rules below state what each part shows and where the edit stops:
   With no kept copy, with a refused version that cannot be read,
   or where the journal names a failed read, stop and escalate to the contact
   that the runbook's Escalation row names. A repair has its own stop, in place
-  of the stops of every rule of this section, the stop behind a count of 0
+  of the stops of every rule of this section, the stop behind
+  `exit 2 candidate lines 0`
   and the stop where `mktemp` gives no `$refusal` file among them: at every
   stop of a repair remove the
   candidate that the repair's own run of part 3 made, and no other file, and
@@ -1250,7 +1251,7 @@ The rules below state what each part shows and where the edit stops:
   the word written for `{config}` names another file, one that holds a key,
   a quoted value or a field's name can be key material. So where part 4 or
   part 5
-  prints exit 2 and a count of 0, leave `$refusal` unread and stop. At such a
+  prints `exit 2 candidate lines 0`, leave `$refusal` unread and stop. At such a
   stop of an edit, remove the name that its part 3 made, as on every exit
   2; at such a stop of a repair keep `$kept`, the only copy of the content
   the loop last admitted, and remove the repair's own candidate alone. The
