@@ -15,6 +15,7 @@ const CACHE: &str = "     Running unittests src/lib.rs (/tmp/asan/x86_64-unknown
 const NET: &str = "     Running src/net_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/net_unit-64f1c9a2e07b35d8)";
 const FAILOVER: &str = "     Running src/failover_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/failover_unit-3c5d7e9f1a2b4c6d)";
 const STORAGE: &str = "     Running src/storage_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/storage_unit-5e7f9a1b3c5d7e9f)";
+const CELL: &str = "     Running src/cell_unit.rs (/tmp/asan/x86_64-unknown-linux-gnu/debug/deps/cell_unit-7a9b1c3d5e7f9a1b)";
 const CONTROL: &str = "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame";
 const GOLDEN: &str = "shim_tests::the_golden_header_checksums_to_its_published_value";
 const RUNTIME: &str = "sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a";
@@ -33,6 +34,7 @@ enum Case {
     ReplacedRows,
     UnmeasuredThirdBuild,
     UnmeasuredFourthBuild,
+    UnmeasuredFifthBuild,
     MissingControl,
     CutRun,
     FailedControl,
@@ -72,6 +74,7 @@ fn suite(fx: &Fixture, case: Case) {
     let net = witness(required, "net_unit");
     let failover = witness(required, "failover_unit");
     let storage = witness(required, "storage_unit");
+    let cell = witness(required, "cell_unit");
     let configs = ["ordinary", "asan"];
     let sections = [
         (SPDK, spdk, vec![]),
@@ -90,6 +93,11 @@ fn suite(fx: &Fixture, case: Case) {
             STORAGE,
             storage.iter().map(String::as_str).collect(),
             ignored(&registry, "storage_unit", &configs),
+        ),
+        (
+            CELL,
+            cell.iter().map(String::as_str).collect(),
+            ignored(&registry, "cell_unit", &configs),
         ),
     ];
     let all: Vec<_> = sections
@@ -160,6 +168,7 @@ fn setup(fx: &Fixture, case: Case) -> [(&'static str, OsString); 9] {
     let unmeasured = match case {
         Case::UnmeasuredThirdBuild => Some("build_failover_seconds"),
         Case::UnmeasuredFourthBuild => Some("build_storage_seconds"),
+        Case::UnmeasuredFifthBuild => Some("build_cell_seconds"),
         _ => None,
     };
     if let Some(figure) = unmeasured {
@@ -300,7 +309,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             number(deadlines, "build_minutes"),
             number(deadlines, "run_minutes")
         ],
-        [63, 119]
+        [83, 531]
     );
     let inventory = parsed(&file(top().join(INVENTORY)));
     let required = member(member(&inventory, "asan"), "required");
@@ -313,8 +322,15 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             format!("{{\"bind\":1,\"index\":1,\"native\":{native}}}"),
         ),
         ("net_unit", "{\"net\":1}".into()),
-        ("failover_unit", "{\"failover\":1}".into()),
+        ("failover_unit", "{\"failover\":1,\"host\":1}".into()),
         ("storage_unit", "{\"storage\":1}".into()),
+        (
+            "cell_unit",
+            "{\"storage::device::spdk::hardware_tests::batch\":1,\
+             \"storage::device::spdk::hardware_tests::cell\":1,\
+             \"storage::device::spdk::hardware_tests::gated\":1}"
+                .into(),
+        ),
     ] {
         assert_eq!(
             member(
@@ -328,7 +344,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
     assert_eq!(string(member(&receipt, "selection"), "cfg"), "asan");
     assert_eq!(
         number(&receipt, "executions"),
-        count.checked_add(9).unwrap()
+        count.checked_add(13).unwrap()
     );
     member(member(&receipt, "inputs"), "qualified.json");
     assert_commands_and_summary(&fx, &lane, targets, count);
@@ -337,7 +353,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
 fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count: usize) {
     let calls = fx.lane.read("cargo-calls.txt");
     let sanitized = "+nightly-2026-07-27 test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p spdk-sys -p kestrike";
-    let units = "--lib --test net_unit --test failover_unit --test storage_unit";
+    let units = "--lib --test net_unit --test failover_unit --test storage_unit --test cell_unit";
     let test_calls: Vec<_> = calls
         .lines()
         .filter(|call| call.contains(" test --locked -Zbuild-std "))
@@ -350,6 +366,7 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             format!("{sanitized} --jobs 2 --test net_unit --no-run"),
             format!("{sanitized} --jobs 2 --test failover_unit --no-run"),
             format!("{sanitized} --jobs 2 --test storage_unit --no-run"),
+            format!("{sanitized} --jobs 2 --test cell_unit --no-run"),
             format!("{sanitized} {units} -- --list"),
             format!("{sanitized} {units} -- --list --ignored"),
             format!("{sanitized} {units} --no-fail-fast"),
@@ -367,10 +384,11 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             .map(|found| found.extract::<2>().1)
             .collect::<Vec<_>>(),
         [
-            ["build", "63m"],
-            ["build-net", "63m"],
-            ["build-failover", "21m"],
-            ["build-storage", "31m"]
+            ["build", "83m"],
+            ["build-net", "83m"],
+            ["build-failover", "65m"],
+            ["build-storage", "50m"],
+            ["build-cell", "54m"]
         ],
         "{}",
         lane.stdout
@@ -427,15 +445,23 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
         ),
         "attributed per module: net 1".to_owned(),
         format!(
-            "- failover_unit: 1 executed, {} ignored",
+            "- failover_unit: 2 executed, {} ignored",
             number(member(targets, "failover_unit"), "observed_ignored")
         ),
-        "attributed per module: failover 1".to_owned(),
+        "attributed per module: failover 1, host 1".to_owned(),
         format!(
             "- storage_unit: 1 executed, {} ignored",
             number(member(targets, "storage_unit"), "observed_ignored")
         ),
         "attributed per module: storage 1".to_owned(),
+        format!(
+            "- cell_unit: 3 executed, {} ignored",
+            number(member(targets, "cell_unit"), "observed_ignored")
+        ),
+        "attributed per module: storage::device::spdk::hardware_tests::batch 1, \
+         storage::device::spdk::hardware_tests::cell 1, \
+         storage::device::spdk::hardware_tests::gated 1"
+            .to_owned(),
         format!("- spdk_sys: 3 executed, 0 ignored; controls \u{60}{CONTROL}\u{60}"),
         format!("- attempt 3; target {TARGET}; sanitizer address"),
         "- leak detection off".to_owned(),
@@ -514,7 +540,11 @@ fn refuses(case: Case, failure: &str, codes: &[&str]) {
     }
     if matches!(
         case,
-        RefusedEnvelope | ReplacedRows | UnmeasuredThirdBuild | UnmeasuredFourthBuild
+        RefusedEnvelope
+            | ReplacedRows
+            | UnmeasuredThirdBuild
+            | UnmeasuredFourthBuild
+            | UnmeasuredFifthBuild
     ) {
         contains(&fx.lane.read("evidence/failure.txt"), failure);
         assert!(
@@ -552,6 +582,11 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
         (
             UnmeasuredFourthBuild,
             "the sanitized build of storage_unit has no measured deadline",
+            &MID,
+        ),
+        (
+            UnmeasuredFifthBuild,
+            "the sanitized build of cell_unit has no measured deadline",
             &MID,
         ),
         (MissingControl, "select-tests listing", &MID),
@@ -756,13 +791,18 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
             ["build-net", "ASAN_BUILD_MINUTES"],
             ["build-failover", "failover"],
             ["build-storage", "storage"],
+            ["build-cell", "cell"],
         ]
     );
     let envelope = lane
         .find("\n  envelope=$(bash scripts/tool.sh qualified-envelope asan ")
         .unwrap();
     let mut measured = Vec::new();
-    for (name, step) in [("failover", "build-failover"), ("storage", "build-storage")] {
+    for (name, step) in [
+        ("failover", "build-failover"),
+        ("storage", "build-storage"),
+        ("cell", "build-cell"),
+    ] {
         let read = format!(
             "\n  {name}=$(bash scripts/tool.sh qualified-envelope minutes asan {step}) \\\n    || fail \""
         );
@@ -803,8 +843,8 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
                 .unwrap(),
         );
     }
-    let [failover, storage] = measured[..] else {
-        panic!("two measured deadlines");
+    let [failover, storage, cell] = measured[..] else {
+        panic!("three measured deadlines");
     };
     contains(lane, "\n  LIST=(deadline \"${ASAN_LIST_MINUTES}m\" ");
     assert!(
@@ -813,9 +853,9 @@ fn the_asan_step_budget_holds_the_builds_the_listings_and_the_run() {
     );
     assert_eq!(
         Regex::new(r"\bdeadline ").unwrap().find_iter(lane).count(),
-        5
+        6
     );
-    let nested = [build, build, failover, storage, list, list, run];
+    let nested = [build, build, failover, storage, cell, list, list, run];
     let total = nested.into_iter().try_fold(5u64, u64::checked_add).unwrap();
     let jobs = workflow_jobs(&read(WORKFLOW));
     let budgets: Vec<u64> = Regex::new(r"--kill-after=\d+s (\d+)m")

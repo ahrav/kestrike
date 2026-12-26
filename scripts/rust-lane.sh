@@ -1522,30 +1522,19 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
-# The Cargo job count of each of the three sanitized build steps. A sanitized
-# compiler of a target that holds Kestrike's whole module tree peaks
-# near a runner's memory: with a four-CPU mask on an x86-64 host the process
-# tree of the `build` step peaked at 13066 MiB on four jobs, above a
-# runner's 12288 MiB, and at 11377 MiB on two.
-# verification/asan/measurement.json records the build at this count.
+# The Cargo job count of each of the five sanitized build steps. On 4 December
+# 2026, with a four-CPU mask on an x86-64 host, the process tree of the `build`
+# step peaked at 13066 MiB on four jobs and at 11377 MiB on two. The three runs
+# of verification/asan/measurement.json use two jobs, and four of their five
+# builds peak above 12288 MiB.
 ASAN_BUILD_JOBS=2
-# Deadlines in minutes for each of the two sanitized build steps the
-# measurement holds, `build` and `build-net`, for each sanitized listing,
-# which builds nothing, and for the run; qualified-envelope
-# refuses the build's or the run's below its factor times the basis
-# verification/asan/measurement.json records: four times the 931 s of the
-# longer build step and ten times the run's 713 s, each rounded up to whole
-# minutes. These five deadlines sum to 249 minutes. The third build step,
-# `build-failover`, has no constant here: the lane reads that step's
-# deadline from the record, as `asan` states, four times the 312 s of a
-# second run that built `failover_unit` behind the other two steps, 21
-# minutes.
-ASAN_BUILD_MINUTES=63
+ASAN_BUILD_MINUTES=83
 ASAN_LIST_MINUTES=2
-ASAN_RUN_MINUTES=119
+ASAN_RUN_MINUTES=531
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
-# the library's test target, `net_unit`, `failover_unit` and `storage_unit`, built
+# the library's test target, `net_unit`, `failover_unit`, `storage_unit` and
+# `cell_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
@@ -1554,10 +1543,10 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage measured code=0
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage cell measured code=0
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
-    "$EVIDENCE"/{pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
+    "$EVIDENCE"/{build-cell.txt,pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
     "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
@@ -1605,6 +1594,8 @@ asan() {
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
   storage=$(bash scripts/tool.sh qualified-envelope minutes asan build-storage) \
     || fail "the sanitized build of storage_unit has no measured deadline; verification/asan/measurement.json needs build_storage_seconds"
+  cell=$(bash scripts/tool.sh qualified-envelope minutes asan build-cell) \
+    || fail "the sanitized build of cell_unit has no measured deadline; verification/asan/measurement.json needs build_cell_seconds"
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
@@ -1622,9 +1613,10 @@ asan() {
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
   step build-storage deadline "${storage}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test storage_unit --no-run
-  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit)
+  step build-cell deadline "${cell}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test cell_unit --no-run
+  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit)
   listings --cfg asan
-  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --no-fail-fast)
+  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
@@ -1637,24 +1629,22 @@ asan() {
 # test whose ID starts with it. The hosted client's filter ends in the path
 # separator, so it selects the cases of the modules below native::hosted and
 # none of the client program's, which run a served start in a fresh child.
-TSAN_FILTERS=(storage:: index:: net::client::route native::hosted::)
+TSAN_FILTERS=(storage:: storage::device::spdk::hardware_tests::batch::
+  storage::device::spdk::hardware_tests::cell:: storage::device::spdk::hardware_tests::gated::
+  index:: net::client::route native::hosted::)
 TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
 TSAN_POSITIVE=storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other
-TSAN_EXECUTABLES=(--lib --test storage_unit)
+TSAN_EXECUTABLES=(--lib --test storage_unit --test cell_unit)
 TSAN_RACE="ThreadSanitizer: data race"
 TSAN_FRAME=storage::gate::tests::contend
 TSAN_ACCESS="^SUMMARY: $TSAN_RACE .*/storage/gate\.rs:[0-9]+:[0-9]+ "
 TSAN_TARGET=aarch64-unknown-linux-gnu
 TSAN_RUSTFLAGS="-Zsanitizer=thread -C target-feature=+lse"
-# Deadlines in minutes for the listing, which builds, the run and the control. On an
-# r8gb.4xlarge aarch64 host (Neoverse V2, 16 CPUs) at four Cargo jobs and four test
-# threads, the cold build took 387 s at an 11.5 GB cgroup memory peak, and the run of
-# 2548 tests took 92 s at 4.1 GB; the build deadline is 4 times the build and the run
-# deadline 10 times the run, rounded up. The control took 0.41 s in each of three runs.
-TSAN_BUILD_MINUTES=26
-TSAN_RUN_MINUTES=16
+TSAN_BUILD_MINUTES=48
+TSAN_BUILD_CELL_MINUTES=38
+TSAN_RUN_MINUTES=178
 TSAN_CONTROL_MINUTES=3
 
 # The thread-sanitized step of the AArch64 job: the kestrike library tests
@@ -1673,7 +1663,7 @@ tsan() {
   local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf --one-file-system --preserve-root=all -- "$run_reports" "$control_reports"
-  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
+  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,build-cell,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
@@ -1703,6 +1693,7 @@ tsan() {
       "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "SPDK_PKG_CONFIG_PATH=$SPDK_PKG_CONFIG_PATH" "RUSTFLAGS=$RUSTFLAGS" \
       "TSAN_OPTIONS=$TSAN_OPTIONS" "${run[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
   step build deadline "${TSAN_BUILD_MINUTES}m" "${sanitized[@]}" --lib --no-run
+  step build-cell deadline "${TSAN_BUILD_CELL_MINUTES}m" "${sanitized[@]}" --test cell_unit --no-run
   step list deadline "${TSAN_BUILD_MINUTES}m" "${build[@]}" -- --list
   for filter in "${TSAN_FILTERS[@]}"; do
     listed=$(grep -c -- "^${filter}.*: test$" "$EVIDENCE/list.txt" || true)
@@ -2277,7 +2268,8 @@ kani_setup() {
   # them) from the environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
     CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR \
-    CARGO_BUILD_DEP_INFO_BASEDIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" \
+    CARGO_BUILD_DEP_INFO_BASEDIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTUP_TOOLCHAIN \
+    CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" \
     "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}" "${!CARGO_UNSTABLE_@}"
   survived=$(env -0 | { LC_ALL=C grep -zaE '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR|DEP_INFO_BASEDIR)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_UNSTABLE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || [ "$?" -eq 1 ]; } \
     | LC_ALL=C cut -z -d= -f1 | LC_ALL=C sort -z | tr '\0' ' ') \

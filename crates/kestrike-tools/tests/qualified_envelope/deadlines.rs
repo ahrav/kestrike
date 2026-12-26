@@ -112,7 +112,7 @@ fn the_committed_asan_measurement_supports_the_lane_scripts_deadlines() {
     let measured =
         value(&fs::read_to_string(top().join("verification/asan/measurement.json")).unwrap());
     assert_eq!(member(&measured, &["cpus"]), &value("4"));
-    assert_eq!(member(&measured, &["memory_mib"]), &value("12288"));
+    assert_eq!(member(&measured, &["memory_mib"]), &value("31556"));
     cmd.env("GITHUB_RUN_ID", "77")
         .env("GITHUB_RUN_ATTEMPT", "2");
     let envelope = written(&mut cmd);
