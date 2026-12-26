@@ -49,6 +49,7 @@ Generated from `verification/invariants/ledger.json`. Edit the ledger and render
 - the supply S3 on ebs through its mechanism, in the words "S3: NVMe reservations under extended host identifiers." of crates/kestrike/src/storage/device/acceptance.rs
 - the supply S4 on ebs through its mechanism, in the words 'S4: the control plane's listing of the volume.' of crates/kestrike/src/storage/device/acceptance.rs
 - the claim covers neither the relation between a shipped binary and its source nor a physical device of the nvme or hdd kind, as out_of_scope states
+- H in the texts of this claim is the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441 of the scope, the commit whose records of verification/obligations.json, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt are the sources
 
 ## Not covered
 
