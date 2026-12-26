@@ -10364,6 +10364,85 @@ fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() 
     }
 }
 
+/// The rows of `rows` whose changed tree does not give `expected`, by their labels.
+fn differing(
+    rows: &[Changed],
+    expected: &(Vec<String>, Vec<String>, Vec<String>, Option<String>),
+) -> Vec<&'static str> {
+    let differs = rows.iter().filter(|row| changed(row) != *expected);
+    differs.map(|row| row.0).collect()
+}
+
+/// A source the survey reads can hand the macro `include!` to the binary under words no
+/// reached file spells: a re-export under another name, a re-export through a path, and a
+/// macro whose definition holds the word and loads a file beside its caller. The binary then
+/// compiles a file the walk never reads, so no root of the package is exempt: a reader that
+/// looks for the word in the reached files alone excludes the leaf. The word as a field, an
+/// argument or a local hands the macro to nobody and leaves the exemption: a reader that
+/// counts every use of the word stops a tree whose tests name a variable so.
+#[test]
+fn a_crate_source_that_can_lend_the_macro_include_leaves_no_binary_root_exempt() {
+    let lent = |library: &str, reached: &str| {
+        vec![
+            ("lib.rs", library.to_owned()),
+            (GRANDCHILD, reached.to_owned()),
+        ]
+    };
+    let beside = "#[macro_export]\nmacro_rules! load_beside {\n    () => {\n        include!(\"target.rs\");\n    };\n}\n";
+    let mut loaded = lent(beside, "kestrike::load_beside!();\n");
+    loaded.push(("target.rs", String::new()));
+    loaded.push((
+        "../program/adapter/target.rs",
+        "#[path = \"../../src/real/target.rs\"]\nmod live;\n".to_owned(),
+    ));
+    let rows: [Changed; 5] = [
+        (
+            "a re-export under another name, called through the crate's path",
+            lent(
+                "pub use std::include as load_file;\n",
+                "kestrike::load_file!(\"../../src/real/target.rs\");\n",
+            ),
+            vec![],
+        ),
+        (
+            "a re-export under its own name through a path, called by that name",
+            lent(
+                "pub mod lent {\n    pub use std::include;\n}\n",
+                "kestrike::lent::include!(\"../../src/real/target.rs\");\n",
+            ),
+            vec![],
+        ),
+        (
+            "a re-export under its own name through a path, with no call in a reached file",
+            vec![("lib.rs", "pub use std::include;\n".to_owned())],
+            vec![],
+        ),
+        (
+            "a macro whose definition calls `include!`, so its caller loads a file beside itself",
+            loaded,
+            vec![],
+        ),
+        (
+            "a macro whose definition hands the word on",
+            lent(
+                "#[macro_export]\nmacro_rules! load_through {\n    ($file:literal) => {\n        $crate::call!(include, $file);\n    };\n}\n",
+                "kestrike::load_through!(\"../../src/real/target.rs\");\n",
+            ),
+            vec![],
+        ),
+    ];
+    let kept = leaf_under(SHIM_PLACE, super::BINARY);
+    assert_eq!(differing(&rows, &kept), Vec::<&str>::new());
+    let named = "pub struct Chosen {\n    pub include: bool,\n}\n\npub fn pick(include: bool) -> Chosen {\n    let kept = include;\n    assert!(kept == include);\n    Chosen { include }\n}\n";
+    let inside: [Changed; 1] = [(
+        "the word as a field, an argument and a local",
+        vec![("lib.rs", named.to_owned())],
+        vec![],
+    )];
+    let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
+    assert_eq!(differing(&inside, &excluded), Vec::<&str>::new());
+}
+
 /// The check's reader refuses one file the root reaches, and the root's stop stands. A reader that
 /// passes over a reached file it cannot read excludes the leaf.
 #[test]
