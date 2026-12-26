@@ -72,11 +72,11 @@ impl fmt::Debug for Fault {
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} failed at {:?} after {:?}: {}",
-            self.action, self.stage, self.elapsed, self.kind
-        )
+        write!(f, "{} failed at {:?}", self.action, self.stage)?;
+        if let Some(step) = self.step {
+            write!(f, " (step: {step})")?;
+        }
+        write!(f, " after {:?}: {}", self.elapsed, self.kind)
     }
 }
 
