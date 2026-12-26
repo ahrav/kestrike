@@ -5252,6 +5252,32 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_t
     assert_eq!(ticks, resent);
 }
 
+#[test]
+fn a_copy_whose_return_reading_fails_is_resent_one_interval_behind_its_send() {
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 51 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.publish();
+    let survey = zone.survey();
+    one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+    let clock = Stalled::scripted(zone.now_us, vec![Some(zone.now_us), None], None);
+    let world = &mut zone.fixture.world;
+    (zone.fixture.zone)
+        .actuate(&gate, &survey, clock, world)
+        .unwrap();
+    assert_eq!(zone.requests().len(), 1);
+    zone.now_us += 30 * S;
+    zone.step();
+    let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
+    assert_eq!((zone.requests().len(), halted), (2, false));
+}
+
 impl Zone {
     /// A zone of eight hosts and two shards whose loop holds one enrollment unit: shard 1 of host `OWNER` names
     /// host 7 standby and shard 2 of host 3 names host 8, each with a live attach and an enrolled pair.

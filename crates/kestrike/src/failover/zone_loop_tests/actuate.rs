@@ -391,6 +391,13 @@ impl Stalled {
             taken: Taken::default(),
         }
     }
+
+    pub(super) fn scripted(entry: u64, script: Vec<Option<u64>>, later: Option<u64>) -> Self {
+        Self {
+            script: script.into(),
+            ..Self::new(entry, later)
+        }
+    }
 }
 
 impl Elapsed for Stalled {
