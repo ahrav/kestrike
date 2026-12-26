@@ -269,6 +269,12 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
     })
 }
 
+/// Whether the owner's report shows the transfer's request not taken: the owner's host reads live, the tick's read
+/// of its report answered, and the report holds the owner's own entry of the shard on `active` at the admitted
+/// tenure with no exit of the action in progress. A held restart's diagnostic entry ([`VolumeEntry::held_restart`],
+/// [`VolumeEntry::held_unsent`], [`VolumeEntry::held_lineage`]) is no such entry: it can stand at that tenure and
+/// names no exit by its shape, and its incarnation never served there, so it shows nothing of an exit the owner's
+/// session reported.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
     let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.answered);
@@ -279,7 +285,12 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let exits = |entry: &VolumeEntry| {
         in_progress(entry, action.host, record).is_some_and(|exit| exit.operation == action.id)
     };
-    let mut entries = transfer_entries(report, action, Some(active)).peekable();
+    let own = |entry: &&VolumeEntry| {
+        !(entry.held_restart() || entry.held_unsent() || entry.held_lineage())
+    };
+    let mut entries = transfer_entries(report, action, Some(active))
+        .filter(own)
+        .peekable();
     entries.peek().is_some() && !entries.any(exits)
 }
 
