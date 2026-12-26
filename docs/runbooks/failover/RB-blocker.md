@@ -1430,7 +1430,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   whose driver stated its queue empty, where a valid sample reads it outstanding strictly more than
   `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, assumed and unmeasured) past its stamp and one more pick behind that sample is empty and
   drained as well, unless a close or a device loss the volume observes ends it first. The read's accepted submit leaves it without a stamp, and it takes as its
-  stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind
+  stamp, once, the first valid sample at or above the highest sample the bootstrap has observed that a check of the metadata step which reads no command overdue takes in a drained tick behind
   that submit. The count starts at that check, behind the driver's poll of that tick, which on the SPDK driver rings the doorbell of each queue entry written
   before it: it omits the awake time between the acceptance and the stamp, a stall of the owner ahead of that poll included, can run short of the read's awake
   age and never over it, and is no admission age; a failed sample, and a sample below that highest one, starts no count and shows no expiry, nothing is rebased,

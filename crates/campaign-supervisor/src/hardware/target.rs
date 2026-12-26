@@ -7,7 +7,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const FLEET_HOST_CLOSE_SECONDS: f64 = 30.0;
-const FIS_KILL_GRACE_SECONDS: f64 = 900.0;
+pub(super) const FIS_KILL_GRACE_SECONDS: f64 = 900.0;
+pub(super) const DEFAULT_MANIFEST: &str = "scripts/hardware-profiles.json";
+pub(super) const DEFAULT_FIS_MANIFEST: &str = "scripts/fis-profiles.json";
+pub(super) const DEFAULT_LAUNCHER: &str = "scripts/tool.sh";
+pub(super) const DEFAULT_CUSTODY: &str = "/var/tmp/kestrike-hardware-custody";
+pub(super) const DEFAULT_CARGO: &str = "cargo";
 const EXEC_STRING_BOUND: usize = 128 << 10;
 const ARGV_BYTES_BOUND: usize = EXEC_STRING_BOUND - 1;
 const ROLE_BYTES_BOUND: usize = EXEC_STRING_BOUND - "KESTRIKE_HARDWARE_ROLES=".len() - 1;
@@ -97,8 +102,8 @@ impl Target {
                 "environment and cargo apply to sweep".into(),
             ));
         }
-        let manifest = args.path("--manifest", "scripts/hardware-profiles.json")?;
-        let fis_manifest = args.path("--fis-manifest", "scripts/fis-profiles.json")?;
+        let manifest = args.path("--manifest", DEFAULT_MANIFEST)?;
+        let fis_manifest = args.path("--fis-manifest", DEFAULT_FIS_MANIFEST)?;
         let (catalog, _) = document(&manifest)?;
         let hardware_profile = if operator {
             let (fis, _) = document(&fis_manifest)?;
@@ -243,7 +248,7 @@ impl Target {
         let mut target = Self {
             kind,
             operator: operator_path,
-            cargo: args.get("--cargo", "cargo").to_owned(),
+            cargo: args.get("--cargo", DEFAULT_CARGO).to_owned(),
             profile,
             platform,
             gate,
@@ -252,14 +257,12 @@ impl Target {
             custody: if kind == HardwareKind::Fleet {
                 None
             } else {
-                Some(PathBuf::from(
-                    args.get("--custody", "/var/tmp/kestrike-hardware-custody"),
-                ))
+                Some(PathBuf::from(args.get("--custody", DEFAULT_CUSTODY)))
             },
             custody_pin: None,
-            lane: args.path("--lane", "scripts/tool.sh")?,
+            lane: args.path("--lane", DEFAULT_LAUNCHER)?,
             lane_given: args.required("--lane").is_ok(),
-            fis: args.path("--fis", "scripts/tool.sh")?,
+            fis: args.path("--fis", DEFAULT_LAUNCHER)?,
             roles,
             fleet,
             wall,

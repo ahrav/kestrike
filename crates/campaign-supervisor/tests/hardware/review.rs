@@ -415,7 +415,7 @@ fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
         });
     }
     let output = command.output().unwrap();
-    let row = result(&output, 0);
+    let row = result(&output, 1);
     assert_eq!(row["class"], "interrupted");
     assert_eq!(row["exit"], 125);
     assert_eq!(row["stopped"], true);
