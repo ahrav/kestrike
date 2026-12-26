@@ -86,6 +86,8 @@ const USAGE: &str = concat!(
     "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
     "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
     "where one is asked\n",
+    "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
+    "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
     "custody and waits to be contained",
 );
@@ -104,15 +106,11 @@ const PAIRS: [(&str, Option<Label>); 9] = [
     ("fault", Some(Label::Fault)),
 ];
 
-/// The usage text and the statuses are one table: the text is exact, the statuses are 0 to 10 in the table's
-/// order with each end listed once under its own status, and the table of the labels' words is the nine
-/// pairs this file writes out ([`PAIRS`]), each label read back as its word. A table that pairs a word with
-/// another label's value differs from the pairs.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
-    assert_eq!(statuses, (0..=10).collect::<Vec<u8>>());
+    assert_eq!(statuses, (0..=11).collect::<Vec<u8>>());
     let named = [
         End::Stopped,
         End::Failed,
@@ -125,8 +123,9 @@ fn the_usage_text_and_the_statuses_are_one_table() {
         End::Unwritten,
         End::Cycle,
         End::Marked,
+        End::Planned,
     ];
-    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let numbers = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     assert_eq!(named.map(End::status), numbers, "each end by its number");
     let listed: Vec<End> = ENDS.iter().map(|(end, ..)| *end).collect();
     assert_eq!(listed, named, "each row holds the end of its number");
@@ -1180,6 +1179,7 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
     let ended = [
         (Exit::Stopped, End::Stopped),
         (rerun.clone(), End::Rerun),
+        (Exit::Rerun(Rerun::Planned), End::Planned),
         (Exit::Held { recovery: target() }, End::Held),
         (Exit::Deposed, End::Deposed),
         (Exit::Fault("fault".to_owned()), End::Fault),
@@ -1679,6 +1679,7 @@ fn an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_
     let rows = [
         (End::Stopped, 8),
         (End::Rerun, 8),
+        (End::Planned, 8),
         (End::Cycle, 9),
         (End::Failed, 1),
         (End::Marked, 10),

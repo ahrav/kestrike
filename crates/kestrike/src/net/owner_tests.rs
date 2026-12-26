@@ -516,6 +516,36 @@ pub(crate) fn configured_client<'m>(
     .unwrap()
 }
 
+pub(crate) fn keyed_client<'m>(
+    peer: usize,
+    key: &[u8; 32],
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+) -> Client<'m, LinkEnd<'m>> {
+    let config = client_config(peer);
+    let memory = ClientMemory {
+        receive: pool,
+        releases,
+        requests: RequestTable::new(config.caps.slots, 1, config.caps.slots),
+        sources: Box::default(),
+        routes: super::client_tests::routes(),
+    };
+    let entry = [KeyEntry {
+        principal: PRINCIPALS[peer],
+        key,
+    }];
+    Client::initialize(
+        config,
+        memory,
+        end,
+        &entry,
+        1,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap()
+}
+
 /// Turns every link, every client, the device and the owner as one controller round per turn from turn `start` until `done` holds or `turns` pass, 100 µs per turn; returns the turn reached.
 pub(super) fn drive<'m>(
     clients: &mut [&mut Client<'m, LinkEnd<'m>>],

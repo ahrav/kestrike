@@ -1149,6 +1149,35 @@ fn violations(read: &Read, family: &str, text: &str) -> Vec<String> {
             ));
         }
     }
+    let mut ordered: Vec<&Listed> = listed.iter().collect();
+    ordered.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut places: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for listed in ordered {
+        for variant in &listed.variants {
+            let place = places.len();
+            places
+                .entry((listed.path.as_str(), variant.as_str()))
+                .or_insert(place);
+        }
+    }
+    let (mut placed, mut last) = (BTreeSet::new(), 0);
+    for row in &register.rows {
+        let key = (row.enum_path.as_str(), row.variant.as_str());
+        let Some(&place) = places.get(&key).filter(|_| placed.insert(key)) else {
+            continue;
+        };
+        if place < last {
+            found.push(format!(
+                "line {}: the row {}::{} stands behind a row that the tool writes after it: {}",
+                row.line,
+                row.enum_path,
+                row.variant,
+                sync(family)
+            ));
+            break;
+        }
+        last = place;
+    }
     let mut keys: BTreeMap<&str, (&str, Option<&str>, Option<&str>)> = BTreeMap::new();
     for (id, Reason { line, fields }) in cited {
         let (kind, missing) = (string(fields, "kind"), string(fields, "missing"));
@@ -1536,6 +1565,30 @@ fn a_row_without_a_variant_fails_and_names_the_sync_command() {
         "the row storage::disk::DiskError::Missing names no listed variant",
     );
     assert!(found[0].ends_with(SYNC), "{found:#?}");
+}
+
+#[test]
+fn a_row_out_of_the_tool_s_order_fails_and_names_the_sync_command() {
+    let rows: Vec<&str> = REGISTER.lines().collect();
+    let mut swapped = rows.clone();
+    swapped.swap(8, 9);
+    assert!(rows[8].contains(r#""variant":"Full""#) && rows[9].contains(r#""variant":"Gone""#));
+    let found = fixture(DISK, &format!("{}\n", swapped.join("\n")));
+    one(
+        found.clone(),
+        "line 10: the row storage::disk::DiskError::Full stands behind a row that the tool writes after it",
+    );
+    assert!(found[0].ends_with(SYNC), "{found:#?}");
+    let disk = format!("{DISK}pub enum AreaError {{ Bad }}\n");
+    let area =
+        r#"{"enum":"storage::disk::AreaError","variant":"Bad","sites":[],"state":"unmeasured"}"#;
+    let found = fixture(&disk, &with_row(area));
+    one(
+        found,
+        "line 12: the row storage::disk::AreaError::Bad stands behind a row that the tool writes after it",
+    );
+    let first = REGISTER.replace("\"rows\": [\n", &format!("\"rows\": [\n{area},\n"));
+    assert_eq!(fixture(&disk, &first), Vec::<String>::new());
 }
 
 #[test]
