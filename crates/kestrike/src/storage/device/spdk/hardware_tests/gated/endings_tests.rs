@@ -421,7 +421,7 @@ fn the_start_and_the_owner_carry_the_word_they_read_to_the_unit_s_gated_owner() 
     let counted = |body: &str, text: &str| body.matches(text).count();
     assert_eq!((counted(start, kept), counted(owner, kept)), (1, 1));
     assert_eq!(counted(start, "worded(var, Cased(binder, crash))"), 1);
-    let handed = "served(exercise, given, binder, (records, &crash), armed)";
+    let handed = "served(exercise, given, binder, (records, &crash), armed, clock)";
     assert_eq!(counted(owner, handed), 1);
     let served = body("pub(crate) fn served(");
     assert_eq!(counted(served, "\n            (records, crash),\n"), 1);
@@ -461,7 +461,12 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
             ..Given::default()
         };
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        Worded(Cased(binder, given), hold::Armed::Nothing, None)
+        Worded(
+            Cased(binder, given),
+            hold::Armed::Nothing,
+            None,
+            super::clock::Provider::Scripted,
+        )
     };
     let set = ("KESTRIKE_CELL_ENDINGS".to_owned(), "record".to_owned());
     assert_eq!(owner(true).passed(), [set]);
@@ -472,6 +477,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_STREAM_PACE_MS",
         "KESTRIKE_CELL_ENDINGS",
         "KESTRIKE_CELL_ARM",
+        "KESTRIKE_CELL_CLOCK",
     ];
     assert_eq!(owner(false).read_names(), names);
     let host = Host::system();

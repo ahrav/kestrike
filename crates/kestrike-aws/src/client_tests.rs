@@ -397,6 +397,34 @@ fn a_fault_displays_its_action_stage_and_kind() {
 }
 
 #[test]
+fn a_fault_displays_its_step_behind_the_stage_where_it_holds_one() {
+    let fault = |step| super::Fault {
+        action: "DescribeInstanceStatus",
+        stage: Stage::Connect,
+        step,
+        kind: ErrorKind::TimedOut,
+        elapsed: Duration::from_millis(12),
+    };
+    for (step, word) in [
+        (Step::Lookup, "lookup"),
+        (Step::Connect, "connect"),
+        (Step::Handshake, "handshake"),
+        (Step::UnknownIssuer, "unknown-issuer"),
+    ] {
+        assert_eq!(
+            fault(Some(step)).to_string(),
+            format!(
+                "DescribeInstanceStatus failed at Connect (step: {word}) after 12ms: timed out"
+            )
+        );
+    }
+    assert_eq!(
+        fault(None).to_string(),
+        "DescribeInstanceStatus failed at Connect after 12ms: timed out"
+    );
+}
+
+#[test]
 fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
     let fault = |stage, step| super::Fault {
         action: "DescribeTable",
@@ -477,4 +505,39 @@ fn a_fault_measures_its_elapsed_time_from_the_given_start() {
         (Stage::Connect, ErrorKind::InvalidInput)
     );
     assert!(fault.elapsed >= ahead, "{:?} < {ahead:?}", fault.elapsed);
+}
+
+#[test]
+fn a_call_of_a_group_that_cannot_be_signed_is_not_sent_and_the_others_keep_their_positions() {
+    let metadata = fresh_metadata();
+    let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+    let mut client = client(
+        Https::plain(),
+        service.host(),
+        metadata.address,
+        Manual::at(origin()),
+        Duration::from_secs(1),
+    );
+    let colliding = Call {
+        action: "PutItem",
+        headers: &[("Authorization", "forged")],
+        body: b"{}",
+    };
+    let sent = client.send_all(&[call(), colliding, call()]);
+    let read: Vec<_> = sent
+        .iter()
+        .map(|sent| match sent {
+            Ok(reply) => Ok(reply.status),
+            Err(fault) => Err((fault.stage, fault.kind)),
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            Ok(200),
+            Err((Stage::Connect, ErrorKind::InvalidInput)),
+            Ok(200)
+        ]
+    );
+    assert_eq!(service.served.requests(), 2);
 }
