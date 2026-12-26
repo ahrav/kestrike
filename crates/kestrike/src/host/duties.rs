@@ -171,12 +171,14 @@
 //!   A later View of such a tenure becomes the duties' read, to return the open to its Confirm after a failed write
 //!   or as the base of the next shard-record write while the open stands `Opened`, only over a record that names
 //!   no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at the completion of a
-//!   Publish that was acknowledged or may have committed. A View that returns the open of such a tenure to its
-//!   Confirm passes, in addition, only over a record whose suffixes are all of the tenure's own session, as its own
-//!   reservation of unknown outcome leaves it, so the Open behind that Confirm reserves the tenure's suffix behind
-//!   no other tenure's. An Open that follows an acknowledged Publish with no View between runs over the record that
-//!   Publish returned. So a checkpoint its later shard-record writes run over is its own. A View adopted while the
-//!   open stands `Opened` is held to the checkpoint's name and not to the ancestry.
+//!   Publish that was acknowledged or may have committed, and only while the set the duties hold still holds that
+//!   name's slot: an own success that settled the set to another checkpoint disproved the Publish. A View that
+//!   returns the open of such a tenure to its Confirm passes, in addition, only over a record whose suffixes are
+//!   all of the tenure's own session, as its own reservation of unknown outcome leaves it, so the Open behind that
+//!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
+//!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
+//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
+//!   and not to the ancestry.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -490,10 +492,11 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
     /// settles the set.
     unsettled: Option<Unsettled>,
-    /// The checkpoint names this tenure's own Publishes wrote that the shard record may still name: the name of the
-    /// last acknowledged Publish, and of each Publish since that ended in a store error and may have committed. The
-    /// completion of a Publish is its one writer, and `names_own`, the guard of a later View, its one reader
-    /// (LOAD-BEFORE-CHAIN).
+    /// The checkpoint names this tenure's own Publishes wrote: the name of the last acknowledged Publish, and of each
+    /// Publish since that ended in a store error and may have committed. A later own success that settles the set to
+    /// another checkpoint disproves such a Publish and leaves its name here, so a name counts only while the set
+    /// holds its slot. The completion of a Publish is its one writer, and `names_own`, the guard of a later View,
+    /// its one reader (LOAD-BEFORE-CHAIN).
     wrote: Vec<NamedCheckpoint>,
     quarantine: Gauge,
     step_at: u64,
@@ -1179,15 +1182,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// LOAD-BEFORE-CHAIN for a View behind the set's build: whether `record` names a checkpoint the tenure may run
     /// over. A tenure with a warm layout passes every record here. A tenure whose attach loaded no checkpoint passes
-    /// a record that names none or one a Publish of the tenure wrote, by the whole name the duties kept in `wrote`;
-    /// the session and the capture the record states decide nothing.
+    /// a record that names none, or one a Publish of the tenure wrote, by the whole name the duties kept in `wrote`,
+    /// whose slot the set the duties hold still holds, as its named slot or as the slot of an own write no success
+    /// settled; the session and the capture the record states decide nothing. A name kept at a Publish of unknown
+    /// outcome passes no longer once an own success settled the set to another checkpoint: that success took the
+    /// version the Publish needed, and the set quarantines its slot.
     fn names_own<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
     ) -> bool {
         owner.warm_layout().is_some()
-            || (record.checkpoint).is_none_or(|named| self.wrote.contains(&named))
+            || (record.checkpoint).is_none_or(|named| {
+                self.wrote.contains(&named)
+                    && matches!(&self.possible, Set::Here(set) if set.contains(named.slot))
+            })
     }
 
     /// The duties build the set once, from the first View that returns both reads. The Confirm writes back the
