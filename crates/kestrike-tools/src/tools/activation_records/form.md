@@ -4,8 +4,8 @@ The strict form of the runbook, by construct. A construct of Markdown that no ro
 | --- | --- |
 | A line end | Read: a line feed, a carriage return ahead of one and a carriage return alone each end a line. Inside a paragraph it is a soft line break. |
 | A byte outside printable ASCII; a tab | Refused. |
-| `\`, `&`, `<`, `>`, `~`, `!`, `?`, `@` and `^`, in a code span too | Refused: they write a backslash escape, a character reference, raw HTML and an HTML block, an autolink, a block quote, strikethrough, a tilde fence and an image; `@` writes an address or a mention that a renderer links, `^` a footnote and `?` a query. |
-| `$` and `%` outside a code span | Refused: a renderer reads `$` as the mark of a formula, and `%` writes an escape in a link's destination. |
+| `\`, `&`, `<`, `>`, `~`, `!`, `?` and `^`, in a code span too | Refused: they write a backslash escape, a character reference, raw HTML and an HTML block, an autolink, a block quote, strikethrough, a tilde fence and an image; `^` writes a footnote and `?` a query. |
+| `$`, `%` and `@` outside a code span | Refused: a renderer reads `$` as the mark of a formula, `%` writes an escape in a link's destination, and `@` writes an address or a mention that a renderer links. In a code span each is text. |
 | A short code, `:name:`, outside a code span | Refused: a colon, one or more of lowercase letters, digits, `_`, `+` and `-`, and a second colon, which a renderer can show as a pictograph. The rule reads the shape and knows no name, so it refuses a time such as `10:20:30` and a path such as `a::b::c` too. |
 | A blank at a line's end | Refused, one blank too: two or more write a hard line break. |
 | Two blanks in a row in a line's text, outside a code span | Refused: a page shows them as one. |

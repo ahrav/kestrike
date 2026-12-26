@@ -845,7 +845,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 92] = [
+const TABLE: [(&str, bool, [&str; 5]); 93] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -857,7 +857,8 @@ const TABLE: [(&str, bool, [&str; 5]); 92] = [
     ("~~a~~", false, everywhere("the mark `~`")),
     ("![a](b)", false, everywhere("the mark `!`")),
     ("a?", false, everywhere("the mark `?`")),
-    ("a@b.c", false, everywhere("the mark `@`")),
+    ("a@b.c", false, spanless("`@` outside a code span")),
+    ("`kestrike-owner@.service`", false, marked_up("")),
     ("[^1]", false, everywhere("the mark `^`")),
     ("`a<b`", false, everywhere("the mark `<`")),
     ("", false, [CELLS, "a blank at the line's end", "a blank at the line's end", "a blank at the line's end", "a blank at the line's end"]),

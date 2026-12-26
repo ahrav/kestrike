@@ -118,7 +118,7 @@ fn characters(line: &str, tabled: bool) -> Result<(), String> {
     for byte in line.bytes() {
         match byte {
             b'\t' => return Err("a tab".to_owned()),
-            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' | b'@' | b'^' => {
+            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' | b'^' => {
                 return Err(format!("the mark `{}`", char::from(byte)));
             }
             b'|' if !tabled => {
@@ -227,7 +227,7 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
             b' ' if ahead == Some(b' ') => {
                 return Err("two blanks in a row outside a code span".to_owned());
             }
-            b'=' | b'_' | b'{' | b'}' | b'$' | b'%' => {
+            b'=' | b'_' | b'{' | b'}' | b'$' | b'%' | b'@' => {
                 return Err(format!("`{}` outside a code span", char::from(byte)));
             }
             b':' if text[at..].starts_with("://") => {
