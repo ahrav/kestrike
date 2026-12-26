@@ -2746,10 +2746,11 @@ impl Host {
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
-        // The entry's own names are judged as the walk's places are: a
-        // task's link that is absent at the walk can stand at the read.
-        let names_link = tasks
-            && (entry.strip_prefix(base)).is_ok_and(|below| below.ancestors().any(place_link));
+        // The entry's own names are judged as the walk's places are, and so
+        // are the names of the place its path resolves to: a task's link
+        // that is absent at the walk can stand at the read.
+        let spells = |path: &Path| path.ancestors().any(place_link);
+        let names_link = tasks && (entry.strip_prefix(base).is_ok_and(spells) || spells(inside));
         let spelled = (base.strip_prefix(&self.root))
             .or_else(|_| base.strip_prefix(root))
             .ok();
