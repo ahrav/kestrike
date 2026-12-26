@@ -856,9 +856,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// impaired volumes covers every cache volume of the tick's listing that reads impaired or lost
     /// (CORRELATED-HOLD): the volumes the read records name active, spare or as a later-generation receipt's created
     /// replacement, and the volumes [`Self::look_up`] finds.
-    /// Each shard's own volumes, its active volume and its receipt's created replacement, stay out of its own
-    /// count; the volume records name no shard, so a volume the shard's own create made before its receipt recorded
-    /// it counts for that shard as for every other.
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
     /// (`VolumeMemory::erring`), or a read `Shared` shard holds a receipt of a later generation: the calls whose
