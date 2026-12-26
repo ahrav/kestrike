@@ -4687,14 +4687,19 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 
 /// The takeover holds the shard record of its last tenure read, the one its completion fences and reads the warm
 /// source from, to the record its own compare-and-swap committed. A record put in place at the takeover's own
-/// tenure behind that write refuses in the five rows of `restart_tests::REPLACED`, each of which the last read's
-/// judgment of the layout and the page cap passes: row 0 lowers the page count from two to one and row 1 is the
-/// record in single-reach form, which refuse as a failed record read under the successor rule's `Pages` and
-/// `Tenure`; row 2 names one suffix of the takeover's own session and no checkpoint, and row 3 a later checkpoint
-/// with a suffix of that session ending one past the journal's bound, which the successor rule alone admits and
-/// step 1's checks refuse `SuffixOnly` and `PastLimit`; row 4 keeps the named checkpoint and appends one suffix of
-/// the takeover's own session inside the bound, behind the predecessor's, which the successor rule and step 1's
-/// checks admit and the last read refuses as a failed record read under the rule's `Ancestry`. Each refusal names
+/// tenure behind that write refuses in the seven rows of `restart_tests::REPLACED`. The last read's judgment of
+/// the layout and the page cap passes each of the first five: row 0 lowers the page count from two to one and
+/// row 1 is the record in single-reach form, which refuse as a failed record read under the successor rule's
+/// `Pages` and `Tenure`; row 2 names one suffix of the takeover's own session and no checkpoint, and row 3 a
+/// later checkpoint with a suffix of that session ending one past the journal's bound, which the successor rule
+/// alone admits and step 1's checks refuse `SuffixOnly` and `PastLimit`; row 4 keeps the named checkpoint and
+/// appends one suffix of the takeover's own session inside the bound, behind the predecessor's, which the
+/// successor rule and step 1's checks admit and the last read refuses as a failed record read under the rule's
+/// `Ancestry`. Rows 5 and 6 hold several defects and pin the order of the checks: a suffix-only record past the
+/// bound whose page cap lies below the empty page refuses `PastLimit`, and the same record inside the bound
+/// refuses `SuffixOnly`, where a judgment that made the page cap's check or the successor rule's first would
+/// return `Coverage` or the rule's `PageCap`, and one that made the suffix-only check ahead of the bound's
+/// would return `SuffixOnly` for row 5. Each refusal names
 /// the own tenure as the recovery hint, so the next step is C's same-host restart, follows Report #2 with no
 /// further command and leaves both coverage pages at the fence they were seeded with; page 1 is read by its index,
 /// since the lowered count names one page. The expectations are an array of the table's length, so a row without
@@ -4709,6 +4714,8 @@ fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed()
         Check::SuffixOnly,
         Check::PastLimit(restart_tests::past_limit(5)),
         successor(SuccessorRule::Ancestry),
+        Check::PastLimit(restart_tests::past_limit(5)),
+        Check::SuffixOnly,
     ];
     let unfenced = restart_tests::both_fences(&restart_tests::store(shard_record(), with_c()));
     for (at, (row, check)) in restart_tests::REPLACED.iter().zip(checks).enumerate() {
@@ -4743,8 +4750,10 @@ fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed()
 /// The same-host restart that follows a takeover refused at its last read refuses the replaced record in its
 /// step 1, with no flip and no hint, no device command and no write to the store, so no bump takes an `E`: the
 /// single-reach form refuses `Reach`, the suffix-only record `SuffixOnly` and the record past the journal's bound
-/// `PastLimit`, the three rows of `restart_tests::REPLACED` that name a check of that step, each with the check
-/// the row names. Each row runs the restart that `Takeover::next` returns twice over a takeover of its own:
+/// `PastLimit`, and the two records of several defects refuse by step 1's check of the bound and of a suffix-only
+/// record, ahead of step 2's check of the page cap: the five rows of `restart_tests::REPLACED` that name a check
+/// of that step, each with the check the row names. Each row runs the restart that `Takeover::next` returns twice
+/// over a takeover of its own:
 /// through the client the takeover ran through, and through a new client with an empty watermark log, so a
 /// refusal that rests on what one run or one client's memory holds fails the second.
 #[test]
@@ -4791,7 +4800,7 @@ fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1(
             );
         }
     }
-    assert_eq!(refused_in_step_1, 3, "the rows that name a check of step 1");
+    assert_eq!(refused_in_step_1, 5, "the rows that name a check of step 1");
 }
 
 /// Control of the hold on the last read: a standby named at the takeover's own tenure behind its compare-and-swap,

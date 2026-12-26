@@ -243,6 +243,20 @@ pub(crate) fn suffix_only(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// [`suffix_only`] of `record` with that one suffix ending at `LSN_LIMIT + 2`, one past the bound of
+/// `ShardRecord::within_limit`: a record past the limit that names no checkpoint.
+pub(crate) fn suffix_only_past_the_limit(record: ShardRecord) -> ShardRecord {
+    let only = suffix_only(record);
+    let suffix = crate::failover::records::Suffix {
+        end: crate::storage::LSN_LIMIT + 2,
+        ..only.ancestry.as_slice()[0]
+    };
+    ShardRecord {
+        ancestry: crate::failover::records::Ancestry::new(&[suffix]).unwrap(),
+        ..only
+    }
+}
+
 /// `record`, which names a checkpoint, with that checkpoint named again under the next capture in its own slot,
 /// the cut at `LSN_LIMIT - 7` and one suffix of the record's own tenure's session from that cut to
 /// `LSN_LIMIT + 2`, one past the bound of `ShardRecord::within_limit`: a record past the limit in a form
@@ -307,9 +321,11 @@ pub(crate) struct Replaced {
 
 /// The rows both sequences run, each over its own first records and with its own refusals: a page count lowered
 /// by one, the single-reach form, a suffix-only record, a record past the journal's bound, and an in-bounds
-/// suffix of the sequence's own session behind a named checkpoint. A case joins the rows to an array of its
+/// suffix of the sequence's own session behind a named checkpoint. The last two rows hold several defects, for
+/// the order of the last read's checks: a suffix-only record past the bound whose page cap lies below the empty
+/// page, and a suffix-only record inside the bound with that page cap. A case joins the rows to an array of its
 /// expectations of this length.
-pub(crate) const REPLACED: [Replaced; 5] = [
+pub(crate) const REPLACED: [Replaced; 7] = [
     Replaced {
         replace: one_page_fewer,
         named: true,
@@ -339,6 +355,24 @@ pub(crate) const REPLACED: [Replaced; 5] = [
         named: true,
         admitted: true,
         rerun: None,
+    },
+    Replaced {
+        replace: |record| ShardRecord {
+            page_cap: below_the_empty_page(),
+            ..suffix_only_past_the_limit(record)
+        },
+        named: false,
+        admitted: false,
+        rerun: Some(|attempts| Check::PastLimit(past_limit(attempts))),
+    },
+    Replaced {
+        replace: |record| ShardRecord {
+            page_cap: below_the_empty_page(),
+            ..suffix_only(record)
+        },
+        named: false,
+        admitted: false,
+        rerun: Some(|_| Check::SuffixOnly),
     },
 ];
 

@@ -653,15 +653,20 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 
 /// The lineage arm holds the shard record of its last read, the one its completion fences and reads the warm
 /// source from, to the record its own bump committed. A record put in place at the bumped tenure behind that bump
-/// refuses in the five rows of [`REPLACED`], each of which the last read's judgment of the layout and the page
-/// cap passes: row 0
+/// refuses in the seven rows of [`REPLACED`]. The last read's judgment of the layout and the page cap passes each
+/// of the first five: row 0
 /// lowers the page count from two to one and row 1 is the record in single-reach form, which refuse as the arm's
 /// failed reread under the successor rule's `Pages` and `Tenure`; row 2 names one suffix of the arm's own session
 /// and no checkpoint, and row 3 a later checkpoint with a suffix of that session ending one past the journal's
 /// bound, which the successor rule alone admits and the arm refuses as its confirmation of `SuffixOnly` and of
 /// `PastLimit`, since neither carries a recovery hint alone; row 4 keeps the named checkpoint and appends one
 /// suffix of the arm's own session inside the bound, which the successor rule and step 1's checks admit and the
-/// arm refuses as its failed reread under the rule's `Ancestry`. Each refusal holds with no flip and the bumped
+/// arm refuses as its failed reread under the rule's `Ancestry`. Rows 5 and 6 hold several defects and pin the
+/// order of the checks: a suffix-only record past the bound whose page cap lies below the empty page refuses as
+/// the arm's confirmation of `PastLimit`, and the same record inside the bound as its confirmation of
+/// `SuffixOnly`, where a judgment that made the page cap's check or the successor rule's first would return
+/// `Coverage` or the rule's `PageCap`, and one that made the suffix-only check ahead of the bound's would return
+/// `SuffixOnly` for row 5. Each refusal holds with no flip and the bumped
 /// tenure as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the
 /// fence they were seeded with; page 1 is read by its index, since the lowered count names one page. The
 /// expectations are an array of the table's length, so a row without its expectation does not compile.
@@ -676,6 +681,8 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
         confirmed(Check::SuffixOnly),
         confirmed(Check::PastLimit(past_limit(6))),
         reread(SuccessorRule::Ancestry),
+        confirmed(Check::PastLimit(past_limit(6))),
+        confirmed(Check::SuffixOnly),
     ];
     let unfenced = both_fences(&seeded(named(), handed()));
     for (at, (row, check)) in REPLACED.iter().zip(checks).enumerate() {
@@ -706,7 +713,9 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
 /// The rerun that follows a lineage restart refused at its last read refuses the replaced record in its step 1,
 /// with no flip and no hint, no device command and no write to the store, so no bump takes an `E`: the
 /// single-reach form refuses `Reach`, the suffix-only record `SuffixOnly` and the record past the journal's bound
-/// `PastLimit`, the three rows of [`REPLACED`] that name a check of that step, each with the check the row names.
+/// `PastLimit`, and the two records of several defects refuse by step 1's check of the bound and of a suffix-only
+/// record, ahead of step 2's check of the page cap: the five rows of [`REPLACED`] that name a check of that step,
+/// each with the check the row names.
 /// Each row runs the rerun twice over a restart of its own: through the client that restart ran through, and
 /// through a new client with an empty watermark log, so a refusal that rests on what one run or one client's
 /// memory holds fails the second.
@@ -750,7 +759,7 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
             );
         }
     }
-    assert_eq!(refused_in_step_1, 3, "the rows that name a check of step 1");
+    assert_eq!(refused_in_step_1, 5, "the rows that name a check of step 1");
 }
 
 /// Control of the hold on the last read: a standby named at the bumped tenure behind the arm's bump, the one
