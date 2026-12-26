@@ -118,7 +118,16 @@ the cache's own owner.
   with nothing: a gated open takes the laid record's own, so any word of the form passes.
 - **`start`** and **`!start`** run with one list of words: the variables of the cell's usage text and, with an
   instant, `KESTRIKE_CELL_ARM` and `KESTRIKE_CELL_INSTANT`, stated below. `!start`, the start behind the
-  interruption, makes the reading stated below ahead of its bind.
+  interruption, makes the reading stated below ahead of its bind. Both run one build of the test executable:
+  a cycle ends with the build that seeded it. The cycle's first tenure seeds the volume record with the layout
+  it sized, and a later tenure whose own sizing needs another entry cap is refused `sizing-carried`, ahead of
+  recovery. An unchanged workload file can meet such a record, since the entry cap is the greater of twice the
+  shape's keys and the sum of those keys, the tenure's PUT cap, the slots for retired objects and one, and
+  the PUT cap is the workload's `rates.concurrency`, 2 at the least. With
+  `verification/measurement/targets/workload-ebs.json` and 32 keys, a build that sized every tenure for 2 PUTs
+  seeded 187 entries: the 64 keys of the shape (twice the key count), 2 PUTs, 120 slots for retired objects
+  and one. A build of this tree needs 193 at the file's concurrency of 8, so its second start of that cycle is
+  refused.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
@@ -510,9 +519,10 @@ every other cycle.
 ### What the device must hold ahead of a cycle
 
 The step `wipe`, as this guide states it, clears the state directory; what the cell does to the device at
-that step stands outside this repository. Every cycle behind it runs under one
+that step stands outside this repository. The first start of every cycle behind it runs under one
 session: the owner seeds the shard record at generation 1 (`records` in `gated/owner.rs`), and the fresh
-sequence's own bump activates the first epoch. So a cycle meets on the device what an earlier cycle of the
+sequence's own bump activates the first epoch. A second start that takes the cache's restart sequence
+activates a later epoch under its own bump. So a cycle meets on the device what an earlier cycle of the
 same session left there, where the cell's act did not clear it. Four things follow from the code. The
 first two say what the cell's act on the device must cover ahead of the cycle's first `start`:
 
@@ -525,14 +535,16 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   Over a unit 8 that an earlier cycle activated, the hold's two images are one. Where the reading reads
   the unit whole as that one image, its unit states `same` true, and the held unit's fact is
   `check:held-unit`, since such a unit shows neither a kept write nor a landed
-  one. Where that cycle's second start opens, the check behind it prints `check:held-unit` as the
-  reason of its `RESULT`, and its `READING` line states the unit. The member `same` is the equality of the trip record's two images, piece for piece, and tells
+  one. Where that cycle's second start opens, the cell's own check passes and no fact of the reading
+  ahead of the held unit's fails (`Report::verdict` in `reading.rs`), the check behind it prints
+  `check:held-unit` as the reason of its `RESULT`, and its `READING` line states the unit. The member `same` is the equality of the trip record's two images, piece for piece, and tells
   nothing of the bytes the reading read: a reader reads the unit's `whole` first, and a unit whose `whole`
   is `torn` is torn whatever `same` states. Where `whole` is the image the hold requires, `same` tells such
   a cycle from one that showed a kept write. The activation admits the unit
   whatever it holds: the fresh sequence issues no read of the device ahead of the record's write, and the
   step writes the unit, reads it back and holds the read-back to the bytes it wrote (`Fresh::activate` in
-  `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros over unit 8 alone are admitted.
+  `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros are such other bytes, and the activation admits a unit 8 of
+  zeros; the next rule states what the root area holds beside it.
 - **The root area holds no root of an earlier cycle ahead of a cycle of any state.** The open behind
   the activation probes both root slots and refuses a valid root at or above the tenure's session with
   `StaleSession`, writing nothing (`decide` in `crates/kestrike/src/storage/recovery/root.rs`). Under one
@@ -540,8 +552,14 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   of a cycle that goes past its activation is refused, whether or not unit 8 was given other bytes. Over a
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
   `activation-write` ends its first start at its hold ahead of that probe. Its second start takes the
-  cache's restart sequence and opens, so it issues the probe: the cycle needs the root area of zeros
-  beside unit 8.
+  cache's restart sequence, whose own bump activates the second epoch, and then opens, so it issues the
+  probe under that later session. Over a root pair that `decide` admits, the probe refuses
+  `StaleSession` where a valid root stands at or above that session, as a root that the second start of
+  an earlier cycle wrote does. Where every valid root stands below it, as where the first start of an
+  earlier cycle alone wrote the head, the start resets the root pair under its own session and keeps the
+  format ID of the highest root it found (`Decision::Reset`). Over a root area of zeros it formats anew
+  and opens cold. An earlier cycle can have left either kind of root, and zeros cover both, so the rule
+  stays one for a cycle of every state: the root area holds zeros ahead of the cycle, beside unit 8.
 - **A root slot's write is not the bytes an earlier cycle left, and a suffix block's second image comes
   from what the block records.** A root block carries the format ID, sixteen bytes that a formatting draws
   once from the system's

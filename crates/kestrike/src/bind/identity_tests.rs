@@ -1,6 +1,7 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
 use std::array;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -21,7 +22,7 @@ use super::fixture::{
     tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError, walk_label};
+use super::identity::{Controller, ControllerIdentity, IdentityError, Try, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
@@ -35,7 +36,9 @@ use crate::exact_child;
 /// fails this, 40 bytes against 32; a boxed path passes it.
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
-    fn width_of<T>(_: fn(&Host, &str, bool) -> T) -> usize {
+    type Asked = RefCell<Vec<&'static str>>;
+    type Pause<'p> = &'p dyn Fn(Duration);
+    fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
     assert_eq!(
@@ -210,6 +213,56 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
         none.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Namespaces(0))
     );
+}
+
+#[test]
+fn a_namespace_name_with_a_leading_zero_is_refused_alone_and_beside_the_kernel_s_own() {
+    let fixture = Fixture::new(4096);
+    let class = fixture.host.sys.join("class/nvme");
+    let resolved = || {
+        let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+        found.map(|controller| controller.namespace)
+    };
+    let renamed = |from: &str, to: &str| fs::rename(class.join(from), class.join(to)).unwrap();
+    fs::create_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved(), Err(IdentityError::Namespaces(2)));
+    fs::remove_dir(class.join("nvme1/nvme1n01")).unwrap();
+    assert_eq!(resolved().as_deref(), Ok("nvme1n1"));
+
+    let unnamed = Err(IdentityError::Attribute("namespace"));
+    renamed("nvme1/nvme1n1", "nvme1/nvme1n01");
+    assert_eq!(resolved(), unnamed);
+    renamed("nvme1/nvme1n01", "nvme1/nvme1n10");
+    assert_eq!(resolved().as_deref(), Ok("nvme1n10"));
+    renamed("nvme1/nvme1n10", "nvme1/nvme01n1");
+    renamed("nvme1", "nvme01");
+    assert_eq!(resolved(), unnamed);
+}
+
+#[test]
+fn a_namespace_with_a_number_the_kernel_does_not_print_names_no_character_node() {
+    let checked = |controller: &str, namespace: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.controller(controller, "0000:00:1d.0", "vol0123456789abcdef1", 4096);
+        let class = format!("sys/class/nvme/{controller}");
+        for entry in [&*class, "sys/block", "sys/class/block", "dev"] {
+            let entry = fixture.root.join(entry);
+            let made = entry.join(format!("{controller}n1"));
+            fs::rename(made, entry.join(namespace)).unwrap();
+        }
+        fixture.host.check_unused(namespace).map(drop)
+    };
+    assert_eq!(checked("nvme90", "nvme90n10"), Ok(()));
+    for (controller, namespace) in [
+        ("nvme090", "nvme090n1"),
+        ("nvme90", "nvme90n01"),
+        ("nvme90", "nvme90n00"),
+        ("nvme90", "nvme90n"),
+        ("nvme90", "nvme90n1x"),
+    ] {
+        let unnamed = Err(IdentityError::Unverifiable("devices"));
+        assert_eq!(checked(controller, namespace), unnamed, "{namespace}");
+    }
 }
 
 #[test]
@@ -537,6 +590,19 @@ fn refuses_open_character_node(node: &str, sysfs: &str) {
         Err(IdentityError::InUse("nvme1n1".into())),
         "{node} open in process 4242"
     );
+}
+
+#[test]
+fn a_namespace_that_its_named_controller_does_not_list_is_unverifiable() {
+    let fixture = Fixture::new(4096);
+    let checked = || fixture.host.check_unused("nvme1n1").map(drop);
+    assert_eq!(checked(), Ok(()));
+    let controller = fixture.host.sys.join("class/nvme/nvme1");
+    fs::rename(controller.join("nvme1n1"), controller.join("nvme1c1n1")).unwrap();
+    let generic = fixture.host.dev.join("ng1n1");
+    fs::write(&generic, "").unwrap();
+    fixture.open(4242, &generic);
+    assert_eq!(checked(), Err(IdentityError::Unverifiable("devices")));
 }
 
 /// A process that holds the namespace's generic node `ng<c>n<n>` open is a
@@ -992,7 +1058,7 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
     // caller the same way.
     assert_eq!(
         (capability.host)
-            .check_unused_through("nvme1n1", false)
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| ())
             .map(drop),
         Err(IdentityError::Unverifiable("processes-capability")),
         "a caller without the capability, in the check without closing passes"
@@ -5127,10 +5193,11 @@ fn a_namespace_handed_to_a_use_inside_the_kernel_and_back_during_the_check_is_no
 /// send a uevent. Here a subsystem's `passthru/enable` is a link to a FIFO
 /// outside configfs, so a read of it waits and reports to no watch. The
 /// first reading is answered at once. The counter moves by two while the
-/// second reading waits, and the check refuses. The same pauses with the
-/// counter left alone are admitted.
+/// second reading waits, and the try returns `Try::Moved`. With the same
+/// pauses and an unchanged counter, `unused_try` returns `Ok` with a
+/// variant other than `Try::Moved`.
 #[test]
-fn a_uevent_sent_during_the_last_second_configfs_reading_refuses_the_check() {
+fn a_uevent_sent_during_the_last_second_configfs_reading_moves_the_try() {
     use std::io::Write;
     use std::os::unix::fs::symlink;
     let checked = |sent: bool| {
@@ -5168,16 +5235,17 @@ fn a_uevent_sent_during_the_last_second_configfs_reading_refuses_the_check() {
                 });
             })
         };
-        let checked = fixture.host.check_unused("nvme1n1").map(drop);
+        let checked =
+            (fixture.host.unused_try("nvme1n1", true)).map(|answer| matches!(answer, Try::Moved));
         // A check that never read a FIFO releases the writer here.
         hold_readers(&[&uptime, &enable], || writer.is_finished());
         writer.join().unwrap();
         checked
     };
-    assert_eq!(checked(false), Ok(()), "premise: the pauses alone");
+    assert_eq!(checked(false), Ok(false), "premise: the pauses alone");
     assert_eq!(
         checked(true),
-        Err(IdentityError::Unverifiable("loops")),
+        Ok(true),
         "uevents sent during the last second configfs reading went unseen"
     );
 }
@@ -6208,7 +6276,7 @@ fn a_ring_either_process_keeps_during_the_ring_pass_is_reported() {
 /// after the detach's uevent finds no loop device over the namespace. The
 /// kernel sends a uevent at each handoff, so the counter the second reading
 /// settles on is not the one the first reading settled on, and the check
-/// refuses.
+/// retries once: the second try finds the descriptor.
 #[test]
 fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
     use std::io::Write;
@@ -6268,7 +6336,10 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
             let _sent = sink.write_all(b"/var/disk.img\n");
         })
     };
-    let checked = fixture.host.check_unused("nvme1n1").map(drop);
+    let asked = RefCell::default();
+    let checked = (fixture.host)
+        .check_unused_through("nvme1n1", true, &asked, &|_| ())
+        .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {
         for fifo in [&uptime, &backing(&pause)] {
@@ -6290,9 +6361,9 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
         "premise: after both handoffs the descriptor alone is found"
     );
     assert_eq!(
-        checked,
-        Err(IdentityError::Unverifiable("loops")),
-        "a namespace in use at every instant of the check was admitted"
+        (asked.take(), checked),
+        (vec!["loops"], Err(IdentityError::InUse("nvme1n1".into()))),
+        "(retries, answer): a namespace in use at every instant of the check was admitted"
     );
 }
 
