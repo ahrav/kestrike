@@ -999,3 +999,31 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
         assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
     }
 }
+
+/// The runner's own record of the suffix replay, which `results.json` keeps, states what each trace ran under and the
+/// steps driven of it. A runner that writes the case's constants there, whose limit is 4, fails here: `uncertifiedCap`
+/// ran under 2.
+#[test]
+fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
+    let bin = Scratch::new("quint-cargo");
+    let report = "core replay: traces=30 actions=130 agreement=all\ntest result: ok. 1 passed;";
+    script(
+        &bin.0.join("cargo"),
+        &format!("#!/bin/sh\necho '{report}'\n"),
+    );
+    let mut path = bin.0.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let inherited = std::env::vars_os().filter(|(name, _)| name != "PATH");
+    let environ: Environ = inherited.chain([("PATH".into(), path)]).collect();
+    let replay = listed("suffix-replay");
+    let ran = own_under(&replay, SLEEPER, 600, &Interrupt::new(), environ);
+    let End::Passed(result) = &ran.end else {
+        panic!("{:?}", ran.end)
+    };
+    let result = object(result);
+    assert_eq!(result.get("constants"), None);
+    let bounds = object(result.get("trace_bounds").unwrap());
+    let own = json::line_sorted(bounds.get("uncertifiedCap").unwrap());
+    assert_eq!(own, r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#);
+}
