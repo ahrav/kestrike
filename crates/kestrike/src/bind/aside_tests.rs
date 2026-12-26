@@ -1063,7 +1063,9 @@ fn a_staged_watermark_beside_a_watermark_of_an_unread_version_moves_as_every_oth
             (
                 Ok(1),
                 (
-                    ["watermark", "watermark.tmp.legacy"].map(OsString::from).to_vec(),
+                    ["watermark", "watermark.tmp.legacy"]
+                        .map(OsString::from)
+                        .to_vec(),
                     true,
                     true
                 )
