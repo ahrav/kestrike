@@ -2245,6 +2245,11 @@ fn fetch_rounds<'e>(
     drop((held, turn));
     let (report, burst) = client.close(now_us(start));
     assert!(!report.blocked);
+    // A close frame that met an uncertain post counts as taken and leaves the report unblocked; the burst's own word tells such a post from a frame the device accepted.
+    assert!(
+        !burst.poisoned(),
+        "no post of the close was uncertain: the burst set no frame aside"
+    );
     let sent = burst.report();
     eprintln!("burst report {sent:?}");
     assert_eq!(burst.link(), Link::Up);

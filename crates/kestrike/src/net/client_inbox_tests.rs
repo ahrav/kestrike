@@ -184,9 +184,9 @@ fn send_one_frame_to_a_port_that_takes_none(uncertain: bool) -> (Sent, BurstRepo
     (sent, burst.report())
 }
 
-/// A lone frame the port did not take and reported as one the device may hold reads taken, so `Client::invalidate`
-/// returns the frame's request number and its caller sends no second INVALIDATE under a new one. The transport
-/// quarantined the frame and counts no transmission for it.
+/// A lone frame the port did not take and reported as one the device may hold: [`transmit`], the one-frame send,
+/// reads it taken. The transport quarantined the frame, counts no transmission for it and counts no frame left
+/// with the caller for a full ring.
 #[test]
 fn a_frame_the_device_may_hold_reads_taken_and_counts_as_no_transmission() {
     let (sent, report) = send_one_frame_to_a_port_that_takes_none(true);
