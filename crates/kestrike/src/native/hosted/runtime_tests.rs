@@ -4048,7 +4048,6 @@ fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
     let loan = OnLoan::port(&mut burst);
     let mut lent = &loan;
     let sent = lent.send(&[frame; 2]);
-    drop(loan);
     let report = burst.report();
     assert_eq!(
         (report.sent, report.quarantined, report.ring_full),
