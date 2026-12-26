@@ -15518,12 +15518,16 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
                 store.schedule(Arm::Reorder);
             }
         });
+        let settles: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || effects.borrow_mut().before = Some((volume, marks))
+        });
         let ends: Box<dyn FnOnce()> = Box::new({
             let effects = effects.clone();
             move || {
                 store.schedule(Arm::Pass);
                 store.schedule(Arm::Timeout { commit: false });
-                effects.borrow_mut().before = Some((volume, marks));
+                effects.borrow_mut().before = Some((volume, settles));
             }
         });
         effects.borrow_mut().before = Some((volume, ends));
