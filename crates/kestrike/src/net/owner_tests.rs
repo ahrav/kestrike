@@ -46,7 +46,8 @@ pub(super) const CAPS: Caps = Caps {
 
 pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     endpoint: ENDPOINT,
-    caps: CAPS,
+    // The session slot cap stands at the share one peer holds; a client's own cap of four meets it at two.
+    caps: Caps { slots: 2, ..CAPS },
     serve: ServeConfig {
         retry_us: 2_000,
         attempts: 50,
