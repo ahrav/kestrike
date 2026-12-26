@@ -19,7 +19,7 @@ use super::merge::{
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{PHASES, Plan, Ran, Step, gated};
-use super::phases_tests::{SAMPLES, TAPE, gate, plan};
+use super::phases_tests::{PipeLock, SAMPLES, TAPE, captured, gate, line_of as word_of, plan};
 use super::record::{IDENTITY, RECORD, ended, identity};
 use super::samples::{FILE_LIMIT, Samples, header_line};
 use super::sim::Sim;
@@ -778,7 +778,7 @@ fn unit_run(
     dir: &Path,
     serial: &str,
     mask: &[usize],
-    clock: &AtomicU64,
+    (clock, limit_us): (&AtomicU64, u64),
     step: Option<Step>,
 ) -> Value {
     CpuSet::from_cpus(mask).unwrap().apply_current().unwrap();
@@ -789,6 +789,7 @@ fn unit_run(
             cpus: Some(pair),
             ..base.shape.clone()
         },
+        limit_us,
         ..base
     };
     let tape = Tape::parse(TAPE).unwrap();
@@ -852,7 +853,7 @@ fn stepped_units(
         for (k, (dir, mask)) in dirs.into_iter().zip(masks).enumerate() {
             let ((release, word), step) = gate();
             ends.push((Some(release), BufReader::new(word)));
-            let clock = &clock;
+            let clock = (&clock, u64::MAX);
             let serial = format!("vol0e{k}");
             units.push(scope.spawn(move || unit_run(dir, &serial, mask, clock, Some(step))));
         }
@@ -1014,6 +1015,39 @@ fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no
 }
 
 #[test]
+fn a_unit_whose_gate_s_worker_a_peer_holds_in_the_pipe_lock_ends_with_step_held_in_its_record() {
+    let permitted = four_cpus();
+    let _quiet = super::binding::spawn_quiet();
+    let unit = Scratch::new();
+    let ((mut release, mut word), step) = gate();
+    release.write_all(b"lo").unwrap();
+    let lock = PipeLock::on_write(release.try_clone().unwrap());
+    let clock = AtomicU64::new(5_000_000);
+    let limit_us = 6_000_000_000;
+    let (done, ended) = std::sync::mpsc::channel();
+    let (heard, record, behind) = std::thread::scope(|scope| {
+        let (dir, mask, clock) = (unit.path(), &permitted[..2], &clock);
+        scope
+            .spawn(move || done.send(unit_run(dir, "vol0e0", mask, (clock, limit_us), Some(step))));
+        let heard = word_of(&mut word, std::time::Instant::now() + WALL);
+        clock.fetch_max(limit_us, Ordering::SeqCst);
+        let record = ended.recv_timeout(WALL);
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let behind = captured(&mut word, soon);
+        drop(lock);
+        (heard, record, behind)
+    });
+    assert_eq!(heard.as_deref(), Some("load\n"));
+    let record = record.expect("the unit's record ahead of the peer's end");
+    assert_eq!(
+        (&record["cut"], &record["exit"]),
+        (&json!("limit; stop step-held"), &json!(1)),
+        "{record}"
+    );
+    assert_eq!(behind, Some(Vec::new()), "ready ends with the gate");
+}
+
+#[test]
 fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let permitted = four_cpus();
     let _quiet = super::binding::spawn_quiet();
@@ -1021,7 +1055,7 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let dirs = [units[0].path(), units[1].path()];
     let clock = AtomicU64::new(5_000_000);
     for (k, mask) in [&permitted[..2], &permitted[2..4]].into_iter().enumerate() {
-        let (dir, clock) = (dirs[k], &clock);
+        let (dir, clock) = (dirs[k], (&clock, u64::MAX));
         let serial = format!("vol0e{k}");
         let record = std::thread::scope(|scope| {
             scope
@@ -2582,6 +2616,10 @@ fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_un
 
 fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
     let (dir, record) = pair.unit(at);
+    recast_in(dir, record, key, value);
+}
+
+fn recast_in(dir: &Path, record: &mut Value, key: &str, value: Value) {
     record[key] = value;
     let mut base = inputs(dir).base();
     base.run = record["run"].as_str().unwrap().to_owned();
@@ -3853,23 +3891,58 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
     let again = refused(&pair, None);
     assert_eq!(again, refusal, "a merge over its own mixed-kind refusal");
     drop(pair);
-    let (mut pair, third) = (Pair::golden(), Scratch::new());
-    recast(&mut pair, 0, "kind", super::binding::KIND.into());
-    planted(&third, SAMPLES, "vol-0b", 4);
-    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
-    let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
-    for merge in ["first", "second"] {
-        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
-        let (exit, record) = merging(pair.run.path(), &units, None);
-        let read_back = (exit, &record["refusal"]);
-        assert_eq!(
-            read_back,
-            (1, &other_kind.as_str().into()),
-            "{merge}: {record}"
-        );
-        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
+    let ebs = super::binding::KIND;
+    type Unit<'u> = (&'u str, &'u str, u64);
+    let orders: [(&[Unit<'_>], &str); 3] = [
+        (
+            &[
+                (ebs, "vol0a", 0),
+                ("made", "vol0b", 0),
+                ("made", "vol-0b", 0),
+            ],
+            "units 2 and 3 hold one device",
+        ),
+        (
+            &[
+                ("made", "vol0a", 0),
+                ("made", "vol-0a", 0),
+                (ebs, "vol-0a", 0),
+            ],
+            "units 1 and 2 hold one device",
+        ),
+        (
+            &[
+                (ebs, "vol0a", 0),
+                (ebs, "vol0b", 1),
+                ("made", "vol0c", 0),
+                ("made", "vol-0c", 0),
+            ],
+            "units 3 and 4 hold one device",
+        ),
+    ];
+    for (order, refusal) in orders {
+        let _quiet = super::binding::spawn_quiet();
+        let run = private_scratch();
+        let units: Vec<Scratch> = (order.iter().zip((0..).step_by(2)))
+            .map(|(&(kind, serial, reseeded), owner)| {
+                let unit = Scratch::new();
+                let mut record = planted(&unit, SAMPLES, serial, owner);
+                let seed = record["seed"].as_u64().unwrap() + reseeded;
+                recast_in(&unit.anchored(), &mut record, "kind", kind.into());
+                recast_in(&unit.anchored(), &mut record, "seed", seed.into());
+                unit
+            })
+            .collect();
+        let units: Vec<&Path> = units.iter().map(Scratch::path).collect();
+        let merges = ["first", "second"].map(|_| {
+            state::publish(&run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
+            let (exit, record) = merging(run.path(), &units, None);
+            let left = read(run.path(), CELL_SAMPLES);
+            (exit, record["refusal"].clone(), left)
+        });
+        let expected = (1, Value::from(refusal), None);
+        assert_eq!(merges, [expected.clone(), expected], "{order:?}");
     }
-    drop(pair);
     let serials = [
         ("vol-0a", "vol0a"),
         ("vol-0a", "vol-0a"),

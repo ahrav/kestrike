@@ -859,6 +859,11 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     Watching(std::marker::PhantomData)
 }
 
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
+}
+
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
 /// returns without calling `turn`.
 pub(super) fn turned<'t>(turn: impl FnOnce() -> Turn<'t>) {

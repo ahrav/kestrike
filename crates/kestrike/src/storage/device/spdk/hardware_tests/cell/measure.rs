@@ -2722,7 +2722,7 @@ pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, Stri
 
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
-/// `taken` keeps `go` and `ready` open and passes close-on-exec duplicates to [`stepping`]. After validation, `taken` sets `FD_CLOEXEC` on both originals before passing the duplicates to [`Step::new`].
+/// `taken` passes close-on-exec duplicates of `go` and `ready` to [`stepping`]. After validation, `taken` closes both originals; [`Step`] owns the duplicates.
 fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
@@ -2735,10 +2735,8 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     };
     let ends = stepping((held_go, held_ready))?;
     for fd in [go, ready] {
-        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            return Err("KESTRIKE_CELL_STEP: close-on-exec".to_owned());
-        }
+        // SAFETY: The starter must transfer ownership of the original `fd` to the command and leave it open until `taken` closes it.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
     }
     Step::new(ends)
         .map_err(|error| format!("KESTRIKE_CELL_STEP: the gate's start: {:?}", error.kind()))

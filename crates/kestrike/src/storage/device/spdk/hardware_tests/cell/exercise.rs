@@ -655,8 +655,8 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
 /// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
-/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
-/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// whatever the entry's type.
+/// A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
 /// the budget.
 ///
 /// # Errors
@@ -703,12 +703,7 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    let aside = match kind {
-        "open" => taken_aside(rest),
-        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
-        _ => false,
-    };
-    if aside {
+    if matches!(kind, "open" | "ready" | "took") && taken_aside(rest) {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -1490,7 +1485,7 @@ pub(crate) fn resolved(
 }
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
-/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
 #[cfg(test)]
 pub(crate) fn judged(

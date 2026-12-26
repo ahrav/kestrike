@@ -1977,19 +1977,19 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         assert!(standing.is_ok(), "{kind}: {standing:?}");
         let aside = dir.join(format!("cell-{kind}.2.4242.aside"));
         std::fs::write(&aside, "").unwrap();
-        assert_eq!(
-            listed(),
-            standing,
-            "a regular file at a {kind} record's removal name"
-        );
+        let file = listed();
         std::fs::remove_file(&aside).unwrap();
         std::fs::create_dir(&aside).unwrap();
-        assert_eq!(
-            listed(),
-            Err(std::io::ErrorKind::InvalidData),
-            "a directory at a {kind} record's removal name"
-        );
+        let directory = listed();
         std::fs::remove_dir(&aside).unwrap();
+        std::os::unix::fs::symlink(record_name(kind, 9), &aside).unwrap();
+        let link = listed();
+        std::fs::remove_file(&aside).unwrap();
+        assert_eq!(
+            [file, directory, link],
+            std::array::from_fn(|_| standing.clone()),
+            "a regular file, a directory and a link at a {kind} record's removal name"
+        );
         for rest in [
             "2.4294967296.aside",
             "2.aside",

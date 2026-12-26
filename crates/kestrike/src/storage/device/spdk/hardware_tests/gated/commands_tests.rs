@@ -21,7 +21,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by, widened};
+use super::owner_tests::{Doubled, Run, SEED, WATCHDOG, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
@@ -1678,14 +1678,80 @@ fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
     assert_eq!(started.finished(), Ok(vec![note]));
 }
 
-fn unlocked() -> std::path::PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let states = std::env::var_os("HOME")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join(".tmp/kestrike-gated-commands-tests");
-    crate::bind::prepare_state_dir(&states, owner).unwrap();
-    crate::scratch::own_dir(&states, "ready", 0o700)
+struct Unlocked(std::path::PathBuf);
+
+fn unlocked() -> Unlocked {
+    Unlocked(crate::scratch::own_dir(&custody::states(), "ready", 0o700))
+}
+
+impl std::ops::Deref for Unlocked {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Unlocked {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Unlocked {
+    fn drop(&mut self) {
+        let begun = std::time::Instant::now();
+        let left = loop {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => break None,
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => break None,
+                Err(kept) if begun.elapsed() >= SPAN => break Some(kept),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert!(
+            left.is_none() || std::thread::panicking(),
+            "{} stays: {left:?}",
+            self.0.display()
+        );
+    }
+}
+
+fn left_by(prefix: &str, pid: u32) -> Vec<String> {
+    let named = crate::scratch::named(prefix, pid, 0);
+    let (made, _) = named.rsplit_once('-').unwrap();
+    let made = format!("{made}-");
+    let entries = std::fs::read_dir(custody::states()).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
+    names.filter(|name| name.starts_with(&made)).collect()
+}
+
+#[test]
+fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case_that_unwinds() {
+    use crate::exact_child::{ExactChild, Outcome};
+    const HELD: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
+    );
+    let child = ExactChild::spawn(HELD, &[]).unwrap();
+    let pid = child.id();
+    let outcome = child.finish(std::time::Instant::now() + 2 * WATCHDOG);
+    assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
+    let left = left_by("ready", pid);
+    assert!(left.is_empty(), "the case removes its directory: {left:?}");
+
+    let made = RefCell::new(std::path::PathBuf::new());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dir = unlocked();
+        std::fs::write(dir.join("cell-end.2"), "").unwrap();
+        *made.borrow_mut() = dir.to_path_buf();
+        std::panic::resume_unwind(Box::new(()));
+    }));
+    let made = made.into_inner();
+    assert!(
+        unwound.is_err() && made.is_absolute() && !made.exists(),
+        "{made:?}"
+    );
 }
 
 #[test]
@@ -1947,15 +2013,12 @@ pub(super) mod custody {
 
     pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
-    /// `Watched::admitted` returns the callback's `Err` as its refusal and calls `admitted_volume` only on `Ok(())`.
-    pub(super) type Admitting = Box<dyn Fn() -> Result<(), Refused>>;
-
     pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
     pub(super) struct Watched {
         pub(super) binder: Binder,
         pub(super) log: Log,
-        pub(super) admitting: Admitting,
+        pub(super) admitting: Box<dyn Fn() -> Result<(), Refused>>,
     }
 
     impl Watched {
@@ -2261,6 +2324,7 @@ fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_k
     let stop = concat!(
         "    let idle = rig.idle();\n",
         "    drop(rig);\n",
+        "    drop(unwound);\n",
         "    drop(guard);\n",
         "    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {\n",
         "        finish(env, arena)\n",
@@ -2674,9 +2738,9 @@ struct HeldServing {
     released: bool,
 }
 
-type Served<T = custody::Cycle> = std::thread::JoinHandle<(String, T)>;
+type Served<T> = std::thread::JoinHandle<(String, T)>;
 
-type Captured<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
+type ReadServing<T> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2695,26 +2759,17 @@ enum Cut {
     Stream(std::io::Error),
 }
 
-fn read_serving(
-    owner: Served,
-    reader: &std::fs::File,
-    reached: impl Fn() -> bool,
-    limits: (Duration, Duration),
-) -> Captured {
-    read_serving_by(owner, || packet(reader), reached, limits)
-}
-
-fn read_serving_by<T>(
+fn read_serving<T>(
     owner: Served<T>,
     mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
     reached: impl Fn() -> bool,
-    (stall, limit): (Duration, Duration),
-) -> Captured<T> {
+    limit: Duration,
+) -> ReadServing<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
     let began = Instant::now();
-    while !reached() && began.elapsed() < stall {
+    while !reached() && began.elapsed() < WATCHDOG {
         std::thread::sleep(Duration::from_millis(5));
     }
     let quiet = reached();
@@ -2746,7 +2801,7 @@ fn read_serving_by<T>(
             return Err((Cut::Limit, owner));
         }
     }
-    let (exit, cycle) = match owner.join() {
+    let (exit, kept) = match owner.join() {
         Ok(joined) => joined,
         Err(panic) => std::panic::resume_unwind(panic),
     };
@@ -2756,7 +2811,13 @@ fn read_serving_by<T>(
         exit,
         released: Serving::try_installed().is_ok(),
     };
-    Ok((held, text, cycle))
+    Ok((held, text, kept))
+}
+
+fn told_by(panic: &(dyn std::any::Any + Send)) -> &str {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    text.unwrap_or("a payload of no text")
 }
 
 /// `HeldEnd` is the result of `exercise::ending` for start 1: the status and the clean-stop claim, `None`
@@ -2791,29 +2852,40 @@ struct Row {
     unwinds: bool,
     limit: Duration,
     lingers: Duration,
+    panics: bool,
 }
 
 impl Row {
     fn prompt(unwinds: bool) -> Self {
         Self {
             unwinds,
-            limit: Duration::from_secs(60),
+            limit: WATCHDOG,
             lingers: Duration::ZERO,
+            panics: false,
         }
     }
 }
 
-fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
+struct HeldRow {
+    held: HeldServing,
+    text: String,
+    end: HeldEnd,
+    watch_at_admission: Option<u64>,
+    watch_behind: Option<u64>,
+}
+
+fn held_owner(row: Row) -> HeldRow {
     use std::os::fd::AsFd;
 
-    use super::super::cell::binding::Binder;
+    use super::super::cell::binding::{Binder, OwnerLock};
     use super::super::cell::exercise::Exercise;
     use super::super::cell::owner::Refused;
-    const STALL: Duration = Duration::from_secs(20);
+    use super::instants::watched;
     let Row {
         unwinds,
         limit,
         lingers,
+        panics,
     } = row;
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
@@ -2822,13 +2894,15 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
     let (_, shape) = exercise.shaped(custody::WORKLOAD, None).unwrap();
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let state = cycle.state.clone();
-    let base = exercise.base.clone();
-    let ended = move || held_end(&state, &base);
+    let (state, base) = (cycle.state.clone(), exercise.base.clone());
+    let ended = || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
     let owner = move || {
+        let standing = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&standing);
         let admitting = move || {
+            seen.set(watched());
             let mut id = spdk_sys::spdk_nvme_transport_id::default();
             let text = c"traddr".as_ptr();
             // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
@@ -2852,39 +2926,56 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
         let served =
             || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
-        let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
+        let unwound =
+            |panic: Box<dyn std::any::Any + Send>| format!("unwound: {}", told_by(&*panic));
+        let exit = exit.map_or_else(unwound, |exit| exit.to_string());
         std::thread::sleep(lingers);
-        (exit, cycle)
+        assert!(!panics, "the row's thread panics behind its serving");
+        (exit, (cycle, standing.get(), watched()))
     };
     let [reader, writer] = one_write_pipe();
     let hook = std::panic::take_hook();
     // The hook suppresses the row's panic report during stderr capture.
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
-        let reached = || {
-            let stands = || !matches!(ended(), Ok(None));
-            logged.load(Ordering::Acquire) && (unwinds || stands())
+        let over = || match unwinds {
+            true => OwnerLock::acquire(&state).is_ok(),
+            false => !matches!(ended(), Ok(None)),
         };
-        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
+        let reached = || logged.load(Ordering::Acquire) && over();
+        let served = std::thread::spawn(owner);
+        read_serving(served, || packet(&reader), reached, limit)
     });
     std::panic::set_hook(hook);
-    let read = seen.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    let (held, text, cycle) = read.unwrap_or_else(|(cut, owner)| {
-        std::mem::forget(owner);
-        let why = match cut {
-            Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
-            Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
-            Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
-        };
-        let left = match std::fs::remove_dir_all(&root) {
-            Ok(()) => String::new(),
-            Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
-        };
-        panic!("the serving with unwinds = {unwinds} {why}{left}")
+    let read = seen.unwrap_or_else(|panic| {
+        panic!(
+            "the serving thread or its reader panicked: {}",
+            told_by(&*panic)
+        )
     });
+    let (held, text, (cycle, watch_at_admission, watch_behind)) =
+        read.unwrap_or_else(|(cut, owner)| {
+            std::mem::forget(owner);
+            let why = match cut {
+                Cut::Limit => "stayed unfinished at the reader's limit".to_owned(),
+                Cut::Bytes => format!("wrote past the {CAPTURED} bytes the reader captures"),
+                Cut::Stream(failed) => format!("left a stream the reader failed on: {failed}"),
+            };
+            let left = match std::fs::remove_dir_all(&root) {
+                Ok(()) => String::new(),
+                Err(failed) => format!(", and its cycle {} stays: {failed}", root.display()),
+            };
+            panic!("the serving with unwinds = {unwinds} {why}{left}")
+        });
     let end = ended();
     drop(cycle);
-    (held, String::from_utf8(text).unwrap(), end)
+    HeldRow {
+        held,
+        text: String::from_utf8(text).unwrap(),
+        end,
+        watch_at_admission,
+        watch_behind,
+    }
 }
 
 /// The gated owner's banner waits in the queue until the tenure ends, and the lines logged under the hold follow the queue's lines.
@@ -2895,7 +2986,7 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
         "storage::device::spdk::hardware_tests::gated::commands_tests::",
         "the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard",
     );
-    crate::exact_child::run(case, Duration::from_secs(180), || {
+    crate::exact_child::run(case, 5 * WATCHDOG, || {
         let [refused, unwound] = [false, true].map(|unwinds| held_owner(Row::prompt(unwinds)));
         let whole = |exit: &str| HeldServing {
             quiet: true,
@@ -2904,23 +2995,27 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             released: true,
         };
         assert_eq!(
-            [&refused.0, &unwound.0],
-            [&whole("1"), &whole("unwound")],
+            [&refused.held, &unwound.held],
+            [&whole("1"), &whole("unwound: the row's tenure unwinds")],
             "the refused tenure, then the unwound one"
         );
         assert_eq!(
-            refused.2,
-            Ok(Some((1, false))),
-            "the refused tenure's end states status 1 and no clean stop"
+            [&refused.end, &unwound.end],
+            [&Ok(Some((1, false))), &Ok(None)],
+            "the refused tenure's failed end, and none of the unwound one"
         );
-        assert_eq!(unwound.2, Ok(None), "the unwound tenure publishes no end");
+        assert_eq!(
+            [&refused, &unwound].map(|row| (row.watch_at_admission, row.watch_behind)),
+            [(Some(1), None); 2],
+            "the start's watch stands at the admission and is gone behind the serving"
+        );
         let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let release = "cell: the watched binder answers its release with no node to read\n";
         let parse = [
             ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
             ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
         ];
-        for ((_, text, _), told) in [(&refused, release), (&unwound, "")] {
+        for (HeldRow { text, .. }, told) in [(&refused, release), (&unwound, "")] {
             let queued = format!("{banner}{told}");
             let held = text.strip_prefix(&*queued);
             let held = held.unwrap_or_else(|| panic!("the queue's lines lead: {text:?}"));
@@ -2943,25 +3038,66 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
 }
 
 #[test]
-fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let cycle = custody::Cycle::new();
-    let owner = std::thread::spawn(move || {
-        let _ = held.recv_timeout(Duration::from_secs(60));
-        ("released".to_owned(), cycle)
-    });
+fn the_stream_s_reader_returns_the_serving_thread_it_was_given_live_at_its_limit() {
+    use std::time::Instant;
+    let limit = Duration::from_millis(50);
     let [reader, _writer] = one_write_pipe();
-    let limits = (Duration::ZERO, Duration::from_millis(50));
-    let Err((cut, owner)) = read_serving(owner, &reader, || true, limits) else {
-        panic!("the reader joined a serving thread that was live at its limit");
-    };
-    assert!(!owner.is_finished(), "the returned thread is live");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let owner = std::thread::spawn(move || {
+        let _ = held.recv();
+        ("released".to_owned(), ())
+    });
+    let spawned = owner.thread().id();
+    let (done, read) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let began = Instant::now();
+        let read = read_serving(owner, || packet(&reader), || true, limit);
+        let _ = done.send((read.err(), began.elapsed()));
+    });
+    let read = read.recv_timeout(SPAN);
+    let live = (read.as_ref())
+        .is_ok_and(|(cut, _)| (cut.as_ref()).is_some_and(|(_, owner)| !owner.is_finished()));
     drop(release);
-    let (exit, _cycle) = owner.join().unwrap();
-    assert_eq!(exit, "released");
-    assert!(
-        matches!(cut, Cut::Limit),
-        "the limit ends the read: {cut:?}"
+    reading.join().unwrap();
+    let (cut, took) = read.expect("the reader returns ahead of its worker's release");
+    let (cut, owner) = cut.expect("the reader joins no thread that is live at its limit");
+    assert!(matches!(cut, Cut::Limit) && live, "{cut:?} live {live}");
+    assert_eq!(
+        owner.thread().id(),
+        spawned,
+        "the thread the reader was given"
+    );
+    assert!(took >= limit, "the reader reads to its limit: {took:?}");
+    assert_eq!(owner.join().unwrap(), ("released".to_owned(), ()));
+}
+
+#[test]
+fn a_serving_thread_that_ends_inside_the_poll_that_crosses_the_limit_is_joined() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (tell, told) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        // SAFETY: `gettid` takes no argument.
+        let _ = tell.send(unsafe { libc::gettid() });
+        let _ = held.recv();
+        ("released".to_owned(), ())
+    });
+    let task = format!("/proc/self/task/{}", told.recv_timeout(SPAN).unwrap());
+    let mut release = Some(release);
+    let poll = || {
+        drop(release.take());
+        let begun = std::time::Instant::now();
+        while std::path::Path::new(&task).exists() {
+            assert!(begun.elapsed() < SPAN, "the released thread ends");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(None)
+    };
+    let read = read_serving(owner, poll, || true, Duration::ZERO);
+    let read = read.map(|(held, text, ())| (held.exit, text));
+    let read = read.map_err(|(cut, owner)| (cut, owner.is_finished()));
+    assert_eq!(
+        read.map_err(|cut| format!("{cut:?}")),
+        Ok(("released".to_owned(), Vec::new()))
     );
 }
 
@@ -3004,8 +3140,7 @@ fn joined_inside_the_poll() {
         }
         Ok(None)
     };
-    let limits = (Duration::ZERO, Duration::ZERO);
-    let read = read_serving_by(owner, take, || true, limits);
+    let read = read_serving(owner, take, || true, Duration::ZERO);
     let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
         let joined = owner.join();
         panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
@@ -3041,7 +3176,6 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let wrote = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wrote);
-    let cycle = custody::Cycle::new();
     let owner = std::thread::spawn(move || {
         let part = match serves {
             Serves::Writes(bytes) => vec![b'w'; bytes],
@@ -3060,15 +3194,15 @@ fn cut_serving(serves: Serves, limit: Duration) -> (Cut, usize) {
             }
         }
         let _ = held.recv_timeout(Duration::from_secs(60));
-        ("released".to_owned(), cycle)
+        ("released".to_owned(), ())
     });
     let reached = || serves == Serves::Closes || wrote.load(Ordering::Acquire) > 0;
-    let read = read_serving(owner, &reader, reached, (Duration::from_secs(20), limit));
+    let read = read_serving(owner, || packet(&reader), reached, limit);
     let Err((cut, owner)) = read else {
         panic!("the reader joined a serving thread that had not ended");
     };
     drop(release);
-    let (exit, _cycle) = owner.join().unwrap();
+    let (exit, ()) = owner.join().unwrap();
     assert_eq!(exit, "released");
     (cut, wrote.load(Ordering::Acquire))
 }
@@ -3110,6 +3244,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
             unwinds: false,
             limit: Duration::from_millis(250),
             lingers: Duration::from_secs(60),
+            panics: false,
         };
         for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
             report(&format!("row {row} starts"));
@@ -3132,16 +3267,51 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         started(0) && !started(1) && stderr.iter().any(|line| line.contains(stayed)),
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
     );
-    let named = crate::scratch::named("cycle", pid, 0);
-    let (made, _) = named.rsplit_once('-').unwrap();
-    let made = format!("{made}-");
-    let entries = std::fs::read_dir(custody::states()).unwrap();
-    let names = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
-    let left: Vec<String> = names.filter(|name| name.starts_with(&made)).collect();
+    let left = left_by("cycle", pid);
     assert!(
         left.is_empty(),
         "the failed row removes its cycle: {left:?}"
     );
+}
+
+#[test]
+fn a_row_whose_serving_thread_panics_fails_with_that_panic_s_text_on_its_error_stream() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_row_whose_serving_thread_panics_fails_with_that_panic_s_text_on_its_error_stream",
+    );
+    if is_child(ID) {
+        held_owner(Row {
+            panics: true,
+            ..Row::prompt(false)
+        });
+        return;
+    }
+    let child = ExactChild::spawn(ID, &[]).unwrap_or_else(|error| panic!("spawn {ID}: {error}"));
+    let outcome = child.finish(std::time::Instant::now() + 3 * WATCHDOG);
+    let text = "panicked: the row's thread panics behind its serving";
+    assert!(
+        matches!(&outcome, Outcome::Failed { stderr, .. } if stderr.iter().any(|line| line.ends_with(text))),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_abort_guard() {
+    let source = include_str!("commands.rs");
+    let (_, tenure) = source.split_once("\nfn tenure(").unwrap();
+    let (tenure, _) = tenure.split_once("\n}\n").unwrap();
+    let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
+    let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
+    let places = [begun, ended].map(|span| {
+        assert_eq!(tenure.matches(span).count(), 1, "{span}");
+        tenure.find(span)
+    });
+    assert!(places.is_sorted(), "{places:?}");
+    for name in ["AbortOnUnwind", "Deferred::"] {
+        assert_eq!(tenure.matches(name).count(), 1, "{name}");
+    }
 }
 
 pub(super) struct Lingering {
