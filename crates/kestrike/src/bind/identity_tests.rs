@@ -9787,6 +9787,115 @@ fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_pla
     }
 }
 
+/// A lookup through a descriptor link is refused on the kernel's word. The cover rules walk a link by the path it
+/// prints, so a link below the fixture's `proc` whose text names a descriptor of this process, one that holds
+/// the boot ID's file, is judged as the boot ID's own path, while the kernel follows the descriptor to the file
+/// it holds. The rule opens the entry with no magic link followed and refuses it, under the whole `proc` alone
+/// and under the admitted bind. The boot ID by its own path and through an ordinary link reads under both, an
+/// absent name and a name below a file pass as the kernel's own absence, and an entry under `sys` is not opened:
+/// the asset tag reads through the same kind of link.
+#[test]
+fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let (held_boot, held_tag) = (File::open(&boot).unwrap(), File::open(&tag).unwrap());
+    let descriptor = |held: &File| format!("/proc/self/fd/{}", held.as_raw_fd());
+    fs::create_dir(host.proc.join("held")).unwrap();
+    symlink(descriptor(&held_boot), host.proc.join("held/descriptor")).unwrap();
+    symlink("../sys/kernel/random/boot_id", host.proc.join("held/text")).unwrap();
+    symlink(descriptor(&held_tag), host.sys.join("held")).unwrap();
+    assert_eq!(
+        fs::read_to_string(host.proc.join("held/descriptor")).ok(),
+        Some(format!("{BOOT}\n")),
+        "premise: the descriptor link leads to the boot ID's file"
+    );
+    for (rows, layout) in [
+        (OWN_SYS_PROC.to_owned(), "the whole proc alone"),
+        (format!("{OWN_SYS_PROC}{OWN_SYS_BIND}"), "the admitted bind"),
+    ] {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host).unwrap_or_else(|refused| {
+            panic!("premise: the table's check passes {rows:?}: {refused}")
+        });
+        assert_eq!(
+            host.kernel_text(&host.proc.join("held/descriptor")),
+            None,
+            "the boot ID through a descriptor link, under {layout}"
+        );
+        for (entry, way) in [
+            (&boot, "its own path"),
+            (&host.proc.join("held/text"), "an ordinary link"),
+        ] {
+            assert_eq!(
+                host.kernel_text(entry).as_deref(),
+                Some(BOOT),
+                "the boot ID by {way}, under {layout}"
+            );
+        }
+        for absent in ["absent", "uptime/name"] {
+            let entry = host.proc.join(absent);
+            let shown = host
+                .shown(&mounts, &entry)
+                .map_err(|refused| refused.to_string());
+            assert_eq!(shown, Ok(entry.as_path()), "{absent}, under {layout}");
+        }
+        assert_eq!(
+            host.kernel_text(&host.sys.join("held")).as_deref(),
+            Some(INSTANCE),
+            "the asset tag through a descriptor link below sys, which is not opened, under {layout}"
+        );
+    }
+}
+
+/// The probe's answers are a closed table, held here with a listener that answers the rule's `openat2` in the
+/// kernel's place. With the call left to the kernel the boot ID reads. `ENOENT` and `ENOTDIR` pass as the
+/// kernel's own absence, so the read that follows reads the file that stands. `ELOOP` refuses, and so does every
+/// other answer, a kernel or a system call policy with no `openat2` among them: the lookup was not checked, and
+/// the entry counts as covered. The asset tag reads under each answer, since an entry under `sys` is not opened.
+#[test]
+fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered() {
+    exact_child::run(
+        "bind::identity_tests::an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_covered",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            let host = &fixture.host;
+            fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+            let boot = host.proc.join("sys/kernel/random/boot_id");
+            let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+            let filter = crate::seccomp_tests::reporting(&[libc::SYS_openat2]);
+            for (answer, read, what) in [
+                (None, Some(BOOT), "the kernel's own answer, a descriptor"),
+                (Some(libc::ENOENT), Some(BOOT), "ENOENT"),
+                (Some(libc::ENOTDIR), Some(BOOT), "ENOTDIR"),
+                (Some(libc::ELOOP), None, "ELOOP"),
+                (Some(libc::ENOSYS), None, "ENOSYS"),
+                (Some(libc::EACCES), None, "EACCES"),
+                (Some(libc::EPERM), None, "EPERM"),
+                (Some(libc::EMFILE), None, "EMFILE"),
+            ] {
+                let mut asked = 0;
+                let texts = super::fixture::listened(
+                    &filter,
+                    || (host.kernel_text(&boot), host.kernel_text(&tag)),
+                    |_call| {
+                        asked += 1;
+                        answer
+                    },
+                );
+                assert_eq!(
+                    (texts.0.as_deref(), texts.1.as_deref(), asked),
+                    (read, Some(INSTANCE), 1),
+                    "the boot ID, the asset tag and the rule's calls of openat2, answered {what}"
+                );
+            }
+        },
+    );
+}
+
 /// The root file system, the first record of the tables of [`respelled`].
 pub(super) const RESPELLED_ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
 /// A whole `sysfs` at `/views/SysFS`.
