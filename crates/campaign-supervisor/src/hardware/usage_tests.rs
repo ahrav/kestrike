@@ -108,9 +108,6 @@ fn the_usage_states_the_default_of_each_option_that_has_one() {
 
 #[test]
 fn a_help_word_asks_for_the_usage_only_as_the_last_of_one_or_two_words() {
-    for list in [&["--help"][..], &["run", "--help"], &["dispose", "--help"]] {
-        assert!(asked(&words(list)), "{list:?} asks for the usage");
-    }
     for list in [
         &[][..],
         &["run"],

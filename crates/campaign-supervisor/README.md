@@ -2456,7 +2456,9 @@ with a text of printable ASCII.
 `run` prints the run's record as one JSON line and keeps it under
 `hardware/runs/<number>/` with the child's `stdout` and `stderr`. The
 record's `class` states the outcome, and the exit follows it: 0 says that
-the run's cases passed.
+the run's cases passed. `KESTRIKE_HARDWARE_ROLES`, where it is set and not
+empty, limits a sweep to the roles it names: exit 0 covers those roles
+alone, and the run's `stdout` lists each other role as `unrun`.
 
 | Class | The run | Exit of `run` |
 | --- | --- | --- |
