@@ -157,7 +157,7 @@ const CXA2F: &[&str] = &[
     "capture(1)",
     "applyId(1)",
 ];
-const CONFIRM_FIELD: &[&str] = &[
+const CONFIRM_EXACT: &[&str] = &[
     "capture(1)",
     "applyId(1)",
     "succeedId(1)",
@@ -183,6 +183,8 @@ const CE_E4: &[&str] = &[
     "capture(1)",
     "recover",
 ];
+/// The steps of `CE_E4` through its third published capture, with which the recipe of the two shrink mutants starts.
+const THREE_PUBLISHED: usize = 9;
 /// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
 /// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
 pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 7] = [
@@ -190,7 +192,7 @@ pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 7] = [
     ("entriesAboveCap", ENTRIES_ABOVE_CAP),
     ("cxA2", CXA2),
     ("cxA2f", CXA2F),
-    ("confirmExact", CONFIRM_FIELD),
+    ("confirmExact", CONFIRM_EXACT),
     ("ceWarm", CE_WARM),
     ("ceE4", CE_E4),
 ];
@@ -227,7 +229,7 @@ const STALE_SAFETY: &str = "safety and NoStaleLoad";
 
 /// Three published captures, then the first one's stale attempt and a recovery.
 fn reused() -> Vec<String> {
-    steps(&[&CE_E4[..9], &[STALE, "recover"]].concat())
+    steps(&[&CE_E4[..THREE_PUBLISHED], &[STALE, "recover"]].concat())
 }
 
 fn bounded(recipe: &[String]) -> Settings {
@@ -322,14 +324,14 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
     ))?);
     cases.push(run(
         "prefix-run-confirmExact",
-        steps(CONFIRM_FIELD),
+        steps(CONFIRM_EXACT),
         "safety",
         "(named == 0 and not(committed.contains(2)))",
     )?);
     cases.push(Case::try_from(violation(
         "prefix-run-confirmField",
         "safety",
-        steps(CONFIRM_FIELD),
+        steps(CONFIRM_EXACT),
         &[FIELD],
     ))?);
     cases.push(run(

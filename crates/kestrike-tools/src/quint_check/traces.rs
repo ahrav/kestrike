@@ -160,7 +160,9 @@ impl Dispatch {
     ///
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
-    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`.
+    /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
+    /// binds committed traces is refused where it carries a mutation, a recipe or extra text: its test reads the
+    /// checkout's model and the declared recipes, and would apply none of them.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -181,7 +183,15 @@ impl Dispatch {
                 "{}: the {} replay requires committed traces",
                 f.name, f.family
             ))),
-            Traces::Bound(declare) => declare(case).map(Some),
+            Traces::Bound(declare) => {
+                if !(f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty()) {
+                    return Err(Refusal(format!(
+                        "{}: a replay of committed traces applies no mutation, recipe or extra text",
+                        f.name
+                    )));
+                }
+                declare(case).map(Some)
+            }
         }
     }
 

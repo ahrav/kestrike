@@ -81,7 +81,7 @@ fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
 /// each with its declared recipe, its steps and the digest of the model beside it.
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    bound(&replay(), ("reuse", FAMILY_NAME, MODEL));
+    bound(&replay(), "reuse");
 }
 
 #[test]

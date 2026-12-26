@@ -198,5 +198,36 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
 
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    bound(&replay(), ("cxA2", "prefix", "prefix.qnt"));
+    bound(&replay(), "cxA2");
+}
+
+/// The replay's test reads the checkout's model and the declared recipes, so a replay that carries a mutation, a recipe
+/// or further definitions of its own is refused ahead of its input texts.
+#[test]
+fn a_replay_of_the_committed_traces_refuses_a_mutation_a_recipe_and_extra_text() {
+    let clean = replay().fields().clone();
+    let refused = |fields: CaseFields| {
+        let case = Case::try_from(fields).unwrap();
+        let refusal = DISPATCH.inputs(&case, &source()).unwrap_err();
+        assert_eq!(DISPATCH.replay_steps(&case), Err(refusal.clone()));
+        refusal.to_string()
+    };
+    let sentence =
+        "prefix-replay: a replay of committed traces applies no mutation, recipe or extra text";
+    let (target, replacement) = FIELD;
+    let mutated = CaseFields {
+        mutations: vec![(target.into(), replacement.into())],
+        ..clean.clone()
+    };
+    assert_eq!(refused(mutated), sentence);
+    let recipe = steps(CE_WARM);
+    assert_eq!(
+        refused(CaseFields {
+            recipe,
+            ..clean.clone()
+        }),
+        sentence
+    );
+    let extra = "  val more = true\n".into();
+    assert_eq!(refused(CaseFields { extra, ..clean }), sentence);
 }
