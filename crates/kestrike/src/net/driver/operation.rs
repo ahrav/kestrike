@@ -523,6 +523,12 @@ impl Operation {
         (self.admission).filter(|sent| sent.generation == generation && generation != u64::MAX)
     }
 
+    pub(super) fn unheard(&self, turn: Turn) -> Option<u64> {
+        let held = matches!(self.engine, Engine::Get { .. } | Engine::Put { .. });
+        let admission = self.admitted_under(turn.generation)?;
+        (self.pending() && held && admission.accepted == turn.accepted).then_some(admission.now_us)
+    }
+
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
     pub(super) fn acknowledge(&mut self, now_us: u64) {
         self.end(Ending::replied(Outcome::Acknowledged), now_us);
@@ -610,7 +616,7 @@ impl Operation {
         (dropped, shown)
     }
 
-    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame that the shard routes take does.
+    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame of a kind other than HOLDER that the shard routes take does.
     fn shown<'m, D: Datagrams<'m>>(&self, client: &Client<'m, D>, turn: Turn) -> Option<Signal> {
         let admission = self.admitted_under(turn.generation)?;
         let silent = match self.engine {

@@ -656,7 +656,7 @@ fn a_due_deadline_opens_behind_a_batch_of_dropped_datagrams_with_the_owners_data
     a_short_wait_ends_under_a_long_put(SIZES.batch as usize);
 }
 
-const LATE_READ: Sizes = Sizes {
+pub(super) const LATE_READ: Sizes = Sizes {
     policy: SessionPolicy {
         silence_floor_us: crate::native::hosted::SILENCE_FLOOR_US,
         ..POLICY
@@ -665,7 +665,7 @@ const LATE_READ: Sizes = Sizes {
     ..super::WIDE
 };
 
-fn pending_reads(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+pub(super) fn pending_reads(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
     (scene.control.held().into_iter())
         .filter(|command| {
             !command.posted && matches!(command.operation, crate::storage::Operation::Read)
@@ -719,11 +719,11 @@ fn a_get_given_up_ahead_of_reads_held(held_us: u64) -> Cleared {
             (
                 (gave_up.outcome, gave_up.admitted_us),
                 (ended, sent),
-                arrivals(&scene).0 - delivered,
+                arrivals(&scene).0 - delivered - scene.driver.questions(),
                 pending_reads(&scene).is_empty(),
             ),
             ((Outcome::Expired, Some(admitted_us)), (1, 8), 0, false),
-            "premise: the engine's wait ended the short get with the eight gets sent, reads out at the device and no datagram of the owner since the admission"
+            "premise: the engine's wait ended the short get with the eight gets sent, reads out at the device and no datagram of the owner since the admission but the HOLDER of each question"
         );
         let mut ends = vec![None; waiting.len()];
         let mut cleared = None;
@@ -819,7 +819,7 @@ fn trains(hellos: &[u64]) -> Vec<u64> {
 }
 
 /// Serves under the standing session: a put of 20,000 bytes of seed `name` under key `name` ends `Published`, and, unless `puts_alone`, its get returns the bytes.
-fn serve(scene: &mut Scene<'_, '_>, name: u8, puts_alone: bool) {
+pub(super) fn serve(scene: &mut Scene<'_, '_>, name: u8, puts_alone: bool) {
     let (put, sent) = put_of(20_000, u64::from(name));
     let id = scene.submit(key(name), put, &sent, 400_000);
     let published = scene.end(id, 4_000);
@@ -1353,10 +1353,11 @@ fn a_put_cancelled_behind_its_first_frame_ends_unknown_and_its_silence_opens_a_s
         let report = (scene.owner.as_ref()).expect("an owner stands").report();
         let refused = report.dropped_by[crate::net::owner::DropReason::Session as usize];
         assert!(report.received >= 2, "premise: the put's frames arrived");
+        let asked = scene.driver.questions();
         assert_eq!(
-            (refused, report.handled, report.sent),
-            (report.received, 0, 0),
-            "premise: the session table refused every frame, and the owner answered none"
+            (refused + asked, report.handled, report.sent),
+            (report.received, asked, asked),
+            "premise: the session table refused every frame of the put, and the owner answered the driver's questions alone"
         );
         let opening = Standing::Opening {
             began_us: ended.decided_us,
