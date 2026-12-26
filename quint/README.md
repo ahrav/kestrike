@@ -11000,8 +11000,9 @@ single-reach window in `docs/DECISIONS.md` and
 `c-record-window-bounds-admission` in the obligation record
 `single-reach-window-renews-on-the-record-read`: the model checks the
 admission deadline implied by that decision, which runs from the naming read's
-send and not from its delivery, and the seven checks are no proof of the whole
-decision or record. They are model admission checks, not bounds on when an
+send and not from its delivery. For `noH3` and `noH4` in `W` it names the
+decision of 2026-12-26 on the wait of a new generation. The seven checks are no
+proof of a whole decision or record. They are model admission checks, not bounds on when an
 already admitted hit returns. The record's cases test the
 model, and the Rust tests of `single-reach-window-renews-on-the-record-read`
 check the implementation. The Rust tests of

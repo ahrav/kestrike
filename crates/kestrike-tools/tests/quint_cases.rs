@@ -16,7 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "34bd15f52503b4256e5e958705ebc0d37ef68fba6db62f7ab5edae671ad68113";
+const RECORD_SHA256: &str = "9c3455d44a6b4c9007f8d87a99faeef3952524c593422b876e1cb270b988b1e9";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

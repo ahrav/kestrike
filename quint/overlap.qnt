@@ -199,8 +199,9 @@ module overlap {
   action fEnd = all {alive(s), moved({...s, ended: true, lock: if (s.lock == "held") "ended" else s.lock, m: GONE,
     out: s.out.filter(r => r.result == "pending")})}
 
-  /// N's connect (`single_reach::connect`) and, behind it in the same step, the store's commit of N's bump; its
-  /// acknowledgment reaches N at a later step. A lock once free stays free, so a connect earlier than its bump
+  /// In `L`, `D` and `U`, N's connect (`single_reach::connect`) and, behind it in the same step, the store's commit of
+  /// N's bump; in `W`, the successor write, that commit and then the connect. The bump's acknowledgment reaches N at a
+  /// later step. A lock once free stays free, so a connect earlier than its bump
   /// changes nothing the step leaves. A held lock refuses the connect and leaves N where it was, so the search takes
   /// a refusal only where it records the lock control: a live, stalled F with a read in flight.
   action nConnect = all {s.nPhase == "idle",

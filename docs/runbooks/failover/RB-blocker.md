@@ -2527,11 +2527,12 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   window is above `report_period_us` + `report_deadline_us` + `clock_error_us` (`Bounds::new`), and above
   `report_deadline_us` + `view_us` + twice `store_deadline_us` + the longer of `listing_deadline_us` and twice
   `store_deadline_us` (`Periods::within`): lower those times with the window where one of the two refuses it.
-  `owner.window` of the zone's configuration is one value for every owner of the zone, those of shared volumes
-  included, and the reconciler reads it at its start alone: change it to the new window once every owner of the zone
-  runs that window. Then stop the parked process under the approvals of
-  [step T2](#step-t2-stop-the-stalled-owner-process); its next start runs the sequence. Leave the record and the
-  volume as they are: neither causes this park.
+  Then stop the parked process under the approvals of [step T2](#step-t2-stop-the-stalled-owner-process); its next
+  start runs the sequence. Leave the record and the volume as they are: neither causes this park. The zone's
+  configuration states one set of these times for every owner of the zone, those of shared volumes included, and the
+  reconciler reads it at its start alone. Once every owner of the zone runs the new values, set `owner.window`,
+  `owner.report_deadline`, `owner.report_period` and `owner.clock_error` there to them together: the reconciler
+  refuses to start where that window is at or below the sum of the other three.
   A park ends at its process's end, or where a role read fails while the store client reads withdrawn, which
   ends the process with a rerun request. A new process that follows a `named` park at `E = 1` runs the
   single-reach restart at epoch 1. While the hold stands (below) that restart refuses the name before its
