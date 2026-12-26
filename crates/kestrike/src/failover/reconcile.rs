@@ -4315,13 +4315,6 @@ pub(crate) fn shed_of(
         chain.push(seq);
         found = roomy(&chain);
     }
-    if !found {
-        chain.truncate(least);
-        let (enough, roomy) = (chain.len() == least, false);
-        return enough
-            .then_some(Shed { gone: chain, roomy })
-            .ok_or(CONFLICT);
-    }
     let candidates = ranked(filled);
     let removable = |gone: &[u32]| {
         let mut rest = filled.clone();
@@ -4331,9 +4324,21 @@ pub(crate) fn shed_of(
         })
     };
     let fits = |gone: &[u32]| removable(gone) && roomy(gone);
-    let fewer = (least..chain.len()).find_map(|size| first_choice(&candidates, size, fits));
-    let gone = fewer.unwrap_or(chain);
-    Ok(Shed { gone, roomy: true })
+    // Each removal changes `rest` for the next `sheddable` check, so a failed greedy chain leaves other choices
+    // open.
+    let most = match found {
+        true => chain.len(),
+        false => least + marks_owed(filled, |live| live == entry.0).len() + 1,
+    };
+    let fewer = (least..most).find_map(|size| first_choice(&candidates, size, fits));
+    if let Some(gone) = fewer.or_else(|| found.then(|| chain.clone())) {
+        return Ok(Shed { gone, roomy: true });
+    }
+    chain.truncate(least);
+    let (enough, roomy) = (chain.len() == least, false);
+    enough
+        .then_some(Shed { gone: chain, roomy })
+        .ok_or(CONFLICT)
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.

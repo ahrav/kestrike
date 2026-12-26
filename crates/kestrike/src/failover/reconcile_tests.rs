@@ -11471,6 +11471,55 @@ fn a_first_record_removes_each_gone_entry_the_owner_s_mark_needs_gone_and_no_mor
     assert_eq!(after.events.len(), roomy.events.len() + 1);
 }
 
+/// FENCE-ROOM over a full record whose candidates exclude each other: the detach of a former host, its gone entry
+/// on an instance that nothing lists, the owner's enrolled attach, the former host's gone entry on the attaching
+/// standby's instance, a second enrolled attach and eleven bare detaches. The removal of the first gone entry leaves
+/// the former host's detach directly ahead of its other gone entry, which no write then removes, and the successor
+/// holds one row for the two marks. The removal of the second alone leaves the detach and the first gone entry at
+/// the head of the record, a row for each mark. The write removes the second.
+#[test]
+fn a_first_record_removes_the_one_gone_entry_that_leaves_two_marks_their_rows() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let theirs = fence_peers()[1].instance;
+    let (former, displaced, idle) = (SPARE + 1, SPARE + 2, SPARE + 3);
+    let second = instance_of_host(host(displaced));
+    let stray = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events.clear();
+    let entry = |held: &mut VolumeRecord, h: u64, kind: EventKind, instance| {
+        held.push(EventKind::Attach, host(h), ERA).unwrap();
+        let pushed = held.events.last_mut().unwrap();
+        (pushed.kind, pushed.instance) = (kind, instance);
+    };
+    entry(&mut held, former, EventKind::Detach, None);
+    entry(&mut held, former, EventKind::Gone, Some(stray));
+    entry(&mut held, OWNER, EventKind::Attach, Some(own));
+    entry(&mut held, former, EventKind::Gone, Some(theirs));
+    entry(&mut held, displaced, EventKind::Attach, Some(second));
+    for _ in 0..11 {
+        entry(&mut held, idle, EventKind::Detach, None);
+    }
+    for enrolled in [OWNER, displaced] {
+        let pair = attach_pair(&held, enrolled);
+        held = (held.enroll(host(enrolled), pair, &wide()).unwrap()).unwrap();
+    }
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let (on_stray, on_theirs) = (held.events[1].seq, held.events[3].seq);
+    let listing = [OWNER_INSTANCE.to_owned(), second.as_str().to_owned()];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, held.volume);
+    assert_eq!(after.events.len(), MAX_EVENTS);
+    assert!(after.event(on_stray).is_some(), "the first gone entry stays");
+    assert_eq!(after.event(on_theirs), None, "the second gone entry leaves");
+    assert!(fence_room_behind(&after, &listing));
+}
+
 #[test]
 fn a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_detach() {
     use crate::failover::reconcile::relist_ready;

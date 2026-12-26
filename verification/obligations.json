@@ -23537,6 +23537,7 @@
         "failover::reconcile_tests::a_full_record_s_shed_leaves_the_fence_the_owner_s_gone_entry_while_another_entry_can_go",
         "failover::reconcile_tests::a_full_record_whose_one_shed_is_the_owner_s_gone_entry_takes_it_from_the_fence",
         "failover::reconcile_tests::a_first_record_removes_each_gone_entry_the_owner_s_mark_needs_gone_and_no_more",
+        "failover::reconcile_tests::a_first_record_removes_the_one_gone_entry_that_leaves_two_marks_their_rows",
         "failover::reconcile_tests::a_first_record_reads_an_unread_listing_as_showing_every_instance",
         "failover::reconcile_tests::a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_detach",
         "failover::zone_loop::tests::takeover_fence::a_returning_standby_s_record_keeps_the_row_of_the_owner_s_mark_and_the_standby_takes_over",
