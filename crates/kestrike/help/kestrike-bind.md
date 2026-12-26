@@ -706,8 +706,9 @@ Each line that names the state directory, an entry on the way to it, its
 mappings record or an `--other-state-dir` prints the name's bytes with
 each byte outside printable ASCII escaped, as `\xc2\xa0` for a
 non-breaking space, and with a backslash ahead of a quote, an apostrophe
-and a backslash. The line `owner lock: kept the staging entry` prints its
-directory as the command gave it. A remedy line writes a release command
+and a backslash. The lines `owner lock: kept the staging entry` and
+`owner lock: removed the staging entry` print their directory so as
+well. A remedy line writes a release command
 with a directory's name where that name is printable ASCII, and names
 the command's own arguments for every other name.
 

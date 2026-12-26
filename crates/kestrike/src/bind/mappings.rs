@@ -461,7 +461,8 @@ impl KeptStaging {
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
     /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`. For a removed
-    /// entry, the display reads `removed the staging entry "<name>" in <directory>: <proof>`.
+    /// entry, the display reads `removed the staging entry "<name>" in <directory>: <proof>`. Both forms escape
+    /// each byte of `directory` outside printable ASCII.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -561,7 +562,7 @@ struct Located<'a> {
 
 impl std::fmt::Display for Located<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (directory, act) = (self.directory.display(), self.act);
+        let (directory, act) = (super::binder::escaped_path(self.directory), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
                 write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;

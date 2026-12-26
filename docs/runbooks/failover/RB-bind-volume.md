@@ -1459,7 +1459,7 @@ What the read does not see:
   alone.
   Each line of the tool that names the state directory, an entry on the way to it, its record or an
   `--other-state-dir` prints each byte of the name outside printable ASCII escaped, as `\xc2\xa0` for a
-  non-breaking space; the line of a kept staging entry prints its directory as the command gave it. Where a line
+  non-breaking space, the line of a kept or a removed staging entry among them. Where a line
   shows such an escape, the command named another directory than `{bind_state_dir}` as the operator file gives
   it: compare the two ahead of every act of the line's item.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
@@ -2048,7 +2048,7 @@ What the read does not see:
     those units masked, and escalate to `{escalation_owner}` with the reads and the sync's output. Set
     `dir='{bind_state_dir}'` as one shell-quoted word: take the
     directory from the command's own arguments and never from the line, which prints each byte of it outside
-    UTF-8 as a replacement character. Ahead of the first listing, hold `dir` to an absolute path:
+    printable ASCII escaped. Ahead of the first listing, hold `dir` to an absolute path:
     `case "$dir" in /*) printf 'absolute\n' ;; *) printf 'relative\n' ;; esac` prints `absolute`. Where it prints
     `relative`, make no listing and no move, and escalate to `{escalation_owner}` with the tool's lines and the
     command's arguments: `find` reads a start that opens with `-` as an option or an expression, and a relative

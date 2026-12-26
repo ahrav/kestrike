@@ -1200,7 +1200,8 @@
     takes no mask, and a start at a boot or by another unit's dependency can then run beside the move: on
     such a host move nothing and escalate to `{escalation_owner}` with the journal's line. `dir` is the
     `state` of `{config}`, the directory the unit's configuration names, set as one shell-quoted word, and
-    never the directory the line prints, which shows each byte outside UTF-8 as a replacement character.
+    never the directory the line prints, which shows a byte outside printable ASCII as a replacement character
+    or as an escape.
     `{config}` has not changed since the ended run's start, by the three readings with which step 2 reads a
     change of `{config}`, and the path in that run's journal line `state directory <path>: ...` reads as
     `dir` does; a path that the line shows with a replacement character cannot be compared and fails this

@@ -1247,3 +1247,33 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
         assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
     }
 }
+
+#[test]
+fn a_kept_and_a_removed_line_show_each_byte_of_their_directory_outside_printable_ascii_escaped() {
+    use std::os::unix::ffi::OsStrExt;
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("located");
+    private(&dir.join("mappings.tmp"), b"no record");
+    private(&dir.join("authority.tmp"), b"");
+    let mut lock = OwnerLock::acquire(&dir).unwrap();
+    let report = lock.take_kept();
+    drop(lock);
+    fs::remove_dir_all(&dir).unwrap();
+    let named = Path::new(std::ffi::OsStr::from_bytes(
+        b"/run/k\xc3\xa9b\xc2\xa0\xff \"s\\",
+    ));
+    let mut lines: Vec<String> = report
+        .iter()
+        .map(|line| line.located(named, "act").to_string())
+        .collect();
+    lines.sort();
+    let shown = r#" in /run/k\xc3\xa9b\xc2\xa0\xff \"s\\: "#;
+    let opens = [
+        format!("kept the staging entry \"mappings.tmp\"{shown}"),
+        format!("removed the staging entry \"authority.tmp\"{shown}"),
+    ];
+    let held: Vec<bool> = (lines.iter().zip(&opens))
+        .map(|(line, open)| line.starts_with(open.as_str()))
+        .collect();
+    assert_eq!((lines.len(), held), (2, vec![true; 2]), "{lines:#?}");
+}
