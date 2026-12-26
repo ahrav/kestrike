@@ -35,7 +35,8 @@ use super::frame::{Header, Kind, Status, parse};
 use super::owner::OwnerConfig;
 use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::put_tests::{
-    Scene, THREE_EXTENT_LENGTHS, fragmentable_storage, pin_holes, run_wait_scene, scene, scene_with,
+    Scene, THREE_EXTENT_LENGTHS, fragmentable_storage, pin_holes, ready_upload_from, request,
+    run_wait_scene, scene, scene_with,
 };
 use super::requests::RequestId;
 use super::serve::ServeConfig;
@@ -308,7 +309,7 @@ fn a_put_whose_begin_never_arrived_asks_and_ends_unknown_on_the_owner_s_answer()
     );
 }
 
-/// What the scene of a placement that outlasts the resends saw.
+/// What the scene of a PREPARE that the owner holds past the resends saw.
 #[derive(Debug, PartialEq, Eq)]
 struct Placement {
     /// The first put's PREPARE frames, counted, and whether they left one retry interval apart.
@@ -324,62 +325,72 @@ struct Placement {
     refused: (u64, u64),
 }
 
-/// The owner holds the PREPARE of a three-extent object in its run wait and answers nothing while the client
-/// resends it; no datagram is lost. One ladder behind the first PREPARE the resends are spent, the upload
-/// has sent none of its fragments, and its one PUT CANCEL leaves. The owner ends the put with the CANCEL's
-/// own status, so the upload ends `Failed(TimedOut)` in the next turn, and the owner then admits the peer's
-/// next put and another peer's put of the key, each an empty object that publishes. An owner still holding the
-/// first put refuses those two with `RequestPressure` and `InProgress`.
-#[test]
-fn a_put_whose_placement_outlasts_its_resends_is_cancelled_and_the_owner_admits_the_next_puts() {
-    let (retry_us, ladder_us) = ladder_us();
-    let mut seen = None;
-    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
-        let pins = pin_holes(scene.storage, 8);
-        let mut first = Episode::begin(&mut scene, 6, SECOND_US);
-        first.prepare(&mut scene, THREE_EXTENT_LENGTHS.0, THREE_EXTENT_LENGTHS.1);
-        first.run(&mut scene, SECOND_US);
-        let prepares: Vec<u64> = (first.sent.iter())
-            .filter(|frame| frame.1 == Kind::PutPrepare)
-            .map(|frame| frame.0)
-            .collect();
-        let behind = |time_us: u64| time_us - prepares[0];
-        let before = scene.owner.put_report();
-        let now_us = scene.turn * 100;
-        let later = [(0, 7), (1, 6)].map(|(peer, name): (usize, u8)| {
-            let put = scene.clients[peer].put(key(name), CacheVersion(0), now_us, SECOND_US);
-            (peer, put.expect("premise: the client admits the put"))
-        });
-        for _ in 0..4 * PROMPT_TURNS {
-            first.turn(&mut scene, None);
-            for (peer, id) in later {
-                let _ = scene.clients[peer].prepare(id, 0, 0, TTL_MS);
-            }
-        }
-        let report = scene.owner.put_report();
-        seen = Some(Placement {
-            prepares: (
-                prepares.len(),
-                prepares
-                    .windows(2)
-                    .all(|pair| pair[1] - pair[0] == retry_us),
-            ),
-            cancels: (first.cancels().into_iter())
-                .map(|(time_us, status)| (behind(time_us), status))
-                .collect(),
-            first: first
-                .decided
-                .map(|(time_us, outcome)| (behind(time_us), outcome)),
-            later: later.map(|(peer, id)| scene.clients[peer].put_outcome(id)),
-            refused: (
-                report.refused_peer_share - before.refused_peer_share,
-                report.refused_in_progress - before.refused_in_progress,
-            ),
-        });
-        drop(pins);
+/// The first put's PREPARE names `lengths`, and the owner holds it unanswered while the client resends it. No
+/// datagram is lost. Once the first put is decided, `release` runs, and then peer A puts another key and peer
+/// B the first put's key, each an empty object.
+fn held_prepare(
+    mut scene: Scene<'_, '_>,
+    lengths: (u32, u32),
+    release: impl FnOnce(&mut Scene<'_, '_>, &mut Episode),
+) -> Placement {
+    let (retry_us, _) = ladder_us();
+    let mut first = Episode::begin(&mut scene, 6, SECOND_US);
+    first.prepare(&mut scene, lengths.0, lengths.1);
+    first.run(&mut scene, SECOND_US);
+    release(&mut scene, &mut first);
+    let prepares: Vec<u64> = (first.sent.iter())
+        .filter(|frame| frame.1 == Kind::PutPrepare)
+        .map(|frame| frame.0)
+        .collect();
+    let behind = |time_us: u64| time_us - prepares[0];
+    let before = scene.owner.put_report();
+    let now_us = scene.turn * 100;
+    let later = [(0, 7), (1, 6)].map(|(peer, name): (usize, u8)| {
+        let put = scene.clients[peer].put(key(name), CacheVersion(0), now_us, SECOND_US);
+        (peer, put.expect("premise: the client admits the put"))
     });
-    assert_eq!(
-        seen,
+    for _ in 0..4 * PROMPT_TURNS {
+        first.turn(&mut scene, None);
+        for (peer, id) in later {
+            let _ = scene.clients[peer].prepare(id, 0, 0, TTL_MS);
+        }
+    }
+    let report = scene.owner.put_report();
+    Placement {
+        prepares: (
+            prepares.len(),
+            prepares
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] == retry_us),
+        ),
+        cancels: (first.cancels().into_iter())
+            .map(|(time_us, status)| (behind(time_us), status))
+            .collect(),
+        first: first
+            .decided
+            .map(|(time_us, outcome)| (behind(time_us), outcome)),
+        later: later.map(|(peer, id)| scene.clients[peer].put_outcome(id)),
+        refused: (
+            report.refused_peer_share - before.refused_peer_share,
+            report.refused_in_progress - before.refused_in_progress,
+        ),
+    }
+}
+
+/// The owner holds a PREPARE unanswered at two places. In its run wait: a three-extent object on a volume
+/// whose free runs hold no extent. In its priming phase: a one-byte object, while the device is halted with
+/// the four segment writes of peer B's six-fragment upload in flight, which hold every buffer a fill's first
+/// receive needs; once the first put is decided the device runs again and peer B's upload publishes. At
+/// either place, one ladder behind the first PREPARE the resends are spent, the upload has sent none of its
+/// fragments, and its one PUT CANCEL leaves. The owner ends the put with the CANCEL's own status, so the
+/// upload ends `Failed(TimedOut)` in the next turn, and the owner then admits the peer's next put and
+/// another peer's put of the key, each an empty object that publishes. An owner still holding the first put
+/// refuses those two with `RequestPressure` and `InProgress`.
+#[test]
+fn a_put_whose_prepare_the_owner_holds_past_its_resends_is_cancelled_and_the_owner_admits_the_next_puts()
+ {
+    let (_, ladder_us) = ladder_us();
+    let released = || {
         Some(Placement {
             prepares: (21, true),
             cancels: vec![(ladder_us, Status::TimedOut as u16)],
@@ -387,6 +398,47 @@ fn a_put_whose_placement_outlasts_its_resends_is_cancelled_and_the_owner_admits_
             later: [Some(UploadOutcome::Published); 2],
             refused: (0, 0),
         })
+    };
+    let mut seen = [None, None];
+    run_wait_scene(fragmentable_storage(), OWNER, |scene| {
+        let pins = pin_holes(scene.storage, 8);
+        seen[0] = Some(held_prepare(scene, THREE_EXTENT_LENGTHS, |_, _| {}));
+        drop(pins);
+    });
+    scene(&PRINCIPALS, |mut scene| {
+        let other = payload(6 * FRAGMENT, 75);
+        // Peer B's frames are the scene's own, under a request identity client 1 does not reach here.
+        let at = request(3, 1);
+        let serial = ready_upload_from(&mut scene, 1, at, 5, &other);
+        scene.control.set_halted(true);
+        for index in 0..6 {
+            let (header, body) = scene.fragment(at, serial, &other, index);
+            scene.inject_edited(1, &header, &body, |_| {});
+            // The first two fragments fill a segment that stays staged; the other four arrive in one poll.
+            scene.polls(u64::from(index == 1 || index == 5));
+        }
+        let writes = scene.owner.volume_report();
+        assert_eq!(
+            writes.writes_submitted - writes.writes_done,
+            4,
+            "premise: peer B's four segment writes are in flight"
+        );
+        seen[1] = Some(held_prepare(scene, (0, 1), |scene, first| {
+            scene.control.set_halted(false);
+            for _ in 0..PROMPT_TURNS {
+                first.turn(scene, None);
+            }
+            assert_eq!(
+                scene.owner.put_report().published,
+                1,
+                "premise: peer B's upload published once the device ran again"
+            );
+        }));
+    });
+    assert_eq!(
+        seen,
+        [released(), released()],
+        "a PREPARE held in the run wait, and one held in the priming phase"
     );
 }
 
