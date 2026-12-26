@@ -127,7 +127,7 @@
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
 //! the arena's stage, though no stage ran. The start's line names the words
-//! of the command line that give the refused value, ahead of the typed
+//! of the command line to correct, ahead of the typed
 //! refusal. A `--recovery-ms` or a
 //! `--teardown-ms` of zero ends earlier: the program refuses it where it
 //! reads the word, by the rule the hosted configuration holds its

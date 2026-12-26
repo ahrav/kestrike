@@ -1978,7 +1978,7 @@ fn a_start_over_mappings_of_another_instance_and_boot_keeps_the_instance_s_sente
     let _ = std::fs::remove_dir_all(&state);
 }
 
-/// A start whose claim of the recorded network function is refused opens its line with what the claim read, ahead of the typed refusal: a host whose instance ID or boot ID is unread, an interface that does not stand on `vfio-pci`, and a function that shows another device than an ENA. Each sentence closes as the sentence of another boot does: the line clears no release and no bind. A refusal of the inventory's role gets no such opening.
+/// The opening that a start's line takes for a refused claim of the recorded network function says what the claim read: a host whose instance ID or boot ID is unread, an interface that does not stand on `vfio-pci`, and a function that shows another device than an ENA. Each sentence closes as the sentence of another boot does: the line clears no release and no bind. A refusal of the inventory's role gets no such opening.
 ///
 /// The case rejects a line that holds the typed refusal alone for one of the three.
 #[test]
@@ -3431,7 +3431,7 @@ fn a_key_file_of_the_words_principal_alone_gives_the_credential_and_any_other_is
     assert!(credential_of(&relative).is_err());
 }
 
-/// A key file the loader refuses is named by its path and by what the loader read of it, ahead of the loader's typed refusal: a line of another principal by both principals' numbers, a missing line and a line given twice by the words' principal, a value that is not 64 hexadecimal digits by its principal, a comment and a blank line by the line's number, and a mode open to the file's group, an absent entry, a directory and a symbolic link each by the file rule that refused it. No sentence holds a digit of a key.
+/// A key file the loader refuses is named by its path and by what the loader read of it, ahead of the loader's typed refusal: a line of another principal by both principals' numbers, a missing line and a line given twice by the words' principal, a value that is not 64 hexadecimal digits by its principal, a comment and a blank line by the line's number, a file of 65,537 bytes by the loader's limit of 65,536, and a mode open to the file's group, an absent entry, a directory and a symbolic link each by the file rule that refused it. No sentence holds a digit of a key.
 ///
 /// The case rejects a refusal that prints the typed code alone, and one that names the file's principal as the words'.
 #[test]
@@ -3443,7 +3443,7 @@ fn a_refused_key_file_is_named_with_what_the_loader_read_ahead_of_its_typed_refu
     let rows = [
         (
             format!("3090={other}\n"),
-            "holds a line of principal 3090, and --principal names 3089: the file holds the one line of the words' principal: Ring(Unknown { principal: 3090 })".to_owned(),
+            "holds a line of principal 3090, and --principal names 3089: the file is to hold the one line of the words' principal: Ring(Unknown { principal: 3090 })".to_owned(),
         ),
         (
             String::new(),
@@ -3464,6 +3464,10 @@ fn a_refused_key_file_is_named_with_what_the_loader_read_ahead_of_its_typed_refu
         (
             format!("3089={key}\n\n"),
             format!("holds, as line 2, a line that {lines}: Line(2)"),
+        ),
+        (
+            "7".repeat(65_537),
+            "holds more than 65536 bytes: File(Size)".to_owned(),
         ),
     ];
     let refusal = || credential_of(&client.start).map(drop).unwrap_err();
@@ -3500,7 +3504,7 @@ fn a_start_whose_key_file_lacks_its_principal_is_refused_ahead_of_its_locks_and_
     let (status, heard, out) = client.admit(Duration::ZERO);
     assert_eq!(status, 1, "{heard:?}");
     let line = format!(
-        "--key-file: {file:?} holds a line of principal 3090, and --principal names 3089: the file holds the one line of the words' principal: Ring(Unknown {{ principal: 3090 }})"
+        "--key-file: {file:?} holds a line of principal 3090, and --principal names 3089: the file is to hold the one line of the words' principal: Ring(Unknown {{ principal: 3090 }})"
     );
     assert_eq!(heard, [line]);
     assert!(out.is_empty());
@@ -5352,7 +5356,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str, &str); 10] = [
+    let rows: [(&str, Words, &str, &str, &str); 13] = [
         (
             "two peers",
             Box::new(peers),
@@ -5400,7 +5404,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
             "Config(Sources)",
-            "--pool or --page",
+            "--pool",
         ),
         (
             "read-response buffers shorter than one fragment",
@@ -5410,7 +5414,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(Sources)",
-            "--pool or --page",
+            "--pool",
         ),
         (
             "receive buffers whose room passes an mbuf's",
@@ -5420,21 +5424,45 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(PacketRoom(PacketReceive))",
-            "--pool or --page",
+            "--pool",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
-            "--reserve",
+            "--reserve or --pool",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
             "Config(Arena(",
+            "--pool",
+        ),
+        (
+            "a receive buffer whose length is no power of two",
+            Box::new(|state| {
+                let pools = [POOLS[0], "packet-receive:8x5000", POOLS[2]];
+                start_over("serve", state, ROUTED, &pools, &[])
+            }),
+            "Arena",
+            "Config(Arena(MisalignedBufferLen { kind: PacketReceive, buffer_len: 5000 }))",
             "--pool or --page",
+        ),
+        (
+            "a batch of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--batch", "0")])),
+            "unstarted",
+            "Config(Batch)",
+            "--batch or --reserve",
+        ),
+        (
+            "a slot cap of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--slots", "0")])),
+            "unstarted",
+            "Config(Endpoint(RequestSlots))",
+            "--slots",
         ),
     ];
     for (bound, words, failed, refusal, named) in rows {
@@ -5452,7 +5480,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "{bound}"
         );
         let line = format!(
-            "the start failed: the hosted configuration's checks refuse the value of {named}: {refusal}"
+            "the start failed: the hosted configuration's checks refuse {named} as given: {refusal}"
         );
         let said = shown.said.iter().any(|said| said.starts_with(&line));
         assert!(said, "{bound}: {:?}", shown.said);

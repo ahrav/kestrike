@@ -314,7 +314,8 @@ use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, KeyError, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
-    BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
+    BufferConfig, BufferConfigError, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind,
+    PoolSpec,
 };
 
 pub mod boundary;
@@ -1892,8 +1893,8 @@ fn file_fault(error: &MappingsError) -> String {
 
 /// What the key file's loader refused, as the rest of a sentence that
 /// opens with the file's path, for a start whose words name `principal`.
-/// The sentence holds what the loader's typed refusal holds and no byte of
-/// the file: a principal's number, a line's number or a directory's path.
+/// The sentence holds what the loader's typed refusal holds and no key
+/// text: a principal's number, a line's number or a directory's path.
 fn key_fault(error: &KeysError, principal: u32) -> String {
     match error {
         KeysError::File(FileError::Relative) => "is no absolute path".to_owned(),
@@ -1928,7 +1929,7 @@ fn key_fault(error: &KeysError, principal: u32) -> String {
             format!("holds no line of principal {principal}, the one --principal names")
         }
         KeysError::Ring(KeyError::Unknown { principal: other }) => format!(
-            "holds a line of principal {other}, and --principal names {principal}: the file holds the one line of the words' principal"
+            "holds a line of principal {other}, and --principal names {principal}: the file is to hold the one line of the words' principal"
         ),
         KeysError::Ring(KeyError::Duplicate { principal }) => {
             format!("holds more than one line of principal {principal}")
@@ -1940,9 +1941,11 @@ fn key_fault(error: &KeysError, principal: u32) -> String {
 }
 
 /// The opening of a start's line for mappings that the claim of the
-/// recorded network function refused: a sentence on what the claim read,
-/// ahead of the typed refusal. Each sentence behind the instance's says
-/// that the line clears no release and no bind.
+/// recorded network function refused as its inventory, by one of its
+/// readings of the host: a sentence on what the claim read, ahead of the
+/// typed refusal. Each sentence behind the instance's says that the line
+/// clears no release and no bind. A refused open of the function's
+/// `config` is no refusal of the inventory and gets no opening.
 pub(crate) fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let StartError::Config(ConfigError::Mappings(said)) = refused else {
         return None;
@@ -1980,21 +1983,27 @@ pub(crate) fn stale(words: &Start, refused: &StartError) -> Option<String> {
     ))
 }
 
-/// The words of a start that give `field`, a field of the hosted
-/// configuration by the name [`ConfigError::field`] returns, as
-/// [`Start::hosted`] and [`Start::config`] fill it; `None` for a field the
-/// program fills with a value of its own, which no word corrects.
-fn words_of(field: &str) -> Option<&'static str> {
-    Some(match field {
+/// The words of a start that give the field `refused` names, by the name
+/// [`ConfigError::field`] returns, as [`Start::hosted`] and
+/// [`Start::config`] fill it: one word, or two where either can correct
+/// the refusal. The page size is named beside the pools for a misaligned
+/// buffer length, whose rule holds the length to the page size. `None`
+/// for a field the program fills with a value of its own, which no word
+/// corrects, and for the mappings, whose refusal names its file.
+fn words_of(refused: &ConfigError) -> Option<&'static str> {
+    if let ConfigError::Arena(BufferConfigError::MisalignedBufferLen { .. }) = refused {
+        return Some("--pool or --page");
+    }
+    Some(match refused.field() {
         "dataplane.nodes" => "--node",
-        "dataplane.pools" => "--pool or --page",
+        "dataplane.pools" => "--pool",
         "dataplane.recovery" => "--recovery-ms",
         "dataplane.teardown" => "--teardown-ms",
         "dataplane.port" => "--port",
         "dataplane.peers" => "--peer",
         "dataplane.hugepage_dir" => "--hugepage-dir",
         "dataplane.batch" => "--batch or --pool",
-        "dataplane.reserve" => "--reserve",
+        "dataplane.reserve" => "--reserve or --pool",
         "dataplane.engine_bytes" => "--engine-bytes",
         "slots" => "--shard",
         "clients.batch" => "--batch or --reserve",
@@ -2010,9 +2019,9 @@ fn worded(refused: &StartError) -> Option<String> {
     let StartError::Config(refused) = refused else {
         return None;
     };
-    let words = words_of(refused.field())?;
+    let words = words_of(refused)?;
     Some(format!(
-        "the hosted configuration's checks refuse the value of {words}: "
+        "the hosted configuration's checks refuse {words} as given: "
     ))
 }
 
