@@ -270,9 +270,9 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
     let flags = "RENAME_NOREPLACE or RENAME_EXCHANGE: the file system refuses the flag (EINVAL)";
     let taken =
         "the displaced name \"record.displaced\" holds an entry, and this write changed nothing";
-    let second_entry = "a second entry took the record's name behind the exchange: it stands at the displaced \
-                        name \"record.displaced\", the entry the exchange displaced stands at the record's \
-                        name, and the written file stands at neither";
+    let second_entry = "another file than the written one stood at the record's name behind the exchange: it \
+                        stands at the displaced name \"record.displaced\", the entry the exchange displaced \
+                        stands at the record's name, and the written file stands at neither";
     let row = |what, act, refusal, left, steps| Row {
         what,
         taken: false,
@@ -489,6 +489,20 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
         row(
             "another file at the record's name behind the exchange",
             Some((Probe, 0, replace)),
+            Some((ErrorKind::NotFound, None, second_entry)),
+            (read, stood),
+            SWAPPED_BACK,
+        ),
+        row(
+            "the record's name unlinked ahead of the look",
+            Some((Probe, 0, remove)),
+            displaced,
+            (read, nothing),
+            SWAPPED_BACK,
+        ),
+        row(
+            "another file at the record's name ahead of the unlink",
+            Some((Unlink, 0, replace)),
             Some((ErrorKind::Other, Some(Unconfirmed::Installed), "")),
             (stood, nothing),
             PUBLISHED,
@@ -576,14 +590,6 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
     );
 }
 
-/// Another party's file renamed over the entry at the record's displaced name, at each step of the write that
-/// reads or changes that entry. Over the write's own file, ahead of the exchange, it is exchanged into the
-/// record's name: the write unlinks the file read, its look behind the publication finds the name linking
-/// another file than the one it wrote, and it refuses with `Installed`. Over the file read, ahead of the look,
-/// it is another file to the look: the write swaps the two names back, that file stands at the record's name,
-/// and the write refuses `Displaced`. Over the file read, between the look and the unlink, it is unlinked in
-/// the file read's place: the write returns its file, which the record's name links. In each row nothing
-/// stands at the displaced name or at the staging name behind the write.
 #[test]
 fn a_file_another_party_renames_over_the_displaced_entry_is_exchanged_swapped_back_or_unlinked_by_its_step()
  {
@@ -605,9 +611,13 @@ fn a_file_another_party_renames_over_the_displaced_entry_is_exchanged_swapped_ba
         row(
             "over the write's file, ahead of the exchange",
             Exchange,
-            Some((ErrorKind::Other, Some(Unconfirmed::Installed), "")),
-            (stood, nothing),
-            PUBLISHED,
+            Some((
+                ErrorKind::NotFound,
+                None,
+                "another file than the written one stood at the record's name behind the exchange",
+            )),
+            (Links::Read, stood),
+            SWAPPED_BACK,
         ),
         row(
             "over the file read, ahead of the look",

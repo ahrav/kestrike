@@ -3870,6 +3870,42 @@ fn a_store_over_a_name_that_another_key_s_failed_sync_refused_syncs_a_new_entry_
 }
 
 #[test]
+fn a_store_whose_staging_name_another_file_takes_at_the_renewal_s_exchange_keeps_the_record_it_read()
+ {
+    let state = state("renewal-staging-taken");
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let made = open().write(&key, &Write::Create(b"ours".to_vec()));
+    assert_eq!(made, Outcome::Committed(Version::FIRST), "premise");
+    let (record, staging) = (state.join("shard-1"), state.join("shard-1.tmp"));
+    let stood = fs::metadata(&record).unwrap().ino();
+    let foreign = state.join("foreign");
+    fs::write(&foreign, b"another party's file").unwrap();
+    let taken = fs::metadata(&foreign).unwrap().ino();
+    let (from, to, mut once) = (foreign, staging.clone(), true);
+    let observe = move |step| {
+        if step == RecordStep::Exchange && std::mem::take(&mut once) {
+            fs::rename(&from, &to).unwrap();
+        }
+    };
+    let mut store = open();
+    let (read, _) = scripted_run(&[], observe, || store.read(&key).map(drop));
+    drop(store);
+    let left = [&record, &staging].map(|at| fs::metadata(at).ok().map(|meta| meta.ino()));
+    let held = open().load(&key).unwrap().map(|item| item.value);
+    remove(&state);
+    assert_eq!(
+        (read, left, held),
+        (
+            Err(Unavailable),
+            [Some(stood), Some(taken)],
+            Some(b"ours".to_vec())
+        ),
+        "(the read; the inodes at the record's name and at the staging name; the record a later store loads)"
+    );
+}
+
+#[test]
 fn a_store_that_publishes_a_record_again_leaves_a_file_that_took_its_name_and_no_file_of_its_own() {
     let state = state("renewal-taken");
     let key = |shard| Key::Shard(Shard::new(shard).unwrap());

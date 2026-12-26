@@ -34,12 +34,13 @@ use std::io::{self, Write};
 /// (`Mappings::write_kept_over`) takes the record write's steps through
 /// [`RecordStep::Link`]. Its [`RecordStep::Rename`] moves the staging file
 /// to the record's displaced name and replaces no entry. It then exchanges
-/// that name with the record's ([`RecordStep::Exchange`]), looks at the
-/// entry the exchange displaced ([`RecordStep::Probe`]) and, where that is
-/// the file its caller read, unlinks it ([`RecordStep::Unlink`]) and opens
-/// and syncs the directory. Where the displaced entry is another file, or
-/// the look fails, a second [`RecordStep::Exchange`] swaps the two names
-/// back, and the write ends with no directory step.
+/// the displaced name with the record's name ([`RecordStep::Exchange`]). One
+/// [`RecordStep::Probe`] looks for the file read at the displaced name and
+/// for the written file at the record's name. If both looks match, the write
+/// unlinks the file read ([`RecordStep::Unlink`]), then opens and syncs the
+/// directory. If a look finds another file or fails, a second
+/// [`RecordStep::Exchange`] swaps the two names back and ends the write's
+/// steps.
 ///
 /// Any entry at the hold's name counts as a standing hold. A probe that finds
 /// no entry opens and syncs the directory before the hold reads as absent.

@@ -1049,15 +1049,6 @@ fn another_log() -> (Watermark, Vec<u8>) {
     (theirs, bytes)
 }
 
-/// A file that another party publishes at the log's path while the converting reload's record is at its
-/// publication is never replaced. Published ahead of the record's move of its staged file, and ahead of its
-/// exchange, the file is displaced by the exchange and swapped back: the reload refuses `NotFound` with the
-/// writer's `Displaced`. Published behind the exchange, ahead of the writer's look at the entry it displaced
-/// and ahead of its unlink of that entry, the file stands over the written one: the writer unlinks the
-/// displaced entry, which is the file the reload read, its look behind that finds the path naming another
-/// file than the one it wrote, and the reload refuses `NotFound` with `Installed`. In each row the path links
-/// the other party's file, by its inode, with its bytes; nothing stands at the staging name or at the
-/// displaced name; and the reload returns no marks, so a load of the path reads the other file's.
 #[test]
 fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is_never_replaced() {
     use std::io::ErrorKind::NotFound;
@@ -1070,10 +1061,10 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
         ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let (theirs, bytes) = another_log();
     for (at, cause) in [
-        (RecordStep::Rename, Unconfirmed::Displaced),
-        (RecordStep::Exchange, Unconfirmed::Displaced),
-        (RecordStep::Probe, Unconfirmed::Installed),
-        (RecordStep::Unlink, Unconfirmed::Installed),
+        (RecordStep::Rename, Some(Unconfirmed::Displaced)),
+        (RecordStep::Exchange, Some(Unconfirmed::Displaced)),
+        (RecordStep::Probe, None),
+        (RecordStep::Unlink, Some(Unconfirmed::Installed)),
     ] {
         put(&path, V3);
         FileLog::new(other.clone())
@@ -1099,21 +1090,35 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
         let refused = refused
             .map(drop)
             .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
-        assert_eq!(refused, Err((NotFound, Some(cause))), "{at:?}");
-        let left = (
-            inode(&path) == stood,
-            held(&path, &bytes),
-            staged.exists(),
-            displaced.exists(),
-        );
+        assert_eq!(refused, Err((NotFound, cause)), "{at:?}");
+        let left = [&path, &displaced].map(|name| held(name, &bytes));
+        let kept = match cause {
+            Some(_) => &path,
+            None => &displaced,
+        };
         assert_eq!(
-            left,
-            (true, "theirs", false, false),
-            "{at:?}: the path's inode and bytes, the staging name, the displaced name"
+            (left, inode(kept) == stood, staged.exists()),
+            (
+                match cause {
+                    Some(_) => ["theirs", "nothing"],
+                    None => ["format 3", "theirs"],
+                },
+                true,
+                false
+            ),
+            "{at:?}: the bytes at the path and at the displaced name, whether the other party's file keeps its \
+             inode, the staging name"
         );
         let loaded = log.load().map_err(|error| error.kind());
-        assert_eq!(loaded.as_ref(), Ok(&theirs), "{at:?}: a load of the path");
-        std::fs::remove_file(&path).unwrap();
+        let ours = watermark(&committed());
+        let marks = match cause {
+            Some(_) => &theirs,
+            None => &ours,
+        };
+        assert_eq!(loaded.as_ref(), Ok(marks), "{at:?}: a load of the path");
+        for name in [&path, &displaced] {
+            std::fs::remove_file(name).ok();
+        }
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -1165,7 +1170,7 @@ fn two_files_published_at_the_path_inside_one_converting_reload_refuse_it_as_not
     assert_eq!(renamed, [false, false], "both parties' renames ran");
     let refused = refused.map(drop).map_err(|error| {
         let text = error.to_string();
-        let named = text.contains("a second entry took the record's name behind the exchange")
+        let named = text.contains("stood at the record's name behind the exchange")
             && text.contains("it stands at the displaced name \"mark.displaced\"");
         (error.kind(), named)
     });
@@ -2207,11 +2212,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 /// writer's look at that name, the record makes no rename: the reload returns an error of kind `Other` that
 /// keeps the writer's cause, or, where the writer attached none, the operating system's error of the refused
 /// call as its cause; the format 3 file stands, and behind the opener's sweep of the staging name the next
-/// reload returns the marks. A file that takes the staging name between the writer's look at it and the
-/// record's move of the staged file is moved to the displaced name and exchanged into the path; the writer
-/// finds the entry it displaced to be the file the reload read and unlinks it, its look behind the publication
-/// finds the path naming another file than the one it wrote, and the reload returns `NotFound`,
-/// as it does where its own look at the path finds another file.
+/// reload returns the marks.
 #[test]
 fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusal_of_the_log() {
     use std::io::ErrorKind::{NotFound, Other};
@@ -2221,7 +2222,8 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
     use crate::bind::{LINKED, Unconfirmed};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-staging", 0o700);
-    let [path, staged, other] = ["mark", "mark.tmp", "other"].map(|name| directory.join(name));
+    let [path, staged, other, aside] =
+        ["mark", "mark.tmp", "other", "mark.displaced"].map(|name| directory.join(name));
     let expected = watermark(&committed());
     let mut theirs = Watermark::default();
     let page = Key::Page(shard(9), 0);
@@ -2244,8 +2246,8 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         (
             "swapped",
             Some(RecordStep::Rename),
-            (NotFound, Some(Unconfirmed::Installed), None),
-            &theirs[..],
+            (NotFound, None, None),
+            V3,
         ),
     ];
     for (case, at, error, named) in cases {
@@ -2291,6 +2293,10 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         let left = std::fs::read(&staged).ok();
         let foreign = (case == "replaced").then_some(&theirs);
         assert!(left.as_ref() == foreign, "{case}: the staging name");
+        let displaced = std::fs::read(&aside).ok();
+        let swapped = (case == "swapped").then_some(&theirs);
+        assert!(displaced.as_ref() == swapped, "{case}: the displaced name");
+        std::fs::remove_file(&aside).ok();
         if named == V3 {
             // The writer leaves an entry at the staging name that is not its file; the opener's sweep takes it
             // away ahead of the reload, as at each open of the log.
