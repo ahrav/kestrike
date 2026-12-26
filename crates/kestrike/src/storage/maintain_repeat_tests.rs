@@ -1008,7 +1008,7 @@ fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand
 
 #[test]
 fn a_poisoned_capture_mutex_behind_the_second_victim_counts_with_contended_and_the_stage_goes_on() {
-    let (_, report) = ended_by(|storage| {
+    let (storage, report) = ended_by(|storage| {
         let poisoned = std::panic::catch_unwind(|| {
             let _guard = storage.live_pool().unwrap().capture_lock().unwrap();
             panic!("a holder of the capture mutex panics");
@@ -1019,6 +1019,11 @@ fn a_poisoned_capture_mutex_behind_the_second_victim_counts_with_contended_and_t
         (report.evicted, report.contended, report.headroom.done),
         (5, 4, true),
         "the stage reads the mutex behind each victim, and victims 2 to 5 find it poisoned: {report:?}"
+    );
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "a poisoned capture mutex is no lost try of the pool's count"
     );
 }
 
