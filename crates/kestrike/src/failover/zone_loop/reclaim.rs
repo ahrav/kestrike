@@ -60,6 +60,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, lane, listing, records,
 };
+use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
@@ -104,9 +105,7 @@ fn unread(view: &ZoneView, shard: Shard) -> bool {
     listed.any(|held| !matches!(held.records, Ok(Some(_))))
 }
 
-/// The loop's last detach request for a volume and instance, whatever the reply: `at_us`, the `now_us` of the call
-/// that sent it, which spaces repeat detach requests (DETACH-LISTED), and `returned_us`, the time of the first survey
-/// after it (REQUEST-RETURNED), from which RECORD-SETTLED withholds a new attach entry.
+/// The loop records `at_us` with `Budget::behind` after `detach` returns.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sent {
     pub(super) at_us: u64,
@@ -470,6 +469,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, host): (Shard, Host),
         fenced: bool,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -491,9 +491,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
-            let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
-            let stands = |(view, elapsed_us)| nominated(&self.bounds, view, &record, elapsed_us);
-            if !standby.zip(elapsed_us).is_some_and(stands) {
+            let stands = |bounds: &ZoneBounds, at_us: u64| {
+                let elapsed_us = at_us.checked_sub(tick.surveyed_us);
+                let aged = |(view, elapsed_us)| nominated(bounds, view, &record, elapsed_us);
+                standby.zip(elapsed_us).is_some_and(aged)
+            };
+            if !stands(&self.bounds, tick.now_us) {
                 return (Verdict::Wait(Reason::Moved), None);
             }
             let peers = tick.view.directory.peers();
@@ -505,15 +508,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Some(newest) = self.newest(tick, volume) else {
                 return (Verdict::Wait(Reason::Unlisted), None);
             };
-            let ended = (self.deposed(gate, tick, &record, host, &peers)).and_then(|witness| {
-                let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, newest);
-                ended.map_err(|error| match error {
-                    ReconcileError::RowUnlisted => {
-                        self.telemetry.events.failed(error);
-                        Verdict::Alarm(Reason::Binding)
-                    }
-                    error => self.failed(error),
-                })
+            let witness = match self.deposed(gate, tick, &record, host, &peers) {
+                Ok(witness) => witness,
+                Err(verdict) => return (verdict, None),
+            };
+            let at_us = match budget.in_tick() {
+                Ok(at_us) => at_us,
+                Err(reason) => return (Verdict::Wait(reason), None),
+            };
+            if !stands(&self.bounds, at_us) {
+                return (Verdict::Wait(Reason::Moved), None);
+            }
+            let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, newest);
+            let ended = ended.map_err(|error| match error {
+                ReconcileError::RowUnlisted => {
+                    self.telemetry.events.failed(error);
+                    Verdict::Alarm(Reason::Binding)
+                }
+                error => self.failed(error),
             });
             return match ended {
                 Ok(()) => {
@@ -598,7 +610,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) {
         let Ok(rows) = tick.view.volumes.as_ref() else {
@@ -664,12 +676,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if !ids.iter().any(|id| id == witness.instance().as_str()) {
                     continue;
                 }
-                if !budget.spend_shared_call() {
+                let Ok(ahead_us) = budget.spend_shared_call() else {
                     return;
-                }
+                };
                 effects.detach(Witness::Leftover(witness));
                 let sent = Sent {
-                    at_us: tick.now_us,
+                    at_us: budget.behind(ahead_us),
                     returned_us: None,
                 };
                 self.detached.insert((volume, witness.instance()), sent);
@@ -692,7 +704,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
@@ -790,10 +802,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(verdict) => return (verdict, None),
         }
-        budget.spend_shared_call();
+        let ahead_us = match budget.spend_shared_call() {
+            Ok(ahead_us) => ahead_us,
+            Err(reason) => return (self.fencing(tick, fenced, entry, reason), None),
+        };
         let reply = effects.detach(witness);
         let sent = Sent {
-            at_us: tick.now_us,
+            at_us: budget.behind(ahead_us),
             returned_us: None,
         };
         self.detached.insert((volume, instance), sent);
@@ -802,7 +817,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.deposing.entry(entry).or_insert(sent);
         }
         if !gone {
-            self.request(volume, seq, shard, tick.now_us);
+            self.request(volume, seq, shard, (tick.now_us, sent.at_us));
         }
         let (verdict, reclaim) = match reply {
             DetachReply::Accepted | DetachReply::AlreadyDetached => {
@@ -894,7 +909,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         shard: Shard,
         held: &VolumeRecord,
         seq: u32,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> Result<(), Verdict> {
         let volume = held.volume;
         if self.confirmed.contains(&(shard, volume, seq)) {
@@ -918,7 +933,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut impl ControlPlane,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
@@ -945,7 +960,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         records: &ShardRecords,
         (host, seq, instance): (Host, u32, InstanceId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut impl ControlPlane,
     ) -> (Verdict, Option<Reclaim>) {
         let record = records.record;
@@ -1224,7 +1239,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         record: &ShardRecord,
         (host, seq, instance): (Host, u32, InstanceId),
         (at, ids, peers): (u64, &[String], &[Peer]),
-        (requested, budget, effects): (u64, &mut Budget, &mut impl ControlPlane),
+        (requested, budget, effects): (u64, &mut Budget<'_>, &mut impl ControlPlane),
     ) -> (Verdict, Option<Reclaim>) {
         let (shard, volume) = (record.shard, record.active);
         let witness = match self.deposed(gate, tick, record, host, peers) {
