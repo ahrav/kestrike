@@ -32,8 +32,8 @@ pub(super) enum Line<'a> {
     Empty,
     /// Line 1: `# ` and the runbook's title.
     Title,
-    /// A line of a table ahead of the first step. A row of the header table carries its name
-    /// and its content.
+    /// A line of a table ahead of the first step. A row of the header table that the reader
+    /// reads carries its name and its content, which the form holds to plain text.
     Table(Option<(&'a str, &'a str)>),
     /// A paragraph line at the margin, between the header table and the first step.
     Paragraph,
@@ -438,10 +438,10 @@ impl<'a> Form<'a> {
                 }
                 if name == REVISION || name == EFFECT {
                     plain(content, "a header row the reader reads")?;
-                } else {
-                    whole(content)?;
+                    return Ok(Line::Table(Some((name, content))));
                 }
-                Ok(Line::Table(Some((name, content))))
+                whole(content)?;
+                Ok(Line::Table(None))
             }
             _ => {
                 cells.iter().try_for_each(|cell| whole(cell))?;
@@ -554,8 +554,8 @@ impl<'a> Form<'a> {
             ));
         };
         let ahead = self.open.get(owner + 1).and_then(|open| open.number);
-        let next = ahead.map_or(Some(1), |ahead| ahead.checked_add(1));
-        if number.is_some() && number != next {
+        // A number holds nine digits at the most, so the count goes on with no overflow.
+        if number.is_some_and(|number| number != ahead.unwrap_or(0) + 1) {
             return Err("a numbered item that does not count on from 1 in its list".to_owned());
         }
         // The text behind a marker opens the item's first block, as a line's own text does.

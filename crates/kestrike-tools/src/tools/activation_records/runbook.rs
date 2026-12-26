@@ -282,6 +282,9 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
             (Line::Table(Some((REVISION, content))), _) => revision = Some(content),
             (Line::Table(Some((EFFECT, content))), _) => repeat = Some(content),
             (Line::Heading(title), _) => {
+                if steps.len() == MOST {
+                    return Err(format!("it holds more than {MOST} steps"));
+                }
                 action = false;
                 steps.push(Body {
                     title,
@@ -299,9 +302,6 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
             (Line::Further(text), Some(step)) if action => step.action.push(text),
             _ => {}
         }
-    }
-    if steps.len() > MOST {
-        return Err(format!("it holds more than {MOST} steps"));
     }
     let absent = |name: &str| format!("the header table holds no row `{name}`");
     let revision = revision.ok_or_else(|| absent(REVISION))?;

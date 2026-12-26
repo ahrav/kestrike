@@ -179,6 +179,9 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(taken, Ok((256, 9)));
     let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
+    // The form's check comes first: a line outside the form behind the 257th step is refused.
+    let late = format!("{long}- **Evidence:** a ~ b\n");
+    assert_eq!(read(&late), Err("line 1073: the mark `~`".to_owned()));
     // A role slot is a code span of the marked step's Action item, and of no other item.
     let beside = changed(
         "steps 1 to 8 hold with evidence.",
