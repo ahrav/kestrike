@@ -1052,6 +1052,9 @@ const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 
 const LED_HORIZON: u64 = 700;
 
+/// The zone loop takes the held-back replacement to each of its six hosts in turn, and each start is held back.
+/// The six host attempts determine the `Unformatted` blocker count, the last record, the carried blocker and the
+/// stall.
 fn a_led_replacement_is_held_back() {
     let config = Config::lost_alone(1);
     let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
@@ -1100,7 +1103,7 @@ fn a_led_replacement_is_held_back() {
             Some(Blocker::AttachClosed),
             Some(("the host scenario's settle", true)),
         ),
-        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here)"
+        "seed {UNWRITTEN:#x}: a replacement volume led by the root magic is held back unformatted and serves no tenure (Plant::MagicAlone fails here); the loop takes it to each of six hosts, and a rule that stops that walk at the first held-back start turns the six blockers, the last record, the carried blocker and the stall"
     );
 }
 
