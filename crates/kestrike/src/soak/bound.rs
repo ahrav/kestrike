@@ -665,7 +665,13 @@ pub fn soak_bound(
     let (nvme, session) = (nvme.clone(), store.session.get());
     let line = |shape: &AttachShape| {
         run_line(
-            &config, bound.run, &host, &nvme, reach, session, shape, started,
+            &config,
+            bound.run,
+            (&host, started),
+            &nvme,
+            reach,
+            session,
+            shape,
         )
     };
     let receipt = Begun {

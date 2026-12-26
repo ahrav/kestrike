@@ -34,12 +34,11 @@ pub(super) fn json_string(text: &str) -> String {
 pub(super) fn run_line(
     config: &SoakConfig,
     run: Duration,
-    host: &RecordedHost,
+    (host, started): (&RecordedHost, Option<u64>),
     nvme: &NvmeBinding,
     reach: Reach,
     session: u64,
     shape: &AttachShape,
-    started: Option<u64>,
 ) -> String {
     let started = started.map_or_else(|| "null".to_owned(), |seconds| seconds.to_string());
     format!(

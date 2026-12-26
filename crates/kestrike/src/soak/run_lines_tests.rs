@@ -47,12 +47,11 @@ fn written_under((config, seconds, host, nvme, session): &Row, shape: &AttachSha
     run_line(
         config,
         Duration::from_secs(*seconds),
-        host,
+        (host, Some(1_798_210_000)),
         nvme,
         Reach::Shared,
         *session,
         shape,
-        Some(1_798_210_000),
     )
 }
 
@@ -93,12 +92,11 @@ fn the_run_line_states_the_host_s_own_clock_at_the_start_and_null_where_it_read_
     let unread = run_line(
         &CONFIG,
         Duration::from_secs(90),
-        &host(),
+        (&host(), None),
         &binding(SERIAL),
         Reach::Shared,
         SESSION,
         &AttachShape::EBS,
-        None,
     );
     assert!(
         unread.contains("\"own_wall_clock_unix_seconds\": null}, \"tenure_session\""),
@@ -143,12 +141,11 @@ fn a_text_member_stands_as_one_json_string() {
     let line = run_line(
         &CONFIG,
         Duration::from_secs(1),
-        &host(),
+        (&host(), None),
         &binding("S\", \"volume\": \"vol-f"),
         Reach::Instance,
         1,
         &AttachShape::EBS,
-        None,
     );
     assert!(
         line.contains("\"serial\": \"S\\\", \\\"volume\\\": \\\"vol-f\", \"pci_address\""),

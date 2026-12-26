@@ -3496,12 +3496,11 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
     let line = run_line(
         &SMOKE,
         Duration::from_secs(60),
-        &recorded,
+        (&recorded, None),
         &nvme,
         reach,
         session,
         &AttachShape::EBS,
-        None,
     );
     for member in [
         "\"seed\": 1, \"seconds\": 60,".to_owned(),
@@ -4169,12 +4168,11 @@ fn receipted_from(
         run_line(
             &LINED,
             Duration::from_secs(60),
-            &host,
+            (&host, None),
             &nvme,
             shared,
             9,
             shape,
-            None,
         )
     };
     let written = Rc::new(std::cell::RefCell::new(Vec::new()));
