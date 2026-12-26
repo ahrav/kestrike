@@ -7853,19 +7853,35 @@ step differ by at most 17 MiB.
 
 The frame of these figures holds the SPDK install under a prefix that holds
 the install alone, as `/opt/spdk-v25.05.1-x86-64-v2` is on an x64
-registration. The lane states no `SPDK_SYS_ARCHIVES`, and the `spdk-sys` build
-script then names the install's prefix to Cargo as a rerun input, which Cargo
-scans whole. So a host whose install shares its prefix with other software,
-as an install under `/usr/local` does, needs a prefix that holds the install
-alone for this lane: a byte copy of the install's `lib`, `include` and
-`share` whose pkg-config files name the copy, given as
-`SPDK_PKG_CONFIG_PATH`. The first run of 2026-12-26 read the install under
+registration. The lane states no `SPDK_SYS_ARCHIVES`, and at the tree of
+those runs the `spdk-sys` build script then named the install's prefix to
+Cargo as a rerun input. Cargo scans a named directory with all it holds.
+The first run of 2026-12-26 read the install under
 `/usr/local`, where a directory beside the install took a new time every
 five minutes. Each Cargo start behind such a change compiled `spdk-sys` and
 the kernel library again, `build` compiled the six whole-tree targets a
 second time over their incremental state, in 785 s and at 9,293 MiB, and the
 first listing started the same compiles and passed its minute, where the lane
-ended. The second run read the copy and found each target built.
+ended. The second run read a byte copy of the install's `lib`, `include` and
+`share` under a prefix of its own, whose pkg-config files name the copy,
+given as `SPDK_PKG_CONFIG_PATH`, and found each target built.
+
+The script now names the directories it reads under the prefix and not the
+prefix: the library directory and the include directory under either state
+of the lane's measure, the metadata directories, the record's directory and
+the record, and with no measure stated `share` beside them. An entry beside
+those directories under a shared prefix reruns nothing, so the lane runs on
+an install under `/usr/local` as it stands. Each named directory is scanned
+with all it holds, so software that writes into the install's `lib`,
+`include` or `share` still reruns the script. The limit, with no measure
+stated: `lib`, `include` or `share` exchanged by a rename for a directory
+whose entries are all older than the script's last run moves the prefix's
+time alone, and so does a `share` made under a prefix that held none.
+Neither reruns the script, and the build links the copies that its last run
+checked and hands on the digest that run read until another input reruns
+it. A lane that binds its build to the install as it stands states its
+measure, as the lanes that measure the install do. The entry of 2026-12-26
+under "Install records" in `docs/DECISIONS.md` gives the reason.
 
 The worker's target compiles the module tree under `cfg(test)` and keeps no
 unit test, so its compiler holds what every whole-tree target holds ahead of
