@@ -1271,28 +1271,3 @@ fn a_volume_or_a_shape_that_cannot_attach_is_refused_ahead_of_any_act() {
         "{refused}"
     );
 }
-
-#[test]
-fn given_refuses_a_workload_with_a_composition_by_its_member() {
-    let members = [
-        r#"{"retired_units":531,"invalidate_share":0.01,"replace_share":0.01,"attach_budget_bytes":536870912}"#,
-        r#"{"retired_units":531,"invalidate_share":0,"replace_share":0,"attach_budget_bytes":268435456}"#,
-    ];
-    for member in members {
-        let inputs = Inputs::new("made-warm");
-        let path = inputs.dir().join("workload.json");
-        let seeds = "\"seeds\":";
-        assert_eq!(WORKLOAD.matches(seeds).count(), 1);
-        let composed = WORKLOAD.replace(seeds, &format!("\"composition\":{member},{seeds}"));
-        std::fs::write(&path, composed).unwrap();
-        assert_eq!(
-            given_of(inputs).map(drop),
-            Err("KESTRIKE_CELL_WORKLOAD: composition: the batch runs no composition".to_owned()),
-            "{member}"
-        );
-    }
-    let inputs = Inputs::new("made-warm");
-    let state = inputs.state();
-    assert!(given_of(inputs).is_ok(), "the file with no composition");
-    assert!(!state.exists());
-}

@@ -3,11 +3,10 @@ use super::*;
 use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::restart::Check;
-use crate::failover::route::{FrameKind, HolderFrame};
+use crate::failover::route::FrameKind;
 use crate::failover::takeover::tests::Card;
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{client_config, configured_client};
-use crate::net::ownership::ActivatedEpoch;
 use crate::storage::RefusalReason;
 
 /// A fleet a case steps itself, with its live tenures: `driven` boots it, and a sibling module's case reads the
@@ -45,25 +44,7 @@ impl Driven<'_, '_> {
     }
 
     fn raise_route(&self, at: usize, kind: FrameKind) {
-        let cell = &self.fleet.cells[at];
-        let shard = cell.placement.shard;
-        let Some(HighWater::Bound(bound)) = cell.world.routes.route(shard) else {
-            panic!("cell {at} serves on a bound route");
-        };
-        let later = crate::net::ownership::Tenure {
-            epoch: ActivatedEpoch::new(bound.epoch.get() + 2).expect("a later epoch"),
-            ..bound
-        };
-        let frame = HolderFrame {
-            tenure: later,
-            kind,
-        };
-        let raised = cell.world.routes.observe(shard, frame);
-        let expected = match kind {
-            FrameKind::Ready => HighWater::Bound(later),
-            _ => HighWater::Candidate(later),
-        };
-        assert_eq!(raised, Some(expected));
+        self.fleet.cells[at].world.raise_route(kind);
     }
 
     fn record_later_attempt(&self, at: usize) {
@@ -2086,7 +2067,7 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
             let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             for attempts in [2, 3] {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
         },
@@ -2118,7 +2099,7 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             let held = |fleet: &mut Fleet<'_>| {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&idle, member).next().expect("the hold");
                 held.status().recovery(0).attempts
             };
             assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");

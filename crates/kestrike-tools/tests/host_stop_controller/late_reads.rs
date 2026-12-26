@@ -320,6 +320,37 @@ fn a_failed_lookup_of_the_evidence_root_is_refused_with_no_call() {
     case.assert_refused(&[], "is no directory");
 }
 
+#[test]
+fn a_failed_lookup_of_injection_is_refused_with_no_call_whether_or_not_an_entry_stands() {
+    for standing in [false, true] {
+        let mut case = Case::new("injection-lookup");
+        let injection = case.evidence.join("injection");
+        if standing {
+            std::fs::create_dir(&injection).expect("injection/ is made");
+        }
+        let before = listing(&case.evidence);
+        let at = injection.clone();
+        case.fail_once(
+            libc::EACCES,
+            move |step| matches!(step, Step::Lstat(path) if *path == at),
+        );
+        assert_eq!(case.run(), 2, "{}", case.output());
+        assert_eq!(case.ops(), Vec::<String>::new(), "{}", case.output());
+        assert_eq!(
+            (case.stdout(), case.stderr()),
+            (
+                String::new(),
+                format!(
+                    "host-stop-controller: refused: {} cannot be looked up, so whether a run's \
+                     marks stand there is unknown: Permission denied; nothing written\n",
+                    injection.display()
+                )
+            )
+        );
+        assert_eq!(listing(&case.evidence), before);
+    }
+}
+
 struct Bomb;
 
 impl Drop for Bomb {

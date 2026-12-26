@@ -2,6 +2,7 @@
 //! kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
+//! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect --version
@@ -134,7 +135,7 @@ mod clock_probe {
     use std::time::{Duration, Instant};
 
     use kestrike::storage::portable::{
-        DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
@@ -316,6 +317,8 @@ mod clock_probe {
         /// What the reader's two inputs gave behind this reading: whether a snapshot stands, and what the marker
         /// device gives beside it.
         pub(super) inputs: SegmentV2Inputs,
+        pub(super) writer: ClockWriter,
+        pub(super) settled: bool,
     }
 
     /// The reading a run stands on with its two observations, the count of readings it took, and the time from the
@@ -337,7 +340,6 @@ mod clock_probe {
     /// What decides how long a run takes readings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Wait {
-        /// Whether the target is one on which the reader can trust a reading: x86-64 alone.
         pub(super) ordered: bool,
         /// Whether the segment and the marker device both opened at the reader's construction.
         pub(super) opened: bool,
@@ -348,12 +350,9 @@ mod clock_probe {
         pub(super) bound: Option<Duration>,
     }
 
-    /// The wait of a run with `words` on the target `arch`, whose reader says whether both inputs `opened` at its
-    /// construction: the width and the bound are the words', the bound in milliseconds, and x86-64 is the one
-    /// target on which the reader can trust a reading.
     pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
         Wait {
-            ordered: arch == "x86_64",
+            ordered: matches!(arch, "x86_64" | "aarch64"),
             opened,
             max_uncertainty_ns: words.max_uncertainty_ns,
             bound: words.wait_ms.map(Duration::from_millis),
@@ -392,6 +391,7 @@ mod clock_probe {
         while wait.ordered
             && wait.opened
             && !stands(&taken.observed.reading)
+            && !taken.observed.settled
             && taken.waited < bound
         {
             pause(PAUSE.min(bound - taken.waited));
@@ -422,7 +422,12 @@ mod clock_probe {
     /// read 3 blocked: the third line opens with the word `blocked` ahead of the reading's members, which are what
     /// the one sample showed and pass nothing, and the status is 1 whatever they are.
     pub(super) fn report(taken: &Taken, wait: &Wait) -> (String, u8) {
-        let Observed { reading, inputs } = &taken.observed;
+        let Observed {
+            reading,
+            inputs,
+            writer,
+            settled,
+        } = &taken.observed;
         let read_1 = if inputs.snapshot {
             "readable"
         } else {
@@ -451,10 +456,15 @@ mod clock_probe {
         } else {
             taken.waited.as_millis()
         };
-        let blocked = wait.bound.is_none() && wait.ordered && wait.opened;
+        let settled_failure = *settled && matches!(reading.trust, Trust::Untrusted(_));
+        let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled_failure;
         let verdict = if blocked { "blocked " } else { "" };
+        let recorded = match writer {
+            ClockWriter::Target => String::new(),
+            writer => format!(" writer={writer}"),
+        };
         let lines = format!(
-            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
+            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}{recorded}\n",
             reading.earliest, reading.latest, taken.readings,
         );
         let passes = inputs.snapshot
@@ -640,6 +650,8 @@ mod clock_probe {
             Observed {
                 reading,
                 inputs: reader.inputs(),
+                writer: reader.writer(),
+                settled: reader.settled(&reading),
             }
         };
         let taken = take(&wait, observe, elapsed, pause);
@@ -647,6 +659,98 @@ mod clock_probe {
         out.write_all(lines.as_bytes())?;
         out.flush()?;
         Ok(status)
+    }
+}
+
+mod clock_writer {
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::AsFd;
+    use std::path::{Path, PathBuf};
+    use std::process::ExitCode;
+    use std::time::Instant;
+
+    use kestrike::storage::portable::{DEFAULT_SEGMENT, inspect_writer};
+
+    const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Words {
+        pub(super) pid: u32,
+        pub(super) segment: PathBuf,
+    }
+
+    pub(super) fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+        let (mut pid, mut segment) = (None, None);
+        while let Some(arg) = args.next() {
+            let name = arg
+                .to_str()
+                .ok_or_else(|| format!("unknown argument {}", arg.display()))?;
+            let value = args.next().ok_or_else(|| format!("{name} needs a value"));
+            let given = match name {
+                "--pid" => {
+                    let text = value?;
+                    let digits = text.to_str().filter(|text| {
+                        !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit())
+                    });
+                    let parsed = digits.and_then(|text| text.parse::<u32>().ok());
+                    let parsed = parsed.filter(|pid| i32::try_from(*pid).is_ok());
+                    pid.replace(parsed.ok_or("--pid needs a process id above zero")?)
+                        .is_some()
+                }
+                "--segment" => segment.replace(PathBuf::from(value?)).is_some(),
+                _ => return Err(format!("unknown argument {name}")),
+            };
+            if given {
+                return Err(format!("{name} is given twice"));
+            }
+        }
+        Ok(Words {
+            pid: pid.ok_or("--pid is required")?,
+            segment: segment.unwrap_or_else(|| PathBuf::from(DEFAULT_SEGMENT)),
+        })
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the word runs on an operator's host and on no simulated path: it counts its wait for the daemon's mapping on the host's monotonic clock and pauses between two looks"
+    )]
+    pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let start = Instant::now();
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let said = |status: u8, sentence: String| {
+            let _ = writeln!(io::stderr(), "kestrike-inspect: clock-writer: {sentence}");
+            ExitCode::from(status)
+        };
+        let words = match words(args) {
+            Ok(words) => words,
+            Err(message) => return said(2, format!("{message}; {USAGE}")),
+        };
+        let record = match inspect_writer(
+            Path::new("/proc"),
+            words.pid,
+            &words.segment,
+            || start.elapsed(),
+            std::thread::sleep,
+        ) {
+            Ok(record) => record,
+            Err(sentence) => return said(1, sentence),
+        };
+        let written = io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map(File::from)
+            .and_then(|mut out| {
+                out.write_all(format!("{record}\n").as_bytes())?;
+                out.flush()
+            });
+        match written {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => said(2, format!("writing the record: {error}")),
+        }
     }
 }
 
@@ -859,6 +963,10 @@ fn main() -> ExitCode {
             args.next();
             clock_probe::run(args)
         }
+        Some("clock-writer") => {
+            args.next();
+            clock_writer::run(args)
+        }
         _ => scan(args, image),
     }
 }
@@ -1060,7 +1168,7 @@ mod clock_probe_tests {
     use std::time::Duration;
 
     use kestrike::storage::portable::{
-        DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
     };
     use kestrike::storage::{ClockScale, Trust, Untrusted};
 
@@ -1097,6 +1205,8 @@ mod clock_probe_tests {
         Observed {
             reading,
             inputs: PASSING,
+            writer: ClockWriter::Target,
+            settled: false,
         }
     }
 
@@ -1108,7 +1218,12 @@ mod clock_probe_tests {
     /// One reading with the observations `inputs`, taken at the run's start.
     fn once_over(inputs: SegmentV2Inputs, reading: Reading) -> Taken {
         Taken {
-            observed: Observed { reading, inputs },
+            observed: Observed {
+                reading,
+                inputs,
+                writer: ClockWriter::Target,
+                settled: false,
+            },
             readings: 1,
             waited: Duration::ZERO,
             late: false,
@@ -1168,6 +1283,115 @@ mod clock_probe_tests {
             "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 1);
+    }
+
+    #[test]
+    fn read_3_ends_in_the_reader_s_word_of_its_writer_on_a_host_that_rests_on_a_record() {
+        use kestrike::storage::portable::RecordRefusal;
+        let over = |reading: Reading, writer: ClockWriter| {
+            let taken = Taken {
+                observed: Observed {
+                    reading,
+                    inputs: PASSING,
+                    writer,
+                    settled: false,
+                },
+                readings: 1,
+                waited: Duration::ZERO,
+                late: false,
+            };
+            report(&taken, &numeric())
+        };
+        let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
+        let third = "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0";
+        for (writer, member) in [
+            (ClockWriter::Target, ""),
+            (ClockWriter::NoRecord, " writer=no-record"),
+            (
+                ClockWriter::RecordRefused(RecordRefusal::Boot),
+                " writer=record-refused:boot",
+            ),
+            (ClockWriter::Unseen, " writer=unseen"),
+            (ClockWriter::Unaudited, " writer=unaudited"),
+            (ClockWriter::Gone, " writer=gone"),
+        ] {
+            assert_eq!(
+                over(unordered, writer),
+                (format!("{third}{member}\n"), 1),
+                "{writer:?}"
+            );
+        }
+        let (lines, status) = over(trusted(WIDTH), ClockWriter::Admitted);
+        assert!(
+            lines.ends_with(" width=inside readings=1 waited-ms=0 writer=admitted\n"),
+            "{lines}"
+        );
+        assert_eq!(status, 0);
+    }
+
+    #[test]
+    fn a_wait_ends_at_once_behind_a_reading_that_no_wait_changes() {
+        let wait = waiting(Duration::from_millis(35));
+        let run = |settled: bool| {
+            let clock = Cell::new(Duration::ZERO);
+            let pauses = Cell::new(0);
+            let taken = take(
+                &wait,
+                || Observed {
+                    reading: Reading::untrusted(Untrusted::UnorderedWriter),
+                    inputs: PASSING,
+                    writer: ClockWriter::Unaudited,
+                    settled,
+                },
+                || clock.get(),
+                |pause| {
+                    pauses.set(pauses.get() + 1);
+                    clock.set(clock.get() + pause);
+                },
+            );
+            (taken.readings, pauses.get(), report(&taken, &wait).1)
+        };
+        assert_eq!(run(true), (1, 0, 1));
+        assert_eq!(run(false), (5, 4, 1), "a reading a wait can change");
+        let unbounded = Wait {
+            bound: None,
+            ..wait
+        };
+        let unbound = |reading: Reading, settled: bool| {
+            let observed = Observed {
+                settled,
+                writer: ClockWriter::Unaudited,
+                ..passing(reading)
+            };
+            let taken = Taken {
+                observed,
+                readings: 1,
+                waited: Duration::ZERO,
+                late: false,
+            };
+            report(&taken, &unbounded)
+        };
+        let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
+        let (lines, status) = unbound(unordered, false);
+        assert!(
+            lines.contains("\nread=3 blocked trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        let (lines, status) = unbound(unordered, true);
+        assert!(
+            lines.contains("\nread=3 trust=untrusted cause=UnorderedWriter "),
+            "{lines}"
+        );
+        assert_eq!(status, 1);
+        for settled in [false, true] {
+            let (lines, status) = unbound(trusted(WIDTH), settled);
+            assert!(
+                lines.contains("\nread=3 blocked trust=trusted "),
+                "settled {settled}: {lines}"
+            );
+            assert_eq!(status, 1, "settled {settled}");
+        }
     }
 
     /// Reads 1 and 2 are judged by themselves: a trusted reading inside the width ends 1 where the segment gave no
@@ -1414,6 +1638,8 @@ mod clock_probe_tests {
         let first = Observed {
             reading: Reading::untrusted(Untrusted::NoSnapshot),
             inputs: inputs(false, MarkerRead::Unjudged),
+            writer: ClockWriter::Target,
+            settled: false,
         };
         let retry = passing(trusted(WIDTH));
         let clock = Cell::new(Duration::ZERO);
@@ -1532,9 +1758,7 @@ mod clock_probe_tests {
         assert_eq!(given.segment, Path::new("/a"));
         assert_eq!(given.marker, Path::new("/b"));
         assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
-        // The run's wait is the words' own: the bound in milliseconds, the width, what the reader says of its two
-        // inputs, and x86-64 as the one target on which a wait applies.
-        for (arch, ordered) in [("x86_64", true), ("aarch64", false)] {
+        for (arch, ordered) in [("x86_64", true), ("aarch64", true), ("riscv64", false)] {
             for opened in [true, false] {
                 assert_eq!(
                     wait(&defaults, opened, arch),
@@ -1571,18 +1795,14 @@ mod clock_probe_tests {
     /// ahead of the first reading and the three reads behind the last: at each sample of the run's clock, the first
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
-    fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_alone() {
-        let waited: &[Duration] = &[PAUSE, PAUSE, PAUSE / 2];
+    fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_and_aarch64() {
+        let (waited, counts): (&[Duration], &str) =
+            (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25");
         for (arch, marker, opened, expected, counts) in [
+            ("x86_64", "/dev/null", "both-opened", waited, counts),
+            ("aarch64", "/dev/null", "both-opened", waited, counts),
             (
-                "x86_64",
-                "/dev/null",
-                "both-opened",
-                waited,
-                "readings=4 waited-ms=25",
-            ),
-            (
-                "aarch64",
+                "riscv64",
                 "/dev/null",
                 "both-opened",
                 &[][..],
@@ -1636,12 +1856,24 @@ mod clock_probe_tests {
                 "{arch} {marker}: the first line stands alone from the first reading to the last"
             );
             assert_eq!(
-                String::from_utf8(out.into_inner()).unwrap(),
+                writerless(&String::from_utf8(out.into_inner()).unwrap()),
                 format!(
                     "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
                 )
             );
         }
+    }
+
+    /// The host architecture determines the expected `writer` suffix even when a test supplies a different `Standing.arch`. AArch64 hosts require the suffix; `writerless` strips it before comparison.
+    fn writerless(report: &str) -> String {
+        let body = report
+            .strip_suffix('\n')
+            .expect("a report ends in a line feed");
+        let cut = body
+            .rfind(" writer=")
+            .filter(|at| !body[*at + 1..].contains([' ', '\n']));
+        assert_eq!(cut.is_some(), cfg!(target_arch = "aarch64"), "{report}");
+        format!("{}\n", &body[..cut.unwrap_or(body.len())])
     }
 
     /// The first line of a run that is given `time_ns`, over two inputs that give nothing, on a target where the run
@@ -1885,11 +2117,10 @@ mod clock_probe_tests {
                     |_| panic!("one reading is followed by no pause"),
                 )
                 .unwrap();
-                let blocked =
-                    bound == "no-wait-bound" && arch == "x86_64" && opened == "both-opened";
+                let blocked = bound == "no-wait-bound" && opened == "both-opened";
                 let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
-                    String::from_utf8(out).unwrap(),
+                    writerless(&String::from_utf8(out).unwrap()),
                     format!(
                         "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}"
                     ),
@@ -2043,9 +2274,12 @@ mod clock_probe_tests {
                 );
                 assert_eq!(status, u8::from(!inside || blocked), "{out}");
             } else {
+                let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
-                    lines[3],
-                    "read=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0"
+                    writerless(&format!("{}\n", lines[3])),
+                    format!(
+                        "read=3 {verdict}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+                    )
                 );
                 assert_eq!(status, 1);
             }

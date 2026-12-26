@@ -34,7 +34,7 @@ use crate::net::ownership::Shard;
 use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
-use super::super::portable::recovery::malformed;
+use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
@@ -66,6 +66,8 @@ pub struct SuffixReport {
     pub withheld: Vec<Identity>,
     /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
     pub dropped: Vec<Identity>,
+    /// `paired` counts discarded inserts that store a present portable pair.
+    pub paired: u64,
     /// The first hole of each suffix that is damage.
     pub damage: Vec<Hole>,
     /// The first hole of each suffix that ends its unflushed tail.
@@ -80,10 +82,11 @@ pub struct SuffixReport {
     pub other: Vec<u64>,
     /// Suffixes recorded longer than their region.
     pub overlong: u64,
-    /// `limited` counts the damage holes whose block's first failure has class [`LoadCause::Limit`]: an insert of a
-    /// session the reader admits, when the insert fails `limits` and the expiry pair is absent or well-formed, or a
-    /// header key mismatch on a block that verifies under the other block-write encoding.
-    pub limited: u64,
+    /// `limited` lists the LSNs of the damage holes whose block's first failure has class [`LoadCause::Limit`]: an
+    /// insert that fails `limits` when the reader admits its session, its incarnation exceeds 0, and its
+    /// expiry pair is absent or
+    /// well-formed, or a header key mismatch on a block that verifies under the other block-write encoding.
+    pub limited: Vec<u64>,
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
 }
@@ -93,34 +96,43 @@ impl SuffixReport {
     /// The warm install also refuses a load that withheld a slot or suffix entry. An unread
     /// unit may yield its records on a later read. Under a damage hole the entries are a partial history of the
     /// hole's suffix: they lack the inserts the hole lost and every insert behind it, and may keep an entry whose
-    /// REMOVE the hole held. Dropped inserts, tails, exclusions, supersessions and withheld entries are the replay's
+    /// REMOVE the hole held. Tails, exclusions, supersessions and withheld entries are the replay's
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
+    /// A dropped insert belongs to a record that passes its checks after the suffix's first hole, so its report
+    /// contains damage.
     pub fn installable(&self) -> bool {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
     }
 
-    pub(super) fn withhold(&mut self, lsn: u64, disputed: bool) {
-        self.disputed.extend(disputed.then_some(lsn));
-        self.other.retain(|&held| held != lsn);
-        if !self.unread.contains(&lsn) {
-            self.unread.push(lsn);
-            self.unread.sort_unstable();
-            self.missed += 1;
+    pub(super) fn withhold(&mut self, blocks: impl IntoIterator<Item = (u64, bool)>) {
+        let listed = self.unread.len();
+        for (lsn, disputed) in blocks {
+            self.disputed.extend(disputed.then_some(lsn));
+            self.other.retain(|&held| held != lsn);
+            self.limited.retain(|&held| held != lsn);
+            if !self.unread.contains(&lsn) {
+                self.unread.push(lsn);
+                self.missed += 1;
+            }
+            let holes = self.damage.iter_mut().chain(&mut self.tails);
+            for hole in holes.filter(|hole| hole.lsn == lsn) {
+                hole.cause = BlockHole::Unread;
+            }
         }
-        let holes = self.damage.iter_mut().chain(&mut self.tails);
-        for hole in holes.filter(|hole| hole.lsn == lsn) {
-            hole.cause = BlockHole::Unread;
+        if self.unread.len() > listed {
+            self.unread.sort_unstable();
         }
     }
 
-    /// The class of the damage holes whose block was read: `Limit` when `limited` counts each of them, `Saved` when
-    /// it counts fewer, and `None` when the report has no such hole.
+    /// The class of the damage holes whose block was read: `Limit` when `limited` lists each of them, `Saved` when
+    /// it lists fewer, and `None` when the report has no such hole.
     pub fn damage_cause(&self) -> Option<LoadCause> {
-        let verified = |hole: &&Hole| hole.cause != BlockHole::Unread;
-        match self.damage.iter().filter(verified).count() as u64 {
-            0 => None,
-            holes if holes == self.limited => Some(LoadCause::Limit),
-            _ => Some(LoadCause::Saved),
+        let read = |hole: &&Hole| hole.cause != BlockHole::Unread;
+        let mut read = self.damage.iter().filter(read).peekable();
+        read.peek()?;
+        match read.all(|hole| self.limited.contains(&hole.lsn)) {
+            true => Some(LoadCause::Limit),
+            false => Some(LoadCause::Saved),
         }
     }
 }
@@ -134,7 +146,8 @@ struct FirstHole {
     limited: bool,
 }
 
-/// `Checked` stores an inclusive LSN range for each suffix whose first hole results from a failed record check.
+/// `Checked` stores one inclusive LSN range for each suffix whose first hole takes its class from other blocks: the
+/// blocks of a failed record check, or the later block whose passed checks class the hole as damage.
 pub type Checked = Vec<(u64, u64)>;
 
 #[cfg(test)]
@@ -144,6 +157,7 @@ thread_local! {
 }
 
 /// Whether a [`shaped`](super::delta::shaped) `entry` fits `limits` for the reader of session `reader`: of a session the reader admits, its
+/// incarnation above 0, its expiry pair absent or well-formed, its
 /// slot below the count, every extent inside the payload area and a last record that fits. A decoded insert is
 /// already shaped; a checkpoint entry is checked for its shape as well.
 ///
@@ -157,7 +171,9 @@ fn ranged(
     let (pricer, _) = checked(*limits)?;
     Ok(move |entry: &CaptureEntry| {
         let (identity, extents) = (identity_of(entry), &entry.extents);
-        if !admits(&identity, &identity, reader) {
+        let pair = (entry.deadline_ns, entry.lifetime_ms);
+        let unissued = AllocationId::of_record_tag(entry.allocation).incarnation() == 0;
+        if !admits(&identity, &identity, reader) || unissued || !absent(pair) && malformed(pair) {
             return Err(LoadCause::Saved);
         }
         let inside = |&bits: &u64| extent_range(bits, limits).is_ok();
@@ -165,10 +181,7 @@ fn ranged(
         let fits = entry.slot() < limits.slot_count
             && extents.iter().all(inside)
             && last_fits(&pricer, last, entry.tail);
-        let pair = (entry.deadline_ns, entry.lifetime_ms);
-        let unrestorable = pair != (0, 0) && malformed(pair);
-        let class = [LoadCause::Limit, LoadCause::Saved][usize::from(unrestorable)];
-        fits.then_some(()).ok_or(class)
+        fits.then_some(()).ok_or(LoadCause::Limit)
     })
 }
 
@@ -510,7 +523,7 @@ pub fn replayed<'a>(
 }
 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
-/// [`patch`] and [`Patch::fate`], which resolves the checkpoint's entries with the suffix's.
+/// [`patch`] and [`Patch::fate`]. Only checkpoint entries that pass both `shaped` and [`ranged`] reach [`records`].
 #[cfg(test)]
 pub fn replay(
     reader: (Crc32c, Shard, u64),
@@ -667,13 +680,20 @@ fn records(
             let passed = matches!(decoded, Ok(_) | Err(BlockHole::Content));
             let opened = decoded.is_ok();
             let decoded = decoded.and_then(|decoded| assembler.admit(&decoded).map(|()| decoded));
-            let mut failed = decoded.as_ref().err().map(|&hole| (hole, crossed));
             let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
-            let mut from = (opened && failed.is_some()).then(|| began.unwrap_or(ahead));
-            let missed = matches!(failed, Some((BlockHole::Unread, _)));
+            let from = opened.then(|| began.unwrap_or(ahead));
+            let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
+            let missed = matches!(failed, Some((BlockHole::Unread, ..)));
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
+                if !first.damaged && first.hole.cause != BlockHole::Unread {
+                    debug_assert!(
+                        range.is_none(),
+                        "an undamaged first hole has no checked range"
+                    );
+                    range = Some((lsn, lsn));
+                }
                 first.damaged = true;
             }
             for (at, &part) in decoded.iter().flatten().enumerate() {
@@ -684,8 +704,7 @@ fn records(
                     Err(_) => None,
                 };
                 let Some(record) = record else {
-                    from = from.or(failed.is_none().then_some(start));
-                    failed.get_or_insert((BlockHole::Content, false));
+                    failed.get_or_insert((BlockHole::Content, false, Some(start)));
                     assembler.reset();
                     continue;
                 };
@@ -702,8 +721,8 @@ fn records(
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
-                    from = from.or(failed.is_none().then_some(start));
-                    failed.get_or_insert((BlockHole::Content, cause == LoadCause::Limit));
+                    let limited = cause == LoadCause::Limit;
+                    failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
                 #[cfg(test)]
@@ -712,7 +731,7 @@ fn records(
                 let failed = failed.or_else(|| {
                     let even = inserted.as_ref().is_some_and(|entry| entry.slot() % 2 == 0);
                     (planted(Plant::DropIntact) && levels.len() == ancestry.len() && even)
-                        .then_some((BlockHole::Content, false))
+                        .then_some((BlockHole::Content, false, None))
                 });
                 match inserted {
                     Some(entry) if first.is_none() && failed.is_none() => entries.push(entry),
@@ -720,7 +739,7 @@ fn records(
                     None => {}
                 }
             }
-            if let Some((cause, limited)) = failed {
+            if let Some((cause, limited, from)) = failed {
                 let (hole, damaged) = (Hole { lsn, cause }, below || passed);
                 if first.is_none() {
                     range = from.map(|from| (from, lsn));
@@ -756,7 +775,7 @@ fn records(
                 limited,
             }) => {
                 load.damage.push(hole);
-                load.limited += u64::from(limited);
+                load.limited.extend(limited.then_some(hole.lsn));
             }
             Some(FirstHole { hole, .. }) => load.tails.push(hole),
             None if assembler.open.is_some() => {
@@ -866,7 +885,14 @@ fn resolve(
     let fated = |mark| entries.iter().zip(&fate).filter(move |e| *e.1 == mark);
     load.withheld.extend(fated(1).map(|e| identity_of(e.0)));
     load.superseded.extend(fated(2).map(|e| identity_of(e.0)));
-    let mut fates = fate.iter();
-    entries.retain(|_| fates.next() == Some(&0));
+    let (mut fates, mut at) = (fate.iter(), 0);
+    entries.retain(|entry| {
+        let live = fates.next() == Some(&0);
+        if !live && at >= levels[0] {
+            load.paired += u64::from(!absent((entry.deadline_ns, entry.lifetime_ms)));
+        }
+        at += 1;
+        live
+    });
     entries
 }

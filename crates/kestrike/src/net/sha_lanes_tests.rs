@@ -360,6 +360,54 @@ fn the_tail_kernel_runs_one_pass_per_group_and_matches_its_three_compressions() 
     assert_eq!(kernels.map(runs), before, "the portable lanes run no tail");
 }
 
+/// When the CPU provides both `sha2` and `sha3`, `lone_tail` runs one `Sha2OneTail` pass per chain and writes the first 16 bytes of [`composed`]'s big-endian digest to `tag`. If either feature is unavailable, `lone_tail` returns `false` and preserves `tag`. The comparison detects changes to the 16 sentinel bytes on either side of `tag`.
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+#[test]
+fn the_lone_tail_runs_one_pass_a_chain_and_matches_the_composition() {
+    use super::sha_lanes::lone_tail;
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    let one = detected!(aarch64: "sha2", "sha3");
+    let present = one.present;
+    let before = runs(Kernel::Sha2OneTail);
+    witness(
+        "sha2-lone-tail",
+        one,
+        || runs(Kernel::Sha2OneTail),
+        || {
+            let mut rng = SplitMix64::new(0x7A11);
+            for count in [0, 1, 2, 5] {
+                for offset in [0, 1, 7, 15] {
+                    let bytes: Vec<u8> = (0..offset + count * BLOCK_LEN)
+                        .map(|_| rng.next_u64() as u8)
+                        .collect();
+                    let middle: &[Block] = bytes[offset..].as_chunks().0;
+                    let last = blocks(&mut rng, 1)[0];
+                    let pad: [u8; BLOCK_LEN / 2] = std::array::from_fn(|_| rng.next_u64() as u8);
+                    let (start, outer) = (states(&mut rng), states(&mut rng));
+                    let mut fenced = [0xA5u8; 48];
+                    let tag: &mut [u8; 16] = fenced[16..].first_chunk_mut().unwrap();
+                    let ran = lone_tail(&start, middle, &last, &outer, &pad, tag);
+                    assert_eq!(ran, present, "{count} middle blocks at offset {offset}");
+                    let mut want = [0xA5u8; 48];
+                    if ran {
+                        let digest = composed(start, middle, &last, outer, &pad);
+                        let (leading, _) = want[16..32].as_chunks_mut::<4>();
+                        for (word, out) in digest.iter().zip(leading) {
+                            *out = word.to_be_bytes();
+                        }
+                    }
+                    assert_eq!(fenced, want, "{count} middle blocks at offset {offset}");
+                }
+            }
+        },
+    );
+    assert_eq!(
+        runs(Kernel::Sha2OneTail) - before,
+        if present { 16 } else { 0 },
+        "every lone tail is one pass of the one-chain kernel"
+    );
+}
+
 /// `keyed_state` returns the SHA-256 chaining state after the RFC 2104 inner or outer key block.
 #[cfg(target_arch = "aarch64")]
 fn keyed_state(key: &[u8], pad: u8) -> State {
@@ -394,6 +442,21 @@ fn the_tail_computes_the_rfc_4231_vectors_in_every_chain_position() {
         published_tail_in_every_position::<2>(&mut rng, keyed, middle, last, &pad, mac);
         published_tail_in_every_position::<3>(&mut rng, keyed, middle, last, &pad, mac);
         published_tail_in_every_position::<4>(&mut rng, keyed, middle, last, &pad, mac);
+        #[cfg(all(target_endian = "little", not(miri)))]
+        {
+            let mut tag = [0; 16];
+            let ran =
+                super::sha_lanes::lone_tail(&keyed[0], middle, last, &keyed[1], &pad, &mut tag);
+            assert_eq!(
+                ran,
+                std::arch::is_aarch64_feature_detected!("sha2")
+                    && std::arch::is_aarch64_feature_detected!("sha3"),
+                "the chain alone runs exactly where the CPU has `sha2` and `sha3`"
+            );
+            if ran {
+                assert_eq!(tag, mac[..16], "the chain alone");
+            }
+        }
     }
 }
 

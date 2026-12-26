@@ -927,6 +927,10 @@ impl Fleet<'_> {
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
         let restores = tenure.warm().map(crate::storage::WarmSource::named);
+        let journal = tenure.named().map(|read| {
+            let record = read.value();
+            (record.cut, record.ancestry)
+        });
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -967,6 +971,7 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        serving.journal = journal.unwrap_or_default();
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -1639,20 +1644,14 @@ impl Fleet<'_> {
         {
             return None;
         }
-        let status = self.cells[at].marked(host);
-        let (part, target) = status.takeover(self.round * ROUND_US)?;
-        let refused = part.outcome == Some(crate::failover::report::RecoveryOutcome::Refused);
-        if !refused || target != Target::of(&record) {
-            return None;
-        }
         let store = self.store.0.borrow();
         let volume = store.current(&crate::storage::store::Key::Volume(record.active));
         let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
         volume.enrolled(host)?;
-        volume.deposed(target.owner)?;
+        volume.deposed(record.owner)?;
         Some(crate::failover::detect::host::Revalidated {
             shard: record.shard,
-            target,
+            target: Target::of(&record),
             until_us: 0,
         })
     }
