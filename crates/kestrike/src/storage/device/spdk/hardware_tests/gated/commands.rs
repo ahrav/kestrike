@@ -24,7 +24,7 @@ use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
-use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
+use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
@@ -1059,6 +1059,7 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),

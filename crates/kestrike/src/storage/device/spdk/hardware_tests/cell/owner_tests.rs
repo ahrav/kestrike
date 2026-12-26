@@ -12481,3 +12481,100 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+#[test]
+fn a_clean_stop_of_600000_objects_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone() {
+    use super::owner::ENGINE_BUDGET;
+    use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let nvme = super::binding::attach_budget("nvme");
+    assert_eq!(nvme, if head { 1 << 30 } else { ENGINE_BUDGET });
+    let others = ["ebs", "hdd", "io2"].map(super::binding::attach_budget);
+    assert_eq!(others, [ENGINE_BUDGET; 3]);
+    if !head {
+        return;
+    }
+    let record = br#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
+    let shape = Shape {
+        bytes: 4 << 30,
+        keys: 600_000,
+        classes: vec![Class {
+            metadata: 48,
+            body: 2048,
+        }],
+        concurrency: 8,
+        record: Some(super::shape::Record::parse(record).unwrap()),
+        cpus: None,
+    };
+    let charge = charged(&shape, Arena::Cell).unwrap();
+    assert!(
+        ENGINE_BUDGET < charge && charge < (1 << 30) - (1_usize << 30).div_ceil(100),
+        "premise: {charge} lies between the two budgets"
+    );
+    let over = dry_checked(&shape, ENGINE_BUDGET, Arena::Cell).unwrap_err();
+    assert!(
+        over.starts_with(&format!("{REFUSED}: Envelope: ")),
+        "{over}"
+    );
+    assert_eq!(dry_checked(&shape, nvme, Arena::Cell), Ok(()));
+
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.budget = nvme;
+    let opening = |rig: &mut Sim<'_>| {
+        let storages = Storages::default();
+        let (record, tenure) = open(rig, dir, &shape, &storages, &mut || Ok(()));
+        let hit = tenure.map(|mut tenure| {
+            let last = Request {
+                op: Op::Get,
+                key: shape.keys - 1,
+                version: 1,
+                class: 0,
+            };
+            let run = (SEED, &shape.classes[..]);
+            let read = drive_with(rig, dir, &mut tenure, run, &[last]);
+            stop(rig, tenure).unwrap();
+            read
+        });
+        (record.open, record.reason_code, record.fallback, hit)
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    assert_eq!(record.open, Opened::Cold, "{record:?}");
+    let mut tenure = tenure.unwrap();
+    let fill = |key| Request {
+        op: Op::Fill,
+        key,
+        version: 1,
+        class: 0,
+    };
+    let fills: Vec<Request> = (0..shape.keys).map(fill).collect();
+    let run = (SEED, &shape.classes[..]);
+    let acked = drive_with(&mut rig, dir, &mut tenure, run, &fills);
+    assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    let file = clean_stop(&mut rig, tenure).unwrap();
+    let captured = (file.captured.named.units, file.captured.entries);
+    assert_eq!(captured, (14_636, 600_000));
+    let limits = super::device::limits().unwrap();
+    let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
+    let layout = shape.admitted().unwrap();
+    let enveloped = |rig: &Sim<'_>| owner::enveloped(rig, &dry, (&shape, layout), &file);
+    assert_eq!(enveloped(&rig), Ok(Some(charge)), "the stop's own charge");
+    let lines = || [state::OWNER, state::SCOPE].map(|name| state::read(dir, name).unwrap());
+    let standing = lines();
+    assert!(standing.iter().all(Option::is_some), "{standing:?}");
+
+    rig.budget = ENGINE_BUDGET;
+    let cut = Err(Cut::new("warm-envelope Envelope"));
+    assert_eq!(enveloped(&rig), cut, "the stop under every other kind");
+    let refused = (Opened::Refused, "Envelope".to_owned(), false, None);
+    assert_eq!(opening(&mut rig), refused, "the open under 2^28");
+    assert_eq!(lines(), standing, "the refused open keeps both lines");
+
+    rig.budget = nvme;
+    let hit = Some(vec![Outcome::Hit]);
+    let warm = (Opened::Warm, "Open".to_owned(), false, hit);
+    assert_eq!(opening(&mut rig), warm, "the open under 2^30");
+}

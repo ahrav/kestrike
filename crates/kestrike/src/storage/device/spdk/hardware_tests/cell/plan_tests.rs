@@ -123,7 +123,8 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
             let stated =
                 "no command of the cell runs this kind, and the input check refuses its workload";
             for arena in [Arena::Cell, Arena::Stand] {
-                let (units, charge) = enveloped(dry_checked(&shape, arena).err());
+                let budget = super::binding::attach_budget(&kind);
+                let (units, charge) = enveloped(dry_checked(&shape, budget, arena).err());
                 assert_eq!(units, stop_units(&shape).ok(), "{workload} over {arena:?}");
                 assert!(
                     charge > ENGINE_BUDGET,
@@ -148,7 +149,7 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
                 "{workload} over {arena:?}: {charge} bytes of {ENGINE_BUDGET}"
             );
             assert_eq!(
-                dry_checked(&shape, arena),
+                dry_checked(&shape, super::binding::attach_budget(&kind), arena),
                 Ok(()),
                 "{workload} over {arena:?}"
             );

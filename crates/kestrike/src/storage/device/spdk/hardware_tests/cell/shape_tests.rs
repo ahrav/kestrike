@@ -125,8 +125,8 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
     assert_eq!((rig.depth, driven(&mut rig)), (8, (8, 16384)));
     assert_eq!(
         (
-            dry_checked(&absent, Arena::Cell),
-            dry_checked(&filed, Arena::Cell),
+            dry_checked(&absent, ENGINE_BUDGET, Arena::Cell),
+            dry_checked(&filed, ENGINE_BUDGET, Arena::Cell),
         ),
         (Ok(()), Ok(()))
     );
@@ -184,7 +184,7 @@ fn a_record_that_differs_in_every_member_holds_in_the_plan_the_pools_and_io() {
     assert_eq!(io, expected);
     let mut rig = Sim::shaped(&arena, &wide);
     assert_eq!(driven(&mut rig), (12, 32768));
-    assert_eq!(dry_checked(&wide, Arena::Cell), Ok(()));
+    assert_eq!(dry_checked(&wide, ENGINE_BUDGET, Arena::Cell), Ok(()));
 }
 
 #[test]
@@ -218,7 +218,10 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
         plan.shape.record = Some(recorded(record));
         let sized = workload.sized(&plan, &tape).unwrap();
         assert_eq!(sized.shape.record, plan.shape.record);
-        assert_eq!(dry_checked(&sized.shape, Arena::Cell), Ok(()));
+        assert_eq!(
+            dry_checked(&sized.shape, ENGINE_BUDGET, Arena::Cell),
+            Ok(())
+        );
         let ran = run(&sized, &tape);
         assert_eq!(ran.cut, None, "{record}");
         assert!(ran.samples.whole());
@@ -439,13 +442,8 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         held(default, exact - 1, Arena::Cell),
         Err(format!("{REFUSED}: Envelope"))
     );
-    let margin = [
-        "const MARGIN: usize = ENGINE_BUDGET.div_ceil(100);\n",
-        "    let admitted = ENGINE_BUDGET - MARGIN;\n",
-    ];
-    for line in margin {
-        assert_eq!(include_str!("shape.rs").matches(line).count(), 1, "{line}");
-    }
+    let margin = "    let admitted = budget - budget.div_ceil(100);\n";
+    assert_eq!(include_str!("shape.rs").matches(margin).count(), 1);
     let (whole, _) = shaped(&scratch);
     let unfiled = |population: u64| {
         let from = "\"volume_gib\":1,\"population_objects\":8,";
@@ -509,7 +507,10 @@ fn a_read_ahead_of_4_is_admitted_exactly_where_the_build_s_cap_is_4_or_more() {
     let expected = (MAX_READ_AHEAD < 4).then(|| format!("{REFUSED}: ReadAheadOutOfRange"));
     assert_eq!(refused, expected);
     let held = with(&plan().shape, &four);
-    assert_eq!(dry_checked(&held, Arena::Cell).is_ok(), MAX_READ_AHEAD >= 4);
+    assert_eq!(
+        dry_checked(&held, ENGINE_BUDGET, Arena::Cell).is_ok(),
+        MAX_READ_AHEAD >= 4
+    );
 }
 
 #[test]
@@ -562,7 +563,7 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
         let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
         assert_eq!(json(&plain).get("write_join"), None);
         assert_eq!(json(&joined)["write_join"], 16384);
-        assert_eq!(dry_checked(&joined, Arena::Cell), Ok(()));
+        assert_eq!(dry_checked(&joined, ENGINE_BUDGET, Arena::Cell), Ok(()));
         let named = Some(format!("{REFUSED}: WriteJoin"));
         for join in ["6144", "20480"] {
             let off = member(DEFAULT, "write_join", join);
@@ -836,7 +837,7 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
         "above the 192 commands that the pinned driver's default\nI/O queue of 256 entries holds (Table)",
         "for this and each other KESTRIKE_CELL variable",
         "Zeroing checks the live driver's grant against the shape's table depth ahead of its first write, a\ngrant below it cut as `table DepthExceedsDevice`, then its own four-command table, the device transfer limit for\nits writes, and the persistence profile and prefix area. Each volume attach checks that depth against the live\ngrant again and checks the plan against the device's transfer and atomic-write geometry, starting with the\nload's first open after zeroing. A\nrefusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open\nends it with exit 1, its cut and that open's entry.",
-        "a dry\ncharge that leaves under one hundredth of the 2^28 bytes of a tenure's attach budget (Envelope",
+        "a dry\ncharge that leaves under one hundredth of a tenure's attach budget (Envelope",
     ];
     for word in words {
         assert!(USAGE.contains(word), "{word}");
@@ -845,7 +846,8 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
     assert!(ENGINE_BUDGET.is_power_of_two());
     let budget = format!("2^{} bytes", ENGINE_BUDGET.trailing_zeros());
     for sentence in [
-        format!("The clean stop charges the checkpoint it wrote, by the function the input check charges with, ahead of the restart, against the attach budget of {budget}, before the stop writes or publishes anything"),
+        format!("The attach budget is {budget}, and 2^30 bytes for a workload of the kind nvme; a build of the start commit's form holds {budget} for every kind."),
+        "The clean stop charges the checkpoint it wrote, by the function the input check charges with, ahead of the restart, against that attach budget, before the stop writes or publishes anything".to_owned(),
         "cuts the run at that stop with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line".to_owned(),
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.".to_owned(),
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.".to_owned(),
@@ -909,15 +911,26 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
 fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
     let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
     let carried = [
-        (measure, "        depth: of.shape.values().table_depth,\n"),
+        (
+            measure,
+            "        depth: of.shape.values().table_depth,\n        budget: ENGINE_BUDGET,\n",
+        ),
+        (measure, "                        bench.under(budget),\n"),
         (
             measure,
             "        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n    let mut now",
         ),
-        (device, "            depth: self.depth,\n"),
         (
             device,
-            "            table_depth: self.depth,\n            tick: TICK,\n            budget: ENGINE_BUDGET,\n",
+            "            depth: self.depth,\n            budget: self.budget,\n",
+        ),
+        (
+            device,
+            "    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {\n        self.budget = budget;\n        self\n",
+        ),
+        (
+            device,
+            "            table_depth: self.depth,\n            tick: TICK,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -1178,20 +1191,28 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
     let stop = |shape: &Shape| charge_of(shape, Some(stop_units(shape).unwrap()));
     for (kind, shape) in [("nvme", &nvme), ("ebs", &ebs)] {
         assert_eq!(shape.record, None, "{kind}");
-        assert_eq!(dry_checked(shape, Arena::Cell), Ok(()), "{kind}");
+        assert_eq!(
+            dry_checked(shape, ENGINE_BUDGET, Arena::Cell),
+            Ok(()),
+            "{kind}"
+        );
         let added = Shape {
             keys: shape.keys + 22_500,
             ..shape.clone()
         };
         assert!(stop_units(&added) > stop_units(shape), "{kind}");
         assert!(stop(&added) > stop(shape), "{kind}");
-        assert_eq!(dry_checked(&added, Arena::Cell), Ok(()), "{kind}");
+        assert_eq!(
+            dry_checked(&added, ENGINE_BUDGET, Arena::Cell),
+            Ok(()),
+            "{kind}"
+        );
     }
     let narrow = r#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
     let narrow = with(&nvme, narrow);
     assert_eq!(narrow.keys, 600_000);
     assert!(charge_of(&narrow, Some(1)) <= admitted);
-    let (units, charge) = enveloped(dry_checked(&narrow, Arena::Cell).err());
+    let (units, charge) = enveloped(dry_checked(&narrow, ENGINE_BUDGET, Arena::Cell).err());
     assert_eq!((units, charge), (Some(14_636), stop(&narrow)));
     let wide = r#"{"read_ops":8,"read_commands":4,"read_ahead":0,"buffer_bytes":262144,"table_depth":8,"metadata_commands":1}"#;
     let keyed = |keys: u64| Shape {
@@ -1200,7 +1221,10 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
     };
     let issued = keyed(420_000);
     let fits = stop(&issued) <= admitted;
-    assert_eq!(dry_checked(&issued, Arena::Cell).is_ok(), fits);
+    assert_eq!(
+        dry_checked(&issued, ENGINE_BUDGET, Arena::Cell).is_ok(),
+        fits
+    );
     let step = 2_000;
     let first = (1..=100)
         .map(|steps| keyed(420_000 + steps * step))
@@ -1213,11 +1237,57 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
     );
     assert!(charge_of(&first, Some(1)) <= admitted);
     assert_eq!(held(&first, ENGINE_BUDGET, Arena::Cell), Ok(()));
-    let refused = enveloped(dry_checked(&first, Arena::Cell).err());
+    let refused = enveloped(dry_checked(&first, ENGINE_BUDGET, Arena::Cell).err());
     assert_eq!(refused, (stop_units(&first).ok(), charge));
     let below = keyed(first.keys - step);
     assert!(stop(&below) <= admitted);
-    assert_eq!(dry_checked(&below, Arena::Cell), Ok(()));
+    assert_eq!(dry_checked(&below, ENGINE_BUDGET, Arena::Cell), Ok(()));
+}
+
+#[test]
+fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_refuses() {
+    let Some(nvme) = committed("nvme") else {
+        return;
+    };
+    let record = r#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
+    let at_population = with(&nvme, record);
+    let sized = Shape {
+        keys: at_population.keys + 22_500,
+        ..at_population.clone()
+    };
+    assert_eq!(
+        (at_population.keys, stop_units(&at_population)),
+        (600_000, Ok(14_636))
+    );
+    let stop = |shape: &Shape| charge_of(shape, Some(stop_units(shape).unwrap()));
+    let own = super::binding::attach_budget("nvme");
+    assert_eq!(own, 1 << 30);
+    let figures = " bytes, and the input check admits 265751101 of the attach budget's 268435456";
+    for shape in [&at_population, &sized] {
+        let keys = shape.keys;
+        assert_eq!(dry_checked(shape, own, Arena::Cell), Ok(()), "{keys}");
+        for kind in ["ebs", "hdd", "io2", "io2-served"] {
+            let budget = super::binding::attach_budget(kind);
+            let refusal = dry_checked(shape, budget, Arena::Cell).unwrap_err();
+            assert!(refusal.ends_with(figures), "{kind} at {keys}: {refusal}");
+            let read = enveloped(Some(refusal));
+            let charged = (stop_units(shape).ok(), stop(shape));
+            assert_eq!(read, charged, "{kind} at {keys}");
+        }
+    }
+    let charge = stop(&sized);
+    let fitting = (charge..)
+        .find(|budget| budget - budget.div_ceil(100) >= charge)
+        .unwrap();
+    assert_eq!(dry_checked(&sized, fitting, Arena::Cell), Ok(()));
+    let short = fitting - 1;
+    let refusal = dry_checked(&sized, short, Arena::Cell).unwrap_err();
+    let admitted = short - short.div_ceil(100);
+    assert_eq!(admitted, charge - 1, "{short}");
+    let figures = format!(
+        " charges {charge} bytes, and the input check admits {admitted} of the attach budget's {short}"
+    );
+    assert!(refusal.ends_with(&figures), "{refusal}");
 }
 
 #[test]

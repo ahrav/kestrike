@@ -4961,11 +4961,13 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
-        "super::shape::dry_checked(&plan.shape, Arena::Cell).map_err(Untenured::refused)?;",
+        "let budget = binding::attach_budget(&workload.kind);",
+        "super::shape::dry_checked(&plan.shape, budget, Arena::Cell)",
+        ".map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
         "shape: &plan.shape,",
         "limit_us: plan.limit_us,",
-        "gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut())",
+        "let ran = gated(\n                        bench.under(budget),\n                        &inputs.state,\n                        &plan,\n",
         "let clock: Clock<'_> = (&mut clock_us, plan.limit_us);",
         "*generated = generator(&ran.samples, buffer, seed, clock);",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
@@ -4989,6 +4991,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     for (call, count) in [
         ("workload.sized(", 1),
         ("dry_checked(", 1),
+        ("attach_budget(", 1),
+        ("budget", 4),
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),
         ("judged(", 1),
@@ -6075,7 +6079,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     assert_eq!(named_binder, 3, "{flat}");
     let named = [
         "binder:&*binder,",
-        "gated(bench,&inputs.state,&plan,tape,clock_us,step.as_mut())",
+        "gated(bench.under(budget),&inputs.state,&plan,tape,clock_us,step.as_mut(),)",
         "release(&device.serial,Some(&binding),&*binder,||limit_us)",
     ];
     for text in named {

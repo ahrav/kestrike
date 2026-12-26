@@ -19,10 +19,10 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CLEARED, CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused,
-    Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw,
-    cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
-    remove_store_with, settle_store, store_absent, zero,
+    CLEARED, CellRig, Cut, ENGINE_BUDGET, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING,
+    Refused, Repeating, STAGED, Shape, Storages, UNANSWERED, admit_store, clean_stop,
+    condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
+    remove_store, remove_store_with, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, refreshed, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -2613,6 +2613,7 @@ fn a_run_over_another_directory_than_the_lock_s_is_cut_ahead_of_its_first_zeroin
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -5561,6 +5562,41 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
 }
 
+#[test]
+fn the_bound_rig_plans_under_the_budget_its_bench_holds() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    let depth = plan.shape.values().table_depth;
+    let planned = |rig: &Spdk<'_, '_>| (rig.planner().table_depth, rig.planner().budget);
+    assert_eq!(planned(&rig), (depth, ENGINE_BUDGET));
+    let wider = Spdk {
+        budget: 1 << 30,
+        ..rig
+    };
+    assert_eq!(planned(&wider), (depth, 1 << 30));
+    drop(wider);
+    let mut bench = Bound {
+        sessions: Sessions::new(&mut lock),
+        env: &env,
+        arena: &arena,
+        serial: String::new(),
+        run: super::sim::RUN.to_owned(),
+        cycle: super::sim::CYCLE,
+        bytes: plan.shape.bytes,
+        depth,
+        budget: ENGINE_BUDGET,
+        unstopped: false,
+        io: None,
+        started: Vec::new(),
+    };
+    assert_eq!(bench.under(1 << 30).budget, 1 << 30);
+    assert_eq!(bench.budget, 1 << 30);
+}
+
 fn registration_refused(retained: bool) -> crate::native::RegistrationError {
     crate::native::RegistrationError {
         step: crate::native::RegistrationStep::SpdkRegister,
@@ -5594,6 +5630,7 @@ pub(crate) fn rig_under<'a, 'l>(
         cycle: super::sim::CYCLE,
         bytes: plan.shape.bytes,
         depth: plan.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),

@@ -6,7 +6,7 @@ use super::super::cell::binding;
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{UNSTOPPED, clock_us};
-use super::super::cell::owner::Cpus;
+use super::super::cell::owner::{Cpus, ENGINE_BUDGET};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
 use super::super::cell::shape::{Arena, dry_checked};
@@ -224,7 +224,7 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     Reader::held("FILLS", fills <= shape.keys)?;
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
     Reader::held("BYTES", row == Row::Fill || guarded)?;
-    dry_checked(&shape, Arena::Cell)?;
+    dry_checked(&shape, ENGINE_BUDGET, Arena::Cell)?;
     let pattern = Pattern::new(seed, fills, workload.classes(), workload.weights());
     let batch = Batch {
         row,

@@ -65,6 +65,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),

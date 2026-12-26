@@ -526,14 +526,14 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     charged.map_err(|error| variant(&error))
 }
 
-/// Admission requires the charge returned by `weighed` to be at most `ENGINE_BUDGET - MARGIN` bytes.
+/// Admission requires the charge returned by `weighed` to be at most `budget - budget.div_ceil(100)` bytes.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
-pub(crate) fn dry_checked(shape: &Shape, arena: Arena) -> Result<(), String> {
+pub(crate) fn dry_checked(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
     let charge = weighed(shape, arena)?;
-    let admitted = ENGINE_BUDGET - MARGIN;
+    let admitted = budget - budget.div_ceil(100);
     let Err(over) = EngineBudget::new(admitted).charge(charge) else {
         return Ok(());
     };
@@ -544,11 +544,9 @@ pub(crate) fn dry_checked(shape: &Shape, arena: Arena) -> Result<(), String> {
         |units| format!("the warm attach behind a clean stop's checkpoint of {units} units"),
     );
     Err(format!(
-        "{REFUSED}: {code}: {attach} charges {charge} bytes, and the input check admits {admitted} of the attach budget's {ENGINE_BUDGET}"
+        "{REFUSED}: {code}: {attach} charges {charge} bytes, and the input check admits {admitted} of the attach budget's {budget}"
     ))
 }
-
-const MARGIN: usize = ENGINE_BUDGET.div_ceil(100);
 
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
 #[cfg(test)]

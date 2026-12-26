@@ -1282,6 +1282,72 @@ fn the_native_library_s_patch_sets_are_named_in_the_binding_file_alone() {
 }
 
 #[test]
+fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_reads_it_twice() {
+    use super::binding::attach_budget;
+    use super::owner::ENGINE_BUDGET;
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        assert_eq!(text.matches("fn attach_budget(").count(), 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `attach_budget` | ").count(), 1);
+    let own = if head == start { 1 << 28 } else { 1 << 30 };
+    assert_eq!((ENGINE_BUDGET, attach_budget("nvme")), (1 << 28, own));
+    for kind in [
+        "ebs",
+        "hdd",
+        "io2",
+        "io2-served",
+        "",
+        "NVME",
+        "nvme ",
+        "nvme2",
+    ] {
+        assert_eq!(attach_budget(kind), ENGINE_BUDGET, "{kind:?}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let calling = (tree.iter())
+        .filter(|(path, text)| !path.ends_with("_tests.rs") && text.contains("attach_budget("));
+    let calling: Vec<&str> = calling.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(calling, ["binding.rs", "binding_start.rs", "measure.rs"]);
+    let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
+    let read = [
+        (
+            measure,
+            "    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;\n",
+        ),
+        (
+            measure,
+            "                let budget = binding::attach_budget(&workload.kind);\n                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)\n",
+        ),
+        (measure, "                        bench.under(budget),\n"),
+        (
+            device,
+            "            tick: TICK,\n            budget: self.budget,\n",
+        ),
+        (
+            device,
+            "        let mut budget = EngineBudget::new(budget);\n        match Volume::attach(\n",
+        ),
+        (
+            include_str!("owner.rs"),
+            "    let rig = (rig.planner(), rig.arena().config());\n    (planned(rig, disk, (shape, layout), file, session).map(Some)).map_err(refused)\n",
+        ),
+        (
+            include_str!("shape.rs"),
+            "    let mut budget = EngineBudget::new(planner.budget);\n    (budget.charge(charge)).map_err(|over| variant(&AttachError::Envelope(over)))?;\n",
+        ),
+    ];
+    for (source, text) in read {
+        assert_eq!(source.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(measure.matches("attach_budget(").count(), 2);
+}
+
+#[test]
 fn the_open_reason_and_the_coded_checks_are_named_in_the_binding_file_alone() {
     let lacked = [concat!("Open", "Reason"), concat!("Cod", "ed")];
     let names = |text: &str| lacked.iter().any(|name| text.contains(name));
@@ -1495,6 +1561,7 @@ const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
 const PATCHES: &str = "patches";
+const BUDGET: &str = "budget";
 const RETURNED: &str = "returned";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -1621,8 +1688,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`.
-const REPLACEMENTS: [(&str, &str, &str); 68] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind.
+const REPLACEMENTS: [(&str, &str, &str); 69] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2590,6 +2657,20 @@ const REPLACEMENTS: [(&str, &str, &str); 68] = [
             "/// `start-form` labels both the install and commit patch sets.\n",
             "pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {\n",
             "    (Some(\"start-form\"), \"start-form\")\n",
+        ),
+    ),
+    (
+        BUDGET,
+        concat!(
+            "pub(crate) fn attach_budget(kind: &str) -> usize {\n",
+            "    match kind {\n",
+            "        \"nvme\" => 1 << 30,\n",
+            "        _ => super::owner::ENGINE_BUDGET,\n",
+            "    }\n",
+        ),
+        concat!(
+            "pub(crate) fn attach_budget(_kind: &str) -> usize {\n",
+            "    super::owner::ENGINE_BUDGET\n",
         ),
     ),
     (

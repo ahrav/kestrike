@@ -24,7 +24,9 @@ use super::device::{
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
-use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
+use super::owner::{
+    Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
+};
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{
     Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
@@ -1642,6 +1644,7 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -2672,7 +2675,7 @@ pub(crate) fn checked_over(
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    super::shape::dry_checked(&plan.shape, arena)?;
+    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
@@ -3040,7 +3043,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                super::shape::dry_checked(&plan.shape, Arena::Cell).map_err(Untenured::refused)?;
+                let budget = binding::attach_budget(&workload.kind);
+                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
+                    .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3054,7 +3059,14 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
                 let generated = &mut provenance.generator;
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
-                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());
+                    let ran = gated(
+                        bench.under(budget),
+                        &inputs.state,
+                        &plan,
+                        tape,
+                        clock_us,
+                        step.as_mut(),
+                    );
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = generator(&ran.samples, buffer, seed, clock);

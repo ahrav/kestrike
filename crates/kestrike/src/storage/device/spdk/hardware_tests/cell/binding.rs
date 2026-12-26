@@ -1955,6 +1955,13 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
 }
 
+pub(crate) fn attach_budget(kind: &str) -> usize {
+    match kind {
+        "nvme" => 1 << 30,
+        _ => super::owner::ENGINE_BUDGET,
+    }
+}
+
 pub(crate) const WAITS: &str = "Recovery::Waits";
 
 pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {

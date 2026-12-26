@@ -141,9 +141,10 @@ a shape those checks refuse (a table_depth below 8, or above the 192 commands th
 I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
 command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge that leaves under one hundredth of the 2^28 bytes of a tenure's attach budget (Envelope, with the
+charge that leaves under one hundredth of a tenure's attach budget (Envelope, with the
 charge, the bytes the check admits, the budget and the units of the checkpoint that a warm attach is charged
-over). A shape has a warm guard where the bitmaps a
+over). The attach budget is 2^28 bytes, and 2^30 bytes for a workload of the kind nvme; a build of the start
+commit's form holds 2^28 bytes for every kind. A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
 of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
@@ -156,8 +157,8 @@ clean stop whose checkpoint holds one unit and one more for each 41 keys of the 
 clean stop writes for that many objects of one extent each. The check runs once more behind the bind, on the
 plan sized for the tape, whose keys hold the tape's new keys, and a refusal there ends the run ahead of its
 first open with exit 1 and its cut. The clean stop charges the checkpoint it wrote, by the function the input
-check charges with, ahead of the restart, against the attach budget of
-2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+check charges with, ahead of the restart, against that attach
+budget, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later

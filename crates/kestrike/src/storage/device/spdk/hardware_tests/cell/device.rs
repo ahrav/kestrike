@@ -12,9 +12,9 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
-    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
-    state_admitted, store_absent, variant,
+    CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape, condemned_at_draw,
+    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
+    store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -551,6 +551,7 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -562,6 +563,11 @@ impl Bound<'_, '_> {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
         }
+    }
+
+    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
+        self.budget = budget;
+        self
     }
 }
 
@@ -589,6 +595,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -666,6 +673,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -911,7 +919,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Planner {
             table_depth: self.depth,
             tick: TICK,
-            budget: ENGINE_BUDGET,
+            budget: self.budget,
         }
     }
 

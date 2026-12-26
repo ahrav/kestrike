@@ -37,7 +37,8 @@ use super::measure::{
     released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{
-    FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable, warm_reads_peak,
+    ENGINE_BUDGET, FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable,
+    warm_reads_peak,
 };
 use super::pattern::Pattern;
 #[cfg(test)]
@@ -1716,6 +1717,7 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),

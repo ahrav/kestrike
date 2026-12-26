@@ -1977,6 +1977,10 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (Some("start-form"), "start-form")
 }
 
+pub(crate) fn attach_budget(_kind: &str) -> usize {
+    super::owner::ENGINE_BUDGET
+}
+
 pub(crate) fn gated_returned(_code: &str) -> bool {
     false
 }

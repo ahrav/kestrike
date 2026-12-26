@@ -15,7 +15,7 @@ use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
     Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
 };
-use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
+use super::super::cell::owner::{Cpus, Cut, ENGINE_BUDGET, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
@@ -388,6 +388,7 @@ fn the_cell_s_bench_behind_an_unproven_stop_refuses_every_stretch_and_draw() {
         cycle: 4,
         bytes: batch.shape.bytes,
         depth: batch.shape.values().table_depth,
+        budget: ENGINE_BUDGET,
         unstopped: true,
         io: None,
         started: Vec::new(),
