@@ -50,6 +50,11 @@ const REFUSED: [&str; 15] = [
     "option_env", "Instant", "SystemTime", "UNIX_EPOCH", "HashMap", "HashSet", "cfg",
 ];
 
+/// The modules of `std` and `core` whose names a `use` of a driver's file may bind as the root
+/// of a path. A name of those crates' roots outside this list may be a macro, whose import binds
+/// no module.
+const MODULES: [&str; 3] = ["fmt", "io", "mem"];
+
 fn directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tools/measure_drive")
 }
@@ -57,12 +62,15 @@ fn directory() -> PathBuf {
 /// Refuses a text that names a path outside `std`, `core`, `self` and `super`. A `use` stands at
 /// the file's top level and opens with one of the four, `super` is followed by a driver's file,
 /// and every other path opens with one of the four, a primitive type, a name a `use` of the text
-/// binds, or a name that begins with an upper-case letter: a type, a trait or a variant, which
-/// reaches the text through its `use` declarations, its own items or the prelude. A `use` binds
-/// the last segment of each path of its tree, the name behind `as` in that segment's place, and
-/// for `self` the module ahead of the braces; it stands at the top level, so a name it binds is
-/// bound in the whole text. A path that opens with `::` is refused: a `::` continues a path only
-/// behind a name of its own group.
+/// binds to a module, or a name that begins with an upper-case letter: a type, a trait or a
+/// variant, which reaches the text through its `use` declarations, its own items or the prelude.
+/// A `use` binds a module in three forms: `self` in braces binds the module ahead of them, a
+/// name directly under `std` or `core` binds itself where it is one of [`MODULES`], and a name
+/// directly under `super` is a driver's file; behind `as` the name there stands in that
+/// module's place. An import of a function, a constant or a macro binds no module, so a path
+/// under its name opens at a crate of that name: the scan credits no such name. A `use` stands
+/// at the top level, so a name it binds is bound in the whole text. A path that opens with `::`
+/// is refused: a `::` continues a path only behind a name of its own group.
 fn scan(text: &str) -> Result<(), String> {
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {:?}", refusal.line(), refusal.reason()))?;
@@ -76,13 +84,33 @@ fn scan(text: &str) -> Result<(), String> {
     };
     let before = |at: usize| at.checked_sub(1).map_or("", word);
     let stems: Vec<&str> = DRIVER.map(|name| name.trim_end_matches(".rs")).to_vec();
-    let binds = |at: usize| match (word(at), word(at + 1)) {
-        ("as", _) | (_, "::" | "as") => None,
-        ("self", _) => entries[at]
-            .group()
-            .and_then(|open| open.checked_sub(2))
-            .map(word),
-        (name, _) => Some(name),
+    let binds = |at: usize| {
+        let name = word(at);
+        if name == "as" || matches!(word(at + 1), "::" | "as") {
+            return None;
+        }
+        // The segment the import names, which stands ahead of `as` where the import renames it,
+        // and the name that segment stands under: the one ahead of its `::` or of its braces.
+        let segment = if before(at) == "as" { at - 2 } else { at };
+        let group = entries[segment].group();
+        let under = match before(segment) {
+            "::" => segment.checked_sub(2),
+            _ => group.and_then(|open| open.checked_sub(2)),
+        };
+        // The name the segment stands under, where that name opens the path.
+        let root = under.filter(|root| before(*root) != "::").map(word);
+        let module = match (word(segment), root) {
+            ("self", _) => group.is_some(),
+            (module, Some("std" | "core")) => MODULES.contains(&module),
+            (_, Some("super")) => true,
+            _ => false,
+        };
+        let bound = if name == "self" {
+            under.map(word)
+        } else {
+            Some(name)
+        };
+        bound.filter(|_| module)
     };
     let mut imported = Vec::new();
     for (at, entry) in entries.iter().enumerate() {
@@ -285,6 +313,21 @@ fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_drive
         (
             "fn f() { io::empty(); }\nfn g() { use std::io; }",
             "line 1: a path under io",
+        ),
+        // An import that binds no module credits no root: a function of `std`, a function of a
+        // driver's file and a macro of `std`, each under the name of a crate the tools crate
+        // holds, leave the path of line 2 open at that crate.
+        (
+            "use std::mem::swap as regex;\nfn f() -> String { regex::escape(\"a\") }",
+            "line 2: a path under regex",
+        ),
+        (
+            "use super::plan::digest_formed as libc;\nfn f() -> u32 { libc::getpid() as u32 }",
+            "line 2: a path under libc",
+        ),
+        (
+            "use std::println as regex;\nfn f() -> String { regex::escape(\"a\") }",
+            "line 2: a path under regex",
         ),
     ] {
         assert_eq!(scan(planted), Err(refusal.to_owned()), "{planted}");
