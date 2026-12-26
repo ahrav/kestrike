@@ -15,7 +15,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/judge.rs",
-   "sha256": "d46002a0a0b38cdd35f1660a8c0283d2b5a9f4a5e14e1c9926ab78290aafc18f"
+   "sha256": "76919a07d85ef6a89a1d5699f30688160c4b41896b76c356702a6c72be6efcad"
   },
   {
    "path": "crates/kestrike-tools/src/measure/mod.rs",
@@ -27,7 +27,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/samples.rs",
-   "sha256": "238cdfbe692dc779c6a8c5e80c56bd85121cb58e4bf7a8221b4132a6cf6b304b"
+   "sha256": "39fea061e95b312349d2a283abf20756bdfc12ef64bb1b9ba64135a82088a143"
   },
   {
    "path": "crates/kestrike-tools/src/measure/sha256.rs",
@@ -35,7 +35,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/tape.rs",
-   "sha256": "c5a204bc02ff7937fac225f12216bba4c27bcdb66d7f867b2dabe2ffb800886a"
+   "sha256": "b8f9e4db4d2b3d239ed5e4fb42de4b0d2341c2d0da8acaaca7693a6f8a4ce6e2"
   },
   {
    "path": "crates/kestrike-tools/src/measure/targets.rs",
@@ -43,7 +43,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/workload.rs",
-   "sha256": "ba9db0e60e69b4c82007e58dad5770a26b48434785a3a476c637dcf34f0f4887"
+   "sha256": "5d5953be949b08335bac494008ffbc58000359e4017f09e7a8235c3ea333dfad"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_judge.rs",
@@ -71,19 +71,19 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/channel.rs",
-   "sha256": "ac0d40056e76cae387e81f1602f6d7b980e1aff13a7240267ef609827f1275a5"
+   "sha256": "9e7f432dced3331fcbc40c4ed08de0dd54a452056e0c02e0cc3508bc4c9b14da"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/commands.rs",
-   "sha256": "6df709516e116313fcf87c90322793f7c3ad0dc774c0e5541639a5d5dd6ef1ad"
+   "sha256": "de7df348421d64952e4d52392e135efaadecacfb27247e7bd5a048293162be33"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs",
-   "sha256": "2e8f4f5bff2b833ede4921927ac272a7fb42a2d7ed51f6d8ce1382e42a215dde"
+   "sha256": "42a7530e3fa1074ed5d45f1432e2037d561ad49a8b74e2c19400f23c9fd6a7d5"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs",
-   "sha256": "ea07bc03d5aa7e2ca989fdad3c1848f4629f345f2000179db83c681191521755"
+   "sha256": "eac2d84dd4b3c55b229f1cb523c8afb26cccbaab7ddeeeff1d472c29cc91353d"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/extend.rs",
@@ -91,7 +91,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs",
-   "sha256": "1b5bbf96745f4f27099d99180a230da18b585cb2ee15c3dfd75f5fd4737eb354"
+   "sha256": "eb63512517b36662728bdb76cbf64fea72625f4073dc862d0af5eee67659a155"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/json.rs",
@@ -103,11 +103,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs",
-   "sha256": "8b1912219d4435a33b9131aa30c937b50664a078824580517f4420327d165a1c"
+   "sha256": "e49f40a6bd9b66e0d75df7bec1dead04f9fb81c77ee3c8d439d60db84146b57c"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs",
-   "sha256": "c7e09932137d6a95b22ecc069ed4425d56d2a82aed5f4a5a57bdce8e2f244b9a"
+   "sha256": "514b33bb3f182b5b5be4da99a40bf9ca8ecdd60b43193892a3bb4ec5db9f8022"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs",
@@ -115,11 +115,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs",
-   "sha256": "f3d42c3086517114b8e4bff440de998d51e6ca4f4fd6892ca3028e9bf6a788e4"
+   "sha256": "b7866d2911108bf936ca53f4d8c59e2f6f429374653e5d44193e0d4e307184e2"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/owner.rs",
-   "sha256": "af72a1912cf61cf25f02b57c471f7b4360d4a5041705cd42bb8ed2363313ff57"
+   "sha256": "0fe583c05c1cf1ca5b1930ae24a861c03ebf6814780a5426fc093fa42e64d238"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/pattern.rs",
@@ -127,11 +127,11 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/phases.rs",
-   "sha256": "afd75d80f5e49b790d217ed375ee431bbad412b0bcb45b0f7e78c8f3679460a6"
+   "sha256": "ebac09c23ff3333d048e583fdcff44c260f53212a178ce30b3c7f2bcaa8530ca"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs",
-   "sha256": "c0d53a65ca06a0bebc8e6aee74054745ab603ed36bbfdb84f7cb48bf55b4622e"
+   "sha256": "938f3e990dc2fb0729086f08abf2e8355e6068e380d2e2c434bdf1141fcc6f76"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/rules.rs",
@@ -143,19 +143,19 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/samples.rs",
-   "sha256": "64772825b925f5eada7bf6469440fd5214da9a7c15092a41604303f3cb28ae6d"
+   "sha256": "aafbca46584da80785fee5c16fa070af304bf4dea3d2bbf2c9d8cdc2201a6ae3"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shape.rs",
-   "sha256": "29638a7347baa335dff009d7ede79c643d235d4cdd3c8677ded59886f178bea5"
+   "sha256": "4bbc998860cfd8a2c12df2bd5f0f6030c259a6b61c2540c14e69af47683033b6"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/sim.rs",
-   "sha256": "3270f0151c47436fe9750b597f6bfaed83988921b7f7368b83be74c79489578e"
+   "sha256": "559e149f5140265887b5fc77dd462598eaaff307488b9d1466bce5cbbf78ee8e"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
-   "sha256": "4c2a2c55ede3cc44a18df4ec51d6dac065a1d0e9b9839b0ddda01c72520025bc"
+   "sha256": "4e725437e65df7f39a282c1c866b77abc5e16d9d8b3788ca720fff29d428b395"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs",
@@ -163,7 +163,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tape.rs",
-   "sha256": "2305e1513c6278e93e3611bd3941e46cfb55f494eaf7cbccd8ffd80afb664a4f"
+   "sha256": "f306a65f043bd01d11c209083f105f89f1f7d2822f8c6acf492b3482052527ec"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tick.patch",
@@ -171,7 +171,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/timed.rs",
-   "sha256": "ab66c9505dd3d7f40308b80fb345515d2589adf822f100731519c2b6e53be7cc"
+   "sha256": "288661e2701963fda5bdb4889d3474b325446c39a684234d5748701584d2f800"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tools.rs",
@@ -195,7 +195,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-ebs-full.md",
-   "sha256": "fa786012460a315a5ad0a9a567b79f76521b36d1d2a5db66936693d6ed46dea1"
+   "sha256": "cf60897fb341bd9be254ab1abb7e349fa9a6e73a4f51569598d425f2db4fc066"
   },
   {
    "path": "crates/kestrike/src/bin/kestrike-measure.rs",
@@ -208,6 +208,66 @@
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/subcommands.rs",
    "sha256": "dc68293d75d7dfadf5f39b4e7d8bff5727361664da52a985e493abfbb8842438"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests.rs",
+   "sha256": "33953d9d9277fa4089414f8906736c996deb6c74587a1f99657a258ba75286a9"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs",
+   "sha256": "f647fa88fe41aac9a0979169f7bfcbcdc10fdea6b26d538eab9194708739c942"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs",
+   "sha256": "7311f0bd20832fe6ea4301eeb10ffd38d5a0ae0edfdac4203165946ee15c2077"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/measure.rs",
+   "sha256": "b3a179c518d990e732b6a8558301bec0dd8c2b8388a2cccb31cf16201fb7d286"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/mod.rs",
+   "sha256": "a3a02fa5392c42c5e3e2013e199a26c141f2e11318f1661d0ac9e10d7c060835"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/ops.rs",
+   "sha256": "f2d07ae93272404f864011efae0ec0c164de29c1a36ddb31c58cbd6512d572ac"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/plan.rs",
+   "sha256": "ea7a48fec847a8913ad8d56fa9234338c5915361731a7a7aa4783fbd6b6560b1"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/rig.rs",
+   "sha256": "cd07e57d8a9ae27b4e8f070ab1574068b7fd4e6b2ad817cc3e70f20f6682ce29"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/run.rs",
+   "sha256": "1383702f5da6903cb836dd10a01c69202b7a20238073571a71d7dd446eff0f05"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/tape.rs",
+   "sha256": "7c501ccfe500047a259ad1fa28973eb4383d2275fc0b1be5c7a9a311d542ee1b"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_composed/command.rs",
+   "sha256": "7545132c369a6e88541437d9526c4edb1a7000c65538097219e7b5e3cbc96d6f"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_composed/member.rs",
+   "sha256": "75d8f6eac7c176d22def492a03b99e62ab9aeaac9469a4dec1bd987980820e91"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_composed/mod.rs",
+   "sha256": "bac7396b403db98a65b202f93f7aa0681a46aad4018bdb8621b4af47c67ab6ce"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_composed/tape.rs",
+   "sha256": "5eecb1c939d313711ed5717e6e0f6f4d0cf5ce5285be268c348479614a14651f"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_composed/third.rs",
+   "sha256": "31111583c342c979c1c7e0a83026110890cbf8cac16c7584bce2878abf36cc66"
   }
  ],
  "sizes": {

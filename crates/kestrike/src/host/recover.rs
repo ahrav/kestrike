@@ -585,7 +585,7 @@ where
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
-                    let exit = fresh_exit(&refused, inputs.holder().volume);
+                    let exit = fresh_exit(&refused, inputs.shard(), inputs.holder().volume);
                     (exit, Some((class, cause)))
                 })
         }),
@@ -933,6 +933,9 @@ pub struct Signals<'w, W, N, T> {
 ///   [`Takeover::next`] is `Stop` issued no device command and returns to the wait, where a later witness starts
 ///   another takeover; `Restart` ends the incarnation with [`Rerun::Takeover`]. Each takeover the arm runs is one
 ///   attempt of `signals.recovery` (STATUS-FOLLOWS-SEQUENCE).
+///   Once the volume record holds the takeover fence's mark of the shard record's owner
+///   (`VolumeRecord::deposed`), the enrolled standby the shard record names starts [`Takeover::at_mark`] regardless
+///   of prior attempts.
 ///
 /// The wait and the enrollment issue no Register and no device command, and the wait issues no store write
 /// (ENROLL-BEFORE-REGISTER): the takeover registers the own pair at its own step. A role read raises the client's
@@ -1116,21 +1119,23 @@ where
                 let kept = recovery.takeover(now()).filter(|(part, at)| {
                     part.outcome == Some(RecoveryOutcome::Refused) && *at == target
                 });
+                let marked = volume.deposed(shard.owner).map(|_| Revalidated {
+                    shard: inputs.shard(),
+                    target,
+                    until_us: 0,
+                });
                 #[cfg(test)]
-                let kept = kept.filter(|_| !NO_RETRY.with(Cell::get));
-                let armed = kept.map(|(_, at)| at);
-                let marked = kept
-                    .filter(|(_, target)| volume.deposed(target.owner).is_some())
-                    .map(|(_, target)| Revalidated {
-                        shard: inputs.shard(),
-                        target,
-                        until_us: 0,
-                    });
-                let newer = |fresh: &Revalidated, at: Target| {
-                    (fresh.target.generation, fresh.target.attempts) > (at.generation, at.attempts)
+                let (kept, marked) = match NO_RETRY.with(Cell::get) {
+                    true => (None, None),
+                    false => (kept, marked),
                 };
-                let fresh = witness()
-                    .filter(|fresh| armed.is_none_or(|at| fresh.target == at || newer(fresh, at)));
+                let armed = kept.is_some() || marked.is_some();
+                let newer = |fresh: &Revalidated| {
+                    (fresh.target.generation, fresh.target.attempts)
+                        > (target.generation, target.attempts)
+                };
+                let fresh =
+                    witness().filter(|fresh| !armed || fresh.target == target || newer(fresh));
                 if fresh.is_none() && marked.is_none() {
                     return None;
                 }
@@ -1140,11 +1145,11 @@ where
                     let takeover = inputs::takeover(inputs, &peers, &fresh, accepted_us)?;
                     Some((fresh, takeover))
                 });
-                let retried = || {
-                    let kept = marked?;
-                    Some((kept, inputs::at_mark(inputs, &peers, &kept)?))
+                let at_mark = || {
+                    let mark = marked?;
+                    Some((mark, inputs::at_mark(inputs, &peers, &mark)?))
                 };
-                let (witness, takeover) = nominated.or_else(retried)?;
+                let (witness, takeover) = nominated.or_else(at_mark)?;
                 recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 match contain(|| takeover.run(client, local, &mut fencer)) {
@@ -1514,6 +1519,15 @@ impl Publisher<'_> {
         if super::standby_tests::plant() == Some(super::standby_tests::Plant::Silent) {
             return;
         }
+        let waiting = |entry: &VolumeEntry| entry.waiting_takeover();
+        let status = Status {
+            sampled_us: status
+                .entry
+                .as_ref()
+                .filter(|&entry| waiting(entry))
+                .map(|_| now),
+            ..status
+        };
         let published = self.cell.publish(status).then_some(now);
         self.last.set(Some((status, now, published)));
     }
@@ -1531,13 +1545,7 @@ impl Publisher<'_> {
         };
         let due = published.is_none_or(|at| now.saturating_sub(at) >= STATUS_US);
         if due && now.saturating_sub(read_at) < STALE_US {
-            let mut aged = status;
-            if let Some(entry) = aged.entry.as_mut() {
-                let held = now.saturating_sub(read_at);
-                let age = entry.recovery.age_us;
-                entry.recovery.age_us = age.and_then(|age| age.checked_add(held));
-            }
-            let published = self.cell.publish(aged).then_some(now).or(published);
+            let published = self.cell.publish(status).then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
     }
@@ -1661,8 +1669,8 @@ fn split(refused: &restart::Refused) -> Exit {
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
 /// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
 ///   checks parks as `Refused`.
-pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
-    if let Some(retirement) = refused.retirement(volume) {
+pub(super) fn fresh_exit(refused: &fresh::Refused, shard: Shard, volume: VolumeId) -> Exit {
+    if let Some(retirement) = refused.retirement(shard, volume) {
         return Exit::Retire(retirement.target);
     }
     fresh_class(&refused.check, &refused.check)

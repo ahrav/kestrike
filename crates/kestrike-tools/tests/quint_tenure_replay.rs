@@ -40,7 +40,7 @@ const fn runtime_error(id: &str) -> Refusal<'_> {
 
 #[test]
 fn tenure_replays_every_frozen_case_and_refusal() {
-    check_with("tenure", 493, SOURCES, &REFUSALS, REPLAY);
+    check_with("tenure", 500, SOURCES, &REFUSALS, REPLAY);
 }
 
 fn changed_trace(kind: &str, bytes: &[u8]) -> Option<String> {
@@ -81,6 +81,7 @@ fn prepare(top: &Path, leaf: &str, kind: &str) {
     fs::create_dir_all(top.join(TRACES)).unwrap();
     let models = top.join("quint");
     fs::create_dir(&models).unwrap();
+    crate::quint_check::pinned(top);
     for entry in fs::read_dir(source.join("quint")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|extension| extension == "qnt") {
@@ -163,6 +164,7 @@ fn tenure_refuses_each_trace_fault_before_cargo_starts() {
             .env_clear()
             .env("PATH", root.join("bin"))
             .env("LC_ALL", "C.UTF-8")
+            .env("QUINT_HOME", root)
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

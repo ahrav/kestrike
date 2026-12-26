@@ -3,6 +3,7 @@ use crate::failover::report::Phase;
 use crate::failover::restart::tests::volume_id;
 use crate::failover::retire::Target;
 use crate::host::cause::Cause;
+use crate::host::exit_tests::RERUNS;
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::Fell;
 use crate::host::link::Status;
@@ -76,6 +77,40 @@ fn an_incarnation_its_time_namespace_check_refused_is_coded_by_the_refusal_s_tex
         (ending.code.as_str(), ending.reason.as_deref()),
         (text.as_str(), Some("lane"))
     );
+}
+
+/// The ending of a refused open whose code is its exit's is coded by the rerun's kind, for each kind of the table
+/// the exit's cases keep by hand, so that code tells one rerun from another. An ending that another value codes
+/// keeps the kind elsewhere: a fallen bring-up is coded by its open reason and carries the exit's code as its
+/// reason, and a failed record write is coded as a fault. The codes are written by hand, and the match on the
+/// kind is exhaustive, so a kind with no code stops the build.
+#[test]
+fn a_rerun_is_coded_by_its_kind_for_every_kind_of_the_exit_s_table() {
+    for kind in RERUNS {
+        let code = match kind {
+            Rerun::ControllerEvent => "Exit::Rerun ControllerEvent",
+            Rerun::Metadata => "Exit::Rerun Metadata",
+            Rerun::PortClosed => "Exit::Rerun PortClosed",
+            Rerun::RecordedHolder => "Exit::Rerun RecordedHolder",
+            Rerun::Poisoned => "Exit::Rerun Poisoned",
+            Rerun::Unwound => "Exit::Rerun Unwound",
+            Rerun::Takeover => "Exit::Rerun Takeover",
+            Rerun::RoleChanged => "Exit::Rerun RoleChanged",
+            Rerun::Records => "Exit::Rerun Records",
+            Rerun::Unactivated => "Exit::Rerun Unactivated",
+            Rerun::Withdrawn => "Exit::Rerun Withdrawn",
+            Rerun::Planned => "Exit::Rerun Planned",
+            Rerun::TimeNamespace => "Exit::Rerun TimeNamespace",
+        };
+        let exit = Exit::Rerun(kind);
+        let cause = Cause::Exit(exit.clone());
+        let ending = refused((&exit, cause, None), (None, Ok(())), (None, None, None));
+        assert_eq!(
+            (ending.code.as_str(), ending.reason.as_deref()),
+            (code, None),
+            "{kind:?}"
+        );
+    }
 }
 
 /// A held bring-up's final status counts as published only where the tenure's take from its link's cell returned

@@ -277,7 +277,6 @@ fn held(phase: Phase) -> Option<(Phase, Run)> {
 #[test]
 fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target() {
     let records = store(shard_record(), with_c());
-    fence_owner(&records);
     let registry = own_holds();
     let (link, now) = (Link::default(), Cell::new(999));
     let witness = witness_of(&records);
@@ -288,6 +287,7 @@ fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_o
         &now,
         &mut |period, link, _| {
             if period == 3 {
+                fence_owner(&records);
                 assert!(link.inbox.deliver(Inbound::Nominate(witness)));
             }
         },
@@ -705,13 +705,70 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 /// A caller whose `park` answers at once that its period passed holds no process parked, and such a `park`
 /// paces no role read of a standby's wait. Where it stores the stop flag at every call, the wait ends
 /// `Exit::Stopped` at its first view period: the store took the role read of `begin` alone, and the end is a
-/// refused open with the transport returned and no stop.
+/// refused open with the transport returned and no stop. The wait did nothing of its own ahead of that end.
+///
+/// Over D, a named standby whose live attach holds no enrolled pair, which a wait that ran its period would
+/// enroll: the store took the role read of `begin` and no other request, so no write, the step that
+/// persists the local record was not asked, the connect was not called, and the volume record holds no
+/// pair of D. Over C, the enrolled standby: the link's cell holds the incarnation's `Starting` status and
+/// no status of the wait, the witness clock was never read, the nomination of the record's target that
+/// stood in the inbox from ahead of the incarnation stands there unread, so no takeover began, and the
+/// connect was never called.
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
+    let world = World {
+        unenrolled: true,
+        ..World::standby()
+    };
+    fence_page_zero(&world.store);
+    record_d(&world.store);
+    designate(&world.store, Some(d_host()));
+    let asked = Rc::new(Cell::new(0_u32));
+    let asking = Rc::clone(&asked);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
+    let drive = Drive {
+        holder: Holder {
+            host: d_host(),
+            instance: instance_of(d_host()),
+            ..*inputs().holder()
+        },
+        halts_in_park: true,
+        persist: Box::new(move |_| {
+            asking.set(asking.get() + 1);
+            Ok(d_record())
+        }),
+        connecting: Box::new(move || connecting.set(true)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let requests = keyed(&ran.recorder);
+    assert_eq!(one_view_period(&requests), Ok(()), "{requests:?}");
+    let writes = requests.iter().filter(|(write, _)| *write).count();
+    let did = (writes, asked.get(), connected.get());
+    assert_eq!(did, (0, 0, false), "no enrollment and no connect");
+    assert_eq!(volume_now(&world.store).enrolled(d_host()), None);
+    let ending = ran.ending.expect("a standby's wait ends");
+    assert_eq!(
+        (ending.exit, ran.events),
+        (Exit::Stopped, vec!["park", "told"])
+    );
+
     let (world, link) = (World::standby(), Link::default());
+    let nominated = Inbound::Nominate(witness_of(&world.store));
+    assert!(link.inbox.deliver(nominated));
+    let readings = Rc::new(Cell::new(0_u32));
+    let read = Rc::clone(&readings);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
     let drive = Drive {
         holder: c_holder(),
         halts_in_park: true,
+        witness_us: Box::new(move || {
+            read.set(read.get() + 1);
+            999
+        }),
+        connecting: Box::new(move || connecting.set(true)),
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
@@ -721,6 +778,11 @@ fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_fir
     assert_eq!(ending.exit, Exit::Stopped);
     assert_eq!(ran.events, ["park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    let published = standing_on(&link).map(|(phase, _)| phase);
+    assert_eq!(published, Some(Phase::Starting), "no status of the wait");
+    assert_eq!(readings.get(), 0, "no reading of the witness clock");
+    assert_eq!(link.inbox.hold().len(), 1, "the nomination stays unread");
+    assert!(!connected.get(), "the connect is uncalled");
 }
 
 /// The control of [`one_view_period`]. Behind a `park` that answers at once and stores no stop at its first
@@ -1119,7 +1181,12 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
  {
     for refused in [false, true] {
         let ends = [true, false].map(|bursts| {
-            let (mut world, link) = (World::fenced(), Link::default());
+            let world = if refused {
+                World::fenced()
+            } else {
+                World::standby()
+            };
+            let (mut world, link) = (world, Link::default());
             if refused {
                 let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
                 world.registry = shared_table(nobody);

@@ -6,6 +6,18 @@ use super::super::run::{Form, Phase, Request, Run, Stage};
 use super::observed;
 use crate::measure::samples::Outcome;
 
+/// The reading's sentence on what holds the volume, as the cases state it.
+const BESIDE: &str = "beside is read from requests and not from commands: a hit, or a fill that \
+                      was acknowledged or failed, is taken to hold the volume from its start to \
+                      its end, so a large hit counts as holding between two of its commands. The \
+                      reading is an observation: it enters no target, no noise reading and no \
+                      row's computation.";
+
+/// The reading's sentence on a fill's wait, as the cases state it.
+const COPY: &str = "the first attempt of a steady fill less its miss's end includes the work \
+                    ahead of the offer and does not isolate the copy; it is an observation and \
+                    no member of a target.";
+
 /// The body sizes of the two classes of the runs built here.
 const SMALL: u64 = 8_192;
 const LARGE: u64 = 241_011;
@@ -167,27 +179,12 @@ fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_
             ["6000", "6000", "5500", "none"],
             "median 95, 99th percentile 193, greatest 195",
         ),
-        super::BESIDE.to_owned(),
+        BESIDE.to_owned(),
         fills(SMALL, 2, "median 5, 99th percentile 30, greatest 30"),
         fills(LARGE, 1, "median 12, 99th percentile 12, greatest 12"),
-        super::COPY.to_owned(),
+        COPY.to_owned(),
     ];
     assert_eq!(lines, expected);
-    let words = [
-        "beside is read from requests and not from commands",
-        "a hit, or a fill that was acknowledged or failed, is taken to hold the volume from its \
-         start to its end",
-    ];
-    assert!(
-        words.iter().all(|words| lines[2].contains(words)),
-        "{}",
-        lines[2]
-    );
-    assert!(
-        lines[5].contains("does not isolate the copy"),
-        "{}",
-        lines[5]
-    );
 }
 
 /// A steady row of the small class with each of its four stamps: its intended send, its first
@@ -230,8 +227,13 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 /// was first tried at 1,110, 10 behind its miss's end at 1,100, and started at 1,150; the
 /// two other fills were first tried 20 and 10 behind their misses' ends.
 ///
+/// The hit at 4,100 is of a key outside the population, which a fill has made a hit, and the
+/// miss at 5,000 is of a key of the population, as is the fill that answers it: a row's
+/// outcome alone says whether it is a hit.
+///
 /// The case rejects a reading in which no fill holds, one in which a refused fill holds,
-/// one in which a failed fill does not, one in which a failed GET holds, one in which a
+/// one in which a failed fill does not, one in which a failed GET holds, one that takes
+/// every GET of a key of the population for a hit, one in which a
 /// start at the greatest holding end arrives beside that request, one that walks two rows of
 /// one start in
 /// another order than the file's, one that takes a hit's lag from its first attempt and one
@@ -240,15 +242,27 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_attempts() {
     let hit = |stamps| stamped(false, stamps, Outcome::Hit);
     let miss = |at: u64| stamped(false, [at, at, at, at + 100], Outcome::Miss);
+    let outside = Request {
+        absent: true,
+        ..hit([4_100, 4_100, 4_100, 4_500])
+    };
+    let inside = Request {
+        absent: false,
+        ..miss(5_000)
+    };
+    let refilled = Request {
+        absent: false,
+        ..stamped(true, [5_000, 5_110, 5_110, 6_000], Outcome::Refused)
+    };
     let rows = vec![
         miss(1_000),
         stamped(true, [1_000, 1_110, 1_150, 2_000], Outcome::Acked),
         hit([1_990, 1_995, 2_000, 2_300]),
         miss(3_000),
         stamped(true, [3_000, 3_120, 3_120, 4_000], Outcome::Error),
-        hit([4_100, 4_100, 4_100, 4_500]),
-        miss(5_000),
-        stamped(true, [5_000, 5_110, 5_110, 6_000], Outcome::Refused),
+        outside,
+        inside,
+        refilled,
         hit([6_100, 6_100, 6_100, 6_350]),
         stamped(false, [6_400, 6_400, 6_400, 7_500], Outcome::Error),
         hit([7_000, 7_000, 7_000, 7_200]),
@@ -264,7 +278,7 @@ fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_atte
                 microseconds: median 0, 99th percentile 10, greatest 10";
     let fills = "steady fills of 8192 bytes behind a miss: 3; first attempt less the miss's end \
                  in microseconds: median 10, 99th percentile 20, greatest 20";
-    let expected = [hits, super::BESIDE, fills, super::COPY];
+    let expected = [hits, BESIDE, fills, COPY];
     assert_eq!(observed(&run(false, rows)), expected);
 }
 
@@ -284,7 +298,7 @@ fn a_phase_whose_every_arrival_is_first_or_unknown_prints_no_share() {
                 median of end less start in microseconds: beside none, short gap none, idle \
                 none, first or unknown 400; lag of a start behind its intended time in \
                 microseconds: median 4, 99th percentile 4, greatest 4";
-    assert_eq!(lines, [line.to_owned(), super::BESIDE.to_owned()]);
+    assert_eq!(lines, [line.to_owned(), BESIDE.to_owned()]);
 
     let none: Vec<String> = Vec::new();
     assert_eq!(observed(&run(false, vec![miss])), none);

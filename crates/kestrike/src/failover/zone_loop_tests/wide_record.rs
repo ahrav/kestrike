@@ -288,6 +288,7 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
         assert!(surveys.iter().any(stepped), "{owed:?}");
 
         let (mut cell, version) = cell_of(owed, NARROW_END + 1);
+        cell.fixture.owners_serve = false;
         assert_eq!(version, wide, "{owed:?}");
         let before = commits(&cell);
         let mut parts = Vec::new();
@@ -329,7 +330,7 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
  {
     use crate::failover::report::Phase::Standby as Waiting;
     let mut fixture = waiting_zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let read = |tick: &Tick| {
         let rows = &tick.survey.status().shards;
         let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
@@ -378,7 +379,7 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
 fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_protected_inside_the_silent_bound_alone()
  {
     let mut fixture = waiting_zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let read = |tick: &Tick| {
         let rows = &tick.survey.status().shards;
         let row = rows.iter().find(|row| row.shard == id(1)).unwrap();

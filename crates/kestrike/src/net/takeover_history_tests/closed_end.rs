@@ -551,7 +551,6 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
-/// Maintenance buffers of two units put blocks 0 and 1 in one command.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.
@@ -648,7 +647,7 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
                 reservation.rtype = if holds { 2 } else { 0 };
             };
             holds(world, false);
-            c.scripts_conflict = false;
+            (c.scripts_conflict, c.detaches) = (false, false);
             let before = world.unit(block_unit(END));
             let held = hold_to(c, REPLACED, 0);
             assert_eq!(held, Ok(true), "premise: C removes an object D serves");

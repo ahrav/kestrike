@@ -15,7 +15,7 @@ use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recor
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader, RecordedRole,
-    ReportKey, VolumeEntry, Writer,
+    Recovery, RecoveryKind, RecoveryOutcome, ReportKey, VolumeEntry, Writer, held_tenure,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
@@ -47,6 +47,7 @@ thread_local! {
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
+    static HELD_CREDIT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -78,6 +79,13 @@ pub(super) fn kept_order() -> bool {
 /// the producer-missing gauge.
 pub(super) fn early_credit() -> bool {
     EARLY_CREDIT.with(Cell::get)
+}
+
+/// The plant under which the final held entry of a restart whose bump was not sent, or of a bring-up held on a
+/// refused warm load, credits its owned role in the producer-missing gauge. The entry of a restart held after a bump
+/// whose reply is unknown, the shape `VolumeEntry::held_restart` names, stays uncredited under it.
+pub(super) fn held_credit() -> bool {
+    HELD_CREDIT.with(Cell::get)
 }
 
 pub(super) fn unbound() -> bool {
@@ -121,6 +129,7 @@ pub(crate) fn armed() -> bool {
         &UNORDERED,
         &KEPT_ORDER,
         &EARLY_CREDIT,
+        &HELD_CREDIT,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -147,6 +156,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unordered" => &UNORDERED,
         "kept-order" => &KEPT_ORDER,
         "early-credit" => &EARLY_CREDIT,
+        "held-credit" => &HELD_CREDIT,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -610,6 +620,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "unordered",
         "kept-order",
         "early-credit",
+        "held-credit",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4644,6 +4655,62 @@ fn a_latched_held_restart_counts_its_owned_role_missing() {
     );
 }
 
+/// A latched held-unsent entry, the final entry of a restart held on a bump its client did not send, credits no
+/// owned role in the producer-missing gauge: it is the final entry of an attempt that will not serve the role. The
+/// agent owns the shard and takes the final status in a turn. Two later reports, read in their order through one
+/// reader, which takes the second only as a report sealed behind the first, each hold the entry and read the one
+/// owned role missing: the one sealed a report period later, while the status is fresh, and the one sealed past the
+/// status's freshness bound.
+#[test]
+fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
+    let records = [record(1, OWN, None)];
+    let held = held_unsent_final(&records[0], run(7));
+    let mut agent = synced(&records, &[held]);
+    let mut reader = Reader::default();
+    for now in [REPORT_US, 10 * STALE_US] {
+        let out = at(&mut agent, now, &[]);
+        let report = reader
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        assert!(
+            report.entries.iter().any(VolumeEntry::held_unsent),
+            "at {now}"
+        );
+        assert_eq!(
+            report.host.producer_missing,
+            Members::Known { used: 1, limit: 1 },
+            "at {now}"
+        );
+    }
+}
+
+/// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was
+/// not sent and of a held load, so the case above reads the held-unsent entry's owned role produced in the first
+/// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed. The
+/// expected text opens with that comparison's label, the turn at `REPORT_US`, so a failure at the later report
+/// alone does not pass.
+#[test]
+#[should_panic(
+    expected = "at 30\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_unsent_case() {
+    planted(
+        "held-credit",
+        a_latched_held_unsent_entry_counts_its_owned_role_missing,
+    );
+}
+
+/// The plant `held-credit` leaves uncredited the entry of a restart held after a bump whose reply is unknown, the
+/// shape `VolumeEntry::held_restart` names: under it the case of a latched held restart reads its owned role
+/// missing, as it does with no plant armed.
+#[test]
+fn the_plant_that_credits_a_final_held_entry_leaves_a_held_restart_s_entry_uncredited() {
+    planted(
+        "held-credit",
+        a_latched_held_restart_counts_its_owned_role_missing,
+    );
+}
+
 /// `VolumeEntry::held_restart` takes the entry `held_status` builds and refuses each departure from it.
 #[test]
 fn the_held_restart_predicate_refuses_each_departure_from_its_shape() {
@@ -5804,39 +5871,214 @@ fn an_agent_whose_time_namespace_is_unread_is_refused_ahead_of_its_key_checks() 
     }
 }
 
-#[test]
-fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
-    use crate::failover::report::{
-        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+const ATTEMPT_US: u64 = 1_000;
+
+fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) -> Status {
+    let entry = VolumeEntry {
+        shard: Shard::new(1).unwrap(),
+        tenure: held_tenure(target),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(outcome),
+            attempts: Some(1),
+            age_us: Some(ATTEMPT_US),
+            ..Recovery::UNAVAILABLE
+        },
+        ..bare(volume(1).as_str(), RecordedRole::Standby)
     };
+    assert!(entry.waiting_takeover());
+    Status {
+        target: Some(target),
+        entry: Some(entry),
+        sampled_us,
+        ..status(1, Phase::Standby)
+    }
+}
+
+fn sealed_age(out: &Outputs) -> Option<Option<u64>> {
+    let report = out.report.as_ref()?;
+    let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.entries.len(), 1);
+    Some(report.entries[0].recovery.age_us)
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at() {
     let records = [record(1, 11, Some(OWN))];
     let target = Target::of(&records[0]);
-    let waiting = Status {
-        target: Some(target),
-        entry: Some(VolumeEntry {
-            shard: Shard::new(1).unwrap(),
-            tenure: held_tenure(target),
-            recovery: Recovery {
-                kind: Some(RecoveryKind::Takeover),
-                outcome: Some(RecoveryOutcome::Refused),
-                attempts: Some(1),
-                age_us: Some(1_000),
-                ..Recovery::UNAVAILABLE
+    let sealed = |sampled_us: Option<u64>, turns: &[u64]| {
+        let mut agent = synced(&records, &[]);
+        for &turn in turns {
+            at(&mut agent, turn, &[]);
+        }
+        let out = agent.turn(
+            REPORT_US,
+            Inputs {
+                statuses: &[waiting(target, RecoveryOutcome::Running, sampled_us)],
+                clock: clock(REPORT_US),
+                ..Inputs::NONE
             },
-            ..bare(volume(1).as_str(), RecordedRole::Standby)
-        }),
-        ..status(1, Phase::Standby)
+        );
+        sealed_age(&out).expect("a report")
     };
-    assert!(waiting.entry.unwrap().waiting_takeover());
-    let mut agent = synced(&records, &[waiting]);
-    let out = at(&mut agent, REPORT_US, &[]);
-    let report = Reader::default()
-        .accept(out.report.as_ref().unwrap(), reader_key)
-        .unwrap();
-    let ages: Vec<_> = (report.entries.iter())
-        .map(|entry| entry.recovery.age_us)
+    const STALL_US: u64 = REPORT_US / 2;
+    assert_eq!(sealed(Some(0), &[]), Some(ATTEMPT_US + REPORT_US));
+    assert_eq!(
+        sealed(Some(0), &[STALL_US]),
+        Some(ATTEMPT_US + REPORT_US),
+        "a turn between the sample and the publication shortens no age"
+    );
+    assert_eq!(sealed(Some(STALL_US), &[]), Some(ATTEMPT_US + STALL_US));
+    for unread in [None, Some(REPORT_US + 1)] {
+        assert_eq!(sealed(unread, &[]), None, "sampled at {unread:?}");
+    }
+}
+
+/// Each report from 60 on: its time, the refusal's age and whether [`Watch::revalidate`] mints a witness then. `reads`
+/// gives probers 21 and 22's readings of owner 11, and `beats` its heartbeats.
+fn refused_seals(
+    until: u64,
+    reads: impl Fn(u64) -> [Reading; 2],
+    beats: impl Fn(u64) -> Option<Header>,
+) -> Vec<(u64, Option<u64>, bool)> {
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let mut agent = synced(&records, &[]);
+    let mut seals = Vec::new();
+    for now in (H..=until).step_by(H as usize) {
+        let requests: Vec<_> = agent.watch().probes().collect();
+        let votes: Vec<_> = (requests.into_iter())
+            .flat_map(|request| {
+                let voted = [21, 22].into_iter().zip(reads(now));
+                voted.map(move |(prober, read)| answer(request, prober, host(OWN), read))
+            })
+            .collect();
+        let beats: Vec<_> = (beats(now).iter())
+            .map(|beat| sealed(beat, &[], OWN))
+            .collect();
+        let out = agent.turn(
+            now,
+            Inputs {
+                statuses: &[waiting(target, RecoveryOutcome::Refused, Some(now))],
+                heartbeats: &slices(&beats),
+                probes: &slices(&votes),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert_eq!((&out.refused, &out.probes_refused), (&vec![], &vec![]));
+        let mints = (agent.kept.iter()).any(|kept| {
+            (agent
+                .watch
+                .revalidate(&kept.nominated, now, clock(now), true))
+            .is_some()
+        });
+        let sealed = sealed_age(&out).filter(|_| now >= 60);
+        seals.extend(sealed.map(|age| (now, age, mints)));
+    }
+    seals
+}
+
+fn lapsing(now: u64) -> [Reading; 2] {
+    match now.is_multiple_of(REPORT_US) {
+        true => [Reading::Unknown; 2],
+        false => [SILENT; 2],
+    }
+}
+
+#[test]
+fn a_silent_owner_s_refusal_keeps_its_age_at_seals_that_each_meet_a_lapsed_quorum() {
+    let seals = refused_seals(300, lapsing, |_| None);
+    let expected: Vec<_> = (60..=300)
+        .step_by(REPORT_US as usize)
+        .map(|at| (at, Some(ATTEMPT_US), false))
         .collect();
-    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
+    assert_eq!(seals, expected);
+}
+
+#[test]
+fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
+    type Reads = fn(u64) -> [Reading; 2];
+    type Beats = fn(u64) -> Option<Header>;
+    let vetoed: Reads = |now| match now {
+        50 => [SILENT, Reading::Alive],
+        _ => [SILENT; 2],
+    };
+    let lapsed: Reads = |now| match now {
+        ..60 => [SILENT; 2],
+        _ => [Reading::Unknown; 2],
+    };
+    let healthy: Beats = |now| (now >= 50).then(|| header(11, 1, now / H));
+    let stalled: Beats = |now| {
+        let beat = header(11, 1, now / H);
+        (now >= 40).then_some(Header {
+            io: 1,
+            completions: 1,
+            ..beat
+        })
+    };
+    let returned: Beats = |now| {
+        let beat = header(11, 1, now / H);
+        [50, 70, 80].contains(&now).then_some(Header {
+            io: 1,
+            completions: 1,
+            ..beat
+        })
+    };
+    let silent: Reads = |_| [SILENT; 2];
+    let rows: [(&str, Reads, Beats, u64, Option<u64>); 5] = [
+        ("silence", silent, |_| None, 90, Some(ATTEMPT_US)),
+        ("a vote ALIVE", vetoed, |_| None, 60, None),
+        ("heartbeats with progress", silent, healthy, 90, None),
+        ("heartbeats with none", silent, stalled, 90, None),
+        (
+            "a gray suspicion with no quorum",
+            lapsed,
+            returned,
+            90,
+            None,
+        ),
+    ];
+    for (row, reads, beats, until, age) in rows {
+        let seals = refused_seals(until, reads, beats);
+        let last = seals.last().map(|&(at, age, _)| (at, age));
+        assert_eq!(last, Some((until, age)), "{row}: {seals:?}");
+    }
+}
+
+#[test]
+fn a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_attempt_keeps_its_own()
+{
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let earlier = Target {
+        attempts: target.attempts - 1,
+        ..target
+    };
+    let seals = |agent: &mut Agent, at: u64, target: Target, outcome: RecoveryOutcome| {
+        let out = agent.turn(
+            at,
+            Inputs {
+                statuses: &[waiting(target, outcome, Some(at))],
+                clock: clock(at),
+                ..Inputs::NONE
+            },
+        );
+        sealed_age(&out).expect("a report")
+    };
+    let refused = RecoveryOutcome::Refused;
+    for (row, of, age) in [
+        ("the nominated attempt", target, Some(ATTEMPT_US)),
+        ("an earlier attempt", earlier, None),
+    ] {
+        let (mut agent, _) = nominated(&records, &[status(1, Phase::Standby)]);
+        at(&mut agent, 50, &[]);
+        assert_eq!(seals(&mut agent, 60, of, refused), age, "{row}");
+    }
+    let mut agent = synced(&records, &[]);
+    assert_eq!(seals(&mut agent, REPORT_US, target, refused), None);
+    let running = seals(&mut agent, 2 * REPORT_US, target, RecoveryOutcome::Running);
+    assert_eq!(running, Some(ATTEMPT_US));
 }
 
 pub(crate) fn unheld_parked(shard: u32) -> Status {
