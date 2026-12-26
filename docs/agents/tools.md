@@ -3024,7 +3024,9 @@ judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
 both figures with their bounds on one line, and exits 0 where both stand within and 1 where either is
-above. Where the two figures stand in two rows of one name and end, the line names the tree as another
+above. `check` and `own` each refuse a record that holds a row of three fields whose end is neither that
+`exit N` nor `signal N` with N from 1 to 64. Where the two figures stand in two rows of one name and end,
+the line names the tree as another
 run's. Its other exits are those of `check`. Both commands open RECORD without waiting and without
 following a link at its last name, read a regular file alone, and refuse one that holds more than the
 receipt verifier's `READ_LIMIT` bytes, each with exit 1. `holds` exits 0 where a process in the hold of DIRECTORY is refused a new file

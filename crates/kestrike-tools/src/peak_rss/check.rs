@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
 use std::os::{
     fd::AsFd,
     unix::{ffi::OsStrExt, fs::OpenOptionsExt},
@@ -25,24 +26,38 @@ pub(super) fn kib(digits: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+fn numbered(end: &str, kind: &str, numbers: RangeInclusive<i32>) -> bool {
+    end.strip_prefix(kind).is_some_and(|digits| {
+        digits
+            .parse()
+            .is_ok_and(|number: i32| numbers.contains(&number) && number.to_string() == digits)
+    })
+}
+
+fn exited(end: &str) -> bool {
+    numbered(end, "exit ", 0..=255)
+}
+
+fn ended(end: &str) -> bool {
+    exited(end) || numbered(end, "signal ", 1..=libc::SIGRTMAX())
+}
+
 fn fields(line: &str) -> Option<(u64, &str, &str)> {
     let (binary, rest) = line.split_once('\t')?;
     let (end, digits) = rest.split_once('\t')?;
-    Some((kib(digits)?, binary, end))
+    let peak = kib(digits)?;
+    ended(end).then_some((peak, binary, end))
 }
 
 fn both(line: &str) -> Option<(u64, Option<u64>, &str, &str)> {
     let (binary, rest) = line.split_once('\t')?;
     let (end, peaks) = rest.split_once('\t')?;
     let Some((tree, own)) = peaks.split_once('\t') else {
-        return Some((kib(peaks)?, None, binary, end));
+        let tree = kib(peaks)?;
+        return ended(end).then_some((tree, None, binary, end));
     };
     let (tree, own) = (kib(tree)?, kib(own)?);
-    let exited = end.strip_prefix("exit ").is_some_and(|code| {
-        code.parse::<u8>()
-            .is_ok_and(|exit| exit.to_string() == code)
-    });
-    (own <= tree && exited).then_some((tree, Some(own), binary, end))
+    (own <= tree && exited(end)).then_some((tree, Some(own), binary, end))
 }
 
 fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
