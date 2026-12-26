@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -102,8 +102,12 @@
   this read did not show: stop here, before any later step of this guide, release `{directory_lock}`, which this
   step holds from its read of `{directory_file}`, with no edit made under it, and escalate to `{escalation_owner}`
   with the shard row ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
-  On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
-  `standby`; wait for enrollment and stop.
+  On a shard of shared reach, no standby, the target's entry reads ended or unenrolled, or the shard row does
+  not read `Protected`: the target is not proven and the owner would resume `standby`, so send nothing. Release
+  `{directory_lock}` with no edit made under it, and only where no submission of this run is unaccounted for
+  (step 2): an enrollment that waits for a new attach under the operator's zone hold needs the hold's clear,
+  which takes that lock ([RB-zone-hold](RB-zone-hold.md) step 1). Wait for enrollment and start step 1 again
+  under a fresh lock.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records.
@@ -113,11 +117,15 @@
 - **Effect:** REVERSIBLE until the transfer write
 - **Precondition:** step 1 on a fresh read. `{directory_lock}` is held from step 1's read of `{directory_file}`
   until this step's decision and its admitted target are recorded, so no drain edit lands between the target's
-  proof and its admission. `holds.operator` reads false in the zone's document. Where it reads true, send no
-  request: under the operator's zone hold the gate refuses it `operator-hold`, since the hold withholds the
-  attach of the moved shard's next standby. Release `{directory_lock}` with no decision to record, since the
+  proof and its admission. `zone_hold` reads `false` in `{directory_file}`, read under that lock by a filter that
+  prints `version` and `zone_hold` alone, and the zone's document reads `holds.operator` false at a
+  `directory_version` equal to that file's `version`. Where either reads true, or the document's version is null
+  or another, send no
+  request: under the operator's zone hold the gate refuses each handoff `operator-hold`, whatever attach the
+  moved shard's next standby holds. Release `{directory_lock}` with no decision to record, since the
   clear of the hold takes that lock ([RB-zone-hold](RB-zone-hold.md) step 1), wait for the clear and start again
-  at step 1.
+  at step 1. The reading spares a request the gate would refuse and fences nothing: the gate refuses a handoff
+  under a hold set behind it.
   A submission of this run is unaccounted for until a read shows its decision or a confirmed non-enqueue
   (Action): while it is queued, or its enqueue result is unknown, a later tick can still admit it. The lock stays
   held while one is unaccounted for, and each release of `{directory_lock}` that this step names applies only
@@ -698,8 +706,9 @@
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
   ([RB-wave](RB-wave.md) step 5). On this tree the enrollment is behind `StandbyGate`. An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
-  attach, as it does behind a `draining` former owner, waits for that standby as
-  [RB-zone-hold](RB-zone-hold.md) step 2 reads its row, and its action stays unreleased until the hold clears.
+  attach, as behind a `draining` former owner where no other eligible host holds a live attach of the active
+  volume, waits for that standby as [RB-zone-hold](RB-zone-hold.md) step 2 reads its row: the hold withholds
+  that attach, and the action stays unreleased while no new standby is enrolled.
 - **Timeout:** `{wave_progress_us}` from the admission of the handoff's action, or of its retry, for the target's
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
   `failover/rollout/gate.rs`). The request's deadline `{handoff_deadline}` bounds the drain alone: it ended at the
@@ -756,7 +765,11 @@
      hold a command sent after the checks below makes the drained host an owner. The hold is shared: the
      controller records no claim for this drain, another drain or a host replacement can rely on the same hold,
      and no step of this drain ends it.
-  2. Take `{directory_lock}`, and keep it through checks 3 to 5, the target proof and the edit.
+  2. Take `{directory_lock}`, and keep it through checks 3 to 5, the target proof and the edit. Under the lock,
+     `zone_hold` reads `false` in `{directory_file}`, by a filter that prints `version` and `zone_hold` alone.
+     Where it reads `true` or cannot be read, make no edit: release the lock, keep the controller's hold on as
+     check 4's wait does, wait for the clear by [RB-zone-hold](RB-zone-hold.md), which takes that lock, and start
+     again at this check. Under a set hold the gate refuses each handoff from the drained host.
   3. Under the lock, every handoff command the controller sent has its decision read: a command with no decision
      read still waits in the loop's queue (`ZoneLoop::command`), and a later tick admits it toward the host after
      the edit.
@@ -764,7 +777,8 @@
      host. Each handoff admitted toward it has verified, or was abandoned with its accounts
      ([RB-emergency-stop](RB-emergency-stop.md) step 4). The readback of the gate's actions reads
      `TBD - BLOCKS EXECUTION`. When an unreleased handoff targets the host, release the lock, keep the hold, wait
-     for that handoff's release and start again at check 2.
+     for that handoff's release and start again at check 2, whose read of `zone_hold` is made again under the
+     lock taken anew.
   5. Under the lock, read the zone's shard records ([reading a store record](README.md#reading-a-store-record)) and
      record which name the host owner and which name it standby.
      Where a record the host owns states single reach (`Reach::Instance` or `Reach::Attached`), or its reach is
