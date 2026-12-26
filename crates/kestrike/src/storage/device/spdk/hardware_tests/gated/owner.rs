@@ -1207,9 +1207,6 @@ fn prepared(
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
             let (record, volume) = records((shard, &holder, namespace), sized);
-            if reach != Reach::Shared {
-                client.admit_single_reach_creates();
-            }
             let seeded = seed(&mut client, (ShardRecord { reach, ..record }, volume))?;
             started(&seeded, false)?;
             (false, seeded, Some(storage))

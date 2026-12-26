@@ -1623,9 +1623,11 @@ record written ahead of this word states no attach: its restart took the rig's b
 
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
-tests, on a thread that holds the kind's label (`assume_label`): a shipped build attaches neither kind.
-A second one stands under the store: `admit_single_reach_creates` opens the create of a single-reach
-shard record, which a shipped client refuses.
+tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
+accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
+authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+switch: the store client's create writes such a record at generation 1 in every build
+(`ShardRecord::creatable`).
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the

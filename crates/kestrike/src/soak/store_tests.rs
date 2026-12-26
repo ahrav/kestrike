@@ -3321,11 +3321,16 @@ fn the_bounded_reader_admits_regular_files_up_to_its_bound() {
     remove(&state);
 }
 
-fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreError> {
+fn second_single_reach_create(
+    state: &Path,
+    reach: Reach,
+    generation: u64,
+) -> Result<(), StoreError> {
     let mut lock = lock(state);
     let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", reach).unwrap();
     let second = ShardRecord {
         shard: Shard::new(SHARD + 1).unwrap(),
+        generation: ShardGeneration::new(generation).unwrap(),
         reach: Reach::Instance,
         ..shard_record(state)
     };
@@ -3333,23 +3338,33 @@ fn second_single_reach_create(state: &Path, reach: Reach) -> Result<(), StoreErr
 }
 
 #[test]
-fn a_store_opened_on_shared_reach_refuses_a_single_reach_create_and_one_on_single_reach_admits_it()
-{
-    let shared = state("create-shared");
+fn a_store_opened_on_either_reach_creates_a_single_reach_record_at_generation_1_and_refuses_one_at_generation_2()
+ {
     let refused = StoreError::Codec(crate::failover::records::CodecError::Version);
-    assert_eq!(
-        second_single_reach_create(&shared, Reach::Shared),
-        Err(refused)
-    );
-    assert_eq!(shard_record(&shared).reach, Reach::Shared);
-    let second = shared.join(STORE_DIR).join(format!("shard-{}", SHARD + 1));
-    assert!(!second.exists(), "the refused create writes no record");
-    remove(&shared);
-
-    let single = state("create-single");
-    assert_eq!(second_single_reach_create(&single, Reach::Instance), Ok(()));
-    assert_eq!(shard_record(&single).reach, Reach::Instance);
-    remove(&single);
+    for (name, reach) in [
+        ("create-shared", Reach::Shared),
+        ("create-single", Reach::Instance),
+    ] {
+        let state = state(name);
+        let second = state.join(STORE_DIR).join(format!("shard-{}", SHARD + 1));
+        assert_eq!(
+            second_single_reach_create(&state, reach, 2),
+            Err(refused),
+            "{reach:?}"
+        );
+        assert!(
+            !second.exists(),
+            "{reach:?}: the refused create writes no record"
+        );
+        assert_eq!(
+            second_single_reach_create(&state, reach, 1),
+            Ok(()),
+            "{reach:?}"
+        );
+        assert!(second.exists(), "{reach:?}: the create wrote its record");
+        assert_eq!(shard_record(&state).reach, reach, "the store's own record");
+        remove(&state);
+    }
 }
 
 /// The opens, reads and changes of one directory and of its immediate entries, from an inotify watch. The watch

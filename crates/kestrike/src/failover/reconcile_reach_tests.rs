@@ -494,6 +494,29 @@ fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
     }
 }
 
+#[test]
+fn create_shard_over_an_absent_record_writes_a_single_reach_record_at_generation_1() {
+    use crate::net::ownership::ShardGeneration;
+    for reach in SINGLE {
+        let store = Shared::new();
+        let single = ShardRecord {
+            reach,
+            generation: ShardGeneration::new(1).unwrap(),
+            ..empty()
+        };
+        let created = provisioner(&store).create_shard(single);
+        assert_eq!(created.map(Read::into_value), Ok(single), "{reach:?}");
+        let stored = store.0.borrow().current(&Key::Shard(sid())).cloned();
+        let bytes = stored.expect("the created record").value;
+        assert_eq!(
+            u16::from_be_bytes([bytes[4], bytes[5]]),
+            4,
+            "{reach:?}: the record's version field"
+        );
+        assert_eq!(ShardRecord::decode(&bytes), Ok(single), "{reach:?}");
+    }
+}
+
 /// CREATE-WITHIN-WRITES keeps `Successor::started` exact: the creation writes no single-reach record at any
 /// generation a successor names, so a clean single-reach record at such a generation is the successor write's.
 #[test]
