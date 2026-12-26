@@ -13,6 +13,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", "c
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 # The binder's tool runner and the shell of the owner's supervisor open
 # their children's process descriptors through `kept_threads::descriptor`.
+# Three `kept_threads::Kept` lists hold thread handles: the soak's output
+# threads, the route-step lock requests that outlast their caller's wait,
+# and the binder's helpers that outlast their bound.
 kept-threads = { path = "../kept-threads" }
 libc = "0.2.189"
 memchr = "2.8.3"

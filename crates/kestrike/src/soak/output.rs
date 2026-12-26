@@ -215,8 +215,9 @@ impl Output for Descriptor {
                 iov_base: part.as_ptr().cast_mut().cast(),
                 iov_len: part.len(),
             };
-            // SAFETY: `vector` names the `part.len()` readable bytes of `part`, and `pwritev2` reads that one
-            // `iovec` and those bytes during the call.
+            // SAFETY: `self.file` supplies a live descriptor, and `vector` names the `part.len()` readable bytes of
+            // `part`, which `pwritev2` reads through that one `iovec` during the call. The `iovec` field takes a
+            // mutable pointer, which `pwritev2` uses only to read from `part`.
             let taken = unsafe {
                 libc::pwritev2(
                     self.file.as_raw_fd(),
@@ -273,8 +274,12 @@ pub(super) trait Sink {
 
 /// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
 /// `SIGTTOU` before its first write and keeps them blocked until exit.
+const OUTLASTED: &str = "an earlier write outlasted its bound";
+
+const UNHEARD: &str = "the writer ended with no result";
+
 pub(super) struct Threaded {
-    records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
+    records: Result<std::sync::mpsc::Sender<(String, Instant)>, &'static str>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
     patience: Duration,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -302,7 +307,7 @@ impl Threaded {
                 }
             })?;
         Ok(Self {
-            records: Some(records),
+            records: Ok(records),
             written,
             patience,
             writer: Some(writer),
@@ -315,13 +320,12 @@ impl Threaded {
     }
 
     pub(super) fn begin(&mut self, record: String) -> std::io::Result<Instant> {
-        let records = (self.records.as_ref())
-            .ok_or_else(|| std::io::Error::other("an earlier write outlasted its bound"))?;
+        let records = (self.records.as_ref()).map_err(|ended| std::io::Error::other(*ended))?;
         let until = Instant::now().checked_add(self.patience).ok_or_else(|| {
             let unbounded = "the write's bound is past the clock's range";
             std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
         })?;
-        let unheard = |_| std::io::Error::other("the writer ended with no result");
+        let unheard = |_| std::io::Error::other(UNHEARD);
         records.send((record, until)).map_err(unheard)?;
         Ok(until)
     }
@@ -350,15 +354,15 @@ impl Threaded {
             Ok(Ok(true)) => Ok(()),
             Ok(Err(error)) => Err(error),
             Ok(Ok(false)) | Err(RecvTimeoutError::Timeout) => {
-                self.records = None;
+                self.records = Err(OUTLASTED);
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     format!("the write did not end within {:?}", self.patience),
                 ))
             }
             Err(RecvTimeoutError::Disconnected) => {
-                self.records = None;
-                Err(std::io::Error::other("the writer ended with no result"))
+                self.records = Err(UNHEARD);
+                Err(std::io::Error::other(UNHEARD))
             }
         }
     }
@@ -366,7 +370,7 @@ impl Threaded {
 
 impl Drop for Threaded {
     fn drop(&mut self) {
-        self.records = None;
+        self.records = Err(UNHEARD);
         WRITERS.keep_and_join_finished(self.writer.take(), kept_threads::forget_payload);
     }
 }

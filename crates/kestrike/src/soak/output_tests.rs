@@ -952,6 +952,37 @@ fn a_pipe_behind_the_sink() {
     assert_eq!(drained(reader), b"record\n");
 }
 
+struct Ending;
+
+impl Write for Ending {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        std::panic::resume_unwind(Box::new(()))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Output for Ending {
+    fn ready(&self, _: Instant) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn a_print_behind_a_thread_that_ended_with_no_result_names_that_end_and_no_earlier_timeout() {
+    let mut out = Threaded::new(Ending, SETTLED).unwrap();
+    for record in ["first\n", "second\n"] {
+        assert_eq!(
+            out.print(record.to_owned())
+                .map_err(|error| error.to_string()),
+            Err("the writer ended with no result".to_owned()),
+            "the print of {record:?}"
+        );
+    }
+}
+
 struct Masked(std::sync::mpsc::Sender<[bool; 3]>);
 
 impl Write for Masked {
