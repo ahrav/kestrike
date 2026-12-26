@@ -3482,9 +3482,20 @@ fn control_a_fallback_that_keeps_the_checkpoint_on_the_first_refusal_fails_each_
         assert!(failure.contains(kept), "{failure}");
         let dropped: Vec<&Row> = swept.rows.iter().filter(|row| row.dropped).collect();
         assert!(!dropped.is_empty(), "{name}");
+        let read = "KEPT: the restart behind the drop read a record that names a checkpoint";
+        let held = "HELD: the restart behind the drop ended short of Live";
+        let mut live = 0;
         for row in dropped {
             assert!(row.marks.iter().any(|mark| mark == kept), "{row:?}");
+            let short = row.marks.iter().any(|mark| mark == held);
+            let named = row.marks.iter().any(|mark| mark == read);
+            assert_ne!(short, named, "{row:?}");
+            live += usize::from(named);
         }
+        assert!(
+            live > 0,
+            "{name}: no restart behind a kept checkpoint reached Live"
+        );
     }
 }
 
