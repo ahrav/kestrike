@@ -3481,6 +3481,33 @@ fn a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action(
         "a handoff of shard 2 from host 2, with the flight at one host under a host cap of two: the gate \
          admits no action beside {MAX_HOSTS} unreleased ones, so a successor's rebuild takes its log"
     );
+
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let row = logged(&world, 1, 1);
+    let restart = |n: usize| Action {
+        id: receipt_id(n),
+        kind: ActionKind::Restart {
+            release: n as u64 + 1,
+            digest: NEW,
+        },
+        ..row
+    };
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    let below = gate.rebuild((1..MAX_HOSTS).map(restart), [], None, world.now_us);
+    assert_eq!((below, gate.unreleased().count()), (Ok(()), MAX_HOSTS - 1));
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let asked = gate.tick(&world.observation(), vec![command]);
+    let mut successor = Gate::new(bounds());
+    let log: Vec<Action> = gate.unreleased().copied().collect();
+    let handed = successor.rebuild(log, [], None, world.now_us);
+    assert_eq!(
+        (pairs(&asked.admitted), gate.unreleased().count(), handed),
+        (vec![(2, 2)], MAX_HOSTS, Ok(())),
+        "one below the bound the same handoff is admitted as the gate's last unreleased action, and a \
+         successor's rebuild takes the log of {MAX_HOSTS} rows"
+    );
 }
 
 #[test]

@@ -1943,6 +1943,27 @@ fn the_first_rebuild_of_a_reopen_reads_its_log_ahead_to_one_row_past_the_bound()
         (Ok(()), vec![action]),
         "the rebuild behind the refusal is still the first, and ends the row its log leaves out"
     );
+
+    let unreported = Action {
+        seen: None,
+        ..action
+    };
+    let mut read = 0;
+    let malformed = std::iter::once(unreported)
+        .chain(std::iter::repeat_n(action, 2 * bound - 1))
+        .inspect(|_| read += 1);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let refused = gate.rebuild(malformed, [], None, world.now_us);
+    assert_eq!(
+        (refused, read, unreleased_rows(&gate)),
+        (
+            Err(RebuildError::Malformed(unreported.id)),
+            bound + 1,
+            vec![action, row]
+        ),
+        "a log past the bound whose first row holds no admission report is read as far, refuses for that \
+         row, and the refusal ends no row"
+    );
 }
 
 #[test]
