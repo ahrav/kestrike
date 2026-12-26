@@ -1312,7 +1312,7 @@ pub(crate) fn replay_within(
 
 fn took(writes: &[Stated]) -> Vec<Taken> {
     let took = |(number, write): (usize, &Stated)| {
-        (!matches!(write.fate, Fate::Refused)).then(|| Taken {
+        (!matches!(write.fate, Fate::Refused)).then_some(Taken {
             range: (write.start, write.len as u32),
             number,
             done: write.done,
