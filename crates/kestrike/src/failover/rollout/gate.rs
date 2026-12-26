@@ -236,6 +236,8 @@ pub enum ActionKind {
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
 /// `saved` holds whether the record at admission named a checkpoint; a retry keeps its parent's `true`.
+/// `Gate::handoff` sets `saved` true for every transfer.
+/// `Gate::grade_all` sets a restart's `saved` true once `named_ahead` holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
     pub id: ExitOperation,
