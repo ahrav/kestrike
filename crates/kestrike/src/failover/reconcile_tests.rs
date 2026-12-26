@@ -11515,7 +11515,10 @@ fn a_first_record_removes_the_one_gone_entry_that_leaves_two_marks_their_rows() 
     assert_eq!(record_the_standby(&store, &listing), Ok(()));
     let after = stored_volume(&store, held.volume);
     assert_eq!(after.events.len(), MAX_EVENTS);
-    assert!(after.event(on_stray).is_some(), "the first gone entry stays");
+    assert!(
+        after.event(on_stray).is_some(),
+        "the first gone entry stays"
+    );
     assert_eq!(after.event(on_theirs), None, "the second gone entry leaves");
     assert!(fence_room_behind(&after, &listing));
 }
