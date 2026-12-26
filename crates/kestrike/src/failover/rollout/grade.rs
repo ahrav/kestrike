@@ -6,6 +6,7 @@ use crate::failover::report::{
     RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
+use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
@@ -147,8 +148,9 @@ pub(crate) fn graded(
 /// - It is a transfer's target and serves while the record stands one attempt above the admitted count. The planned
 ///   transfer writes that tenure unactivated and the target serves from its own bump one higher, so service there
 ///   is the standby's takeover whatever kind the entry reports. A restart's own bump ends on that count, so service
-///   there names no takeover by a restart's host. An entry that a park or a hold kept there is no service
-///   ([`VolumeEntry::in_service`]) and reads by its kind alone.
+///   there names no takeover by a restart's host. The state is read whatever phase the entry reports: on that
+///   tenure it is a witness of past service, which a park behind it keeps, and present service
+///   ([`VolumeEntry::in_service`]) is not what this reading asks.
 ///
 /// Elsewhere the kind is the only reading: an entry that reports no kind, or the kind of a restart the serving host
 /// ran after its takeover, grades as the action's serving host does.
@@ -160,7 +162,8 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
         }
         ActionKind::Transfer { .. } => {
             let written = Some(record.attempts) == attempts.checked_add(1);
-            entry.recovery.kind == Some(RecoveryKind::Takeover) || (written && entry.in_service())
+            entry.recovery.kind == Some(RecoveryKind::Takeover)
+                || (written && entry.serving == Some(Serving::Serving))
         }
     };
     reading

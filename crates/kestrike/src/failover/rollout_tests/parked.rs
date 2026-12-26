@@ -1,10 +1,11 @@
 //! A parked or held owner's kept entry is no present service to the grader.
 //!
 //! A parked status keeps the entry of the tenure that ended, with the serving state its last turn left, so an entry
-//! can read `Serving` behind the phase `Parked` or `Held`. The grader holds no basic evidence on such an entry and
-//! reads no takeover of a transfer's target from its serving state. An entry that reports no phase, or the serving
-//! phase, reads as its serving state does. The gate's own refusals of such an entry are rows of the admission table
-//! in `gate` and of the move table in `host_move`.
+//! can read `Serving` behind the phase `Parked` or `Held`. The grader holds no basic evidence on such an entry: it
+//! states no present service. The grader's reading of a takeover by a transfer's target asks what the written
+//! tenure did, so there the kept serving state still names the takeover. An entry that reports no phase, or the
+//! serving phase, reads as its serving state does. The gate's own refusals of such an entry are rows of the
+//! admission table in `gate` and of the move table in `host_move`.
 
 use super::host_move::{host_move, ownerless};
 use super::rules::{gate_with, handoff, taken_over_by_target};
@@ -52,15 +53,17 @@ fn a_completed_restart_whose_entry_is_parked_or_held_holds_no_basic_evidence() {
     assert_eq!(graded, phases.map(|phase| (phase, Grade::Inconclusive)));
 }
 
-/// A transfer's target whose entry at the tenure the transfer wrote is parked or held does not serve there. The
-/// grader reads no takeover from that entry's serving state, so the grade follows the recovery kind alone. An entry
-/// of kind `restart` grades inconclusive: the gate halts on nothing and keeps the slot. An entry of kind `takeover`
-/// halts as a takeover with the slot kept, as it does under every phase and under none.
+/// A transfer's target whose entry at the tenure the transfer wrote is parked or held is read for a takeover as an
+/// entry of any phase is: by its serving state there or by its recovery kind. An entry that reads serving halts as
+/// a takeover with the slot kept, also with the kind `restart`, since the planned transfer's target cannot have
+/// served on that tenure. An entry that holds no serving state halts only with the kind `takeover`; with the kind
+/// `restart` it grades inconclusive, and the gate halts on nothing and keeps the slot.
 #[test]
-fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_recovery_kind_alone()
+fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_serving_state_or_its_kind()
  {
     use RecoveryKind::{Restart, Takeover};
     let takeover = Reason::Takeover;
+    let served = Some(Serving::Serving);
     let waiting = (Grade::Inconclusive, (State::Verifying, None, None), 1);
     let halted = (
         Grade::Unhealthy(takeover),
@@ -68,18 +71,21 @@ fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_take
         1,
     );
     let cases = [
-        (Phase::Parked, Restart, waiting),
-        (Phase::Held, Restart, waiting),
-        (Phase::Parked, Takeover, halted),
-        (Phase::Held, Takeover, halted),
+        (Phase::Parked, served, Restart, halted),
+        (Phase::Held, served, Restart, halted),
+        (Phase::Parked, None, Restart, waiting),
+        (Phase::Held, None, Restart, waiting),
+        (Phase::Parked, None, Takeover, halted),
+        (Phase::Held, None, Takeover, halted),
     ];
-    let read = cases.map(|(phase, kind, _)| {
+    let read = cases.map(|(phase, serving, kind, _)| {
         let (mut world, mut gate, action) = target_at_the_written_tenure(Some(phase), kind);
+        world.entry(1).serving = serving;
         let graded = grade(&action, &world.observation(), &bounds());
         let ticked = tick(&mut gate, &mut world, Vec::new());
         let kept = gate.unreleased().count();
         let ticked = (ticked.state, ticked.reason, gate.halt());
-        (phase, kind, (graded, ticked, kept))
+        (phase, serving, kind, (graded, ticked, kept))
     });
     assert_eq!(read, cases);
 }

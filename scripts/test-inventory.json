@@ -1380,7 +1380,7 @@
             "failover::rollout::tests::baseline::a_kept_baseline_s_shard_that_reads_another_owner_for_one_tick_under_a_halt_halts_behind_the_resume",
             "failover::rollout::tests::parked::a_completed_restart_whose_entry_is_parked_or_held_holds_no_basic_evidence",
             "failover::rollout::tests::parked::a_target_that_served_at_the_tenure_the_transfer_wrote_and_then_parked_halts_as_a_takeover_and_refuses_a_first_move",
-            "failover::rollout::tests::parked::a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_recovery_kind_alone",
+            "failover::rollout::tests::parked::a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_serving_state_or_its_kind",
             "failover::rollout::tests::parked::an_owner_entry_with_no_phase_or_the_serving_phase_reads_as_its_serving_state_does",
             "failover::rollout::tests::refused::a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows",
             "failover::rollout::tests::reopen::a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_its_target_s_ownership_on_the_next_tick",
