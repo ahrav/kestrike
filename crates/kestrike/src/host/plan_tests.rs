@@ -225,11 +225,7 @@ struct Composed {
 
 impl Composed {
     fn of(kind: DeviceKind) -> Self {
-        Self::sized(&configured(), kind)
-    }
-
-    fn sized(config: &Config, kind: DeviceKind) -> Self {
-        Self::over(config, &mapped(kind))
+        Self::over(&configured(), &mapped(kind))
     }
 
     fn over(config: &Config, entry: &NvmeBinding) -> Self {
@@ -2279,7 +2275,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         plan,
         storage,
         arena,
-    } = Composed::sized(&sized(917_504), DeviceKind::Nvme);
+    } = Composed::over(&sized(917_504), &mapped(DeviceKind::Nvme));
     let bytes = configured().volume_bytes;
     let config = SimConfig {
         seed: 7,
@@ -2344,20 +2340,23 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         &mut EngineBudget::new(BUDGET),
     );
     let volume = volume.map_err(|(error, _)| error).expect("a cold attach");
-    let caps = plan.owner(&storage).expect("the plan's caps");
-    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, 2);
-    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
     let dataplane = plan.dataplane();
     let peers = dataplane.peers.len();
+    let clients = u16::try_from(peers).unwrap();
+    let caps = plan.owner(&storage).expect("the plan's caps");
+    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, clients);
+    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
     let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
     let native = 2 * PacketMempool::ARENA_CHARGE
         + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
         + Addressing::charge(peers).unwrap()
         + peers * size_of::<Station>()
         + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
-    let beside = arena.config().charge() + native + endpoint + side.used();
-    assert!(full + beside <= BUDGET, "{full} + {beside}");
-    assert!(past + beside > BUDGET, "{past} + {beside}");
+    let ahead = arena.config().charge() + native;
+    let (full, past) = (ahead + full + endpoint, ahead + past + endpoint);
+    assert!(full + side.used() <= BUDGET, "{full} + {}", side.used());
+    assert!(past <= BUDGET, "the attach and the endpoint fit: {past}");
+    assert!(past + side.used() > BUDGET, "{past} + {}", side.used());
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
