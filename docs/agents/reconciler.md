@@ -147,7 +147,8 @@ version word is answered ahead of the parse.
   document, a line and a document of one run belong together where the two
   numbers are equal, wherever the line stands in the journal; a tick whose
   publish or whose closing clock read failed prints the line of a failed
-  check or read and can leave no document. The loop keeps the
+  check, a failed read or a refusal without a status line and can leave no
+  document. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
