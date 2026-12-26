@@ -369,6 +369,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         Ok(host)
     };
+    // The refusal quotes the value and states the form, so a digest in
+    // capitals, cut short or behind `sha256:` is told from a wrong name.
+    let digest = |build: &str| match crate::file::is_sha256(build) {
+        true => Ok(()),
+        false => Err(format!(
+            "--build {build:?} is not a build's SHA-256, 64 lowercase hexadecimal digits"
+        )),
+    };
     let interval = |default: u64| {
         let interval = number("--interval", default)?;
         if (1..=crate::assignment::SECONDS_MAX).contains(&interval) {
@@ -405,9 +413,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }),
         Kind::Retire => {
             let build = text("--build")?;
-            if !crate::file::is_sha256(&build) {
-                return Err("--build takes a build's SHA-256".into());
-            }
+            digest(&build)?;
             let disposal = match (
                 values.get("--root"),
                 values.get("--finding"),
@@ -443,12 +449,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         })),
         Kind::Report => {
             let build = values.get("--build").map(|build| (*build).to_owned());
-            if build
-                .as_deref()
-                .is_some_and(|build| !crate::file::is_sha256(build))
-            {
-                return Err("--build takes a build's SHA-256".into());
-            }
+            build.as_deref().map_or(Ok(()), digest)?;
             Ok(Command::Report {
                 bucket: bucket()?,
                 build,
@@ -639,6 +640,29 @@ mod tests {
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1 --dispositions 0",
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
+        }
+    }
+
+    /// The refusal of a `--build` quotes what it read and states the form,
+    /// so a digest in capitals or a digit short, which reads as a SHA-256
+    /// to the eye, shows what it lacks.
+    #[test]
+    fn a_refused_build_is_quoted_with_the_form_it_lacks() {
+        let capitals = "B".repeat(64);
+        let short = "b".repeat(63);
+        for (line, build) in [
+            ("retire --state /s --build latest".to_owned(), "latest"),
+            ("report --bucket sims --build latest".to_owned(), "latest"),
+            (format!("retire --state /s --build {capitals}"), &*capitals),
+            (format!("report --bucket sims --build {short}"), &*short),
+        ] {
+            assert_eq!(
+                parse(&args(&line)),
+                Err(format!(
+                    "--build \"{build}\" is not a build's SHA-256, 64 lowercase hexadecimal digits"
+                )),
+                "{line}"
+            );
         }
     }
 
