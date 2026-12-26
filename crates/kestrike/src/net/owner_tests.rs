@@ -1251,9 +1251,11 @@ fn transfer_twice(
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+    // The premature return takes the gate of `drive_gated`, and so does the at-delivery schedule it is compared with, so that the pair differs in the mode alone. Under a delayed schedule the link holds every reference, and the client polls every turn.
+    let gated = !matches!(release, Some(super::link::TxRelease::Delayed(_)));
     match release {
         Some(release) => net.borrow_mut().set_tx_release(release),
-        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the one writer of a returned source is the simulated disk, whose write slice ends inside the disk's own call, on this thread, so every write is ordered with the link's reads. The fixture calls neither `peek` nor `retain`, so the link reads a returned source only in the client's receive. `open` polls the client ahead of the first GET, when no retained piece was sent and no returned source is queued. From the first GET on, `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read, and its two `done` callbacks poll nothing: one takes fragments already received and reads outcomes and counters, the other does nothing. The fixture's receives post from its two receive pools, which are arenas of their own.
+        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the one writer of a returned source is the simulated disk, whose write slice ends inside the disk's own call, on this thread, so every write is ordered with the link's reads. The fixture calls neither `peek` nor `retain`, so the link reads a returned source only in the client's receive. `open` polls the client ahead of the first GET, when no retained piece was sent and no returned source is queued. From the first GET on, `drive_gated`, whose gate this arm sets, polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read, and its two `done` callbacks poll nothing: one takes fragments already received and reads outcomes and counters, the other does nothing. The fixture's receives post from its two receive pools, which are arenas of their own.
         None => unsafe { net.borrow_mut().set_tx_release_premature() },
     }
     let published = [
@@ -1275,7 +1277,7 @@ fn transfer_twice(
             &mut client,
             &mut owner,
             &control,
-            (&nets[0], &buffers),
+            (&nets[0], &buffers, gated),
             turn,
             60_000,
             |client| {
@@ -1301,7 +1303,7 @@ fn transfer_twice(
                 &mut client,
                 &mut owner,
                 &control,
-                (&nets[0], &buffers),
+                (&nets[0], &buffers, gated),
                 turn,
                 1,
                 |_| false,
@@ -1331,12 +1333,12 @@ fn transfer_twice(
     }
 }
 
-/// [`drive`] for [`transfer_twice`], with its one client and one link. The round's client action polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return that poll's receive reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn, and every schedule of the fixture takes the same round. `done` runs behind each round with no custody check: it must neither poll the client nor read a queued entry through the link.
+/// [`drive`] for [`transfer_twice`], with its one client and one link. Where `gated` is unset the round is the one [`drive`] turns. Where it is set, the round's client action polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return that poll's receive reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn. `done` runs behind each round with no custody check: it must neither poll the client nor read a queued entry through the link.
 fn drive_gated<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     owner: &mut TestOwner<'_, '_, '_>,
     control: &SimControl,
-    (net, buffers): (&Rc<RefCell<Net<'_>>>, &BufferArena<TestPlatform>),
+    (net, buffers, gated): (&Rc<RefCell<Net<'_>>>, &BufferArena<TestPlatform>, bool),
     start: u64,
     turns: u64,
     mut done: impl FnMut(&mut Client<'m, LinkEnd<'m>>) -> bool,
@@ -1347,7 +1349,7 @@ fn drive_gated<'m>(
             let mut advance = || net.borrow_mut().advance(turn);
             let mut poll = || {
                 let custody = buffers.report(crate::storage::PoolKind::ReadResponse);
-                if custody.storage == 0 && custody.quarantined == 0 {
+                if !gated || (custody.storage == 0 && custody.quarantined == 0) {
                     let _ = client.poll(now);
                 }
             };
