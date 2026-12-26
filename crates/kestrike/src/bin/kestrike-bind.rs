@@ -999,6 +999,12 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                        where that build refuses a record of another owner's directory, release \
                        nothing and escalate with this output to the owner of the host's bindings";
     let others_too = "--other-state-dir for each other owner's state directory";
+    // A release that named its volume compared none with a record of another format, and
+    // another build's release knows no expected volume, so this remedy names no build.
+    let named = release && arguments.volume.is_some();
+    let uncompared = "the release compared no volume with the one --volume named: leave each \
+                      record in place, run no release of it with this build or with another, \
+                      and escalate with this output to the owner of the host's bindings";
     match error {
         MappingsError::Version => match (release, arguments.others.is_empty()) {
             (true, true) => Slip::of(
@@ -1035,7 +1041,14 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                 ),
             ),
             (false, true) => None,
-        },
+        }
+        .map(|slip| match named {
+            true => Slip {
+                remedy: uncompared.to_owned(),
+                ..slip
+            },
+            false => slip,
+        }),
         MappingsError::Instance if release => Slip::of(
             format!(
                 "the record {record} holds another instance ID than \
