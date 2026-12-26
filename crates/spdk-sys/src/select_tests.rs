@@ -4234,7 +4234,9 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
     let root = &tree.0;
     let (stub, startup) = (root.join("stub"), root.join("startup"));
     std::fs::create_dir(&stub).unwrap();
-    std::fs::write(&startup, "declare -i group\nsleep 20 > /dev/null 2>&1 &\n").unwrap();
+    let child = "case ${BASH_EXECUTION_STRING-} in source*) sleep 120 > /dev/null 2>&1 &\n\
+                 echo $! > \"$TMPDIR/words/child\" ;; esac\n";
+    std::fs::write(&startup, std::format!("declare -i group\n{child}")).unwrap();
     let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
     build_stubs(
         &stub,
@@ -4246,13 +4248,20 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
         let dir = root.join(case);
         let prefix = dir.join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
-        let began = std::time::Instant::now();
         let start = Start {
             variables,
             ..Start::plain()
         };
         let built = built_under(root, &dir, &prefix, None, &start, "TERM");
-        let took = began.elapsed();
+        let child = read_if_present(&dir.join("child")).unwrap_or_default();
+        let child = child.trim();
+        let stat = Path::new("/proc").join(child).join("stat");
+        let stat = read_if_present(&stat).filter(|_| !child.is_empty());
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let runs = state.is_some_and(|(_, state)| !state.starts_with('Z'));
+        if !child.is_empty() {
+            let _ = Command::new("kill").arg(child).status();
+        }
         if unlisted(root, &built.stderr) {
             return;
         }
@@ -4263,9 +4272,10 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
             built.stderr
         );
         assert_eq!(built.code, Some(7), "{case}: {}", built.stderr);
-        assert!(
-            took < std::time::Duration::from_secs(10),
-            "{case}: the build ended {took:?} behind its start, behind a child of the startup file"
+        assert_eq!(
+            runs,
+            case == "integer",
+            "{case}: the build's end waits for the child of the startup file, `{child}`"
         );
         assert!(
             entries(&prefix).is_empty(),
