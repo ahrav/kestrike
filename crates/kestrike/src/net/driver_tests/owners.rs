@@ -2375,7 +2375,7 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
     });
 }
 
-/// A send that one endpoint's link refuses holds no INVALIDATE of another endpoint. Two slots list one endpoint each, and both owners serve. Slot 0's owner then takes no turn, and 64 invalidates of slot 0's key, each under an interval of its own, fill its link. An invalidate of slot 0's key, two of slot 1's keys and a second of slot 0's key are submitted in that order. The turn behind them leaves the first unsent, which endpoint 0's link refuses, sends the two of slot 1, whose link has room, in submit order, the earlier under the lower request field of endpoint 1's client, and leaves the last waiting; the two end `Acknowledged` by endpoint 1 while slot 0's owner still takes no turn. One stop for a whole pass, set by endpoint 0's refusal, leaves the invalidates of slot 1 unsent in that turn and in each turn in which the first still waits.
+/// A send that one endpoint's link refuses holds no INVALIDATE of another endpoint. Two slots list one endpoint each, and both owners serve. Slot 0's owner then takes no turn, and 64 invalidates of slot 0's key, each under an interval of its own, fill its link. An invalidate of slot 0's key, two of slot 1's keys and a second of slot 0's key are submitted in that order. The turn behind them leaves the first unsent, which endpoint 0's link refuses, sends the two of slot 1, whose link has room, in submit order, the earlier under the lower request field of endpoint 1's client, and leaves the last waiting, held back with no send offered: endpoint 0's link refuses one send in that turn. The two end `Acknowledged` by endpoint 1 while slot 0's owner still takes no turn. One stop for a whole pass, set by endpoint 0's refusal, leaves the invalidates of slot 1 unsent in that turn and in each turn in which the first still waits. A lift that cleared an endpoint's mark with the stops for the engine's room, which each INVALIDATE endpoint 1's link took makes, has the last invalidate offered as well, and endpoint 0's link refuses two sends.
 #[test]
 fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another_endpoint() {
     owners_of(72, 0x570C, &two_slots(), 2, 2, |mut scene| {
@@ -2400,12 +2400,18 @@ fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another
         let refused = scene.submit(key(100), own(64), &[], 400_000);
         let others = [101, 103].map(|n| scene.submit(key(n), own(0), &[], 400_000));
         let behind = scene.submit(key(100), own(65), &[], 400_000);
-        let now = scene.now();
+        let refusals = |scene: &Owners<'_>| scene.cells[0].net.borrow().report(1).full;
+        let (now, refused_before) = (scene.now(), refusals(&scene));
         scene.round();
         assert_eq!(
             [refused, others[0], others[1], behind].map(|id| scene.driver.admitted_us(id)),
             [None, Some(now), Some(now), None],
             "the turn behind an INVALIDATE that endpoint 0's link refuses and two of endpoint 1's slot"
+        );
+        assert_eq!(
+            refusals(&scene) - refused_before,
+            1,
+            "the sends endpoint 0's full link refused in that turn: the first invalidate's alone"
         );
         let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
         assert_eq!(
