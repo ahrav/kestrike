@@ -3855,6 +3855,7 @@ where
         holder,
         shard,
         run,
+        ended: None,
         status,
         recovery: *recovery,
         tries: tries.get(),

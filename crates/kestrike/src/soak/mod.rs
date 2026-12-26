@@ -1688,6 +1688,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
+    /// A fill open at the close ends aborted and unpublished on either basis.
     ///
     /// The final poll lets a `Report` collected during quiescence inform the withdrawal check.
     /// For a `drained` run, `close` processes all collected terminals before the verdict.

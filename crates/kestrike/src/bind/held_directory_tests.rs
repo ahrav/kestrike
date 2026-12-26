@@ -200,6 +200,7 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     fs::rename(&held_at, &aside).unwrap();
     fs::create_dir(&held_at).unwrap();
     fs::write(held_at.join("record"), b"the stand-in's record").unwrap();
+    fs::write(held_at.join("stand-in-only"), b"").unwrap();
 
     let names = held.names().unwrap();
     let length = held.link_metadata(OsStr::new("record")).unwrap().len();
@@ -221,6 +222,52 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     assert_eq!(moved, b"the held directory's record");
     assert_eq!((is_aside, is_named, left), (true, false, 0));
     assert_eq!(stand_in, b"the stand-in's record");
+}
+
+#[test]
+fn a_bounded_listing_returns_the_names_at_its_limit_and_refuses_one_name_past_it() {
+    let dir = scratch("bounded-listing");
+    for name in ["kept-1", "kept-2", "dropped"] {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+    let held = HeldDirectory::open(&dir).unwrap();
+    let listed = |limit: usize| {
+        let mut calls = 0;
+        let names = held.names_within(limit, |name| {
+            calls += 1;
+            name.starts_with(b"kept")
+        });
+        let names = names.map(|mut names| {
+            names.sort();
+            names
+        });
+        (
+            names.map_err(|error| (error.kind(), error.to_string())),
+            calls,
+        )
+    };
+    let seen = [4, 3, 2, 0].map(listed);
+    fs::remove_dir_all(dir).unwrap();
+    let names = vec![
+        std::ffi::OsString::from("kept-1"),
+        std::ffi::OsString::from("kept-2"),
+    ];
+    let past = |limit: usize| {
+        Err((
+            ErrorKind::Other,
+            format!("the listing holds more than {limit} entries"),
+        ))
+    };
+    assert_eq!(
+        seen,
+        [
+            (Ok(names.clone()), 3),
+            (Ok(names), 3),
+            (past(2), 2),
+            (past(0), 0)
+        ],
+        "(the listing of three entries, the calls of its filter) under a limit of four, three, two and no names"
+    );
 }
 
 #[test]

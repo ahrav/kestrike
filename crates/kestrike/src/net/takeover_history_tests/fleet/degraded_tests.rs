@@ -4950,6 +4950,18 @@ fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so
     assert_eq!(early, lapsed);
 }
 
+/// For `VolumeImpaired`, each fails by the rule's text at s9: s9's span closed by a heal; the open span moved to
+/// another shard; and the firing of s9's impairment taken out of the hosts' log and of the driver's log of
+/// firings, so the script's rounds impair nothing. A firing the three records do not agree on fails F5 the same:
+/// its row taken out of the driver's log of firings alone, the round moved one late in the hosts' log alone, and
+/// the round moved in the driver's log of firings as well, which leaves that log out of round order behind the
+/// loss that fired with the impairment. A firing later than its trigger's round that both logs hold in order is
+/// bound, as a boundary sampled late fires a drawn round's episodes: with the impairment and the loss both one
+/// round late in both logs, the faults at the end still hold s9's impairment.
+///
+/// For `CorrelatedHold`, with s10 ended unserved under the hold its log entered: the hold the release cleared
+/// fails at s10, and so does the same report with the release taken out of the volume log and s10's receipt
+/// rewritten held and unreleased, because the script releases s10's hold.
 #[test]
 fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control()
 {
@@ -4973,43 +4985,32 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
         (&volumes.lost, &volumes.cleared),
         (&vec![LOST], &vec![LOST])
     );
-    let ended = [(BESIDE, Some(Blocker::VolumeImpaired))];
     assert_eq!(unserved(&report), []);
-    assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
-    let served = report;
-    let mut report = served.clone();
-    let beside = (report.evidence.settled.iter_mut()).find(|of| of.shard.get() == BESIDE);
-    let beside = beside.expect("s9's settle state");
-    assert_eq!(
-        (beside.served, beside.blocker),
-        (true, Some(Blocker::VolumeImpaired))
-    );
-    beside.served = false;
-    assert_eq!(unserved(&report), ended);
-    assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
-
-    let kept = planted(config, Plant::BlockerKept, BESIDE - 1);
-    assert_eq!(unserved(&kept), []);
-    assert_eq!(kept.volumes.impaired, served.volumes.impaired);
-    assert_eq!(excused(&kept, |_| {}), (None, Verdict::Pass));
-    assert_eq!(hosts::expected(&kept), Verdict::Pass);
-    assert_eq!(kept.credit(), Verdict::Unrun(HOSTILE));
+    let mut unserved_copy = report.clone();
+    let settled = &mut unserved_copy.evidence.settled[BESIDE as usize - 1];
+    assert_eq!(settled.shard.get(), BESIDE);
+    (settled.served, settled.blocker) = (false, Some(Blocker::VolumeImpaired));
+    let ended = [(BESIDE, Some(Blocker::VolumeImpaired))];
+    assert_eq!(unserved(&unserved_copy), ended);
+    assert_eq!(excused(&unserved_copy, |_| {}), (None, Verdict::Pass));
 
     let fails = |at: &str| {
         let lapsed = Verdict::Fail(unexcused, at.to_owned());
         (Some(lapsed.clone()), lapsed)
     };
     let end = report.degraded.end;
-    let healed = excused(&report, |r| r.volumes.impaired[standing].2 = Some(end));
+    let healed = excused(&unserved_copy, |r| {
+        r.volumes.impaired[standing].2 = Some(end)
+    });
     assert_eq!(healed, fails("shard 9 VolumeImpaired"));
-    let elsewhere = excused(&report, |r| r.volumes.impaired[standing].0 = LOST);
+    let elsewhere = excused(&unserved_copy, |r| r.volumes.impaired[standing].0 = LOST);
     assert_eq!(elsewhere, fails("shard 9 VolumeImpaired"));
     let beside = Action::Impair(BESIDE as usize - 1);
     let mut script = report.cycles.script.iter();
     let episode = script.position(|(action, ..)| *action == beside);
     let episode = episode.expect("the impairment beside the loss");
     assert_eq!(report.end_faults().impaired, BTreeSet::from([BESIDE]));
-    let unfired = excused(&report, |r| {
+    let unfired = excused(&unserved_copy, |r| {
         r.hosts.fired[episode] = None;
         r.degraded
             .firings
@@ -5017,7 +5018,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     });
     assert_eq!(unfired, fails("shard 9 VolumeImpaired"));
     // The firing's row taken out of the driver's log of firings alone.
-    let (_, unwitnessed) = excused(&report, |r| {
+    let (_, unwitnessed) = excused(&unserved_copy, |r| {
         r.degraded
             .firings
             .retain(|firing| firing.episode != episode);
@@ -5025,9 +5026,9 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(unwitnessed, fails("shard 9 VolumeImpaired").1);
     // The firing moved one round late in the hosts' log alone, then in the driver's log of firings as well.
     let late = report.hosts.fired[episode].expect("the impairment fired") + 1;
-    let (_, unlogged) = excused(&report, |r| r.hosts.fired[episode] = Some(late));
+    let (_, unlogged) = excused(&unserved_copy, |r| r.hosts.fired[episode] = Some(late));
     assert_eq!(unlogged, fails("shard 9 VolumeImpaired").1);
-    let unordered = excused(&report, |r| {
+    let unordered = excused(&unserved_copy, |r| {
         r.hosts.fired[episode] = Some(late);
         let mut firings = r.degraded.firings.iter_mut();
         let firing = firings.find(|firing| firing.episode == episode);
@@ -5036,7 +5037,7 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
     assert_eq!(unordered.1, fails("shard 9 VolumeImpaired").1);
     // The drawn round's two episodes, the impairment and the loss, one round late in both logs, as a boundary
     // sampled late fires them: the driver's log stays in round order and the trigger's round lies before it.
-    let mut delayed = report.clone();
+    let mut delayed = unserved_copy.clone();
     for of_round in [episode, episode + 1] {
         assert_eq!(delayed.hosts.fired[of_round], Some(late - 1));
         delayed.hosts.fired[of_round] = Some(late);

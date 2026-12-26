@@ -267,27 +267,18 @@ pub(crate) struct Scripted {
 }
 
 pub(crate) fn scripted(supervisor: Arc<dyn Supervisor>) -> (Watchdog, Scripted) {
-    scripted_for(DEADLINE, supervisor)
-}
-
-/// [`scripted`] with a deadline of `deadline`, which starts at reading zero of the scripted clock.
-pub(crate) fn scripted_for(
-    deadline: Duration,
-    supervisor: Arc<dyn Supervisor>,
-) -> (Watchdog, Scripted) {
     let script = Arc::new(Script::default());
-    let watchdog = Watchdog::arm_with(deadline, supervisor, script.clone()).unwrap();
+    let watchdog = Watchdog::arm_with(DEADLINE, supervisor, script.clone()).unwrap();
     let shared = watchdog.shared();
     let scripted = Scripted {
         script,
         shared,
-        deadline,
+        deadline: DEADLINE,
     };
     (watchdog, scripted)
 }
 
-/// [`scripted_for`] with the worker started idle: the deadline starts at the scripted clock's reading when
-/// [`Reserved::begin`] runs.
+/// The worker starts idle. [`Reserved::begin`] measures `deadline` from the scripted clock's reading at the call.
 pub(crate) fn reserved_for(
     deadline: Duration,
     supervisor: Arc<dyn Supervisor>,
@@ -359,7 +350,7 @@ impl Scripted {
 }
 
 #[test]
-fn a_disarm_before_the_deadline_joins_the_worker_without_containment() {
+fn a_drop_before_the_deadline_joins_the_worker_without_containment() {
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
     assert!(!watchdog.expired());
@@ -511,7 +502,7 @@ fn a_disarm_call_ends_a_deadline_it_finds_running_and_reports_an_expiry_the_work
 fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once() {
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
-    script.advance(DEADLINE);
+    script.cross(&watchdog.shared(), DEADLINE);
     assert!(!watchdog.expired(), "the worker published no expiry");
     assert_eq!(watchdog.disarm(), Disarm::Expired);
     assert!(watchdog.expired(), "the checkpoint published the expiry");
@@ -544,7 +535,7 @@ fn a_due_check_leaves_a_running_deadline_armed_and_latches_one_at_its_bound() {
 
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
-    script.advance(DEADLINE);
+    script.cross(&watchdog.shared(), DEADLINE);
     assert!(!watchdog.expired(), "the worker published no expiry");
     assert!(watchdog.due(), "the check latched the expiry");
     assert!(watchdog.expired(), "the check published the expiry");
@@ -598,9 +589,11 @@ fn a_reserved_worker_idles_until_its_begin_and_times_a_full_deadline_from_that_r
 
 #[test]
 fn a_checkpoint_measures_a_deadline_from_a_begin_at_a_later_clock_reading() {
-    for (short, decided) in [
-        (Duration::from_nanos(1), Disarm::Ended),
-        (Duration::ZERO, Disarm::Expired),
+    for (short, decided, checked) in [
+        (Duration::from_nanos(1), Disarm::Ended, true),
+        (Duration::ZERO, Disarm::Expired, true),
+        (Duration::from_nanos(1), Disarm::Ended, false),
+        (Duration::ZERO, Disarm::Expired, false),
     ] {
         let script = Arc::new(Script::default());
         let observer = Observer::new(None);
@@ -614,12 +607,16 @@ fn a_checkpoint_measures_a_deadline_from_a_begin_at_a_later_clock_reading() {
             !watchdog.due(),
             "a deadline begun at three bounds on the clock has its whole bound left"
         );
-        script.advance(DEADLINE * 4 - short);
-        assert_eq!(watchdog.due(), decided == Disarm::Expired, "{short:?}");
-        assert_eq!(watchdog.disarm(), decided, "{short:?}");
+        script.cross(&watchdog.shared(), DEADLINE * 4 - short);
+        if checked {
+            let due = decided == Disarm::Expired;
+            assert_eq!(watchdog.due(), due, "{short:?}");
+            assert_eq!(watchdog.expired(), due, "{short:?}: the check's own latch");
+        }
+        assert_eq!(watchdog.disarm(), decided, "{short:?} {checked}");
         drop(watchdog);
         let contained = usize::from(decided == Disarm::Expired);
-        assert_eq!(observer.entries(), contained, "{short:?}");
+        assert_eq!(observer.entries(), contained, "{short:?} {checked}");
     }
 }
 
@@ -769,10 +766,8 @@ fn a_disarm_of_a_latched_expiry_returns_behind_the_containment_s_return() {
     }
 }
 
-/// The production timer: a short deadline expires and contains within the
-/// bound, and a long one disarms within the bound.
 #[test]
-fn the_monotonic_timer_expires_a_short_deadline_and_disarms_a_long_one_within_bounds() {
+fn the_monotonic_timer_expires_a_short_deadline_and_a_drop_ends_a_long_one_within_bounds() {
     let observer = Observer::new(None);
     let watchdog = Watchdog::arm(Duration::from_millis(20), observer.clone()).unwrap();
     observer.watch(&watchdog);
@@ -793,7 +788,7 @@ fn the_monotonic_timer_expires_a_short_deadline_and_disarms_a_long_one_within_bo
     drop(watchdog);
     assert!(
         start.elapsed() < BOUND,
-        "the disarm joins the worker promptly"
+        "the drop joins the worker promptly"
     );
     assert_eq!(observer.entries(), 0);
 }

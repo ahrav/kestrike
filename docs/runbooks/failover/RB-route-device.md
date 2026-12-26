@@ -20,6 +20,13 @@
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
 
+A restart over a lost or stalled volume holds, and the owner's host then reports itself unhealthy. A stall under
+a serving owner holds nothing and leaves the bit true ([RB-hold-device](RB-hold-device.md)). The standbys of an
+unhealthy host take over the held shard and keep each other shard of that host whose tenure the host's unhealthy
+heartbeat lists on an active volume: it lists each tenure whose last Report is younger than the restart grace.
+One heartbeat holds 128 entries, so on a host that serves more tenures the ones it leaves out move with the held
+shard, and every shard of the host moves once its heartbeats stop.
+
 ## Decision table
 
 | Alarm | Severity | Means | Read first | Procedure |

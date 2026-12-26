@@ -1782,7 +1782,13 @@ fn a_fixed_record_back_at_its_name_for_the_state_listing_refuses_an_outside_link
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
     for fixed in FIXED {
-        for name in [fixed.to_owned(), format!("{fixed}{STAGING_SUFFIX}")] {
+        let names = [
+            fixed.to_owned(),
+            format!("{fixed}{STAGING_SUFFIX}"),
+            format!("{fixed}.t\u{ad}mp"),
+            format!("{fixed}.tmp\u{200b}"),
+        ];
+        for name in names {
             let record = state.join(&name);
             fs::write(&record, b"a fixed record").unwrap();
             fs::hard_link(&record, &receipt).unwrap();
@@ -5008,6 +5014,76 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
                 not_run("this host refuses a mount in a user and mount namespace");
             }
         },
+    );
+}
+
+fn counted(directory: &Path) -> usize {
+    let entries: Result<Vec<_>, _> = fs::read_dir(directory).unwrap().collect();
+    entries.unwrap().len()
+}
+
+fn filled(directory: &Path, total: usize) {
+    for entry in counted(directory)..total {
+        fs::File::create_new(directory.join(format!("entry-{entry}"))).unwrap();
+    }
+}
+
+#[test]
+fn a_receipt_beside_a_state_or_store_directory_with_one_name_past_the_listing_s_limit_is_refused_and_keeps_its_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    const LIMIT: usize = 16_384;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (named, in_store) in [("state", false), (STORE_DIR, true)] {
+        let state = state("receipt-listing-limit");
+        let store = state.join(STORE_DIR);
+        if in_store {
+            fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        }
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let (existing, absent) = (outside.join("existing"), outside.join("absent"));
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let lock = Held::acquire(&state).unwrap();
+        let listed = if in_store { &store } else { &state };
+        filled(listed, LIMIT);
+        let at_limit = (
+            counted(listed),
+            [&existing, &absent].map(|receipt| open_receipt(receipt, &lock).map(drop)),
+        );
+        fs::remove_file(&absent).unwrap();
+        filled(listed, LIMIT + 1);
+        let scanned = std::rc::Rc::new(std::cell::Cell::new(false));
+        let behind = scanned.clone();
+        BEHIND_STATE_LISTING.set(Some(Box::new(move || behind.set(true))));
+        let standing = open_receipt(&existing, &lock).map(drop);
+        drop(BEHIND_STATE_LISTING.take());
+        let (created, staged) = staging(|| open_receipt(&absent, &lock).map(drop));
+        let past = (counted(listed), [standing, created]);
+        let kept = fs::read(&existing).unwrap();
+        let made = lookup(&absent);
+        drop(lock);
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        seen.push((named, at_limit, past, (scanned.get(), staged), kept, made));
+        let refused = Err(format!(
+            "receipt: the {named} directory: the listing holds more than {LIMIT} entries"
+        ));
+        expected.push((
+            named,
+            (LIMIT, [Ok(()), Ok(())]),
+            (LIMIT + 1, [refused.clone(), refused]),
+            (in_store, usize::from(in_store)),
+            b"an earlier receipt".to_vec(),
+            Some(std::io::ErrorKind::NotFound),
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the directory, (its entries at the limit, the opens of an existing receipt and of an absent one), the \
+         same with one entry more, (the existing receipt's scan passed its state listing, the files the absent \
+         receipt's open staged), the existing receipt's bytes, the lookup of the absent receipt's name)"
     );
 }
 

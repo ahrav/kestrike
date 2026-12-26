@@ -1102,6 +1102,7 @@ impl FileLog {
     /// `new` propagates errors from opening the parent directory of `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
+        crate::bind::HeldDirectory::admits(name)?;
         crate::bind::check_record_name(name)?;
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {

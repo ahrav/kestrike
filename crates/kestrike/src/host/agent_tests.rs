@@ -6702,3 +6702,121 @@ fn a_refusal_s_latch_keeps_no_row_of_an_unlisted_role_past_the_restart_grace() {
         assert!(!bare.healthy(lagging + 2 * RESTART_GRACE_US), "{shape:?}");
     }
 }
+
+fn declared_owner_s_listing_and_nominations(
+    records: &[ShardRecord],
+    owned: &[Status],
+) -> (Vec<u32>, Vec<VolumeId>) {
+    use crate::failover::detect::tests::DECLARED;
+    let shards: Vec<u32> = records.iter().map(|record| record.shard.get()).collect();
+    let waits: Vec<Status> = (shards.iter())
+        .map(|&shard| status(shard, Phase::Standby))
+        .collect();
+    let placement = probing_placement();
+    let mut owner = probing_agent_over(11, &placement, &[], records, owned);
+    let mut standby = probing_agent_over(OWN, &placement, &[], records, &waits);
+    let (mut listed, mut nominated) = (Vec::new(), Vec::new());
+    for t in (2 * H..=9 * H).step_by(H as usize) {
+        let sent = owner.turn(
+            t - 7,
+            Inputs {
+                statuses: owned,
+                clock: clock(t - 7),
+                ..Inputs::NONE
+            },
+        );
+        let (header, entries) = beat_to(&sent, OWN);
+        assert!(!header.healthy, "{t}: the held process");
+        let entries: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        assert!(listed.is_empty() || listed == entries, "{t}: {entries:?}");
+        listed = entries;
+        let beats: Vec<Vec<u8>> = (sent.heartbeats.iter())
+            .filter(|(to, _)| *to == host(OWN))
+            .map(|(_, bytes)| bytes.clone())
+            .collect();
+        let admitted = standby.turn(
+            t - 6,
+            Inputs {
+                heartbeats: &slices(&beats),
+                clock: clock(t - 6),
+                ..Inputs::NONE
+            },
+        );
+        assert!(admitted.refused.is_empty(), "{:?}", admitted.refused);
+        let requests: Vec<_> = standby.watch().probes().collect();
+        let votes: Vec<Vec<u8>> = (requests.into_iter())
+            .flat_map(|r| [50, 51].map(|prober| answer(r, prober, host(OWN), DECLARED)))
+            .collect();
+        let out = standby.turn(
+            t,
+            Inputs {
+                statuses: &waits,
+                probes: &slices(&votes),
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.probes_refused.is_empty(), "{:?}", out.probes_refused);
+        nominated.extend(nominations(&out).into_iter().map(|(volume, ..)| volume));
+    }
+    nominated.sort_unstable();
+    nominated.dedup();
+    (listed, nominated)
+}
+
+#[test]
+fn a_held_owners_heartbeat_keeps_the_shards_whose_tenures_it_lists_from_the_standbys_nomination() {
+    let superseded = ShardRecord {
+        attempts: 3,
+        ..record(4, 11, Some(OWN))
+    };
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, 11, Some(OWN)),
+        record(3, 11, Some(OWN)),
+        superseded,
+    ];
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..status(1, Phase::Held)
+    };
+    let owned = [
+        held,
+        status(2, Phase::Serving),
+        status(3, Phase::Serving),
+        status(4, Phase::Serving),
+    ];
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned);
+    assert_eq!(listed, [2, 3, 4], "one entry a serving tenure");
+    assert_eq!(nominated, [volume(1), volume(4)]);
+}
+
+#[test]
+fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_the_grace() {
+    let records = [1, 2, 3, 4].map(|shard| record(shard, 11, Some(OWN)));
+    let held = Status {
+        ended: Some(Ended::Held),
+        ..status(1, Phase::Held)
+    };
+    let stalled = Status {
+        report_age_us: Some(RESTART_GRACE_US),
+        ..status(2, Phase::Serving)
+    };
+    let withdrawn = Status {
+        phase: Phase::Withdrawn,
+        ended: Some(Ended::Held),
+        report_age_us: None,
+        ..status(3, Phase::Serving)
+    };
+    let owned = [held, stalled, withdrawn, status(4, Phase::Serving)];
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned);
+    assert_eq!(
+        listed,
+        [4],
+        "the tenure whose Report is younger than the grace"
+    );
+    assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
+    let (listed, nominated) = declared_owner_s_listing_and_nominations(&records, &owned[1..]);
+    assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
+    assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
+}

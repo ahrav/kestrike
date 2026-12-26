@@ -123,7 +123,8 @@ recorded as unread.
   C1, which says that the entry gives no key.
   The `load-refused` and `load-refused-clock` alarms
   whose firing entries give one key are two arrivals of step C1, each an execution with a handler of its own, and
-  its precondition joins them in one C1 record. An alarm whose
+  its precondition joins them in one C1 record where its acts leave neither the lookup nor the record unread for
+  either arrival. An alarm whose
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
   its firing entry, the one its firing names: the label routes a `load-refused` alarm as the row's Procedure cell
   states, `stale-write` to the row's observation and not to RB-blocker, and the cause `clock` routes a
@@ -424,7 +425,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      RB-blocker, as RB-blocker's step M1 and RB-hold-device do, the entry that step read. RB-blocker's step 2 reads
      neither `entries.tenure` nor `entries.load_cause`: read both from that entry in the report that the handoff
      record keeps whole and names by writer host, writer boot and sequence, as RB-blocker's step 2 records it, and
-     from no other report, since each writer boot counts its sequence from 1. A handoff with no step 2 of RB-blocker
+     from no other report, since each writer boot counts its sequence from 1; a report whose read has no answer at
+     the Timeout's bound for it cannot be read. A handoff with no step 2 of RB-blocker
      behind it keeps no such report. Where the handoff record lacks the report or one of the three, or the report it
      keeps cannot be read, names in its own header another writer host, writer boot or sequence than the handoff record
      names, or holds no entry of the handoff's shard and volume that reads the fields the record holds as the record
@@ -484,7 +486,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      follow-up sent under that naming, or that the outcome of such a send is unknown, and no longer than the Timeout's
      bound for a naming. A naming that stands no longer stays in the record as evidence, with its handler and its
      time, and holds back no send. The handler notes the time, on its own clock, of its first read in this execution
-     that shows a naming of another handler standing, whether it waits at that read or not. Where the C1 record holds
+     that shows a naming of another handler standing, whether it waits at that read or not; the Timeout's bound for
+     its wait runs from that read as elapsed time, on a clock that no step moves. Where the C1 record holds
      no current reference and a naming of another handler
      stands, the joining handler sends no escalation of its own and waits while a naming of another handler stands,
      that naming or a later one: the handler the
@@ -501,7 +504,9 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      handler's naming stood at that read, with that handler, the naming's time and the times of the read and of the
      bound, in place of the words
      that the record was unread and what left it unread. The last read of a wait starts no later than the bound and
-     waits for its answer as each read does, and what it shows decides the branch. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
+     waits for its answer as each read does, and what it shows decides the branch; where the bound passes between two
+     reads of that wait, no further read of the wait starts, and the last completed read decides as a read at the
+     bound does, with its own time. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
      question and the read of a return to acts 6 to 8 included, takes the Deviation's rule for a read of the record: a
      read that leaves the record unread ends the acts, and the execution sends as behind an unread record.
   7. Where the C1 record holds a current reference, verify it before it holds back an escalation: it is verified where
@@ -736,8 +741,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   and reads 1 and 2 beside read 3, has for its bound read 3's bound and one `{answer_wait}` behind it, counted from
   the read's start, and of `{answer_wait}` alone where the change named no bound, or a bound of zero. The probe prints
   reads 1 to 3 together once its wait has ended, so the one `{answer_wait}` is the time of that print, and each line
-  of it is its read's answer: read 3's line at the end of a wait that reached its bound is recorded as failed as
-  stated above. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
+  of it is its read's answer, by the rule of RB-activation step 12, only in a run that exits 0 or 1 with its whole
+  report, the first line and the three lines `read=1`, `read=2` and `read=3`: read 3's line at the end of a wait
+  that reached its bound is recorded as failed as stated above, and a run that exits with another
+  status, that a signal ends or whose report lacks one of the four lines reads each of its three reads blocked,
+  whatever lines it printed. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
   as unanswered with the bound and holds up no escalation.
   Where the host reads run side by side, one bound covers them all, counted from the start of the first. The read
   of the deployment's records takes the same bound: where it has given no answer once its bound has passed, the
@@ -764,12 +772,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   beside another handler's naming or current reference, and the conditional write of a send's reference puts a second
   escalation's reference beside the first. A joining handler
   waits for a current reference only while a naming of another handler stands, and no longer than `{completion_wait}`,
-  on its own clock, from its first read in this execution of a naming of another handler that stands: a later naming
+  as elapsed time on a clock of its own that no step moves, from its first read in this execution of a naming of another handler that stands: a later naming
   and a return to acts 6 to 8 start no new bound, so the waits of one execution on other handlers' namings take one
   `{completion_wait}` together, and the last read of a wait, which starts no later than that bound, can answer up to
   one `{answer_wait}` behind it. Each read of the C1 record, the Deviation's read ahead of a send and each
   read of the Precondition's acts 5 to 8 included, waits for its answer up to `{answer_wait}`, and a read unanswered
-  at that bound leaves the record unread. Each search of acts 3 and 4, each write to a C1 record, the claim of act 4
+  at that bound leaves the record unread; act 2's read of the report that a handoff record keeps has the same
+  bound. Each search of acts 3 and 4, each write to a C1 record, the claim of act 4
   included, each write to this step's own record, the attachment of act 7 and each send of this step wait up to
   `{answer_wait}` as well: a search unanswered at that bound fails, a write unanswered at that bound has no answer, an
   attachment with no confirmation at that bound is unconfirmed, and a send with no reference at that bound has
@@ -858,15 +867,17 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
-  settings and access the probe used, the word `time-ns` of the probe's first line and the link of each
+  settings and access the probe used, the exit status of its run or the signal that ended it, with the lines it
+  printed, the word `time-ns` of the probe's first line and the link of each
   process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
-  both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the
+  this arrival's own alarm record, or its handoff record where RB-blocker's step 3 sent the entry, with the
   writer host, writer boot and sequence of the report its tenure and cause were read from, or the words that the
   record keeps no such report, or that the report it keeps could not be read, names in its header another writer host,
   writer boot or sequence than the record, or holds no entry that agrees with the record's fields, and, where act 2
-  read the cause as `saved` or `limit`, that cause with the words that this step ran no further for the entry; each
+  read the cause as `saved` or `limit`, that cause with the words that this step ran no further for the entry; where
+  this execution sent for a C1 record, each alarm record and handoff record that the send carried; each
   naming of a handler that completes the C1 record, with its handler, its time and,
   where it stands no longer, the reference, the unknown outcome or the bound that ended it, where this execution
   claimed or joined one; the cause as read (`clock`) or as unread; the class as read, one of `missing-input`,
@@ -902,9 +913,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   for `{evidence_store}`; a claim of act 4 that found a record, that `{evidence_store}` refused for another cause or
   left with no answer,
   with its time and the answer of the search behind it; where a read of the C1 record, ahead of a send or in the
-  Precondition's acts 5 to 8, left the record unread, or a read at or behind the bound of a joining handler's wait
+  Precondition's acts 5 to 8, left the record unread, or a read that decided at the bound of a joining handler's wait
   showed
-  another handler's naming standing, that read with its time and what it gave, the time of the bound, the words that
+  another handler's naming standing, that read with its time and what it gave, the time of the bound where the read
+  decided at it, the words that
   the record
   was unread or that the naming stood at that read, the words that an earlier escalation may stand, and the entry's
   key; the time of this execution's first read of a standing naming of another handler, where it read one, and the

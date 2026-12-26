@@ -186,7 +186,6 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
     }
 }
 
-/// A decode of capture 5 over four destinations whose units each land as a one-unit window, recording the units fed.
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
@@ -3004,6 +3003,9 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     adds_no_row(window(&units), "both units in one window");
 }
 
+/// Setting the reserved byte of unit 1's last row to 1 fails unit 1's content check. When units 1 and 2 land in
+/// one window, the load keeps only unit 2's entries warm. With both units intact the guard refuses the load
+/// because each entry of unit 2 names the slot and the extents of an entry of unit 1.
 #[test]
 fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
     let mut entries = two_full_units();

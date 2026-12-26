@@ -75,15 +75,15 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     // The boot tenure at attempt 5, then H1006's takeover from the bumped attempt 6 to attempt 7.
     assert_eq!(tenures(&report, 2), [(10, 1001), (14, 1006)]);
     let taken: Vec<(u32, u64)> = (1..=4).map(|of| (of, last_host(&report, of))).collect();
-    assert_eq!(taken, [(1, 1004), (2, 1006), (3, 1004), (4, 1006)]);
-    for of in 1..=4 {
-        let (marked, taken) = mark_then_takeover(&report, of).expect("a fenced takeover");
-        assert!(
-            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
-            "s{of}: the mark at round {marked}, the takeover at {taken}"
-        );
+    assert_eq!(taken, [(1, 1001), (2, 1006), (3, 1001), (4, 1001)]);
+    let (marked, taken) = mark_then_takeover(&report, 2).expect("a fenced takeover");
+    assert!(
+        taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+        "s2: the mark at round {marked}, the takeover at {taken}"
+    );
+    for of in [1, 3, 4] {
+        assert_eq!(mark_then_takeover(&report, of), None, "s{of}");
     }
-
     let planted =
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
@@ -104,19 +104,11 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
         }
     }
     assert_eq!(
-        planted.hosts.rerun_shards,
-        [1, 3, 4, 6, 13],
-        "the fence's End of H1001's attaches of s1, s3 and s4 withdraws those tenures, whose processes rerun once \
-         the takeovers behind the mark commit; so do H1003's attach of s6 and H2003's of s13, which H1006 and \
-         H2002 take over behind their marks after the stalls of s5 in round 9 and of s14 in round 14 on those \
-         hosts; the held restart of s2 reruns none"
+        planted.hosts.rerun_shards, [0_u32; 0],
+        "the fence ends no attach of a shard whose tenure its host lists, so no tenure withdraws and reruns"
     );
     for of in [6, 13] {
-        let (marked, taken) = mark_then_takeover(&planted, of).expect("a fenced takeover");
-        assert!(
-            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
-            "s{of}: the mark at round {marked}, the takeover at {taken}"
-        );
+        assert_eq!(mark_then_takeover(&planted, of), None, "s{of}");
     }
     // The boot tenure alone, on a record that stays at the bumped attempt 6.
     assert_eq!(tenures(&planted, 2), [(10, 1001)]);
@@ -131,8 +123,8 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
 }
 
 #[test]
-fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
-{
+fn a_restart_held_on_an_unknown_bump_is_drawn_inside_the_standbys_slots_and_moves_the_held_shard_alone()
+ {
     use crate::failover::report::{
         RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
@@ -179,9 +171,8 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         .map(|of| of.placement.shard.get())
         .map(|of| (of, last_host(&report, of)))
         .collect();
-    assert_eq!(taken, [(5, 1002), (6, 1006)]);
-    // H1003 retains s5 for its restart tenure before H1002 takes over.
-    assert_eq!(tenures(&report, 5), [(10, 1003), (12, 1003), (14, 1002)]);
+    assert_eq!(taken, [(5, 1003), (6, 1006)]);
+    assert_eq!(tenures(&report, 5), [(10, 1003), (12, 1003), (14, 1003)]);
 }
 
 fn takes_over_behind_its_mark(config: &Config, shard: u32) {
@@ -199,11 +190,6 @@ fn takes_over_behind_its_mark(config: &Config, shard: u32) {
         taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
         "s{shard}: the mark at round {marked}, the takeover at {taken}"
     );
-}
-
-#[test]
-fn the_shared_stall_s_third_shard_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::shared_stall(1), 3);
 }
 
 #[test]
