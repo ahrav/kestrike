@@ -1368,6 +1368,50 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
         misended("saturation"),
         "the saturation's last row ends at 7870250, and 2 s from its begin at 6860500 end at 8860500"
     );
+    let closing = |last_end_us: u64, end_us: u64| {
+        let mut samples = whole.samples.clone();
+        for (from, to) in [
+            (
+                "[7851250,7851250,7864250,",
+                "[7851250,7851250,7860000,".to_owned(),
+            ),
+            (
+                "[7857750,7857750,7870250,",
+                format!("[7857750,7857750,{last_end_us},"),
+            ),
+            (
+                "{\"phase\":\"saturation\",\"end_us\":7870250}",
+                format!("{{\"phase\":\"saturation\",\"end_us\":{end_us}}}"),
+            ),
+        ] {
+            samples = changed(&samples, from, &to);
+        }
+        Files {
+            samples,
+            composed: lined(
+                &whole.composed,
+                11,
+                "\"elapsed_us\":1009750",
+                &format!("\"elapsed_us\":{}", end_us - 6_860_500),
+            ),
+            ..files()
+        }
+    };
+    assert!(
+        closing(7_860_400, 7_860_500).judged(None).is_ok(),
+        "a saturation whose last get ends at 7860400 closes at its cutoff, 1 s from its begin at 6860500"
+    );
+    for end_us in [7_860_400, 7_860_499, 7_860_501] {
+        assert_eq!(
+            closing(7_860_400, end_us).refusal(),
+            misended("saturation"),
+            "{end_us}"
+        );
+    }
+    assert!(
+        closing(7_860_501, 7_860_501).judged(None).is_ok(),
+        "a last get that ends one microsecond behind the cutoff ends the saturation"
+    );
 
     let composed = |composed: String| Files {
         composed,
@@ -1407,6 +1451,28 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
         composed(one).judged(None).as_ref(),
         Ok(&judged),
         "one refused replace, revoked"
+    );
+    let fill = "[6690166,6691750,6695000,\"fill\",5,200000,\"acked\"]";
+    let unfilled = lined(
+        &whole.composed,
+        10,
+        "\"fill\":{\"acked\":3,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":0}",
+        "\"fill\":{\"acked\":2,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":1}",
+    );
+    let filled = Files {
+        samples: changed(&whole.samples, fill, &fill.replace("acked", "refused")),
+        composed: lined(
+            &unfilled,
+            10,
+            "\"refused\":{}",
+            "\"refused\":{\"revoked\":1}",
+        ),
+        ..files()
+    };
+    assert_eq!(
+        filled.judged(None).map(|judged| judged.lines),
+        Ok(judged.lines.clone()),
+        "one refused fill of steady, revoked: the phase holds no refused replace"
     );
     let gets = lined(
         &whole.composed,
@@ -1469,13 +1535,18 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
 fn a_row_of_a_word_with_a_share_of_zero_and_a_row_of_another_size_than_its_key_s_class_are_refused()
 {
     let whole = files();
+    let more_replaces = of_workload(&whole, "\"replace_share\": 0.3", "\"replace_share\": 0.55");
     for zero in ["0", "0.0", "0.000000000"] {
         let invalidates = of_workload(
-            &whole,
+            &more_replaces,
             "\"invalidate_share\": 0.25",
             &format!("\"invalidate_share\": {zero}"),
         );
-        assert_eq!(invalidates.refusal(), untaped(263), "{zero}");
+        assert_eq!(
+            invalidates.refusal(),
+            untaped(264),
+            "{zero}: stream 5 of seed 34 reads 38 of 100 at open row 0 and 17 at open row 1, so a replace share of 0.55 beside an invalidate share of 0 replaces at both rows, and steady's invalidate of row 1 is the composed file's line 4"
+        );
         let replaces = of_workload(
             &whole,
             "\"replace_share\": 0.3",
