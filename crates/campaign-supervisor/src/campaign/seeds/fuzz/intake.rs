@@ -487,14 +487,7 @@ impl Evidence {
     /// `standing` returns [`Error::Held`] when a captured name refers to a
     /// different file.
     fn standing(&self, artifacts: &HeldDir) -> Result<(), Error> {
-        for (name, captured) in &self.read {
-            let standing = artifacts.opened(name);
-            let standing = standing.map_err(|error| unread(name, &error))?;
-            if standing.map(|opened| opened.identity()) != *captured {
-                return Err(changed(name));
-            }
-        }
-        Ok(())
+        stood(artifacts, &self.read)
     }
 
     /// # Errors
@@ -512,6 +505,17 @@ impl Evidence {
         }
         Ok(bytes)
     }
+}
+
+fn stood(artifacts: &HeldDir, read: &[(OsString, Option<Identity>)]) -> Result<(), Error> {
+    for (name, captured) in read {
+        let standing = artifacts.opened(name);
+        let standing = standing.map_err(|error| unread(name, &error))?;
+        if standing.map(|opened| opened.identity()) != *captured {
+            return Err(changed(name));
+        }
+    }
+    Ok(())
 }
 
 fn unread(file: &OsStr, error: &Unreadable) -> Error {
@@ -775,8 +779,12 @@ type Rows = BTreeMap<String, Vec<Value>>;
 
 fn listed(base: &HeldDir) -> Result<Rows, Error> {
     let list = base.listed(&entry("findings.jsonl"));
-    let list = list.map_err(Unreadable::from)?;
-    list.as_ref().map_or(Ok(Rows::new()), rows)
+    let Some(list) = list.map_err(Unreadable::from)? else {
+        return Ok(Rows::new());
+    };
+    let rows = rows(&list)?;
+    list.sync().map_err(held)?;
+    Ok(rows)
 }
 
 fn rows(list: &ListFile<'_>) -> Result<Rows, Error> {
@@ -2048,7 +2056,9 @@ impl Session<'_> {
             .collect();
         if stale {
             failure.artifacts.sync_filesystem().map_err(held)?;
-            let kept = owned.drain(..).filter(|(_, read)| read.is_some());
+            owned.retain(|(_, read)| read.is_some());
+            stood(&failure.artifacts, &owned)?;
+            let kept = owned.drain(..);
             failure
                 .skipped
                 .borrow_mut()
