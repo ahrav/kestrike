@@ -2249,11 +2249,13 @@ What the read does not see:
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still runs, bars it, as
     step 4's Deviation states, the owner's operator confirms the
-    attach's detach and the process's own exit within `{bind_wait}`, and a release that ends another way than
-    `released` and exit 0 goes where that step sends it, except one that prints `RecordChanged`. Where the release
+    attach's detach and the process's own exit within `{bind_wait}`, and every result of the release goes
+    where that step sends it, by the confirmed time of its return first. Where the release
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
-    output, since another bind's record may stand in the directory by then. Behind a release that printed `released`
-    and exited 0, start again at step 1, whatever its read had printed. Where the attach behind the new bind prints
+    output, since another bind's record may stand in the directory by then. Only behind a release that
+    returned within step 4's wait, printed `released` and exited 0, start again at step 1, whatever its read
+    had printed; a release with no confirmed return within that wait starts nothing, also where it prints
+    `released` and exits 0 later, and stands with step 4's escalation. Where the attach behind the new bind prints
     this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
@@ -2640,7 +2642,13 @@ What the read does not see:
     bind, leave the bind and every process as they are, and escalate to `{escalation_owner}` with the owner's
     full output and
     step 1's read as recorded, whatever that read had printed.
-  - The release printed `released` and exited 0 within `{bind_wait}`. Behind `ExtendedReportUnsupported`, where
+  - A release is judged first by the time of its return, which the operator confirms on its clock where the
+    command's shell takes the next command, and only then by what it printed. A release with no confirmed
+    return within `{bind_wait}` of its start takes the clause below on a release that has not returned,
+    whatever it has printed by then, `released` and the `RecordChanged` line among it. The three other
+    clauses on a release hold for a release whose return within `{bind_wait}` is confirmed.
+  - The release returned within `{bind_wait}`, printed `released` and exited 0. Behind
+    `ExtendedReportUnsupported`, where
     the attach found
     bit 0 of CTRATT clear on the controller: where step 1's read had printed `io2` and `True`, escalate to
     `{escalation_owner}` with that read as recorded and the attach's refusal; where it had not, the bind was
@@ -2649,17 +2657,19 @@ What the read does not see:
     stopped behind this clause as well: where it escalates, their hand-back is `{escalation_owner}`'s, and
     where it does not, step 1's Rollback hands them back, by its rule for an attempt that step 4 ended with
     this release.
-  - The release printed `kestrike-bind: RecordChanged { state_dir: "<directory>" }` within `{bind_wait}`, at
+  - The release returned within `{bind_wait}` and printed
+    `kestrike-bind: RecordChanged { state_dir: "<directory>" }`, at
     whatever status: it refused before any
     restore. Run no release again and escalate to `{escalation_owner}` with the output: a release takes the
     record that `{bind_state_dir}` then holds, and another bind or release can have changed it.
-  - The release has not returned within `{bind_wait}`: leave its process as it is, signal nothing, run no
+  - The release has no confirmed return within `{bind_wait}` of its start: leave its process as it is, signal
+    nothing, run no
     second release, start no new bind and leave the bind. Take step 3's Timeout read from a second root shell,
     and escalate to `{escalation_owner}` with the command as run, its start time, the time waited and that
     read's output. Where the release returns behind that, give its output and exit status to
     `{escalation_owner}`, who rules on it: a late result takes no other clause of this step, `released` at
     status 0 among them, and opens no new bind.
-  - Any other completed result of the release within `{bind_wait}`, which is another line than those two, no
+  - Any other result of a release that returned within `{bind_wait}`, which is another line than those two, no
     line, or
     `released` beside another status than 0: leave the bind as it is, start no
     new bind, run no release again, and escalate to `{escalation_owner}` with the output, whatever step 1's
@@ -2690,7 +2700,8 @@ What the read does not see:
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
   each decision of this step with the clause it rests on; and, where a release was run,
-  its command as run with its start time, its output and its exit status, and, where it did not return within
+  its command as run with its start time, the time of its return as the operator confirmed it, its output and
+  its exit status, and, where it did not return within
   its wait, step 3's Timeout read with the time waited. Of a process of another program than
   `kestrike-bind`, `kestrike-client` and `kestrike-soak` the evidence carries what step 3's Deviation lets an
   escalation carry.
