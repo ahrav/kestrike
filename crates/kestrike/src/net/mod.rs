@@ -151,6 +151,8 @@ mod composed_tests;
 #[cfg(test)]
 mod confirm_repeat_tests;
 #[cfg(test)]
+mod coverage_room_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod covered_body_length_tests;
@@ -361,6 +363,8 @@ mod put_retained_success_tests;
 #[cfg(test)]
 mod put_run_wait_end_tests;
 #[cfg(test)]
+mod put_saturated_page_tests;
+#[cfg(test)]
 mod put_terminal_window_tests;
 #[cfg(test)]
 pub(crate) mod put_tests;
@@ -416,6 +420,8 @@ mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_sigterm_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_terminal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
 mod session;

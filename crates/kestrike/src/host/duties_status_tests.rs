@@ -1322,7 +1322,7 @@ fn churned_over(
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
         if rolling {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
         let mut duties = duties.linked(linked(link));
         let storage = stage.storage;

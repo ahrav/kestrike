@@ -360,7 +360,7 @@ fn notice(line: std::fmt::Arguments<'_>) {
 
 pub(super) fn announced(run: Duration) -> Serving {
     let serving = Serving::installed();
-    startup_notice(Serving::banner(run));
+    startup_notice(serving.banner(run));
     serving
 }
 
@@ -963,6 +963,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
+    unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
         Ok(selected) if selected != first_shape => selected,
@@ -996,6 +997,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     drop(storage);
     let (mut storage, arena) = steps.build(&selected)?;
     let mut registration = steps.register(env, &arena)?;
+    unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&selected))?;
     let second = named(&disk);
     let same = match (&first, &second) {
@@ -1016,6 +1018,17 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
         receipt,
     )?;
     Ok((outcome, watchdog, arena))
+}
+
+/// `unasked` refuses an attach while a close request stands, and its error names the signal that asked.
+fn unasked() -> Result<(), String> {
+    match Serving::requested() {
+        true => Err(format!(
+            "{}: the soak run stopped ahead of an attach",
+            Serving::asked()
+        )),
+        false => Ok(()),
+    }
 }
 
 fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
@@ -1771,6 +1784,7 @@ pub(super) fn parks_behind(outcome: &Outcome) {
 }
 
 fn parked(failure: Option<SoakFailure>, why: &str) -> ! {
+    crate::net::serving::ignore_terminal_signals();
     connect::ahead_of_a_park(None);
     complain(park_lines(failure));
     hold(why)
@@ -1794,7 +1808,8 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
         }
         if Serving::requested() {
             notice(format_args!(
-                "close requested by SIGTERM after {:?}",
+                "close requested by {} after {:?}",
+                Serving::asked(),
                 started.elapsed()
             ));
             soak.interrupt();

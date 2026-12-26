@@ -451,6 +451,7 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
         let mut turn = 0;
         let mut bound = None;
         let mut at_bound = None;
+        let mut counted = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 gets.step(rounds, ended.get());
@@ -501,6 +502,15 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                     let mut budget = WorkBudget::new(1 << 20);
                     let removal = owner.invalidate(&object_key(1), 4, &mut budget);
                     at_bound = Some((storage.probe_append(nanos(now)), removal.err()));
+                    let before = owner.report().invalidations_unrecorded;
+                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+                    let held = owner.invalidate_interval(&object_key(1), interval, 4, &mut budget);
+                    let report = owner.report();
+                    counted = Some((
+                        held.err(),
+                        report.invalidations_unrecorded - before,
+                        report.invalidations_full,
+                    ));
                 }
                 ended.set(at_bound.is_some());
                 exit
@@ -525,6 +535,11 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             removal,
             Some(InvalidateError::History),
             "an INVALIDATE refuses at the bound"
+        );
+        assert_eq!(
+            counted,
+            Some((Some(InvalidateError::History), 1, 0)),
+            "the owner counts the held INVALIDATE that the suffix refused, apart from a full held list"
         );
         let (head, start) = bound.unwrap();
         assert!(
@@ -1162,7 +1177,7 @@ pub(super) fn run_cycle_as(
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
         if requested {
             duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
@@ -1830,7 +1845,7 @@ fn step_that_withdraws_the_client(how: Withdrawing) -> Withdrew {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
                 let idle = !duties.writing && !duties.paging && duties.viewing.is_none();
-                let covers = duties.page_next.is_some()
+                let covers = !duties.page_next.is_empty()
                     || duties.page_after.is_some()
                     || owner.cover_waits();
                 let due = duties.open == Open::Opened

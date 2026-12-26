@@ -222,12 +222,10 @@ fn an_idle_connection_carries_the_next_send_and_a_closed_one_is_replaced() {
     );
 }
 
-/// Both servers hold their connections open. The wire keeps one idle
-/// connection, so the connection to the second server takes the place of
-/// the first server's, and the next send to the first server opens a new
-/// one.
+/// Both servers hold their connections open. The final send reuses the
+/// first server's connection after a send to the second server.
 #[test]
-fn the_wire_keeps_one_idle_connection() {
+fn the_wire_keeps_an_idle_connection_to_each_of_two_hosts() {
     let keep =
         || serve(|_| Answer::Keep(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
     let (first, second) = (keep(), keep());
@@ -238,7 +236,7 @@ fn the_wire_keeps_one_idle_connection() {
     }
     assert_eq!(
         (first.served.connections(), first.served.requests()),
-        (2, 2)
+        (1, 2)
     );
     assert_eq!(
         (second.served.connections(), second.served.requests()),
@@ -1587,4 +1585,207 @@ fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
         let sends = [server.try_send(&wire), server.try_send(&wire)];
         reads_its_own(&row, sends, server.counts().0);
     }
+}
+
+/// The server answers a request only once four requests wait at it together, so four requests sent in order end
+/// at their deadline with no reply. `send_all` gets each of its four requests a reply, at the request's own
+/// position, over four connections, and a second call reuses those four.
+#[test]
+fn the_requests_of_one_call_are_out_together_and_keep_their_positions() {
+    let together = Arc::new(std::sync::Barrier::new(4));
+    let server = serve(move |head| {
+        together.wait();
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
+            nth.len()
+        );
+        Answer::Keep(reply.into_bytes())
+    });
+    let host = server.host();
+    let headers: Vec<Vec<(String, String)>> = (0..4)
+        .map(|nth| {
+            vec![
+                ("host".to_owned(), host.clone()),
+                ("x-nth".to_owned(), nth.to_string()),
+            ]
+        })
+        .collect();
+    let requests: Vec<Request<'_>> = headers
+        .iter()
+        .map(|headers| Request {
+            host: &host,
+            headers,
+            body: b"{}",
+            body_cap: CAP,
+        })
+        .collect();
+    let wire = Https::plain();
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        assert_eq!(bodies, [b"0", b"1", b"2", b"3"].map(|body| body.to_vec()));
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (4, 4 * round)
+        );
+    }
+}
+
+static CALL_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static CALL_SERVER: OnceLock<SocketAddr> = OnceLock::new();
+
+fn call_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    CALL_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(50));
+    Ok(vec![*CALL_SERVER.get().expect("the server's address")])
+}
+
+fn numbered(host: &str, count: usize) -> Vec<Vec<(String, String)>> {
+    (0..count)
+        .map(|nth| {
+            vec![
+                ("host".to_owned(), host.to_owned()),
+                ("x-nth".to_owned(), nth.to_string()),
+            ]
+        })
+        .collect()
+}
+
+fn requests<'r>(host: &'r str, headers: &'r [Vec<(String, String)>]) -> Vec<Request<'r>> {
+    headers
+        .iter()
+        .map(|headers| Request {
+            host,
+            headers,
+            body: b"{}",
+            body_cap: CAP,
+        })
+        .collect()
+}
+
+fn echo() -> crate::loopback::Server {
+    serve(|head| {
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
+            nth.len()
+        );
+        Answer::Keep(reply.into_bytes())
+    })
+}
+
+#[test]
+fn one_lookup_serves_the_sixteen_requests_of_a_call() {
+    let server = echo();
+    CALL_SERVER.set(server.address).unwrap();
+    let host = "call.invalid:80";
+    let headers = numbered(host, 16);
+    let requests = requests(host, &headers);
+    let wire = Https::resolving(call_lookup);
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        let numbers: Vec<Vec<u8>> = (0..16).map(|nth| nth.to_string().into_bytes()).collect();
+        assert_eq!(bodies, numbers, "call {round}");
+        assert_eq!(CALL_LOOKUPS.load(Ordering::SeqCst), 1, "call {round}");
+        assert_eq!(server.served.requests(), 16 * round);
+    }
+}
+
+#[test]
+fn a_request_whose_thread_cannot_start_reads_as_not_sent() {
+    use kept_threads::starts::without_room_for_a_stack;
+    let name = "wire::tests::a_request_whose_thread_cannot_start_reads_as_not_sent";
+    if !kept_threads::child::enters(name, Duration::from_secs(60)) {
+        return;
+    }
+    let server = echo();
+    let host = server.host();
+    let headers = numbered(&host, 3);
+    let requests = requests(&host, &headers);
+    let wire = Https::plain();
+    let warm = wire.send(&requests[0], Instant::now() + Duration::from_secs(5));
+    assert_eq!(warm.map(|reply| reply.body), Ok(b"0".to_vec()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let sent = without_room_for_a_stack(|| wire.send_all(&requests, deadline));
+    let unsent = Err(Lost {
+        at: LostAt::Connect,
+        step: None,
+        kind: io::ErrorKind::WouldBlock,
+    });
+    let bodies: Vec<_> = sent
+        .into_iter()
+        .map(|reply| reply.map(|reply| reply.body))
+        .collect();
+    assert_eq!(bodies, [Ok(b"0".to_vec()), unsent.clone(), unsent]);
+    assert_eq!(server.served.requests(), 2);
+}
+
+#[test]
+fn a_call_whose_deadline_has_passed_opens_no_connection() {
+    let server = echo();
+    let host = server.host();
+    let headers = numbered(&host, 3);
+    let requests = requests(&host, &headers);
+    let sent = Https::plain().send_all(&requests, Instant::now());
+    let late = Lost {
+        at: LostAt::Connect,
+        step: None,
+        kind: io::ErrorKind::TimedOut,
+    };
+    assert_eq!(sent, vec![Err(late); 3]);
+    assert_eq!(server.served.connections(), 0);
+}
+
+#[test]
+fn a_host_whose_lookup_fails_loses_its_own_request_of_a_call_alone() {
+    let server = echo();
+    let reachable = server.host();
+    let unresolved = "failing.invalid:80".to_owned();
+    let headers = [numbered(&reachable, 1), numbered(&unresolved, 1)].concat();
+    let requests = [
+        requests(&reachable, &headers[..1]),
+        requests(&unresolved, &headers[1..]),
+    ]
+    .concat();
+    let wire = Https::resolving(failed_lookup);
+    let sent = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+    let read: Vec<_> = sent
+        .into_iter()
+        .map(|reply| {
+            reply
+                .map(|reply| reply.body)
+                .map_err(|lost| (lost.at, lost.step))
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            Ok(b"0".to_vec()),
+            Err((LostAt::Connect, Some(Step::Lookup)))
+        ]
+    );
+    assert_eq!(server.served.requests(), 1);
+}
+
+#[test]
+fn a_call_to_a_host_with_no_address_is_not_sent() {
+    let host = "empty.invalid:80";
+    let headers = numbered(host, 3);
+    let requests = requests(host, &headers);
+    let wire = Https::resolving(empty_lookup);
+    let sent = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+    let unfound = Lost {
+        at: LostAt::Connect,
+        step: Some(Step::Lookup),
+        kind: io::ErrorKind::NotFound,
+    };
+    assert_eq!(sent, vec![Err(unfound); 3]);
 }

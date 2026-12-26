@@ -242,6 +242,8 @@ pub struct ValidatedIndex {
     /// The enabled shards in shard order; routing reduces a hash into this
     /// list so a disabled shard is never selected.
     enabled: Box<[EnabledShard]>,
+    load: Ratio,
+    overflow: Ratio,
     depth: usize,
     batch_max: usize,
     /// `F[s]` per shard, in shard order; zero for a shard without a table.
@@ -359,6 +361,8 @@ impl IndexConfig<'_> {
         Ok(ValidatedIndex {
             shards: shards.into_boxed_slice(),
             enabled: enabled.into_boxed_slice(),
+            load,
+            overflow: self.overflow,
             depth,
             batch_max: self.batch_max,
             fills: self.fills.into(),
@@ -457,6 +461,14 @@ impl ValidatedIndex {
     /// Shards routing may select, in index order.
     pub fn enabled(&self) -> &[EnabledShard] {
         &self.enabled
+    }
+
+    pub fn load(&self) -> Ratio {
+        self.load
+    }
+
+    pub fn overflow(&self) -> Ratio {
+        self.overflow
     }
 
     /// Overflow links a chain may follow, `D`.

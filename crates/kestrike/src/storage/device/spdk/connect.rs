@@ -598,6 +598,8 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
 /// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
 /// attempts to write them before the notice.
 ///
@@ -609,7 +611,9 @@ thread_local! {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    if write_signals_blocked() {
+    let blocked = write_signals_blocked();
+    crate::net::serving::ignore_terminal_signals();
+    if blocked {
         let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
         let mut error = std::io::stderr().lock();
         if let Some(lines) = ahead {
@@ -617,7 +621,7 @@ pub(crate) fn hold(why: &str) -> ! {
         }
         let _ = writeln!(
             error,
-            "kestrike: {why}; custody stays held until the host is contained"
+            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
         );
     }
     #[cfg(test)]

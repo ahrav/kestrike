@@ -38,10 +38,10 @@ use super::custody::{self, Ending, Phase, SLOT_BITS, Submitted};
 use super::disk::{
     CommandToken, Completion, CompletionSink, Disk, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
-use super::geometry::{DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
+use super::geometry::{DeviceGeometry, DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
 use super::identify::AttachFacts;
 use super::pool::{Buffer, Held, Pools};
-use super::reservation::ReservationCommand;
+use super::reservation::{ReservationCommand, ReservationLimits};
 use super::status::{Classification, DeviceStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -620,6 +620,48 @@ pub(crate) fn slot_of(token: CommandToken) -> u16 {
     (token.raw() & ((1 << SLOT_BITS) - 1)) as u16
 }
 
+pub(crate) fn reservation_slot_bytes(limits: Option<ReservationLimits>) -> usize {
+    limits.map_or(0, |limits| {
+        limits.commands() as usize * size_of::<ReservationSlot<'_>>()
+    })
+}
+
+/// # Errors
+///
+/// `check_geometry` returns the first applicable error: `Geometry`, `ZeroDepth`, or `DepthExceedsDevice` when
+/// `depth` exceeds `geometry.queue_depth()`.
+pub(crate) fn check_geometry(
+    geometry: DeviceGeometry,
+    depth: u16,
+) -> Result<ValidDeviceGeometry, TableError> {
+    let geometry = geometry.validate().map_err(TableError::Geometry)?;
+    if depth == 0 {
+        return Err(TableError::ZeroDepth);
+    }
+    let queue_depth = geometry.queue_depth();
+    if u32::from(depth) > queue_depth {
+        return Err(TableError::DepthExceedsDevice { depth, queue_depth });
+    }
+    Ok(geometry)
+}
+
+pub(crate) fn check_reserve(
+    limits: Option<ReservationLimits>,
+    (free, buffer_len): (u32, u32),
+    depth: u16,
+    geometry: ValidDeviceGeometry,
+) -> Result<(), TableError> {
+    if let Some(limits) = limits
+        && (limits.commands() >= u32::from(depth)
+            || free < limits.commands()
+            || buffer_len < limits.report_bytes()
+            || limits.report_bytes() > geometry.max_transfer())
+    {
+        return Err(TableError::ReservationReserve);
+    }
+    Ok(())
+}
+
 impl<'a, D: Disk> CommandTable<'a, D> {
     /// Combine this per-slot charge with [`reservation_metadata_bytes`](Self::reservation_metadata_bytes) when budgeting a table.
     pub fn metadata_bytes(depth: u16) -> usize {
@@ -627,9 +669,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     }
 
     pub fn reservation_metadata_bytes(disk: &D) -> usize {
-        disk.reservation_limits().map_or(0, |limits| {
-            limits.commands() as usize * size_of::<ReservationSlot<'_>>()
-        })
+        reservation_slot_bytes(disk.reservation_limits())
     }
 
     /// Validates the driver's geometry, charges the table's metadata to `budget`, and allocates it once.
@@ -665,7 +705,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Planned<'a>, TableError> {
         let geometry = Self::check_driver(disk, depth)?;
-        Self::check_reservation_reserve(disk, arena, depth, geometry)?;
+        let reserve = arena.report(PoolKind::Reservation);
+        let limits = disk.reservation_limits();
+        check_reserve(limits, (reserve.free, reserve.buffer_len), depth, geometry)?;
         let reservation_share = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
@@ -747,34 +789,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     ///
     /// In this order: `Geometry`, `ZeroDepth`, then `DepthExceedsDevice`.
     pub(crate) fn check_driver(disk: &D, depth: u16) -> Result<ValidDeviceGeometry, TableError> {
-        let geometry = disk.geometry().validate().map_err(TableError::Geometry)?;
-        if depth == 0 {
-            return Err(TableError::ZeroDepth);
-        }
-        let queue_depth = geometry.queue_depth();
-        if u32::from(depth) > queue_depth {
-            return Err(TableError::DepthExceedsDevice { depth, queue_depth });
-        }
-        Ok(geometry)
-    }
-
-    pub(crate) fn check_reservation_reserve<P: Platform>(
-        disk: &D,
-        arena: &BufferArena<P>,
-        depth: u16,
-        geometry: ValidDeviceGeometry,
-    ) -> Result<(), TableError> {
-        if let Some(limits) = disk.reservation_limits() {
-            let pool = arena.report(PoolKind::Reservation);
-            if limits.commands() >= u32::from(depth)
-                || pool.free < limits.commands()
-                || pool.buffer_len < limits.report_bytes()
-                || limits.report_bytes() > geometry.max_transfer()
-            {
-                return Err(TableError::ReservationReserve);
-            }
-        }
-        Ok(())
+        check_geometry(disk.geometry(), depth)
     }
 
     /// The driver, once admission has left `Open` and zero commands are
@@ -1294,6 +1309,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// The driver's attach facts; see [`Disk::attach_facts`]. The table answers in every admission state, including after a proven stop.
     pub fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    pub(crate) fn reached(&self) -> Option<&D> {
+        custody::reaches_driver(self.admission).then_some(&self.disk)
     }
 
     /// `reported_loss` queries [`Disk::lost`] inside an unwind boundary after the driver accepts a submit and before quiesce requests a stop.

@@ -621,6 +621,37 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
         assert_eq!(files(&dir), stood, "{line:?}");
     }
+    // `--recovery-ms` and `--teardown-ms` accept 1000 through 86400000 milliseconds inclusive. A leading `+`
+    // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid.
+    let outside = [
+        ("--recovery-ms", "0"),
+        ("--recovery-ms", "999"),
+        ("--recovery-ms", "86400001"),
+        ("--teardown-ms", "0"),
+        ("--teardown-ms", "999"),
+        ("--teardown-ms", "86400001"),
+        ("--port", "+9000"),
+        ("--port", "09000"),
+        ("--peer", "10.0.2.7:+9000"),
+    ];
+    for step in ["serve", "start-fail"] {
+        for (name, value) in outside {
+            let mut line = start(step, &dir, &mappings);
+            let at = line.iter().position(|word| *word == name).unwrap();
+            line[at + 1] = value.as_ref();
+            let output = client(&line);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let row = format!("{step} {name} {value}: {stderr}");
+            assert_eq!(output.status.code(), Some(2), "{row}");
+            let named = format!(
+                "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
+            );
+            assert!(stderr.starts_with(&named), "{row}");
+            assert!(output.stdout.is_empty(), "{row}");
+            assert_eq!(entries(&dir), ["end", "ready"], "{row}");
+            assert_eq!(files(&dir), stood, "{row}");
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -4424,7 +4424,7 @@ fn placement_under(at: AtPlacement) -> Placed {
 fn capture_turn_under(at: AtPlacement, owed: bool) -> (Placed, bool) {
     use super::roll::Asked;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline());
+        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline(), 0);
         let storage = stage.storage;
         let placed = std::cell::RefCell::new(None);
         let (served, _) = stage.serve_until(

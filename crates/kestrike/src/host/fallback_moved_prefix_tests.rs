@@ -332,4 +332,22 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_or_installs_at_shifted_addre
         ([1, 2, 3, 4].map(failed).to_vec(), true),
         "a suffix at LSN 0: (the GET of each installed entry, the medium holds its bytes)"
     );
+    let (store, media) = from_zero();
+    let ahead = media.borrow().clone();
+    let fixture = served_after_restart_on(
+        (store, Rc::clone(&media)),
+        own_holds(),
+        || storage(1),
+        &[1, 2, 3, 4],
+    );
+    let whole = |n| {
+        let bytes = crate::host::duties::capture_tests::replaced(n);
+        (n, Outcome::Complete, bytes)
+    };
+    assert_eq!(
+        (fixture, *media.borrow() == ahead),
+        ([1, 2, 3, 4].map(whole).to_vec(), true),
+        "control: a suffix at LSN 0 under the fixture plan: (the GET of each installed entry, entry 2 with \
+         the bytes of the suffix's first block, the medium holds its bytes behind the restart and the GETs)"
+    );
 }

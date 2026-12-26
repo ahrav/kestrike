@@ -2363,6 +2363,88 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
     }
 }
 
+fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, usize) {
+    use crate::failover::records::{Ancestry, Layout, NamedCheckpoint};
+    let session = crate::storage::ServingAuthority::fixture().session.get();
+    let layout = Layout {
+        units: super::super::super::owner_fixture::PREFIX_UNITS,
+        slots: 3,
+        slot_units: 4,
+        entries: rows,
+    };
+    let named = NamedCheckpoint {
+        slot: 0,
+        session,
+        capture: 1,
+        units: 2,
+    };
+    let source = super::WarmSource {
+        shard: shard(),
+        named,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        layout,
+        reader: session,
+        coverage: fenced(&[]),
+    };
+    let unit = super::super::super::IO_UNIT as u32;
+    let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();
+    let reader = SlotReader::estimate(
+        &layout,
+        (named, 0, &[]),
+        (&planned.limits, planned.destinations),
+        planned.read_len,
+    )
+    .unwrap();
+    (planned, planned.envelope - reader)
+}
+
+#[test]
+fn the_plan_counts_a_member_for_each_row_up_to_the_pools_slots() {
+    let storage = many();
+    let slots = storage.pool().descriptor().slot_count as u32;
+    let share = |rows| warm_share(&storage, rows).1;
+    assert_eq!(share(2 * slots), share(slots), "rows past the slots");
+    assert!(share(slots - 1) < share(slots), "rows below the slots");
+}
+
+/// With `2 * slots` layout rows, one member per slot fits the warm share and reaches `Stage::Convert`. A load
+/// that names each slot in two destinations yields `LoadRefusal::Memory`, leaves `warm.cause` as `None`, and
+/// preserves the table.
+#[test]
+fn a_member_a_slot_stages_within_the_plan_and_two_members_a_slot_refuse_memory() {
+    let (store, entries, _) = written_in(many, 1);
+    for copies in [1, 2] {
+        let load = |storage: &Storage<TestPlatform>, _| {
+            let slots = storage.pool().descriptor().slot_count as u64;
+            let destinations = warm_share(storage, 1).0.destinations;
+            let members = planted(&entries[0], copies * slots, false, 1..);
+            let shards = members.chunks(slots as usize).map(|copy| {
+                let mut copy = copy.to_vec();
+                for (at, (entry, _)) in copy.iter_mut().enumerate() {
+                    entry.allocation = (at as u64) << 32 | 1;
+                }
+                vec![Chunk::holding(&copy)]
+            });
+            let mut shards: Vec<Vec<Chunk>> = shards.collect();
+            shards.resize(destinations, Vec::new());
+            SlotLoad::handed(shards)
+        };
+        relaunch_in(many, &store, &[], load, |storage, volume, control| {
+            let slots = storage.pool().descriptor().slot_count as u32;
+            volume.budget = EngineBudget::new(warm_share(storage, 2 * slots).1);
+            if copies == 1 {
+                return reach(volume, control, Stage::Convert);
+            }
+            let before = pristine(storage);
+            settle(volume, control);
+            let outcome = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            refused(storage, volume, control, (outcome, before));
+            assert_eq!(volume.recovery_report().warm.cause, None);
+        });
+    }
+}
+
 /// A restored entry whose deadline passes after `Live` refuses its lookup `Expired` at residency.
 #[test]
 fn a_restored_entry_past_its_deadline_at_residency_is_expired() {

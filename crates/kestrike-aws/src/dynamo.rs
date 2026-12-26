@@ -55,7 +55,7 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
+use kestrike::storage::store::{AT_ONCE, ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
@@ -283,20 +283,79 @@ impl<W: Wire, C: Clock> Table<W, C> {
 
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        let request = json!({
-            "TableName": self.name,
-            "Key": { "pk": { "S": key } },
-            "ConsistentRead": true,
-        });
-        let reply = call(&mut self.client, "GetItem", "Item", &request)
-            .map_err(|failure| self.faults.counted(failure))?;
-        member(&reply, "Item", key)
+        let body = self.key_body(key);
+        got(&self.faults, self.client.send(&get_call(&body)), key)
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        let mut read = Vec::with_capacity(keys.len());
+        for group in keys.chunks(AT_ONCE) {
+            let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
+            let calls: Vec<Call<'_>> = bodies.iter().map(|body| get_call(body)).collect();
+            let mut sent = self.client.send_all(&calls).into_iter();
+            read.extend(group.iter().map(|key| match sent.next() {
+                Some(reply) => got(&self.faults, reply, key),
+                None => Err(Fault::Transport),
+            }));
+        }
+        read
     }
 
     /// A write whose next version overflows, whose value exceeds the key's
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        let body = self.put(key, write)?;
+        committed(&self.faults, self.client.send(&put_call(&body)), key)
+    }
+
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        let mut written = Vec::with_capacity(writes.len());
+        for group in writes.chunks(AT_ONCE) {
+            written.extend(self.write_group(group));
+        }
+        written
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.namespace
+    }
+}
+
+impl<W: Wire, C: Clock> Table<W, C> {
+    fn key_body(&self, key: &str) -> Vec<u8> {
+        let request = json!({
+            "TableName": self.name,
+            "Key": { "pk": { "S": key } },
+            "ConsistentRead": true,
+        });
+        request.to_string().into_bytes()
+    }
+
+    fn write_group(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        let bodies: Vec<_> = writes
+            .iter()
+            .map(|(key, write)| self.put(key, write))
+            .collect();
+        let calls: Vec<Call<'_>> = bodies
+            .iter()
+            .filter_map(|body| body.as_deref().ok())
+            .map(put_call)
+            .collect();
+        let mut sent = self.client.send_all(&calls).into_iter();
+        writes
+            .iter()
+            .zip(&bodies)
+            .map(|((key, _), body)| {
+                body.as_ref().map_err(Clone::clone)?;
+                sent.next().map_or(Err(Fault::Transport), |reply| {
+                    committed(&self.faults, reply, key)
+                })
+            })
+            .collect()
+    }
+
+    fn put(&mut self, key: &str, write: &Write) -> Result<Vec<u8>, Fault> {
         let (value, version, condition, values) = match write {
             Write::Create(value) => (
                 value,
@@ -331,16 +390,52 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         if let Some(values) = values {
             request["ExpressionAttributeValues"] = values;
         }
-        let reply = call(&mut self.client, "PutItem", "Attributes", &request)
-            .map_err(|failure| self.faults.counted(failure))?;
-        match member(&reply, "Attributes", key)? {
-            Some(old) => old.version.next().ok_or(Fault::Transport),
-            None => Ok(Version::FIRST),
-        }
+        Ok(request.to_string().into_bytes())
     }
+}
 
-    fn namespace(&self) -> Namespace {
-        self.namespace
+const PUT_HEADERS: [(&str, &str); 2] = [
+    ("content-type", CONTENT_TYPE),
+    ("x-amz-target", "DynamoDB_20120810.PutItem"),
+];
+
+const GET_HEADERS: [(&str, &str); 2] = [
+    ("content-type", CONTENT_TYPE),
+    ("x-amz-target", "DynamoDB_20120810.GetItem"),
+];
+
+fn get_call(body: &[u8]) -> Call<'_> {
+    Call {
+        action: "GetItem",
+        headers: &GET_HEADERS,
+        body,
+    }
+}
+
+fn got(faults: &Faults, reply: Result<Reply, CallFault>, key: &str) -> Result<Option<Item>, Fault> {
+    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = parsed(&reply, "Item")?;
+    member(&reply, "Item", key)
+}
+
+fn put_call(body: &[u8]) -> Call<'_> {
+    Call {
+        action: "PutItem",
+        headers: &PUT_HEADERS,
+        body,
+    }
+}
+
+fn committed(
+    faults: &Faults,
+    reply: Result<Reply, CallFault>,
+    key: &str,
+) -> Result<Version, Fault> {
+    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = parsed(&reply, "Attributes")?;
+    match member(&reply, "Attributes", key)? {
+        Some(old) => old.version.next().ok_or(Fault::Transport),
+        None => Ok(Version::FIRST),
     }
 }
 
@@ -369,7 +464,11 @@ fn call<W: Wire, C: Clock>(
             body: &bytes,
         })
         .map_err(Failure::Call)?;
-    let object = answer(&reply)?;
+    parsed(&reply, member)
+}
+
+fn parsed(reply: &Reply, member: &str) -> Result<Map<String, Value>, Failure> {
+    let object = answer(reply)?;
     if RESULTS
         .iter()
         .any(|result| *result != member && object.contains_key(*result))

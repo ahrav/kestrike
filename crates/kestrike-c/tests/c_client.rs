@@ -495,7 +495,7 @@ mod program {
         let unvalued = [&without[..], &["--shard".to_owned()]].concat();
         let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
         let state = scene.state.to_str().expect("the path is text");
-        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe";
+        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe --port +9000 --slots 064 --pool read-response:+1x16384 --pool read-response:1x016384 --peer 10.0.2.7:09000 --recovery-ms 0 --recovery-ms 999 --recovery-ms 86400001 --teardown-ms 0 --teardown-ms 999 --teardown-ms 86400001";
         let changed = changed.split(' ').collect::<Vec<_>>();
         let changed = changed.chunks(2).map(|at| valued(&whole, at[0], at[1]));
         let lines = [
@@ -587,9 +587,9 @@ mod program {
         assert_eq!(ran(client(), &valued(&words, "--state", kernel)), other);
         assert_eq!(entries(Path::new(kernel)), stood);
         let members = [
-            ("--recovery-ms", "0", 103),
-            ("--teardown-ms", "0", 104),
+            ("--pool", "read-response:0x16384", 102),
             ("--port", "65535", 105),
+            ("--hugepage-dir", "dev/hugepages", 107),
             ("--batch", "0", 112),
             ("--reserve", "1024", 113),
             ("--slots", "0", 114),
@@ -600,6 +600,15 @@ mod program {
             let run = ran(client(), &valued(&words, word, value));
             let returned = format!("the start returned {number}");
             assert_eq!(run, ended(&returned), "{word}");
+        }
+        for (word, value) in [
+            ("--recovery-ms", "1000"),
+            ("--recovery-ms", "86400000"),
+            ("--teardown-ms", "1000"),
+            ("--teardown-ms", "86400000"),
+        ] {
+            let run = ran(client(), &valued(&words, word, value));
+            assert_eq!(run, ended("the start returned 109"), "{word} {value}");
         }
         scene.seeded();
         let own = held("c_client.lock");

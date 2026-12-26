@@ -15,6 +15,12 @@ use crate::failover::report::ExitOperation;
 #[path = "duties_transfer_target_tests.rs"]
 mod target_tests;
 
+#[path = "duties_finding_controls_tests.rs"]
+mod finding_tests;
+
+#[path = "duties_restart_admission_tests.rs"]
+mod admission_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
@@ -73,11 +79,36 @@ thread_local! {
     static SHARD_DOWN: Cell<bool> = const { Cell::new(false) };
     /// Whether the harness publishes one fresh FILL in the tenure after a resume, before it stops the tenure.
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
+    /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
+    static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
     /// The reclaim's end write of the target's attach, issued and not yet committed ([`Parking`]).
     static PARKED_END: std::cell::RefCell<Option<(crate::storage::store::Key, crate::storage::store::Write)>> =
         const { std::cell::RefCell::new(None) };
     /// The store's outcome of the parked end write once [`Answer::EndedFirst`] committed it.
     static END_OUTCOME: Cell<Option<crate::storage::store::Outcome>> = const { Cell::new(None) };
+    static PROBE: std::cell::RefCell<Option<Box<Probe>>> = const { std::cell::RefCell::new(None) };
+}
+
+type Probe = dyn for<'t, 'w> FnMut(Turn<'t, 'w>);
+
+struct Turn<'t, 'w> {
+    owner: &'t mut crate::host::serve::loop_tests::TestOwner<'w>,
+    duties: &'t mut TestDuties<'w>,
+    device: &'t crate::storage::device::sim::SimControl,
+    store: &'t crate::storage::store::sim::Shared,
+    registry: &'t crate::storage::gate_fixture::Control,
+    /// `gets.0` counts the client's GETs that completed with the object's bytes and `gets.1` every other GET that
+    /// ended.
+    gets: (u64, u64),
+    filled: Option<bool>,
+    now: u64,
+}
+
+fn probed<T>(probe: impl for<'t, 'w> FnMut(Turn<'t, 'w>) + 'static, body: impl FnOnce() -> T) -> T {
+    PROBE.with(|cell| *cell.borrow_mut() = Some(Box::new(probe)));
+    let out = body();
+    PROBE.with(|cell| cell.borrow_mut().take());
+    out
 }
 
 /// How a store outage answers the requests of a draining tenure.
@@ -570,7 +601,7 @@ fn requested_with(
                 .then(|| super::capture_tests::policy_every(NEVER));
             let duties = step_duties_on(&stage, answering, policy, STEP_US);
             let duties = match built.rolling {
-                true => duties.rolling(super::roll_tests::deadline()),
+                true => duties.rolling(super::roll_tests::deadline(), 0),
                 false => duties,
             };
             let mut slot = Some(duties.requesting(key(), deadline));
@@ -602,12 +633,29 @@ fn requested_with(
             let admission_open = Cell::new(false);
             let frozen = Cell::new(None::<u64>);
             let gets_down = Cell::new((0_u64, 0_u64));
+            let gets = Cell::new((0_u64, 0_u64));
+            let ended = |hit: bool| {
+                let (hits, others) = gets.get();
+                gets.set((hits + u64::from(hit), others + u64::from(!hit)));
+            };
+            let probing = (
+                stage.rounds.control.clone(),
+                stage.store.clone(),
+                stage.registry.clone(),
+            );
             let (received_at, resumed_at) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
             let sessions = Cell::new((None::<u64>, None::<u64>));
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
+            let volume_clock = stage.clock.clone();
+            let mut clocked = None;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
+                    let reads = CLOCK_READS.with(Cell::get);
+                    if let Some(reading) = reads.filter(|_| reads != clocked) {
+                        volume_clock.queue(&[reading]);
+                    }
+                    clocked = reads;
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();
@@ -635,6 +683,7 @@ fn requested_with(
                     live.borrow_mut().retain(|&(id, at)| {
                         if let Some(outcome) = rounds.fetched(id, &mut Vec::new()) {
                             let hit = outcome == crate::net::Outcome::Complete;
+                            ended(hit);
                             let (hits, unserved) = gets_down.get();
                             match (down, hit) {
                                 (true, true) => gets_down.set((hits + 1, unserved)),
@@ -646,6 +695,7 @@ fn requested_with(
                         if turn >= at + 20 {
                             let mut client = rounds.client.borrow_mut();
                             client.cancel(id);
+                            ended(false);
                             if down {
                                 let (hits, unserved) = gets_down.get();
                                 gets_down.set((hits, unserved + 1));
@@ -753,6 +803,20 @@ fn requested_with(
                             filled.set(Some(published.is_ok()));
                         }
                     }
+                    PROBE.with(|probe| {
+                        if let Some(probe) = probe.borrow_mut().as_mut() {
+                            probe(Turn {
+                                owner: &mut *owner,
+                                duties: &mut *duties,
+                                device: &probing.0,
+                                store: &probing.1,
+                                registry: &probing.2,
+                                gets: gets.get(),
+                                filled: filled.get(),
+                                now,
+                            });
+                        }
+                    });
                     if duties.lane.inline_mut().held() > 0 && !DOWN.with(Cell::get) {
                         views_while_held.set(views_while_held.get() + duties.views - views);
                         let (turns, outstanding) = held.get();
@@ -1433,6 +1497,41 @@ fn a_request_during_a_roll_is_refused_busy_and_starts_nothing() {
     assert_eq!(left.exit, Exit::Stopped);
 }
 
+#[test]
+fn a_request_behind_the_withdrawal_binds_not_serving_ahead_of_busy() {
+    let mut sent = false;
+    let left = holding(HELD_TURNS, || {
+        requested_with(
+            (warm(), transfer_request, at_open),
+            Answer::Commit,
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let duties = slot.as_mut().expect("the harness keeps its duties");
+                let withdrawn =
+                    duties.planned_state() == Some(crate::failover::planned::State::Withdrawn);
+                if withdrawn && !sent {
+                    let own = ShardRecord {
+                        attempts: record_of(&warm().0).attempts + 1,
+                        ..record_of(&warm().0)
+                    };
+                    duties.deliver(&sealed(&own, Kind::Restart, 2));
+                    sent = true;
+                }
+            },
+        )
+    });
+    assert!(
+        sent,
+        "the transfer's completion was held behind the withdrawal"
+    );
+    assert_eq!(bindings(), [Binding::Accept, Binding::NotServing]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(left.held, (HELD_TURNS, true));
+}
+
 /// Control: a transfer submitted with the authority still serving keeps its device running after the transfer write:
 /// its serving Reports reach the reservation, so the no-emission check `commands_after == 0` fails.
 #[test]
@@ -1547,7 +1646,7 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
         || crate::storage::warm_sim::storage(1),
         |mut stage| {
             let mut duties = step_duties(&stage, Some(super::capture_tests::policy_every(NEVER)))
-                .rolling(super::roll_tests::deadline());
+                .rolling(super::roll_tests::deadline(), 0);
             let read = Cell::new(None);
             stage.serve_until(
                 |_, _, stop| {
@@ -2031,7 +2130,10 @@ fn an_expired_pending_request_resumes_before_any_drain_and_a_later_builder_call_
         |_| {},
         |slot| {
             if phase == 0 && super::roll_tests::resumed_reason().is_some() {
-                let duties = slot.take().unwrap().rolling(super::roll_tests::deadline());
+                let duties = slot
+                    .take()
+                    .unwrap()
+                    .rolling(super::roll_tests::deadline(), 0);
                 *slot = Some(duties);
                 let duties = slot.as_mut().unwrap();
                 let record = *duties.read.as_ref().unwrap().value();
@@ -2454,7 +2556,10 @@ fn only_duties_built_through_rolling_roll_at_the_bound() {
         },
         crate::failover::planned::Deadline::new(1).unwrap(),
         |slot| {
-            let duties = slot.take().unwrap().rolling(super::roll_tests::deadline());
+            let duties = slot
+                .take()
+                .unwrap()
+                .rolling(super::roll_tests::deadline(), 0);
             *slot = Some(duties);
             slot.as_mut().unwrap().roll_due = true;
         },
@@ -5276,7 +5381,7 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
             let link = &crate::host::link::Link::default();
             let policy = Some(super::capture_tests::policy_every(NEVER));
             let mut duties = step_duties(&stage, policy)
-                .rolling(super::roll_tests::deadline())
+                .rolling(super::roll_tests::deadline(), 0)
                 .requesting(key(), super::roll_tests::deadline())
                 .linked(super::Linked {
                     link,

@@ -26,7 +26,7 @@ const LANDED: &[Row] = &[
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
-    ("RecoveryBlock", (32772, 32773), (32772, 32772)),
+    ("RecoveryBlock", (32772, 32773), (32772, 32773)),
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
@@ -46,7 +46,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
