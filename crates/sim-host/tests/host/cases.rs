@@ -567,6 +567,10 @@ pub const CASES: &[(&str, fn())] = &[
         the_harness_waits_for_a_child_it_started,
     ),
     (
+        "two_runs_alive_at_once_each_keep_the_directory_of_their_case",
+        two_runs_alive_at_once_each_keep_the_directory_of_their_case,
+    ),
+    (
         "a_cut_after_the_commit_record_is_repaired_without_a_rebuild",
         a_cut_after_the_commit_record_is_repaired_without_a_rebuild,
     ),
@@ -814,25 +818,66 @@ fn complete_entries(text: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The cases' base directory, with no symlinked component, since the
-/// runner and the publisher refuse a state path through a symlink.
-fn scratch() -> PathBuf {
-    fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
-        .expect("the target's temporary directory")
-        .join("sim-host")
+/// This run's base directory and the lock the run holds on it.
+static BASE: std::sync::OnceLock<(PathBuf, fs::File)> = std::sync::OnceLock::new();
+
+/// What the name of each run's base starts with.
+const RUN: &str = "run-";
+
+/// The base directory of this run's cases, which no other process names:
+/// a directory under the target's temporary directory that the first call
+/// makes by an exclusive create and locks until the process ends. Two
+/// runs over one target directory therefore build a case of one name in
+/// two directories. No component of the path is a symlink, since the
+/// runner and the publisher refuse a state path through one.
+///
+/// The first call also removes each base whose lock is free: its run was
+/// killed, or kept it for a failed case, and has ended. A live run holds
+/// the lock of its base, so its base stays, and an entry that is not
+/// named as a base stays too. The call holds the lock of the directory of
+/// the bases from that removal until its own base is locked, so another
+/// run's first call meets no base between the create and the lock.
+fn scratch() -> &'static Path {
+    let (base, _held) = BASE.get_or_init(|| {
+        let bases = fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
+            .expect("the target's temporary directory")
+            .join("sim-host");
+        fs::create_dir_all(&bases).expect("the directory of the bases");
+        let gate = fs::File::open(&bases).expect("the directory of the bases opens");
+        gate.lock().expect("the directory of the bases is locked");
+        for entry in fs::read_dir(&bases).expect("the bases") {
+            let entry = entry.expect("an entry beside the bases");
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(RUN.as_bytes())
+                && let Ok(Some(_ended)) = sim_host::file::lock_dir(&entry.path())
+            {
+                let _ = sim_host::file::remove_entry(&entry.path());
+            }
+        }
+        let base = sim_host::file::fresh_dir(&bases, RUN).expect("this run's base");
+        let held = sim_host::file::lock_dir(&base)
+            .expect("this run's base is locked")
+            .expect("this run's base stands");
+        (base, held)
+    });
+    base
+}
+
+/// Removes this run's base, where a case made one. The runner calls it
+/// when every case has passed; a run with a failed case keeps its base to
+/// be read, and the next run's first case removes it.
+pub fn remove_base() {
+    if let Some((base, _held)) = BASE.get() {
+        let _ = sim_host::file::remove_entry(base);
+    }
 }
 
 impl Case {
     fn new(name: &str) -> Self {
         let dir = scratch().join(name);
-        if dir.exists() {
-            let _ = Command::new("chmod")
-                .arg("-R")
-                .arg("u+rwx")
-                .arg(&dir)
-                .status();
-            fs::remove_dir_all(&dir).expect("an earlier case directory is removed");
-        }
+        fs::create_dir(&dir).expect("a case directory that no other case of the run named");
         fs::create_dir_all(dir.join("bin")).expect("the case directory");
         fs::create_dir_all(dir.join("bucket")).expect("the bucket");
         fs::create_dir_all(dir.join("tmp")).expect("the temporary directory");
@@ -7000,6 +7045,48 @@ fn the_harness_waits_for_a_child_it_started() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
+}
+
+/// Set for the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts.
+const SECOND_RUN: &str = "SIM_HOST_SECOND_RUN";
+
+/// Two runs of this target over one target directory, alive at once, each
+/// keep the directory of a case of one name: the object a run stored in
+/// its case's bucket is the object it reads once the other run has built
+/// that case too.
+///
+/// Each run builds the case `two-runs`, stores its process ID as an object
+/// and holds at its end that the object is that ID. Between the two, the
+/// run started without [`SECOND_RUN`] runs the harness a second time, on
+/// this case alone and to its end. A harness that builds the case in a
+/// directory both runs name fails in the first run, which reads the
+/// second run's ID, and so does one whose second run removes the
+/// directories of a live run, where the first run reads no object.
+fn two_runs_alive_at_once_each_keep_the_directory_of_their_case() {
+    const NAME: &str = "two_runs_alive_at_once_each_keep_the_directory_of_their_case";
+    let case = Case::new("two-runs");
+    let id = std::process::id().to_string();
+    case.put("owner", id.as_bytes());
+    if std::env::var_os(SECOND_RUN).is_none() {
+        let second = Command::new(std::env::current_exe().expect("this executable"))
+            .args(["--exact", NAME])
+            .env_remove(fake::CASE)
+            .env(SECOND_RUN, "")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the second run");
+        assert!(
+            second.status.success()
+                && String::from_utf8_lossy(&second.stdout).contains(&format!("test {NAME} ... ok")),
+            "{second:?}"
+        );
+    }
+    assert_eq!(
+        case.object("owner").map(String::from_utf8),
+        Some(Ok(id)),
+        "the object this run stored in its case's bucket"
+    );
 }
 
 fn a_stop_signal_ends_the_report_with_no_document_and_no_scratch_directory() {

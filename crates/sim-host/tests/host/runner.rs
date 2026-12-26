@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::cases::CASES;
+use super::cases::{CASES, remove_base};
 
 pub fn runner() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -120,6 +120,7 @@ pub fn runner() -> ExitCode {
         started.elapsed().as_secs_f64(),
     );
     if failed.is_empty() {
+        remove_base();
         ExitCode::SUCCESS
     } else {
         ExitCode::from(101)
