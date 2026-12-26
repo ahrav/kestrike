@@ -837,38 +837,7 @@ fn unconfirmed_line(error: &std::io::Error) -> String {
 }
 
 pub(super) trait Concluding: Write {
-    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
-        written(self, line, patience)
-    }
-}
-
-impl<W: Concluding + ?Sized> Concluding for &mut W {
-    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
-        (**self).conclude(line, patience)
-    }
-}
-
-#[cfg(test)]
-impl Concluding for Vec<u8> {}
-
-fn written<W: Write + ?Sized>(
-    receipt: &mut W,
-    line: &str,
-    patience: Duration,
-) -> std::io::Result<()> {
-    writeln!(receipt, "{line}")?;
-    let begun = Instant::now();
-    loop {
-        match receipt.flush() {
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if begun.elapsed() > patience {
-                    return Err(std::io::ErrorKind::TimedOut.into());
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            flushed => return flushed,
-        }
-    }
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()>;
 }
 
 pub(super) trait Attaching<'l, P: Platform, N: Native> {

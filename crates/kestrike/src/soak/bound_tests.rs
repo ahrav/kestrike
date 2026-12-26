@@ -3534,7 +3534,11 @@ impl std::io::Write for Refusing {
     }
 }
 
-impl super::bound::Concluding for Refusing {}
+impl super::bound::Concluding for Refusing {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
 
 fn no_space() -> SoakFailure {
     let error = std::io::Error::from_raw_os_error(libc::ENOSPC);
@@ -3643,7 +3647,11 @@ impl std::io::Write for Signalled<'_> {
     }
 }
 
-impl super::bound::Concluding for Signalled<'_> {}
+impl super::bound::Concluding for Signalled<'_> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
 
 /// Returns the process's action for `signal` and whether the calling thread blocks `signal`.
 fn signal_state(signal: libc::c_int) -> (libc::sighandler_t, bool) {
@@ -4539,4 +4547,38 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
         0,
         "the registration counts no device"
     );
+}
+
+/// `written` writes `line` and polls `flush` until it returns a result other than `WouldBlock` or `patience`
+/// passes.
+fn written<W: std::io::Write + ?Sized>(
+    receipt: &mut W,
+    line: &str,
+    patience: Duration,
+) -> std::io::Result<()> {
+    writeln!(receipt, "{line}")?;
+    let begun = std::time::Instant::now();
+    loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if begun.elapsed() > patience {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            flushed => return flushed,
+        }
+    }
+}
+
+impl super::bound::Concluding for Vec<u8> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
+
+impl<W: super::bound::Concluding + ?Sized> super::bound::Concluding for &mut W {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        (**self).conclude(line, patience)
+    }
 }
