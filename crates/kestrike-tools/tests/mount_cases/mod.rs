@@ -52,7 +52,7 @@ fn listed(script: &str) -> Vec<String> {
 
 fn cases() -> Vec<String> {
     let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 12, "{cases:?}");
+    assert_eq!(cases.len(), 21, "{cases:?}");
     cases
 }
 
