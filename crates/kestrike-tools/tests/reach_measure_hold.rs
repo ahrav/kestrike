@@ -1391,8 +1391,11 @@ fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_t
 
 #[test]
 fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
+    own_proc();
     let case = Case::new();
-    let words = ["3", "4", "sleep", "30"];
+    let pid = case.path("pid");
+    let lines = "echo $$ > \"$1\"; exec sleep 30";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let began = Instant::now();
     let read = hold.read_within(PROMPT, |bytes| bytes.len() >= 6);
@@ -1409,6 +1412,7 @@ fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
     thread::sleep(Duration::from_secs(1));
     assert!(!hold.answered_now(), "an answer with no stop");
     assert_eq!(hold.read.len(), 7, "the line feeds that stood unread");
+    hold.handed(&case, "pid");
     hold.stop();
     assert_eq!(hold.line_within(PROMPT).as_deref(), Some("143\n"));
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
