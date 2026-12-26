@@ -1418,7 +1418,7 @@ fn the_soak_smoke_drains_on_the_bound_volume() {
         value: true,
         given: true,
     };
-    let inputs = crate::soak::InForce::soak(given(seconds), given(1), no_iommu, |_| None);
+    let inputs = crate::soak::InForce::soak(None, given(seconds), given(1), no_iommu, |_| None);
     let log = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
     let (receipt, forwarder) = forwarded(std::fs::File::from(log), inputs.receipt_line());
     let failure = crate::soak::soak_bound(

@@ -232,7 +232,9 @@ another device: `/dev/stdout`, `/dev/stderr` and a descriptor's path
 (`/dev/fd/<n>`) are such links, and the first write empties a regular file
 that the link leads to.
 
-The receipt's lines, in their order. The line of the inputs comes first.
+The receipt's lines, in their order. The line of the inputs comes first. Its
+`revision` names the build: the revision that --version prints, and
+`unrecorded` for a build whose command gave none.
 The run line follows in the same write, behind the volume's attach and
 ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,

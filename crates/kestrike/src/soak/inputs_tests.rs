@@ -7,6 +7,8 @@ use super::{
 
 const OFF: Given<bool> = default(false);
 
+const REVISION: &str = "0123456789abcdef0123456789abcdef01234567-dirty";
+
 const fn default<T: Copy>(value: T) -> Given<T> {
     Given {
         value,
@@ -299,10 +301,11 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
         };
         Some(value.to_owned())
     };
-    let taken = InForce::soak(default(60), stated(9), OFF, given);
+    let taken = InForce::soak(Some(REVISION), default(60), stated(9), OFF, given);
     assert_eq!(
         taken.receipt_line(),
         "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
+         \"revision\": \"0123456789abcdef0123456789abcdef01234567-dirty\", \
          \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
          \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, \
          \"KESTRIKE_ALLOW_NO_IOMMU\": {\"value\": false, \"given\": false}, \
@@ -315,7 +318,7 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
          \"KESTRIKE_REPORT_PERIOD_US\": {\"value\": 100, \"given\": true}, \
          \"KESTRIKE_CLOCK_ERROR_US\": {\"value\": 0, \"given\": true}}}\n"
     );
-    let taken = InForce::soak(stated(7), default(1), stated(true), |_| None);
+    let taken = InForce::soak(None, stated(7), default(1), stated(true), |_| None);
     assert_eq!(
         taken.to_string(),
         "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=on (given)"
@@ -342,4 +345,36 @@ fn the_inputs_in_force_name_each_value_and_whether_the_environment_gave_it() {
             "{value:?}"
         );
     }
+}
+
+#[test]
+fn the_receipt_s_inputs_line_names_the_build_by_the_word_that_version_prints_for_it() {
+    for (revision, word) in [(Some(REVISION), REVISION), (None, "unrecorded")] {
+        assert_eq!(
+            crate::version::text("kestrike-soak", revision, &[]),
+            format!("kestrike-soak {word}\n"),
+            "premise: the answer to --version of a build whose command gave {revision:?}"
+        );
+        let line = InForce::soak(revision, default(60), default(1), OFF, |_| None).receipt_line();
+        assert!(
+            line.starts_with(&format!(
+                "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"soak\", \
+                 \"revision\": \"{word}\", \"KESTRIKE_SOAK_SECONDS\": "
+            )),
+            "the line of a build whose command gave {revision:?}: {line}"
+        );
+    }
+    let quoted = InForce::soak(
+        Some("a\", \"mode\": \"b"),
+        default(60),
+        default(1),
+        OFF,
+        |_| None,
+    );
+    let line = quoted.receipt_line();
+    assert!(
+        line.contains("\"revision\": \"a\\\", \\\"mode\\\": \\\"b\", \"KESTRIKE_SOAK_SECONDS\": "),
+        "a text outside the revision's form stands as one JSON string: {line}"
+    );
+    assert_eq!(line.matches("\"mode\": ").count(), 1, "{line}");
 }
