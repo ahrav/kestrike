@@ -332,7 +332,6 @@ mod clock_probe {
     /// What decides how long a run takes readings.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Wait {
-        /// Whether the target is one on which the reader can trust a reading: x86-64 alone.
         pub(super) ordered: bool,
         /// Whether the segment and the marker device both opened at the reader's construction.
         pub(super) opened: bool,
@@ -343,9 +342,6 @@ mod clock_probe {
         pub(super) bound: Option<Duration>,
     }
 
-    /// The wait of a run with `words` on the target `arch`, whose reader says whether both inputs `opened` at its
-    /// construction: the width and the bound are the words', the bound in milliseconds, and x86-64 is the one
-    /// target on which the reader can trust a reading.
     pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
         Wait {
             ordered: matches!(arch, "x86_64" | "aarch64"),
@@ -1713,11 +1709,8 @@ mod clock_probe_tests {
     /// of which follows the first reading, the report holds the first line alone.
     #[test]
     fn a_run_over_two_opened_inputs_waits_to_its_bound_on_x86_64_and_aarch64() {
-        let (waited, counts): (&[Duration], &str) = if host_settles() {
-            (&[], "readings=1 waited-ms=0")
-        } else {
-            (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25")
-        };
+        let (waited, counts): (&[Duration], &str) =
+            (&[PAUSE, PAUSE, PAUSE / 2], "readings=4 waited-ms=25");
         for (arch, marker, opened, expected, counts) in [
             ("x86_64", "/dev/null", "both-opened", waited, counts),
             ("aarch64", "/dev/null", "both-opened", waited, counts),
@@ -1782,10 +1775,6 @@ mod clock_probe_tests {
                 )
             );
         }
-    }
-
-    fn host_settles() -> bool {
-        cfg!(target_arch = "aarch64") && kestrike::storage::portable::AUDITED_WRITERS.is_empty()
     }
 
     /// The host architecture determines the expected `writer` suffix even when a test supplies a different `Standing.arch`. AArch64 hosts require the suffix; `writerless` strips it before comparison.
@@ -2041,8 +2030,7 @@ mod clock_probe_tests {
                     |_| panic!("one reading is followed by no pause"),
                 )
                 .unwrap();
-                let blocked =
-                    bound == "no-wait-bound" && opened == "both-opened" && !host_settles();
+                let blocked = bound == "no-wait-bound" && opened == "both-opened";
                 let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
                     writerless(&String::from_utf8(out).unwrap()),
@@ -2199,11 +2187,7 @@ mod clock_probe_tests {
                 );
                 assert_eq!(status, u8::from(!inside || blocked), "{out}");
             } else {
-                let verdict = if blocked && !host_settles() {
-                    "blocked "
-                } else {
-                    ""
-                };
+                let verdict = if blocked { "blocked " } else { "" };
                 assert_eq!(
                     writerless(&format!("{}\n", lines[3])),
                     format!(

@@ -341,7 +341,7 @@ fn a_judging_child_refuses_a_receipt_of_no_receipt_s_shape_ahead_of_every_judge(
     let (refusals, calls) = judge(shaped);
     assert_eq!(
         refusals.unwrap(),
-        r#"[{"code": "unbound-input", "record": null, "reason": "the receipt differs from the receipt derived from the evidence"}]"#
+        r#"[{"code": "unbound-input", "record": null, "reason": "the receipt differs from the receipt derived from the evidence", "more": 0}]"#
     );
     assert_eq!(
         calls,
@@ -460,5 +460,79 @@ fn a_child_bounds_its_address_space_and_prints_one_document() {
     assert_eq!(
         fs::read_to_string(scratch.0.join("bound")).unwrap(),
         "exit 0, bounded true, 8 GiB refused true, 1 GiB granted true"
+    );
+}
+
+fn strict_args() -> [String; 3] {
+    [
+        "--exact".to_owned(),
+        "verify_receipts::children::tests::role_of_a_child_under_a_soft_limit".to_owned(),
+        "--test-threads=1".to_owned(),
+    ]
+}
+
+fn address_space() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the one `rlimit` that `limit` names.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) },
+        0
+    );
+    limit
+}
+
+#[test]
+fn role_of_a_child_under_a_soft_limit() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    let Some(scratch) = std::env::var_os(ROLE).filter(|_| started == strict_args()) else {
+        return;
+    };
+    let scratch = Path::new(&scratch);
+    let statm = fs::read_to_string("/proc/self/statm").unwrap();
+    let pages: u64 = statm.split(' ').next().unwrap().parse().unwrap();
+    // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector passed by value.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+    let inherited = pages * page + (1 << 30);
+    let mut limit = address_space();
+    assert!(inherited < limit.rlim_max);
+    limit.rlim_cur = inherited;
+    // SAFETY: `setrlimit` reads the one initialized `rlimit` that `limit` names.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_AS, &raw const limit) },
+        0
+    );
+    let words = [
+        OsString::from(READ),
+        scratch.join("evidence-x-77-2").into_os_string(),
+        "r1".into(),
+        "unselected".into(),
+        "classify".into(),
+    ];
+    let starts = Starts::of(Path::new("/bin/false"), scratch);
+    let code = serve_child(scratch, &words, &starts, &Unreached, &mut Vec::new());
+    let kept = address_space().rlim_cur == inherited;
+    let refused = Vec::<u8>::new().try_reserve_exact(2 << 30).is_err();
+    let noted = format!("exit {code}, soft limit kept {kept}, 2 GiB refused {refused}");
+    fs::write(scratch.join("soft"), noted).unwrap();
+}
+
+#[test]
+fn a_child_keeps_a_soft_limit_below_its_own_bound() {
+    let scratch = Scratch::new("children");
+    fs::create_dir(scratch.0.join("evidence-x-77-2")).unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(strict_args()).env(ROLE, &scratch.0);
+    let output = crate::restart::bounded(command, Duration::from_secs(120));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("soft")).unwrap(),
+        "exit 0, soft limit kept true, 2 GiB refused true"
     );
 }

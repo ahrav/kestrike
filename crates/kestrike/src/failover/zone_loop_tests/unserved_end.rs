@@ -333,7 +333,7 @@ fn a_fence_end_inside_the_transfer_is_ended_by_a_third_host_s_takeover_behind_th
     let settled = 2 * settle / handed.cell.bounds.config().tick_us;
     assert_eq!(
         ticks(started, handed.cell.now_us),
-        5 + settled + 2,
+        5 + settled + 3,
         "the mark"
     );
     handed.cell.clean();

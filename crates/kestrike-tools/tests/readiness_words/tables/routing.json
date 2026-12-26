@@ -27,7 +27,7 @@
   {"case": "a_committed_store_runbook_lists_each_alarm_a_guide_sends_to_it_and_covers_its_log_steps",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Evidence"}],
-   "in": ["its raw item and its `ver`"]},
+   "in": ["the shard record's decode with its `ver`, or the lines its read printed where it could not be read or decoded (step L1)"]},
   {"case": "a_committed_store_runbook_lists_each_alarm_a_guide_sends_to_it_and_covers_its_log_steps",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Evidence"}],
