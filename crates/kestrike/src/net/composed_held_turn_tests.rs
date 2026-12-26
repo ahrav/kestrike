@@ -22,10 +22,14 @@
 //!   client's resend behind the hold names the 91 ms it has left, and the GET completes exact inside them.
 //! - `the_same_gets_complete_where_the_turn_runs_at_the_time_behind_the_hold`: the comparison. Both histories
 //!   with the owner's turn at the time behind the hold.
+//! - `a_turn_whose_recovery_closed_the_port_takes_no_frame_at_the_time_before_the_hold`: the port's recovery
+//!   leaves the link down or lost, so the owner's turn goes on at the time read before the hold. Its receive
+//!   returns the transport closed ahead of the port's ring, and the GET frame at the port is not taken.
 //!
 //! Each run decides what it saw into a value, lets its fixtures go, and asserts afterwards.
 
 use crate::native::Link;
+use crate::native::mock::MockPort;
 use crate::storage::owner_fixture::storage;
 
 use super::composed_tests::composed;
@@ -206,4 +210,90 @@ fn the_same_gets_complete_where_the_turn_runs_at_the_time_behind_the_hold() {
     let ahead = get_across_a_held_turn(Ask::Ahead, false);
     assert_premises(&ahead, 50_000);
     assert_complete(&ahead);
+}
+
+/// What the owner's turn showed whose recovery closed its port.
+#[derive(Debug)]
+struct ClosedTurn {
+    /// The link, and the recoveries the owner's transport started and completed, behind the owner's turn.
+    recovered: (Link, u64, u64),
+    /// Whether a frame of the client waited at the port when the owner's turn began.
+    waiting: bool,
+    /// Whether the owner's receive returned its transport closed in that turn.
+    closed: bool,
+    /// Datagrams the transport reported received and GET frames that reached the serve core in that turn, and
+    /// the requests the owner holds behind it.
+    taken: (u64, u64, u32),
+}
+
+/// The history of a GET asked inside the hold, over a port whose recovery leaves the link as `port` scripts it:
+/// the owner's turn runs at the time read before the hold while the client's GET frame waits at the port.
+fn turn_whose_recovery_closed_the_port(port: impl FnOnce(&mut MockPort)) -> ClosedTurn {
+    let storage = storage(8);
+    let object = payload(40_000, 41);
+    let mut c = composed(&storage, &[(key(1), 0, &object)], port);
+    c.turns(20);
+    let before = (c.owner.transport().report(), c.owner.report());
+    let read_us = c.turn * 100;
+    c.port().reset = true;
+    c.owner_held(ASKED, false);
+    c.client
+        .get(key(1), 0, 1 << 20, c.turn * 100, WAIT_INSIDE_US)
+        .expect("premise: the client's session admits the GET");
+    c.owner_held(HELD - ASKED, false);
+    for _ in 0..HEALTHY {
+        if !c.port().arriving.is_empty() {
+            break;
+        }
+        c.owner_held(1, true);
+    }
+    let waiting = !c.port().arriving.is_empty();
+    c.owner_turn_at(read_us);
+    let (transport, owner) = (c.owner.transport().report(), c.owner.report());
+    let seen = ClosedTurn {
+        recovered: (
+            c.owner.transport().link(),
+            transport.resets - before.0.resets,
+            transport.recoveries - before.0.recoveries,
+        ),
+        waiting,
+        closed: c.owner.transport_closed(),
+        taken: (
+            owner.received - before.1.received,
+            owner.get_frames - before.1.get_frames,
+            c.census().live(),
+        ),
+    };
+    drop(c);
+    drop(storage);
+    seen
+}
+
+/// A recovery that leaves the link down or lost closes the transport, and the turn whose reclaim ran it goes
+/// on: its receive returns closed ahead of the port's ring, so with the client's GET frame waiting at the
+/// port the owner takes no datagram and admits no request at the time read before the hold.
+#[test]
+fn a_turn_whose_recovery_closed_the_port_takes_no_frame_at_the_time_before_the_hold() {
+    let down = turn_whose_recovery_closed_the_port(|port| port.restart_error = Some(libc::EIO));
+    let lost = turn_whose_recovery_closed_the_port(|port| port.proven_stops = 0);
+    for (seen, link) in [(down, Link::Down), (lost, Link::Lost)] {
+        assert_eq!(
+            seen.recovered,
+            (link, 1, 0),
+            "premise: the owner's turn ran one recovery, which left the link {link:?}: {seen:?}"
+        );
+        assert!(
+            seen.waiting,
+            "premise: a GET frame of the client waited at the port when the turn began: {seen:?}"
+        );
+        assert!(
+            seen.closed,
+            "the turn's receive returned the transport closed: {seen:?}"
+        );
+        assert_eq!(
+            seen.taken,
+            (0, 0, 0),
+            "the turn took no datagram and no GET frame, and the owner holds no request: {seen:?}"
+        );
+    }
 }
