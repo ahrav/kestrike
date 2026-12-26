@@ -76,8 +76,9 @@ pub enum StoreError {
     /// A value breaks the record's successor rule, [`Record::succeeds`]. Where the client returns it, the value is
     /// the one a write would store, and no request was made. A takeover and a restart's lineage arm return it for
     /// the record of their last shard read, held to the record their own write committed: one that breaks a rule
-    /// against that record, compared under its standby, or that passes the rule and names a suffix of the session
-    /// that write activated, as `Ancestry` (LAST-READ-JUDGED in `failover::restart`). A single-reach fresh
+    /// against that record, compared under its standby, or that passes the rule and names another checkpoint or
+    /// cut than that record's, as `Checkpoint`, or a suffix of the session that write activated, as `Ancestry`
+    /// (LAST-READ-JUDGED in `failover::restart`). A single-reach fresh
     /// sequence returns it for a reread that breaks a rule against the record its bump committed. There the
     /// read's request was made and answered, and no write follows.
     Successor(SuccessorRule),

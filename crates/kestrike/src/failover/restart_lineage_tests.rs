@@ -604,34 +604,22 @@ fn a_lineage_restart_refuses_a_record_replaced_behind_its_bump_ahead_of_its_comp
     }
 }
 
-/// Control of the last read's judgment: the same restart over a record the layout holds completes through the arm
-/// at the bumped tenure behind the same commands, with every coverage page fenced under its session and the
-/// checkpoint its last read named as the returned read's and the warm source's. Row 0 leaves the record as the bump
-/// wrote it. Row 1 replaces it at the same hook with one that names a later checkpoint in the layout's last slot,
-/// which a judgment that refused every changed checkpoint would refuse and a completion on the record the bump
-/// committed would not return.
+/// Control of the last read's judgment: the same restart over the record as its bump wrote it, which the layout
+/// holds, completes through the arm at the bumped tenure behind the same commands, with every coverage page
+/// fenced under its session and the checkpoint its last read named as the returned read's and the warm source's.
 #[test]
 fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
-    let inside: fn(ShardRecord) -> ShardRecord =
-        |record| named_later_at(record, handed().layout.slots - 1);
-    let later = inside(named()).checkpoint;
-    let rows = [(None, named().checkpoint), (Some(inside), later)];
-    for (at, (replace, checkpoint)) in rows.into_iter().enumerate() {
-        let (result, card, store) = restarted_with(named(), replace);
-        let restarted = result.expect("the arm completes over a record the layout holds");
-        assert!(restarted.lineage(), "row {at}");
-        assert_eq!(
-            restarted.session().target(),
-            Target::of(&shard_record(6)),
-            "row {at}"
-        );
-        assert_eq!(card.log, UNLISTED, "row {at}");
-        let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
-        assert_eq!(fences(&store), fenced, "row {at}");
-        assert_eq!(restarted.read().value().checkpoint, checkpoint, "row {at}");
-        let warm = restarted.warm().map(|source| source.named());
-        assert_eq!(warm, checkpoint, "row {at}: the warm source");
-    }
+    let (result, card, store) = restarted_with(named(), None);
+    let restarted = result.expect("the arm completes over a record the layout holds");
+    assert!(restarted.lineage());
+    assert_eq!(restarted.session().target(), Target::of(&shard_record(6)));
+    assert_eq!(card.log, UNLISTED);
+    let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
+    assert_eq!(fences(&store), fenced);
+    let checkpoint = named().checkpoint;
+    assert_eq!(restarted.read().value().checkpoint, checkpoint);
+    let warm = restarted.warm().map(|source| source.named());
+    assert_eq!(warm, checkpoint, "the warm source");
 }
 
 /// The arm's first record for `row` of [`REPLACED`]: [`named`], or the handoff target's record that names no
@@ -653,7 +641,7 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 
 /// The lineage arm holds the shard record of its last read, the one its completion fences and reads the warm
 /// source from, to the record its own bump committed. A record put in place at the bumped tenure behind that bump
-/// refuses in the eight rows of [`REPLACED`]. The last read's judgment of the layout and the page cap passes each
+/// refuses in the nine rows of [`REPLACED`]. The last read's judgment of the layout and the page cap passes each
 /// of the first five: row 0
 /// lowers the page count from two to one and row 1 is the record in single-reach form, which refuse as the arm's
 /// failed reread under the successor rule's `Pages` and `Tenure`; row 2 names one suffix of the arm's own session
@@ -668,7 +656,10 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 /// `Coverage` or the rule's `PageCap`, and one that made the suffix-only check ahead of the bound's would return
 /// `SuffixOnly` for row 5. Row 7 is row 4's record with that page cap: it refuses `Coverage`, where a judgment
 /// that refused a suffix of the own session ahead of the layout and the page cap would return the arm's failed
-/// reread under the rule's `Ancestry`. Each refusal holds with no flip and the bumped
+/// reread under the rule's `Ancestry`. Row 8 names a later checkpoint in the layout's last slot under the
+/// committed cut, which the layout's grounds and the successor rule admit: it refuses as the arm's failed reread
+/// under the rule's `Checkpoint`, where a judgment by the rule alone would complete over it. Each refusal holds
+/// with no flip and the bumped
 /// tenure as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the
 /// fence they were seeded with; page 1 is read by its index, since the lowered count names one page. The
 /// expectations are an array of the table's length, so a row without its expectation does not compile.
@@ -694,6 +685,7 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
         Check::Coverage(FenceRefused::Fencing(
             crate::storage::page_coverage::FencingRefusal::PageCap,
         )),
+        reread(SuccessorRule::Checkpoint),
     ];
     let unfenced = both_fences(&seeded(named(), handed()));
     for (at, (row, check)) in REPLACED.iter().zip(checks).enumerate() {
