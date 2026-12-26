@@ -435,12 +435,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Impaired => &["hold-device", "owner-attach-ended", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
         Stall => &["hold-device", "owner-attach-ended", "shard-silent"],
-        SharedStall => &[
-            "hold-device",
-            "owner-attach-ended",
-            "producer-missing",
-            "shard-silent",
-        ],
+        SharedStall => &["hold-device", "owner-attach-ended", "shard-silent"],
         LostAlone => &["hold-device", "shard-silent", "volume-lost"],
         Replace(cell) => replace_rows(cell),
         Correlated | CorrelatedLate => &[

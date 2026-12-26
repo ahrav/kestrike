@@ -4034,12 +4034,15 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             report.hosts.rerun_shards.clone(),
         )
     };
-    assert_eq!(
-        reruns(&report),
-        (5, vec![5, 7, 1, 2, 4]),
-        "{}",
-        report.summary()
-    );
+    assert_eq!(reruns(&report), (0, vec![]), "{}", report.summary());
+    let served_beside_a_hold_or_a_stall = [(5, 1003), (1, 1001), (2, 1001), (4, 1001), (7, 1005)];
+    for (id, owner) in served_beside_a_hold_or_a_stall {
+        let served = tenures(&report, &shard_of(&report, id));
+        assert!(
+            served.iter().all(|&(_, host)| host == owner),
+            "shard {id}: {served:?}"
+        );
+    }
     let shard = shard_of(&report, 6);
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
@@ -4071,12 +4074,7 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert_eq!(
-        reruns(&planted),
-        (5, vec![5, 7, 1, 2, 4]),
-        "{}",
-        planted.summary()
-    );
+    assert_eq!(reruns(&planted), (0, vec![]), "{}", planted.summary());
     let shard = shard_of(&planted, 6);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&planted, &shard), [(10, 1003)]);
