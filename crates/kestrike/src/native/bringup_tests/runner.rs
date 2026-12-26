@@ -386,7 +386,7 @@ fn owned(ending: Ending) -> mpsc::Receiver<Result<Owned, String>> {
             .bdf;
         let controller = process.stages.host.0.pci(bdf);
         bound(&process.stages.host.0, bdf, VFIO);
-        function_files(&controller, LIVE, None);
+        function_files(&controller, LIVE, Some(false));
         process.script.volume.set(true);
         process.inventory = inventory;
         let parks = told.clone();

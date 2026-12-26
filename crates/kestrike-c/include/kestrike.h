@@ -713,17 +713,23 @@ uint32_t kestrike_version(void);
  *
  * The call does not return where the start ends at or behind the
  * environment's native initialization with no stop of a port proven and the
- * network function's bus mastering is not shown off. Where a port of the
+ * network function is not shown stopped: its bus mastering off and, read
+ * behind that, no request of its own pending. Where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register
- * once. Where neither shows bus mastering off, a thread of the library's
+ * once. Behind either it reads the function's Transactions Pending bit
+ * until it reads clear, at most 100 times, 10 ms apart. Where bus
+ * mastering is not shown off, or that bit stays set or cannot be read, a
+ * thread of the library's
  * own parks for the life of the process, and the call waits on it and
  * writes nothing into `result`. Ahead of the park that thread attempts one
  * line on the error stream, at most once, `kestrike: the client's network
  * function may still reach memory: no stop of its port is proven, and the
  * clear of its bus mastering did not read back; custody stays held until
- * the host is contained`, in the same words where no clear was made. The
+ * the host is contained`, in the same words where no clear was made, and
+ * where the clear read back and a request of the function's own stayed
+ * pending or could not be read. The
  * attempt is skipped where that thread cannot first block the two signals
  * such a write can raise whose default action would end the process there,
  * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
@@ -769,8 +775,9 @@ int32_t kestrike_start(const kestrike_config *config,
  * behind a proven stop of the port, or holds the recovery watchdog's
  * thread where a recovery of the port in place passed its own deadline.
  * The second is the function in reach: the
- * polling thread parks because the network function's bus mastering could
- * not be shown off behind a release with no proven stop of the port. A
+ * polling thread parks because the network function could not be shown
+ * stopped, its bus mastering off and no request of its own pending,
+ * behind a release with no proven stop of the port. A
  * program ends
  * through this call: the library stops no runtime at
  * the process's exit.

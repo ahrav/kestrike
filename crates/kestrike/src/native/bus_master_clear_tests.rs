@@ -1,18 +1,19 @@
 //! A stop that cannot clear the function's bus-master enable loses the port.
 //!
-//! A stop clears the function's bus-master enable and confirms it on read-back before the driver stops and
-//! frees its queues. A stop that cannot clear it asks the supervisor to contain the host and keeps the
-//! device lease, so the arena stays registered and held.
+//! A stop clears the function's bus-master enable, confirms it on read-back and waits until the function
+//! has no request pending before the driver stops and frees its queues. A stop that cannot show that asks
+//! the supervisor to contain the host and keeps the device lease, so the arena stays registered and held.
 //!
 //! The tests run over a leased detached `EnaPort` whose scripted driver stop would return 0. One fault:
-//! the PCI function refuses the bus-master clear, in each of the three ways `Function::set_bus_master`
+//! the PCI function refuses the bus-master clear, in each of the four ways `Function::set_bus_master`
 //! can refuse it. The command register reads all zeroes before the write; the clear writes all zeroes, so
-//! its read-back proves nothing; or the device sets the bit again between the write and the read-back.
+//! its read-back proves nothing; the device sets the bit again between the write and the read-back; or
+//! the clear reads back and the function's Transactions Pending stays set through the clear's wait.
 //! The stop must return `Err(Unproven)` without calling the driver stop, ask for containment once, grant
 //! no proof, keep the lease and leave the registration refusing its undo. A second stop must return
 //! `Err(Unproven)` again and call neither the driver nor the supervisor. The control runs the same steps
-//! on a function whose clear reads back: the driver stops once with bus mastering already off, the stop
-//! is `Ok`, one proof takes the lease and the registration is undone.
+//! on a function whose clear reads back with no request pending: the driver stops once with bus mastering
+//! already off, the stop is `Ok`, one proof takes the lease and the registration is undone.
 //!
 //! Each test computes its observations into plain values, drops its fixtures, and only then asserts.
 
@@ -26,7 +27,7 @@ use super::burst::{Port, Unproven};
 use super::ena::EnaPort;
 use super::env::Environment;
 use super::pci::Function;
-use super::pci_tests::Dir;
+use super::pci_tests::{Dir, set_pending};
 use super::registration_tests::{Recorder, new_arena, ready, watchdog};
 
 /// Memory decoding, bus-master enable and interrupt disable: a live function that can reach memory.
@@ -50,6 +51,9 @@ enum Answer {
     ClearsToZero,
     /// The bit is set again after the write and before the read-back.
     SetsItAgain,
+    /// The clear is written and reads back clear, and the function's Transactions Pending reads set at
+    /// every read of the clear's wait.
+    StaysPending,
 }
 
 /// What two stops in a row showed, as a value that outlives the fixtures.
@@ -105,28 +109,28 @@ fn stop_twice(function: Answer) -> Seen {
     let mut registration = ready(&env, &arena);
     let dir = Dir::new(
         match function {
-            Answer::Clears | Answer::SetsItAgain => LIVE,
+            Answer::Clears | Answer::SetsItAgain | Answer::StaysPending => LIVE,
             Answer::ReadsZero => 0,
             Answer::ClearsToZero => BUS_MASTER,
         },
-        None,
+        Some(false),
     );
+    let pci = Function::file_backed(&dir.0).unwrap();
+    if matches!(function, Answer::StaysPending) {
+        set_pending(&dir.0, true);
+        // The wait's pauses run on this thread and take no time.
+        pci.pause_with(|| {});
+    }
     let supervisor = Arc::new(Recorder::new());
     let lease = registration.device_attached();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let driver = Rc::clone(&calls);
-    let mut port = EnaPort::detached(
-        Function::file_backed(&dir.0).unwrap(),
-        None,
-        registration.id(),
-        false,
-        supervisor.clone(),
-    )
-    .leased(lease)
-    .driver_stop(move |pci| {
-        driver.borrow_mut().push(pci.command().ok());
-        0
-    });
+    let mut port = EnaPort::detached(pci, None, registration.id(), false, supervisor.clone())
+        .leased(lease)
+        .driver_stop(move |pci| {
+            driver.borrow_mut().push(pci.command().ok());
+            0
+        });
     if matches!(function, Answer::SetsItAgain) {
         let config = OpenOptions::new()
             .write(true)
@@ -171,6 +175,16 @@ fn a_clear_that_writes_zero_proves_nothing_and_loses_the_port() {
 #[test]
 fn a_clear_that_does_not_read_back_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::SetsItAgain);
+    assert_eq!(seen, lost());
+}
+
+/// A clear that reads back proves no stop while a request of the function stays pending: the port is
+/// lost ahead of the driver's stop, as by a clear that does not read back. A stop that took the
+/// read-back alone for its proof stops the driver and grants the proof, and one that waited behind the
+/// driver's stop has called the driver.
+#[test]
+fn a_clear_that_leaves_a_request_pending_loses_the_port_before_the_driver_stops() {
+    let seen = stop_twice(Answer::StaysPending);
     assert_eq!(seen, lost());
 }
 

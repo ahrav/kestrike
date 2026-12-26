@@ -39,13 +39,16 @@
 //!   ring can repost a buffer the device still holds. Receive bursts
 //!   return nothing until that check runs, whatever order the caller
 //!   receives and services in, so recovery runs before the next receive.
-//! - A stop clears the function's bus-master enable and confirms it on
-//!   read-back before the driver stops and frees its queues, so neither
+//! - A stop clears the function's bus-master enable, confirms it on
+//!   read-back and waits until the function shows no request of its own
+//!   pending before the driver stops and frees its queues, so neither
 //!   packet nor native queue memory is recycled while the device can still
-//!   reach it. A stop that cannot clear it, or whose driver stop fails, asks
-//!   the supervisor to contain the host and keeps the device lease, so the
-//!   arena stays registered and held.
-//!   The stop holds the polling thread while the driver's first queue-destroy
+//!   reach it or still waits for a read of it. A stop that cannot show that,
+//!   or whose driver stop fails, asks the supervisor to contain the host and
+//!   keeps the device lease, so the arena stays registered and held.
+//!   The stop holds the polling thread while the function's Transactions
+//!   Pending reads set, for the wait's bound of reads at most, about a
+//!   second, and then while the driver's first queue-destroy
 //!   admin command, whose completion the device cannot write with bus
 //!   mastering off, waits out one admin timeout (the device's, or 3 s when it
 //!   advertises none), plus the device reset's register-read timeouts when a
@@ -1094,7 +1097,7 @@ unsafe impl Port for EnaPort<'_> {
             return Err(Unproven);
         }
         // A failed start can leave the driver started under the Configured or Reinitialized state, and a failed restart step leaves the port Restarting; the driver's stop returns zero for a port it never started.
-        // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear.
+        // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
             self.lost();
@@ -1218,10 +1221,10 @@ impl EnaPort<'_> {
     ///
     /// # Safety
     ///
-    /// The caller must have cleared bus mastering and read the clear back.
+    /// The caller must have cleared bus mastering, read the clear back and then read the function with no request pending, as a `set_bus_master(false)` that returned `Ok` has.
     unsafe fn stop_driver(&mut self) -> c_int {
         match &mut self.driver {
-            // SAFETY: bus mastering is off, as the caller guarantees, so the driver's queue release recycles memory the device can no longer reach.
+            // SAFETY: bus mastering is off and the function has no request pending, as the caller guarantees, so the driver's queue release recycles memory that the device can no longer reach and that no read of the device's still waits on.
             Driver::Native => unsafe { sys::rte_eth_dev_stop(self.id) },
             #[cfg(test)]
             Driver::Scripted { stop, .. } => stop(&self.pci),

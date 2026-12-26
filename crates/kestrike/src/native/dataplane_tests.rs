@@ -15,7 +15,7 @@ use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
 use super::env::PciAddress;
 use super::pci::Command;
-use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files};
+use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
 use crate::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
 };
@@ -118,12 +118,17 @@ fn the_environment_allows_exactly_the_recorded_devices() {
     assert_eq!(allowed_devices(&mappings(false)), [eni]);
 }
 
-/// The stop of a start that attached no port tries every function and is proven only where every clear reads back. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. A refusal behind a clear leaves the stop unproven too, so no one function's outcome stands for the others'. Over two functions that both clear, the stop is proven and both read clear.
+/// The stop of a start that attached no port tries every function and is proven only where every clear reads back with no request left pending. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. A refusal behind a clear leaves the stop unproven too, so no one function's outcome stands for the others'. Over two functions that both clear, the stop is proven and both read clear. Behind a function whose clear reads back and whose Transactions Pending stays set, the stop is unproven and the function behind it is cleared all the same.
 #[test]
 fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_clear_reads_back() {
-    let (dead, behind) = (Dir::new(0, None), Dir::new(LIVE, None));
-    // Each function of this case is one the start is shown to control, so each is cleared.
-    let held = |dir: &Dir| Command::file_backed(&dir.0).map(|command| (command, true));
+    let (dead, behind) = (Dir::new(0, None), Dir::new(LIVE, Some(false)));
+    // Each function of this case is one the start is shown to control, so each is cleared. A wait's pauses run on this thread and take no time.
+    let held = |dir: &Dir| {
+        Command::file_backed(&dir.0).map(|command| {
+            command.pause_with(|| {});
+            (command, true)
+        })
+    };
     let unopened = Err(io::ErrorKind::NotFound.into());
     let tried = [held(&dead), unopened, held(&behind)];
     assert_eq!(stop_functions(tried), Err(Unproven));
@@ -132,18 +137,31 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
         QUIET,
         "the function behind two refusals is stopped"
     );
-    let (ahead, refusing) = (Dir::new(LIVE, None), Dir::new(0, None));
+    let (ahead, refusing) = (Dir::new(LIVE, Some(false)), Dir::new(0, None));
     let tried = [&ahead, &refusing].map(held);
     assert_eq!(
         stop_functions(tried),
         Err(Unproven),
         "a refusal behind a clear"
     );
-    let both = [Dir::new(LIVE, None), Dir::new(LIVE, None)];
+    let both = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
     let opened = both.each_ref().map(held);
     assert_eq!(stop_functions(opened), Ok(()));
     let commands = both.each_ref().map(Dir::command);
     assert_eq!(commands, [QUIET; 2]);
+    let waiting = [Dir::new(LIVE, Some(false)), Dir::new(LIVE, Some(false))];
+    set_pending(&waiting[0].0, true);
+    let opened = waiting.each_ref().map(held);
+    assert_eq!(
+        stop_functions(opened),
+        Err(Unproven),
+        "a request that stays pending"
+    );
+    let commands = waiting.each_ref().map(Dir::command);
+    assert_eq!(
+        commands, [QUIET; 2],
+        "the function behind one that stays pending is stopped"
+    );
 }
 
 /// The judged open of the command register, for the rows that show its refusal of a scratch host's ordinary files. It hands that refusal on. Where the open succeeds it drops the handle and fails the case, so the stop writes through nothing the judged open gave.
@@ -154,7 +172,7 @@ fn judged(host: &Host, bdf: &str) -> io::Result<Command> {
 
 /// Sets the command register of the scratch host's function at `bdf` as a probe leaves it, with bus mastering on.
 fn enable(host: &Host, bdf: &str) {
-    function_files(&host.pci(bdf), LIVE, None);
+    function_files(&host.pci(bdf), LIVE, Some(false));
 }
 
 /// The opener of a row whose function the stop does not open: it fails the case where the stop calls it.
@@ -236,7 +254,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         let scratch = Scratch::new("");
         let host = scratch.host();
         std::fs::create_dir_all(host.pci(&controller)).unwrap();
-        function_files(&host.pci(&controller), starts, None);
+        function_files(&host.pci(&controller), starts, Some(false));
         bound(host, &controller, VFIO);
         bound(host, BDF, VFIO);
         let port = |bdf: &str| {
@@ -641,14 +659,12 @@ const DECOY: &str = "0000:00:07.0";
 const LIVE: u16 = 0x0406;
 const QUIET: u16 = 0x0402;
 
-/// A scratch host that shows the recorded function and the decoy, each on `vfio-pci` with a `config` of its own whose command register reads `recorded` and [`LIVE`].
+/// A scratch host that shows the recorded function and the decoy, each on `vfio-pci` with a `config` of its own whose command register reads `recorded` and [`LIVE`] and whose capability list shows a PCI Express capability with nothing pending.
 fn two_functions(recorded: u16) -> (Host, std::path::PathBuf) {
     let (host, root) = host();
     for (bdf, command) in [(RECORDED, recorded), (DECOY, LIVE)] {
         bound(&host, bdf, VFIO);
-        let mut config = [0; 64];
-        config[4..6].copy_from_slice(&command.to_le_bytes());
-        std::fs::write(host.pci(bdf).join("config"), config).unwrap();
+        function_files(&host.pci(bdf), command, Some(false));
     }
     (host, root)
 }
@@ -783,9 +799,9 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood.
+/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written.
 ///
-/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, and one whose opener goes to a fixed address whatever the inventory records.
+/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
 #[test]
 fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let recorded = mappings(false);
@@ -796,9 +812,21 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
         ("no port, all zeroes", 0, false, false, 0),
         ("a held port, all zeroes", 0, true, false, 0),
     ];
-    for (what, register, held, shown, left) in rows {
+    // The two rows over a function whose Transactions Pending stays set, which the others' function never shows.
+    let waiting = [
+        ("a held port, a request pending", LIVE, true, false, QUIET),
+        ("no port, a request pending", QUIET, false, false, QUIET),
+    ];
+    let rows = rows.map(|row| (row, false));
+    let waiting = waiting.map(|row| (row, true));
+    for ((what, register, held, shown, left), pending) in rows.into_iter().chain(waiting) {
         let (host, root) = two_functions(register);
-        let claimed = claim(&host, &recorded, file_backed).expect("the function is claimed");
+        set_pending(&host.pci(RECORDED), pending);
+        // A wait's pauses run on this thread and take no time.
+        let unpaused = |host: &Host, bdf: &str| {
+            file_backed(host, bdf).inspect(|command| command.pause_with(|| {}))
+        };
+        let claimed = claim(&host, &recorded, unpaused).expect("the function is claimed");
         assert_eq!(claimed.stop(held).is_ok(), shown, "{what}");
         assert_eq!(registers(&host), [Some(left), Some(LIVE)], "{what}");
         let _ = std::fs::remove_dir_all(root);
