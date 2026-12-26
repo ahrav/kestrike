@@ -310,7 +310,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
-| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
+| an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, whose completion finds the driver lost, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer or finds the driver lost; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
 
 A reader takes the record by these rules.
 
@@ -420,7 +420,8 @@ A reader takes the record by these rules.
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the
 wrapper reads the name once ahead of each append, so a record moved, unlinked or resized behind a line takes no
-further line. The wrapper then refuses every later command ahead of the device, hands the cache no write's
+further line. So does an unwind out of the wait for the read at the hold, as at a lost driver, with no line of its
+own. The wrapper then refuses every later command ahead of the device, hands the cache no write's
 completion and answers the driver's loss query as lost (the driver's loss word, which other threads read, is
 the inner driver's own and does not carry the latch), and the tenure does not count as served: the owner ends 1. The read and
 the device's refusal whose own line did not sync pass on without it. Where the latch withholds a completion the
@@ -507,14 +508,17 @@ The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
-the read at the hold is refused or fails, where an earlier write over the held range is still with the
+the read at the hold is refused, fails or completes on a driver that is lost by then, where an earlier write
+over the held range is still with the
 driver at the hold, where the hold's trip record would pass the bytes its readers take, which a kept write of
 more than about thirty mebibytes gives and a landed write of more than about 4.7 mebibytes, whose record
 states seven more digests for each piece of 4096 bytes, where the driver refuses a landed write, where a landed write's completion
-states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
+states no whole transfer or comes from a driver that is lost by then, and where the driver stops ahead of that
+completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
 each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
-completion passes on. A command submitted under the token of a write whose submit unwound, the held write's
+completion passes on. A lost driver refuses the write that passes on, and the tenure ends by that loss. A
+command submitted under the token of a write whose submit unwound, the held write's
 or another's, and whose completion the wrapper has not handed on latches the record, as a line that does
 not sync does: the driver may hold that write, and
 the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
@@ -535,9 +539,13 @@ root states count: a write that starts in the root area and crosses its end is n
 the first slot's still to come. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
-a failed completion, is not the second slot's. The read at the hold waits on the driver under no bound
-of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
-its unit. A trip record that does not
+a failed completion, is not the second slot's. While the driver runs, the read at the hold waits on it under no
+bound of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
+its unit. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
+kernel asks for the device: the owner says so in a line, the held write's submit unwinds, the device takes no
+write, no trip record is published and the owner ends 1. Under `activation-write` the fencer's table keeps the
+command, so the driver ends contained with an unproven stop. Under the other states the tenure's end stops the
+driver. A trip record that does not
 publish leaves the latched record and no park: the owner ends 1. The cell's publish renames ahead of its
 directory sync, so behind a failure the record may stand at its name, whole, with no park behind it: the
 wrapper cuts the entry there to no byte, in place, removes the name and tells what each step gave. An entry

@@ -14,6 +14,7 @@
 //!   caller's that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal. The read at a hold is the wrapper's own and
 //!   has no line: the hold's line, or the line of the arming's end, states what came of it.
+//!   An unwind that leaves the read outstanding latches the record before either line.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
 //!   write taken and no write completed that the record lacks. The latch is no part of the inner driver's loss
@@ -71,7 +72,8 @@
 //!   publish's return: the command says, past a deferral of its lines, that
 //!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
-//!   write over the held range that a driver still holds, a held write the
+//!   write over the held range that a driver still holds,
+//!   a driver lost by the completion of that read or of the held write, a held write the
 //!   driver refuses, a completion that states no whole transfer and a stop of the driver ahead of that
 //!   completion end the
 //!   arming behind a line of the record, with no trip record: the tenure runs on as one that holds nothing.
@@ -692,6 +694,10 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
 /// Why an arming is void behind a write's submit that unwound in the driver, as the arming's `unheld`
 /// line states it.
 const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
+
+/// If the driver loses its device while the read at the hold is outstanding, the owner reports `LOST` and the
+/// held write's submit unwinds with `LOST` as the payload.
+const LOST: &str = "the driver lost its device with the read at the hold outstanding";
 
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
@@ -1715,11 +1721,13 @@ impl<D: Disk> HoldAt<D> {
     /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
     /// not the one the hold was armed by, where the submit of an earlier write unwound in the driver,
     /// where an earlier write over the range is still with a driver,
+    /// where the read's completion finds the driver lost,
     /// where the driver refuses the read or the device fails it, and where the trip record's line would
     /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
     /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
     /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
+    /// If a look finds the driver lost before the read completes, the wait unwinds with [`LOST`].
     ///
     /// # Safety
     ///
@@ -1837,6 +1845,8 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
+    /// If a look finds the driver lost before the read completes, `stood` unwinds with [`LOST`], and the read
+    /// stays outstanding until a later pick takes its completion or the driver's stop is proven.
     ///
     /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
     /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
@@ -1844,6 +1854,7 @@ impl<D: Disk> HoldAt<D> {
     /// # Errors
     ///
     /// The reason, for a read the driver refuses and for one whose completion states no whole transfer.
+    /// If the read's completion finds the driver lost, the reason says so.
     ///
     /// # Safety
     ///
@@ -1870,13 +1881,17 @@ impl<D: Disk> HoldAt<D> {
                 Some(read) if read.token == token => break read.status,
                 Some(other) => self.picked.push_back(other),
                 None if self.disk.lost() => {
-                    panic!("the driver lost its device with the read at the hold outstanding")
+                    told(format_args!("{WRITES}: {LOST}; the record stays latched"));
+                    std::panic::resume_unwind(Box::new(LOST));
                 }
                 None => turn(),
             }
         };
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
+        }
+        if self.disk.lost() {
+            return Err("the driver lost its device by the read's completion".to_owned());
         }
         // SAFETY: The read's completion is picked, so the driver no longer holds the buffer, whose mapped
         // and initialized bytes are the caller's alone for this call. The slice ends with this function.
@@ -2005,13 +2020,18 @@ impl<D: Disk> HoldAt<D> {
                 continue;
             }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
-                if completion.status.classify(trip.len) == Classification::Success {
-                    return self.tripped(&trip, Some(completion.status), hold);
-                }
-                let why = format!(
-                    "the held write's completion states no whole transfer: {:?}",
-                    completion.status
-                );
+                let why = match completion.status.classify(trip.len) {
+                    Classification::Success if !self.disk.lost() => {
+                        return self.tripped(&trip, Some(completion.status), hold);
+                    }
+                    Classification::Success => {
+                        "the driver lost its device by the held write's completion".to_owned()
+                    }
+                    _ => format!(
+                        "the held write's completion states no whole transfer: {:?}",
+                        completion.status
+                    ),
+                };
                 self.unheld(trip.of.instant, (trip.start, trip.len), &why);
             }
             let entry = (self.passed.iter()).find(|passed| passed.token == completion.token);
