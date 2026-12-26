@@ -87,8 +87,11 @@
 //!   carries that entry's own identity and checksummed bytes. A suffix block of an earlier incarnation that lands
 //!   behind the warm load that took its unit for the tail stands at or above the end that load's tenure certifies.
 //!   Once that tenure has recorded its own suffix behind it, no later warm load reads the block (CLOSED-TAIL in
-//!   `storage::recovery::delta_replay`). Until then that tenure acknowledges no fill and no removal, so a later
-//!   load that reads the block, as a block of the record's last suffix, applies it over no change of that tenure.
+//!   `storage::recovery::delta_replay`). Until then that tenure publishes no fill and acknowledges no removal of a
+//!   resident entry, so a later load that reads the block, as a block of the record's last suffix, applies it over
+//!   no such change. The tenure can acknowledge an INVALIDATE of a key it does not hold, which consults no suffix;
+//!   a later load that reads the block omits each `(key, version)` that INVALIDATE covers, from the coverage it
+//!   fenced (RETAINED-OR-REFUSED in `storage::volume::warm`).
 //! - HOST-LOSS-KEEPS-VOLUME: a step-2 refusal other than a retained refusal, and the `Local::Unenrolled` or
 //!   `Local::Altered` refusal of the volume record reread at step 5 or 8, leave `flip` `None`, so a retained volume
 //!   stays active through host-local faults.
