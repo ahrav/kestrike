@@ -178,6 +178,8 @@ mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod kept_shard_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;
