@@ -1063,22 +1063,24 @@ impl FileLog {
     }
 
     fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
-        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
+        let refused = |error: io::Error, found: &str| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
             None => io::Error::new(
                 error.kind(),
                 format!(
-                    "it holds marks and the log {:?} beside it names another file behind the write-back: {error}",
+                    "it holds marks and the log {:?} beside it {found} behind the write-back: {error}",
                     self.name
                 ),
             ),
         };
         let looked = crate::bind::HeldDirectory::duplicate(directory)
             .and_then(|held| held.links_placed(&self.name, live));
+        let other = "names another file";
         match looked {
             Ok(true) => Ok(()),
-            Ok(false) => Err(refused(io::ErrorKind::NotFound.into())),
-            Err(error) => Err(refused(error)),
+            Ok(false) => Err(refused(io::ErrorKind::NotFound.into(), other)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(refused(error, other)),
+            Err(error) => Err(refused(error, "could not be looked up")),
         }
     }
 

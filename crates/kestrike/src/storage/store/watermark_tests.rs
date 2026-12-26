@@ -710,7 +710,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
     let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
     let held = std::fs::File::open(&directory).unwrap();
     let mut seen = Vec::new();
-    for unlinked in [true, false] {
+    for change in ["unlinked", "interrupted", "none"] {
         for path in [&log_path, &staging] {
             std::fs::OpenOptions::new()
                 .write(true)
@@ -722,8 +722,11 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
         }
         let name = log_path.clone();
         DECODED.set(Some(Box::new(move || {
+            if change == "interrupted" {
+                crate::bind::INTERRUPTED.set(crate::bind::OPEN_RETRIES + 1);
+            }
             crate::bind::PINNED.set(Some(Box::new(move || {
-                if unlinked {
+                if change == "unlinked" {
                     std::fs::remove_file(&name).unwrap();
                 }
             })));
@@ -736,7 +739,8 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
             .collect();
         let ran = (
             DECODED.take().is_none(),
-            crate::bind::PINNED.take().is_none(),
+            crate::bind::PINNED.take().is_none() || change == "interrupted",
+            crate::bind::INTERRUPTED.replace(0) == 0,
         );
         seen.push((ran, kept, staging.exists(), log_path.exists()));
         for path in [&log_path, &staging] {
@@ -744,16 +748,25 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
-    let named = "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \
-                 \"watermark\" beside it names another file behind the write-back: entity not found";
+    let named = |found: &str| {
+        format!(
+            "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \
+             \"watermark\" beside it {found}"
+        )
+    };
+    let other = named("names another file behind the write-back: entity not found");
+    let unread =
+        named("could not be looked up behind the write-back: Interrupted system call (os error 4)");
     assert_eq!(
         seen,
         [
-            ((true, true), vec![named.to_owned()], true, false),
-            ((true, true), vec![], false, true),
+            ((true, true, true), vec![other], true, false),
+            ((true, true, true), vec![unread], true, true),
+            ((true, true, true), vec![], false, true),
         ],
-        "((the write-back ran, the look behind it pinned the log's name), the reports, the stage stands, the \
-         log's name stands): with the name unlinked behind that pin, then with no unlink"
+        "((the write-back ran, the look behind it pinned the log's name or its pin was interrupted, every \
+         interruption was taken), the reports, the stage stands, the log's name stands): with the name \
+         unlinked behind that pin, with the pin's open interrupted past its retries, then with neither"
     );
 }
 
