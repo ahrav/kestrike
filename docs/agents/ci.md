@@ -6586,7 +6586,10 @@ pull request that cites a mutation report, follow
   `<lane>: <sentence>`, at an `EVIDENCE` whose physical path stands at or
   under a repository's Git directory or common directory, at a step summary
   of the evidence directory's own that is a symbolic link, and at a tree it
-  removes that holds a Git directory; `rust-lane.sh quint`
+  removes that holds a Git directory or a work tree's `.git`, and at an
+  `EVIDENCE` under which a repository above it tracks an entry. A lane whose
+  `EVIDENCE` stands below a work tree needs Git 2.31 for these reads, and
+  Git 2.43 where the repository holds a commit and no index; `rust-lane.sh quint`
   ends there with exit 1 and its own line. A step ends at a symbolic link
   left at its log's name, in the place of a write through the link. A lane whose start of the word
   ends with no sentence, as where the launcher cannot build the tools, ends

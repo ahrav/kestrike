@@ -194,3 +194,116 @@ fn a_lane_writes_through_no_link_at_its_summary_or_at_a_step_s_log() {
         "tlctools failed; see tlctools.txt in the evidence\n"
     );
 }
+
+fn summarized(lane: &Lane, evidence: &Path, summary: Option<&Path>) -> Run {
+    let mut command = lane.lane(top(), &top().join(SCRIPT), &["summary", "verus"]);
+    command
+        .env("EVIDENCE", evidence)
+        .env("HOME", lane.path("home"))
+        .envs(crate::rust_lane::tool::homes());
+    match summary {
+        Some(path) => command.env("GITHUB_STEP_SUMMARY", path),
+        None => command.env_remove("GITHUB_STEP_SUMMARY"),
+    };
+    lane.run(command)
+}
+
+#[test]
+fn a_summary_ends_at_a_linked_summary_under_each_spelling_and_in_a_git_directory() {
+    let lane = Lane::new();
+    let outside = lane.path("outside.txt");
+    let held = lane.path("held");
+    fs::create_dir(&held).expect("the evidence directory is made");
+    fs::write(&outside, "kept\n").expect("the link's target is written");
+    symlink(&outside, held.join("summary.md")).expect("the link is made");
+    let refusal = format!(
+        "summary: {LEAD}, and {}/summary.md is a symbolic link\n",
+        held.display()
+    );
+    let mut refused = lane.lane(top(), &top().join(SCRIPT), &["verus"]);
+    refused
+        .env("EVIDENCE", &held)
+        .env("HOME", lane.path("home"))
+        .envs(crate::rust_lane::tool::homes())
+        .env_remove("GITHUB_STEP_SUMMARY");
+    let step = lane.run(refused);
+    assert_eq!(step.code, Some(2), "{}", shown(&step));
+    let spelled = held.join("./summary.md");
+    for summary in [None, Some(spelled.as_path())] {
+        let step = summarized(&lane, &held, summary);
+        assert_eq!(step.code, Some(2), "{summary:?}: {}", shown(&step));
+        assert_eq!(step.stderr, refusal, "{summary:?}: {}", shown(&step));
+        assert_eq!(step.stdout, "", "{summary:?}");
+        let text = fs::read_to_string(&outside).expect("the target reads");
+        assert_eq!(text, "kept\n", "{summary:?}");
+    }
+    let (root, _) = repository(&lane, &["failure.txt"]);
+    let heads = root.join(".git/refs/heads");
+    let before = entries(&heads);
+    let step = summarized(&lane, &heads, None);
+    assert_eq!(step.code, Some(2), "{}", shown(&step));
+    assert_eq!(entries(&heads), before, "{}", shown(&step));
+}
+
+#[test]
+fn a_fuzz_lane_ends_at_a_link_left_at_its_seeds_or_its_artifacts() {
+    for name in ["seeds", "artifacts"] {
+        let lane = Lane::new();
+        let (held, outside) = (lane.path("held"), lane.path("outside"));
+        fs::create_dir(&held).expect("the evidence directory is made");
+        fs::create_dir(&outside).expect("the link's target is made");
+        symlink(&outside, held.join(name)).expect("the link is made");
+        let step = lane_at(&lane, &["fuzz-smoke"], &held);
+        assert_eq!(step.code, Some(2), "{name}: {}", shown(&step));
+        let refusal = format!(
+            "fuzz-smoke: {LEAD}, and {}/{name} is a symbolic link\n",
+            held.display()
+        );
+        assert_eq!(step.stderr, refusal, "{name}: {}", shown(&step));
+        assert_eq!(
+            entries(&outside),
+            Vec::<std::ffi::OsString>::new(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn each_tree_a_lane_removes_under_its_evidence_is_removed_on_one_file_system() {
+    let script = fs::read_to_string(top().join(SCRIPT)).expect("the lane script reads");
+    let removals: Vec<&str> = script
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("rm -rf ") && line.contains("EVIDENCE"))
+        .chain(
+            script
+                .lines()
+                .map(str::trim_start)
+                .filter(|line| line.starts_with("rm -rf ") && line.contains("_reports")),
+        )
+        .collect();
+    assert_eq!(removals.len(), 5, "{removals:?}");
+    for line in removals {
+        assert!(line.starts_with("rm -rf --one-file-system "), "{line}");
+    }
+}
+
+#[test]
+fn the_word_s_git_children_write_no_trace_to_a_file_the_caller_names() {
+    let lane = Lane::new();
+    let held = lane.path("held");
+    let trace = lane.path("trace.txt");
+    fs::write(&trace, "").expect("the trace file is made");
+    let mut command = lane.command("bash");
+    command
+        .arg(top().join("scripts/tool.sh"))
+        .args(["lane-read", "evidence", "lane"])
+        .arg(&held)
+        .current_dir(top())
+        .env("GIT_TRACE", &trace)
+        .envs(crate::rust_lane::tool::homes());
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    let traced = fs::read_to_string(&trace).expect("the trace file reads");
+    assert_eq!(traced, "", "{}", shown(&step));
+}

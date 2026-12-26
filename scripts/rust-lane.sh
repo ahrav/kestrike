@@ -182,13 +182,16 @@ esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # When GITHUB_STEP_SUMMARY equals $EVIDENCE/summary.md, NAMED identifies the lane's summary append target to
 # `lane-read evidence`.
+LANE_BEGUN=$SECONDS
 NAMED=()
-[ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || NAMED+=(summary.md)
+SUMMARY_AT=.
+[[ $GITHUB_STEP_SUMMARY != */* ]] || SUMMARY_AT=${GITHUB_STEP_SUMMARY%/*}
+[ "${SUMMARY_AT:-/}" != "$EVIDENCE" ] && [ ! "${SUMMARY_AT:-/}" -ef "$EVIDENCE" ] || NAMED+=("${GITHUB_STEP_SUMMARY##*/}")
 case ${1:-} in
   tlc) NAMED+=(tlc) ;;
   tsan) NAMED+=(tsan-run tsan-control) ;;
   qemu) NAMED+=(guest) ;;
-  fuzz | fuzz-smoke) NAMED+=(campaign-control {campaign,record,wire}-{seeds,artifacts}) ;;
+  fuzz | fuzz-smoke) NAMED+=(seeds artifacts campaign-control {campaign,record,wire}-{seeds,artifacts}) ;;
 esac
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -356,7 +359,7 @@ else
   # `lane-read evidence lane` checks EVIDENCE before the lane opens, writes, or removes files there.
   # On refusal, the lane prints its name and the refusal message to standard error, then exits 2.
   case ${1:-} in
-    toolchains | herdtools | summary) ;;
+    toolchains | herdtools) ;;
     *)
       CHECKED=$( (bash scripts/tool.sh lane-read evidence lane "$EVIDENCE" "${NAMED[@]}") && printf 0 || printf '%s' "$?")
       case $CHECKED in
@@ -596,13 +599,21 @@ trap on_signal TERM INT
 # messages of a run that passes go to stderr.
 judged() {
   local -n lines=$1
-  local reason
+  local reason record= clobber=-C
   shift
-  [[ $- == *C* ]] || [ -L "$EVIDENCE/judged.txt" ] || [ ! -f "$EVIDENCE/judged.txt" ] \
+  [[ $- == *C* ]] || clobber=+C
+  [ "$clobber" = -C ] || [ -L "$EVIDENCE/judged.txt" ] || [ ! -f "$EVIDENCE/judged.txt" ] \
     || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt") 2> /dev/null || :
-  reason=$(set -C; "$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
+  if [ ! -e "$EVIDENCE/judged.txt" ] && [ ! -L "$EVIDENCE/judged.txt" ]; then
+    set -C
+    { exec {record}> "$EVIDENCE/judged.txt"; } 2> /dev/null || record=
+    set "$clobber"
+  fi
+  [ -n "$record" ] || fail "$* refused: the lane could not create judged.txt in the evidence, where an entry stands"
+  reason=$("$@" 2>&1 >&"$record") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
-  mapfile -t lines < "$EVIDENCE/judged.txt"
+  mapfile -t lines < "/proc/self/fd/$record"
+  exec {record}>&-
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt")
 }
 
@@ -697,9 +708,11 @@ step() {
   [[ $- == *C* ]] || clobber=+C
   [ "$clobber" = -C ] || [ -L "$EVIDENCE/$name.txt" ] || [ ! -f "$EVIDENCE/$name.txt" ] \
     || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/$name.txt") 2> /dev/null || :
-  set -C
-  { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null || log=
-  set "$clobber"
+  if [ ! -e "$EVIDENCE/$name.txt" ] && [ ! -L "$EVIDENCE/$name.txt" ]; then
+    set -C
+    { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null || log=
+    set "$clobber"
+  fi
   if [ -n "$log" ]; then
     "$@" >&"$log" 2>&1 {log}>&- || code=$?
   else
@@ -708,8 +721,8 @@ step() {
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
     if [ "$code" -eq 124 ]; then
-      [[ $- != *C* ]] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt")
-      printf '124\n' > "$EVIDENCE/exit.txt"
+      (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt" && set -C && printf '124\n' > "$EVIDENCE/exit.txt") \
+        || echo "$name: the lane could not replace exit.txt in the evidence with the step's 124"
     fi
     if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
       echo "$name: $name.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines"
@@ -859,15 +872,17 @@ listings() {
 # on the runner class that runs the lane, and that line is the measure for the runner of the job.
 judge() {
   local -
-  local watchdog=$1 code copier out ended waited began=$SECONDS
+  local watchdog=$1 code copier out ended waited began=$SECONDS unwritten=
   shift
   code=0 waited=0
-  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json})
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{run.txt,exit.txt,report.json}) \
+    || fail "the lane could not unlink run.txt, exit.txt or report.json in the evidence and starts no suite"
   coproc COPY { set -C; exec cat 3>&1 > "$EVIDENCE/run.txt"; }
   copier=$COPY_PID
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
   deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
-  (set -C; printf '%s\n' "$code" > "$EVIDENCE/exit.txt")
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt" && set -C && printf '%s\n' "$code" > "$EVIDENCE/exit.txt") \
+    || unwritten=1
   echo "suite took $((SECONDS - began)) s of its $watchdog watchdog"
   exec {out}>&-
   read -r -t 30 -u "$ended" || waited=$?
@@ -879,6 +894,9 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
+  [ -z "$unwritten" ] || fail "the lane could not replace exit.txt in the evidence with the suite's code $code"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json") \
+    || fail "the lane could not unlink report.json in the evidence ahead of the selection judge"
   set -C
   bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
@@ -1646,7 +1664,7 @@ tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
   local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
-  rm -rf -- "$run_reports" "$control_reports"
+  rm -rf --one-file-system -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
@@ -1919,7 +1937,7 @@ qemu() {
   { printf 'KESTRIKE_GUEST_INPUTS=%q ' "$KESTRIKE_GUEST_INPUTS"; printf '%q ' "${RUN[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
   # The harness bounds its own run, so the wrapper allows it one more minute; a refused input leaves the
   # artifacts directory empty, with the harness's reason in guest.txt.
-  rm -rf "$EVIDENCE/guest"
+  rm -rf --one-file-system "$EVIDENCE/guest"
   mkdir -p "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
   [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
@@ -2770,7 +2788,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved refusal made head started read=0
+  local prefix workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2806,6 +2824,8 @@ quint() {
       exit "$refusal"
       ;;
   esac
+  [ -n "$QUINT_PHYSICAL" ] || [ "$STARTING" != stopped ] || exit 143
+  [ -n "$QUINT_PHYSICAL" ] || fail "EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   resolved=$QUINT_PHYSICAL
   QUINT_UNCHECKED=
   mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
@@ -2851,7 +2871,10 @@ quint() {
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
   # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
   # untranslated for the comparison. The lane aborts on any other `show-ref` failure.
-  head=$(deadline 60s "${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1) || read=$?
+  capture=$(mktemp) || fail "mktemp could not make the file for the read of HEAD"
+  deadline 60s "${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD > "$capture" 2>&1 || read=$?
+  head=$(cat "$capture") || head=
+  rm -f -- "$capture"
   if [ "$read" -eq 0 ]; then
     [[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
       || fail "git show-ref printed no commit ID for HEAD: ${head%%$'\n'*}"
@@ -2901,7 +2924,7 @@ quint() {
 # the pinned nightly; then the frame target and the worker's campaign and parser targets, each for the seconds its
 # inventory row declares.
 fuzz() {
-  local dir=crates/kestrike/fuzz seeds runs code
+  local dir=crates/kestrike/fuzz seeds runs code listing
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
@@ -2909,10 +2932,13 @@ fuzz() {
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
-  deadline 60s git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/") \
-    || fail "git ls-files could not list the frame corpus under its 60s deadline, or the copy of its seeds failed"
-  seeds=$(deadline 60s git -C "$dir" ls-files corpus/frame | wc -l) \
-    || fail "git ls-files could not list the frame corpus under its 60s deadline"
+  listing=$(mktemp) || fail "mktemp could not make the file for the listing of the frame corpus"
+  deadline 60s git -C "$dir" ls-files -z corpus/frame > "$listing" \
+    || { rm -f -- "$listing"; fail "git ls-files could not list the frame corpus under its 60s deadline"; }
+  (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/") < "$listing" \
+    || { rm -f -- "$listing"; fail "the copy of the frame corpus into the evidence failed"; }
+  seeds=$(tr -cd '\0' < "$listing" | wc -c)
+  rm -f -- "$listing"
   printf '{"seeds": %s}\n' "$seeds" > "$EVIDENCE/fuzz.json"
   # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
   # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
@@ -2958,7 +2984,7 @@ campaign_fuzz() {
   local flags="-Zsanitizer=address -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4"
   flags+=" -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table"
   flags+=" -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions"
-  rm -rf "$EVIDENCE/campaign-control"
+  rm -rf --one-file-system "$EVIDENCE/campaign-control"
   mkdir -p "$EVIDENCE/campaign-control"
   code=0
   deadline 30m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$LIBRARY_TEST_UNITS" \
@@ -3001,7 +3027,7 @@ campaign_fuzz() {
 # libFuzzer may run one of them again, hence at least one per seed.
 target_seeds() {
   local target=$1 exe=$2 seeds code counts
-  rm -rf "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
+  rm -rf --one-file-system "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   mkdir -p "$EVIDENCE/$target-seeds" "$EVIDENCE/$target-artifacts"
   code=0
   deadline 2m "$exe" --seeds "$target" "$EVIDENCE/$target-seeds" || code=$?
@@ -3210,7 +3236,7 @@ fis() {
     summary "### FIS: unrun"
     fail "this kestrike-fis host carries no operator contract; set KESTRIKE_FIS_OPERATOR"
   fi
-  local refusal begun=$SECONDS budget left
+  local refusal begun=$LANE_BEGUN budget left
   local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
   # `deadline` starts the check through the launcher, which builds the tools binary ahead of the check's limit.
   # The build's seconds count from `begun`, so the campaign's budget holds them, and the workflow step's

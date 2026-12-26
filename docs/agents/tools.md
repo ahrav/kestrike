@@ -3232,21 +3232,31 @@ behind it as named. For every kind it refuses a physical path whose nearest entr
 that holds a step named `.git`, one at or under a directory that holds `HEAD` beside `objects` or
 `commondir`, and one at or under the directory that `git rev-parse --path-format=absolute --git-dir` or
 `--git-common-dir` names at a directory above it that holds `.git`. `lane` is the kind of every lane but
-`quint`. `run`, for a Quint run or the shard `SHARD`, and `join` make the Quint lane's further checks,
+`quint`. For every kind the word also refuses a repository above `PATH` that holds a commit and no
+index, and one that tracks an entry the lane changes: any entry under `PATH`, or for a join one of its
+nine. `run`, for a Quint run or the shard `SHARD`, and `join` make the Quint lane's further checks,
 which [the Quint guide](../../quint/README.md) states: a run's name with a line feed and a run's `PATH` that
-is a link, a `..` step, the working directory, a repository above `PATH` that holds a commit and no index
-or tracks an entry the lane changes, a work tree at or below `PATH`, a run's `shards` entry, and a run's
-record name that is a directory. `lane` refuses a `PATH` that holds a `..` step, and `join` a `shards`
+is a link, a `..` step, the working directory, a work tree at or below `PATH`, a run's `shards` entry, and a run's
+record name that is a directory. A join whose `shards` holds a directory ends where `PATH` holds
+`results.json`, `quint.exit`, `quint.argv` or `quint`, which a run alone writes. `lane` refuses a `PATH` that holds a `..` step, and `join` a `shards`
 entry that is a symbolic link or a directory that holds no directory. Each `NAME` is an entry directly
 under `PATH` that the lane appends to or removes as a tree: the word refuses a `NAME` that is a symbolic
-link, and one that is a directory where it or a directory under it holds `HEAD` beside `objects` or
-`commondir`; a Quint run's tree `quint` is judged without a name. The lane script names `summary.md`
+link, one that is neither a directory nor a regular file with one link, and one that is a directory
+where it or a directory under it holds `HEAD` beside `objects` or `commondir`, or holds an entry named
+`.git`; a Quint run's tree `quint` is judged without a name, and a run that ends at `shards` has its
+names judged first. The lane script names `summary.md`
 where the step summary is the evidence directory's own, `tlc` for the `tlc` lane, `tsan-run` and
-`tsan-control` for `tsan`, `guest` for `qemu`, and `campaign-control` with the three targets' `-seeds`
-and `-artifacts` directories for the fuzz lanes. Each Git child starts with the caller's repository and pathspec-mode
+`tsan-control` for `tsan`, `guest` for `qemu`, and `seeds`, `artifacts` and `campaign-control` with the
+three targets' `-seeds` and `-artifacts` directories for the fuzz lanes. The summary is the evidence
+directory's own where its directory is `PATH`, by spelling or as one directory, and its name is its last
+component. Each Git child starts with the caller's repository and pathspec-mode
 variables removed, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
-and has 60 seconds to end and close both streams; a child that passes them is a failed read and a
-refusal. The lane script starts the word once: `evidence lane` at its start for every lane but `quint`,
+without the caller's `GIT_TRACE` variables and with the three Trace2 targets at 0,
+and has 60 seconds from ahead of its start to end and close both streams; a child that passes them is
+a failed read and a refusal, and so is one that gives no answer ten seconds later, which the word
+names a cleanup timeout and leaves behind. A lane whose `EVIDENCE` stands below a work tree needs Git
+2.31 for these reads, and Git 2.43 where the repository holds a commit and no index. The word is built
+on Linux and refuses each call on every other system. The lane script starts the word once: `evidence lane` at its start for every lane but `quint`,
 `toolchains` and `herdtools`, and `evidence run` or `evidence join` in the function `quint`. A start
 that ends with no sentence, a launcher that cannot build the tools among them, ends the lane with that
 status and leaves `EVIDENCE` as it stands.
@@ -3261,7 +3271,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
 | 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not twenty-one`, or `MOUNT_CASE lists 1 case that mounts, not twenty-one` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
-| 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, or a relative `PATH`, is one line on standard error behind `lane-read: ` and nothing on standard output |
+| 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
@@ -4436,7 +4446,7 @@ the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM a
 where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
 a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
 record that a receipt reads as an interrupted run, unless the handler could not write it: where its
-write fails, or under `noclobber` its unlink of the entry at `exit.txt`, the handler leaves the name as
+write fails, or its unlink of the entry at `exit.txt`, the handler leaves the name as
 it stood, still stops the tool, prints the cause on its standard error behind that stop and exits with
 that code. The handler writes the record ahead of its stop of the tool. Each of the two waits ends when the tool does: inside
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the

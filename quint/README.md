@@ -520,10 +520,12 @@ resolves each answer and ends where Git gives none or gives an answer that is
 no absolute path. It ends by the entries alone at each of those directories,
 with or without `.git`,
 that holds `HEAD` beside `objects` or `commondir` as a Git directory does,
-a symbolic link with no target counted. Each Git read of the lane starts
+a symbolic link with no target counted. Each Git read of the lane script,
+of the word `evidence` and of `judge-quint`'s source check and HEAD read starts
 with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`: a Git older
 than 2.45.0 does not read the first, and the second denies it every
-transport. `--path-format=absolute` is a word of Git 2.31 and later,
+transport. The runner `quint-check` starts its own Git reads under the
+caller's settings. `--path-format=absolute` is a word of Git 2.31 and later,
 and the lane's and the judge's read of an unborn HEAD use `git show-ref --exists`, a word
 of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 `.git/refs/heads` each record's name is a branch's loose ref and `quint` the
@@ -545,8 +547,9 @@ stands, with one exception. A join that ends behind these checks at a
 failure, as at a `JOIN` without `shards`, at a `JOIN` that is a symbolic
 link or at a refused judgment, appends a line to the step summary. Where
 the environment names no step summary, that file is `summary.md` in `JOIN`,
-a tenth entry that these checks leave unread: the join appends to a tracked
-`summary.md` and through a symbolic link at that name. Name a step summary
+a tenth entry: the join ends ahead of every write where that entry is a
+symbolic link, a FIFO or a file with a second link, and it appends to a
+tracked `summary.md`. Name a step summary
 outside `JOIN` in `GITHUB_STEP_SUMMARY`, as a workflow run does, to keep an
 entry of that name.
 

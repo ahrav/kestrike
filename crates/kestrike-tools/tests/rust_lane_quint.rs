@@ -1105,6 +1105,32 @@ fn a_join_ends_at_a_shards_entry_that_is_a_link_or_holds_no_directory_and_keeps_
 }
 
 #[test]
+fn a_run_ends_where_the_start_resolved_no_directory_behind_a_check_that_passed() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    symlink("absent", root.join("dangling")).expect("the link is made");
+    let held = root.join("dangling/held");
+    let host = host().expect("the launcher builds the tools' binary");
+    let passing = format!(
+        "#!/bin/bash\n[ \"$2 $3\" != 'lane-read evidence' ] || exit 0\nexec {} \"$@\"\n",
+        shell_word(&peak_binary(&host))
+    );
+    executable(&lane.path("passing-tools"), &passing);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("STUB_TOOLS", lane.path("passing-tools"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    let line = format!(
+        "::error::EVIDENCE cannot be entered at {}, whose earlier records a Quint run removes\n",
+        held.display()
+    );
+    assert!(step.stderr.ends_with(&line), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+}
+
+#[test]
 fn a_join_removes_the_failure_of_an_earlier_single_run() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
@@ -2041,6 +2067,28 @@ fn the_lane_reads_head_without_an_exported_object_directory_and_ends_at_a_read_t
         assert_eq!(calls(&lane), REACHED, "{body}");
         assert_eq!(lane.read("evidence/failure.txt"), failure, "{body}");
     }
+}
+
+#[test]
+fn a_process_that_keeps_the_read_of_head_s_output_open_holds_no_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let held = lane.path("holder");
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || \
+                  { setsid sleep 45 & echo $! > \"$STUB_HOLDER\"; }\nexec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_GIT", which("git"))
+        .env("STUB_HOLDER", &held);
+    let began = std::time::Instant::now();
+    let step = lane.run(command);
+    let took = began.elapsed();
+    let holder: u32 = read(&held).trim().parse().expect("the holder's ID");
+    signal(holder, libc::SIGKILL);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert!(took < Duration::from_secs(30), "{took:?}: {}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
 }
 
 #[test]
