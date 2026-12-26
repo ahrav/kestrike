@@ -671,8 +671,6 @@ where
                 }
             }
         }
-        // For a retired or an unnamed role, `begin` drops the spare admission inside an unwind boundary after
-        // `recover` returns.
         spare => (
             Fencer::new(gate, connect, inputs.limits(), arena, steps),
             spare.map(|single| single.admit),

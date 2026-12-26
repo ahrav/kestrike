@@ -133,7 +133,8 @@ stands as it was, so each rerun under that build parks again. The stored record 
 `kestrike-record 'shard#<shard>'` prints `format: 5`, `format: 6` or `format: 7`. A process that parks over a record of shared reach keeps the
 status it published at its start, so no report entry carries the refusal. One that parks over a record of single
 reach, format 7, publishes an entry of check `records` with `next` `stop`
-([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). This
+([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)) where its build publishes the parked refusals of
+single reach, and none under an earlier build. This
 end differs from the end of a record whose chain ends at `2^32 - 1`: that record passes this check, and a
 restart that passes its remaining checks bumps `E`, opens warm and reaches `Live`, where its suffix open stops,
 hits are served and every mutation is refused

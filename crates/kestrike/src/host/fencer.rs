@@ -774,12 +774,13 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     /// returned an attach error refuses the admission with that error's start ([`refused`]), behind the reach
     /// check and the admission's own refusals: a sequence that admits ahead of its bump, as the fresh one does,
     /// then commits no bump over a connect that already failed.
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         let entry = match &mut self.admit {
             Some(admit) => {
                 let entry = admit(reach).map_err(Start::Attach)?;
-                if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
+                let mapped = self.built.as_ref() == Some(entry.entry());
+                if !C::TAKES_ADMITTED || !mapped || entry.pair() != own {
                     return Err(Start::Attach(SpdkAttachError::Authority(
                         AdmissionError::Binding,
                     )));

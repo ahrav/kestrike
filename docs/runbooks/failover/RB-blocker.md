@@ -2966,7 +2966,8 @@ record is stored in format 5, 6 or 7 (`kestrike-record 'shard#<shard>'` prints t
 [reading a store record](README.md#reading-a-store-record)). On a shard of shared reach this parked owner keeps the
 empty entry field of the status it published at its start, so no owner report entry carries this refusal. On a
 shard of single reach its entry reads check `records` with `next` `stop`, as the refusal of a device that does not
-fit the record does ([both causes](#a-single-reach-sequence-that-refused)). On either, identify the shard by its stored
+fit the record does ([both causes](#a-single-reach-sequence-that-refused)), where that build publishes the parked
+refusals of single reach, and it has none under an earlier build. On each, identify the shard by its stored
 format. The restart and the fresh acquisition of such a build refuse such a record before any write and any device
 command, a single-reach sequence as `SingleReachCheck::PastLimit`, and each rerun parks again; a nominated standby's
 takeover refuses it the same way and stays in its wait. The shard serves again under an artifact that writes shard
@@ -3193,11 +3194,12 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   parts that a single reach needs, a connector that takes the admission among them
   (`SingleReachCheck::Reach`, `begin` in `host/incarnation.rs`): the refusal stands
   ahead of every write and of the connect, `E` is as it was, and each start over the same pair parks again. Where
-  its `format:` line reads 7, the record's cut or a suffix end lies past this build's last LSN
-  (`SingleReachCheck::PastLimit`): [the section on a failed record read](#a-record-read-failed-or-a-host-local-refusal)
+  its `format:` line reads 7, the record's cut or a suffix end lies past `2^32 - 1`. A build of this revision takes
+  such a record, so a park under it has the first cause. A build whose journal ends at `2^32 - 2` refuses the record
+  as well (`SingleReachCheck::PastLimit`): [the section on a failed record read](#a-record-read-failed-or-a-host-local-refusal)
   states that park and what serves the shard again. The device is compared first, so a record of format 7 can meet
-  both causes, and an artifact that writes wide formats ends the second alone: name both in the escalation unless
-  an open line of that incarnation names the check. On either format compare
+  both causes under that build, and an artifact that writes wide formats ends the second alone: name both in the
+  escalation unless an open line of that incarnation names the check. On either format compare
   the `reach:` line with the kind and the PCI pair that the host's mappings name. The read of the host's mappings
   file: `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
   escalate to `{escalation_owner}` with the entry, the `format:` and `reach:` lines and the mapping where it was read.

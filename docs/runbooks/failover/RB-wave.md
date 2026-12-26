@@ -382,9 +382,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   parks with no tenure and serves no hit, a
   nominated standby's takeover refuses the same way and stays in its wait, and the restart reads no full
   evidence. A process that parks over a record of shared reach keeps the status it published at its start, so
-  no report entry carries the refusal, and one that parks over a record of single reach, format 7, publishes an entry
-  of check `records` with `next` `stop`: the stored record's `format:` line, which reads 5, 6 or 7, identifies the
-  shard on either. This end differs from the end of a record
+  no report entry carries the refusal. One that parks over a record of single reach, format 7, publishes an entry
+  of check `records` with `next` `stop` where its build publishes the parked refusals of single reach, and none
+  under an earlier build: the stored record's `format:` line, which reads 5, 6 or 7, identifies the
+  shard on each. This end differs from the end of a record
   whose chain ends at `2^32 - 1`: that record passes this check, and a restart that passes its remaining checks
   bumps `E`, opens warm and reaches `Live`, where its suffix open stops, hits are served and every
   mutation is refused (`WriteRefused::Spent`; `entries.spent` in the host's report).
