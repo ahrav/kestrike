@@ -9,9 +9,11 @@
 //!   come, the pairs [`order_bound`](super::numbers::order_bound) takes. The verdict of a completion is
 //!   the one [`decide`](super::bound::decide) gives its order bound against the tolerance in an entry
 //!   with no reason. A sequence of blocks read to a returned verdict and the same sequence read to its
-//!   horizon therefore end in one verdict, so a reading that ends there changes no verdict's chance: the
-//!   curtailed inspection of a single sampling plan (Girshick, Mosteller and Savage, *Unbiased Estimates
-//!   for Certain Binomial Sampling Problems with Applications*, 1946).
+//!   horizon, each of its blocks holding a contrast, therefore end in one verdict, so a reading that
+//!   ends there changes no verdict's chance over such sequences: the curtailed inspection of a single
+//!   sampling plan (Girshick, Mosteller and Savage, *Unbiased Estimates for Certain Binomial Sampling
+//!   Problems with Applications*, 1946). A block to come that holds no contrast is no completion: the
+//!   horizon's entry then holds a reason, which `decide` reads as `INCONCLUSIVE`.
 //!
 //! With `n` the horizon, `m` contrasts in hand, `r = n - m` to come and `k` the horizon's rank, the
 //! horizon's lower side is the k-th smallest of `n` lows. It is least where every low to come is
@@ -30,10 +32,11 @@ use super::vocabulary::{PASS, REGRESSION, UNDECIDED};
 use crate::hit_gate::Refusal;
 use crate::text::Text;
 
-/// The least and the greatest value the `rank`-th of the values in hand and `to_come` further values can
-/// take, for a `rank` of 1 or more. `ordered` holds the values in hand from the end the rank counts
-/// from. Further values at that end's infinity, `first`, give the one extreme, and further values at the
-/// other end's, `last`, the other.
+/// The two extremes of the `rank`-th of the values in hand and `to_come` further values, for a `rank`
+/// from 1 to their count together. `ordered` holds the values in hand from the end the rank counts
+/// from. The first extreme is the one that further values at that end's infinity, `first`, give, and
+/// the second the one that further values at the other end's, `last`, give: the least and the greatest
+/// for lows in ascending order, the greatest and the least for highs in descending order.
 fn range(ordered: &[f64], rank: u64, to_come: u64, (first, last): (f64, f64)) -> (f64, f64) {
     let at = |place: u64| {
         usize::try_from(place)

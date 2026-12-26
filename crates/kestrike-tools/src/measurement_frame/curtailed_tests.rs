@@ -141,6 +141,11 @@ fn a_horizon_of_twenty_at_a_fortieth_settles_five_blocks_ahead_of_its_end() {
     assert_eq!(reading(&alike(6, 1.5, 2.5)), None);
     // A high at the tolerance passes, as it does at the horizon.
     assert_eq!(reading(&alike(15, 0.25, 1.0)), Some(PASS));
+    // The tolerance is the caller's: fifteen contrasts from -1 to -0.5 stand above a tolerance of -2
+    // and under one of 0.
+    let between = alike(15, -1.0, -0.5);
+    assert_eq!(settled(&between, 20, 0.025, -2.0), Ok(Some(REGRESSION)));
+    assert_eq!(settled(&between, 20, 0.025, 0.0), Ok(Some(PASS)));
 }
 
 /// A horizon of 4 at a tail of 1/32 has no rank, since one of the 16 sign patterns holds none of one
