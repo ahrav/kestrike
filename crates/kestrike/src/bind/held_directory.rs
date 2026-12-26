@@ -144,11 +144,8 @@ impl Place {
 ///
 /// `InvalidInput` for an empty name, `.`, `..`, and a name that holds `/` or a NUL byte.
 fn component(name: &OsStr) -> io::Result<CString> {
-    let bytes = name.as_bytes();
-    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    CString::new(bytes).map_err(|_| io::ErrorKind::InvalidInput.into())
+    HeldDirectory::admits(name)?;
+    CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 /// `openat` returns `EINTR` when a signal handler installed without `SA_RESTART` runs while the open waits.
@@ -232,7 +229,11 @@ impl HeldDirectory {
 
     /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
-        component(name).map(drop)
+        let bytes = name.as_bytes();
+        if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') || bytes.contains(&0) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(())
     }
 
     pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
@@ -568,6 +569,13 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the soak store's reset calls it, and that function compiles in tests and in a lab build"
+        )
+    )]
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         self.names_where(|_| true)
     }
@@ -578,17 +586,34 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names_where` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    pub(crate) fn names_where(
+    pub(crate) fn names_where(&self, keep: impl FnMut(&[u8]) -> bool) -> io::Result<Vec<OsString>> {
+        self.names_within(usize::MAX, keep)
+    }
+
+    /// `limit` applies to the entire listing, including names `keep` rejects.
+    ///
+    /// # Errors
+    ///
+    /// `names_within` returns an error of kind `Other` when the listing holds more than `limit` names. It
+    /// propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
+    pub(crate) fn names_within(
         &self,
+        limit: usize,
         mut keep: impl FnMut(&[u8]) -> bool,
     ) -> io::Result<Vec<OsString>> {
         let listing = Directory::from(self.readable()?);
         let mut names = Vec::new();
+        let mut listed = 0_usize;
         listing.rest(&mut vec![0; RECORDS], |name| {
-            if keep(name.to_bytes()) {
+            listed = listed.saturating_add(1);
+            if listed <= limit && keep(name.to_bytes()) {
                 names.push(OsString::from_vec(name.to_bytes().to_vec()));
             }
         })?;
+        if listed > limit {
+            let overfull = format!("the listing holds more than {limit} entries");
+            return Err(io::Error::other(overfull));
+        }
         Ok(names)
     }
 }
