@@ -2197,7 +2197,8 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let record = lane.path("lazy");
-    let script = "#!/bin/bash\nprintf '%s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \"$*\" >> \"$STUB_LAZY\"\n\
+    let script = "#!/bin/bash\nprintf '%s %s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \
+                  \"${GIT_ALLOW_PROTOCOL+set}:${GIT_ALLOW_PROTOCOL-}\" \"$*\" >> \"$STUB_LAZY\"\n\
                   exec \"$STUB_GIT\" \"$@\"\n";
     executable(&lane.bin().join("git"), script);
     let mut command = quint(&lane, &root, &["quint", "1"]);
@@ -2221,12 +2222,12 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
         let read = format!("{made}{words}");
         assert!(seen(&read), "{read}: {lines}");
     }
-    let exact = "1 show-ref --verify --hash HEAD";
+    let exact = "1 set: show-ref --verify --hash HEAD";
     assert!(lines.lines().any(|line| line == exact), "{exact}: {lines}");
     assert!(seen(" cat-file -t "), "cat-file -t: {lines}");
     let unswitched: Vec<_> = lines
         .lines()
-        .filter(|line| !line.starts_with("1 "))
+        .filter(|line| !line.starts_with("1 set: "))
         .collect();
     assert!(unswitched.is_empty(), "{unswitched:?}: {lines}");
 }

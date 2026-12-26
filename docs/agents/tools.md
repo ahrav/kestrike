@@ -3236,7 +3236,7 @@ which [the Quint guide](../../quint/README.md) states: a run's name with a line 
 is a link, a `..` step, the working directory, a repository above `PATH` that holds a commit and no index
 or tracks an entry the lane changes, a work tree at or below `PATH`, a run's `shards` entry, and a run's
 record name that is a directory. Each Git child starts with the caller's repository and pathspec-mode
-variables removed, `GIT_NO_REPLACE_OBJECTS=1` and `GIT_NO_LAZY_FETCH=1`,
+variables removed, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`,
 and has 60 seconds to end and close both streams; a child that passes them is a failed read and a
 refusal. The lane script starts the word once: `evidence lane` at its start for every lane but `quint`,
 `toolchains` and `herdtools`, and `evidence run` or `evidence join` in the function `quint`. A start

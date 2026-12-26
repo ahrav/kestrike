@@ -521,7 +521,9 @@ no absolute path. It ends by the entries alone at each of those directories,
 with or without `.git`,
 that holds `HEAD` beside `objects` or `commondir` as a Git directory does,
 a symbolic link with no target counted. Each Git read of the lane starts
-with `GIT_NO_LAZY_FETCH=1`. `--path-format=absolute` is a word of Git 2.31 and later,
+with `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`: a Git older
+than 2.45.0 does not read the first, and the second denies it every
+transport. `--path-format=absolute` is a word of Git 2.31 and later,
 and the lane's and the judge's read of an unborn HEAD use `git show-ref --exists`, a word
 of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 `.git/refs/heads` each record's name is a branch's loose ref and `quint` the

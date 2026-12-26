@@ -159,6 +159,7 @@ pub(crate) fn own(environ: &Environ) -> Environ {
         environ::remove(&mut own, name);
     }
     environ::set(&mut own, "GIT_NO_LAZY_FETCH", "1".into());
+    environ::set(&mut own, "GIT_ALLOW_PROTOCOL", OsString::new());
     own
 }
 
