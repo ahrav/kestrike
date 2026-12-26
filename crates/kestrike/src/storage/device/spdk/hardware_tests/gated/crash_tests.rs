@@ -11591,6 +11591,51 @@ fn a_fill_that_ended_at_a_failed_act_prints_no_line_for_a_record_its_watcher_fir
     }
 }
 
+/// An error of a call closes the fill's word where the relay reads it, and not only at the fill's end behind it: a
+/// record that the watcher sees between the two is not relayed, whatever the error says. The stream runs here with
+/// no fill around it, so no end of a fill closes the word.
+#[test]
+fn a_call_s_error_closes_the_fill_s_word_ahead_of_the_fill_s_end_whatever_the_error_says() {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 1,
+        pace_ms: 0,
+        ..Given::default()
+    };
+    for error in ["the channel ended", "the reply is of session 9"] {
+        let cycle = Cycle::new();
+        let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+        let mut book = Book::create(dir, &exercise.header()).unwrap();
+        for act in acts.steps() {
+            book.append(act.op, act.key, act.version, SESSION).unwrap();
+        }
+        drop(book);
+        let (sent, raised) = (Cell::new(0), AtomicBool::new(true));
+        let call = Erring {
+            call: Counting(&sent, SESSION),
+            ended: &raised,
+            error,
+            unsent: false,
+        };
+        let noted = Noted::connected(call, acts.clone(), SESSION);
+        let streamed = streamed(exercise, &given, &noted, &mut |_| {});
+        assert_eq!(streamed, Err(error.to_owned()), "the first refill's call");
+        let instant = Instant::PayloadWrite;
+        let record = held_record(instant.word(), (1, 0), &[]);
+        let name = record_name("instant", 1);
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        let (asked, limit, mut out) = (AtomicU64::new(0), std::sync::OnceLock::new(), Vec::new());
+        let ends = (&raised, &noted.word, &limit);
+        let of = (instant, Some(SESSION));
+        let at = (dir, cycle.base(), 1);
+        assert_eq!(
+            (watched(at, of, (&asked, &raised), ends, &mut out), out),
+            (Ok(false), Vec::new()),
+            "{error}: a matching record that stands behind the call's error"
+        );
+    }
+}
+
 /// The watcher takes the fill's word for a record that it relays and for nothing else: a turn that finds no record
 /// leaves the word open, so an error of a call can still close it ahead of a record that comes later.
 #[test]

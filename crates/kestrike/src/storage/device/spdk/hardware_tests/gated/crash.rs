@@ -273,7 +273,7 @@ pub(super) struct Noted<C> {
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
     sent: AtomicBool,
-    word: OnceLock<Word>,
+    pub(super) word: OnceLock<Word>,
     pub(super) lost: AtomicBool,
     failed: RefCell<Option<(String, bool)>>,
 }
