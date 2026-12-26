@@ -1074,10 +1074,10 @@ fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_
     unlink(&report_json, false);
     let mut ended = Vec::new();
     let mut expected = Vec::new();
-    for (name, word, printed) in [
-        ("failure.txt", "miri", ""),
-        ("report.json", "rc11", ""),
-        ("pins.txt", "rc11", unpinned.stdout.as_str()),
+    for (name, word) in [
+        ("failure.txt", "miri"),
+        ("report.json", "rc11"),
+        ("pins.txt", "rc11"),
     ] {
         let named = evidence.join(name);
         let lead = format!("lane-summary: evidence/{name}: ");
@@ -1105,7 +1105,7 @@ fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_
                 step.stderr.starts_with(&lead) && step.stderr.lines().count() == 1
             };
             ended.push((name, row, step.code, step.stdout, refused));
-            expected.push((name, row, Some(1), printed.to_owned(), true));
+            expected.push((name, row, Some(1), String::new(), true));
         }
         unlink(&named, false);
     }

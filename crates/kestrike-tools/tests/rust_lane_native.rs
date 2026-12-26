@@ -1934,6 +1934,7 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
         ("SPDK_COMMIT", rig.spdk.as_str()),
         ("DPDK_COMMIT", rig.dpdk.as_str()),
     ];
+    fs::remove_file(lane.bin().join("git")).expect("the build's stand-in git is removed");
     let (step, record, evidence) =
         preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);
     let failure = kept(&evidence.join("failure.txt"), &step, "part 0xd84");
@@ -2449,6 +2450,33 @@ fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
     assert!(step.stdout.contains("wrote the lineage"), "{}", step.stdout);
     let written = fs::metadata(record).expect("the record stands");
     assert_eq!(written.permissions().mode() & 0o7777, 0o640);
+}
+
+#[test]
+fn record_refuses_a_lineage_that_takes_a_record_of_one_mebibyte_past_the_readers_bound() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let line = "Note: n\n";
+    let room = (1 << 20) - recorder.head.len();
+    let notes = format!(
+        "{}{}",
+        "N".repeat(room % line.len()),
+        line.repeat(room / line.len())
+    );
+    let record = format!("{}{notes}", recorder.head);
+    assert_eq!(record.len(), 1 << 20, "the record holds one mebibyte");
+    written(&recorder.record, record);
+    recorder.refused_keeping("it holds more than 1048576 bytes");
+    let shorter = format!("{}{}", recorder.head, &notes[line.len() * 64..]);
+    written(&recorder.record, &shorter);
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let kept = read(&recorder.record);
+    let lineage = kept.strip_prefix(shorter.as_str());
+    assert!(
+        lineage.is_some_and(|lineage| lineage.starts_with(&recorder.source())),
+        "a record with room for its lineage did not take it"
+    );
 }
 
 #[test]

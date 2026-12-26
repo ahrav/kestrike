@@ -126,6 +126,7 @@ fn incarnation_on(
         holder: holder_of(a_host()),
         shard: shard(),
         run,
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
@@ -243,7 +244,7 @@ fn held_for_the_clock(ended: &Ended, reason: ClockReason) -> VolumeEntry {
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause),
-        (LoadRefusal::Unrestorable, Some(LoadCause::Clock))
+        (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock))
     );
     assert_eq!(ended.reason, Some(reason));
     assert_eq!(
@@ -684,7 +685,7 @@ fn an_earlier_refusal_of_another_cause_under_an_untrusted_clock_records_no_reaso
     let load = ended.load.expect("the refused load");
     assert_eq!(
         (load.refusal, load.cause, ended.reason),
-        (LoadRefusal::StaleWrite, Some(LoadCause::Saved), None)
+        (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None)
     );
     assert_eq!(ended.open, "LoadRefusal::StaleWrite cause=Saved");
     assert!(

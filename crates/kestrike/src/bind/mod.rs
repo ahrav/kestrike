@@ -117,6 +117,11 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
+//!   A bind and a release that name an ENI run under an `ip` of iproute2
+//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write, and
+//!   a release reads its first link listing in the closed form of the
+//!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
 //!   through the kernel's PAT table on x86_64, and through the loaded
@@ -167,7 +172,8 @@
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
 //!   does not close that case.
-//!   The state directory must reside on a local file system type.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -261,6 +267,8 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
@@ -272,6 +280,9 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod block_device;
+#[cfg(test)]
+mod block_device_tests;
 mod boot_mark;
 #[cfg(test)]
 mod boot_mark_tests;
@@ -292,10 +303,14 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
+#[cfg(test)]
+mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
+#[cfg(test)]
+mod eni_listings_tests;
 #[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
@@ -310,6 +325,8 @@ mod entering_task_tests;
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
+#[cfg(test)]
+mod fake_links;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -339,11 +356,16 @@ mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
+#[cfg(test)]
+mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
@@ -352,6 +374,8 @@ mod lock_contention_tests;
 mod lock_directory_tests;
 #[cfg(test)]
 mod lock_file_tests;
+#[cfg(test)]
+mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
@@ -388,6 +412,8 @@ pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
 #[cfg(test)]
+mod release_listing_tests;
+#[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
@@ -418,6 +444,8 @@ mod rings_tests;
 mod round_trip_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
+#[cfg(test)]
+mod shown_ids_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
@@ -469,25 +497,28 @@ pub(crate) use authority::{
     state_file_cause,
 };
 #[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
+pub(crate) use held_directory::{
+    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin, reopened_regular,
+};
 #[cfg(test)]
 pub(crate) use held_directory::{
     EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
-};
-pub(crate) use held_directory::{
-    HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin, reopened_regular,
 };
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
@@ -503,7 +534,9 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{
+    DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
+};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
