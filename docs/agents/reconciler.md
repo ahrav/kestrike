@@ -985,6 +985,42 @@ table leaves shards unread on a tick, and its row's `ticks` counts them.
 `store-unread` fires on the sixth consecutive status that counts an unread
 shard.
 
+That rate is this service's alone: the zone's owners and waiting hosts use
+the same table. An owner's view reads the volume record and the shard record
+once each view period, the `view_us` of the owner's configuration file
+(`crates/kestrike/src/host/duties.rs`), and a host that waits as a standby
+or in no role makes the same two reads once a view period (`stand_by` in
+`crates/kestrike/src/host/recover.rs`). Each of them reads `2 / view_us`
+times a second whatever its load: 40 at a `view_us` of 50,000 microseconds
+and 0.8 at the longest one the owner's file admits, 2,500,000. At the
+default `tick_us` this service reads 0.3 times a second for each shard, so
+one owner at a `view_us` of 50,000 asks 133 times this service's rate for
+its shard.
+
+An owner also writes the shard record. Once its suffix is open, a step is
+due each view period, and a step sends at most two writes: one that
+certifies the suffix's durable prefix, where that prefix passed the
+certified end, and one that extends the reserved end, where the head came
+within the margin of it (`suffix_step` in
+`crates/kestrike/src/storage/checkpoint.rs`). Each checkpoint the owner
+publishes is one write more. So an owner's writes follow its changes, about
+one for each change while they come further apart than a view period, and
+stay at or below two a view period beside the writes of its publications,
+its rolls and its starts. A change is a publication, an invalidation, an
+eviction or an expiry (`crates/kestrike/src/host/plan.rs`): a workload's
+changes a second are its writes, its deletes and its expiries, the objects
+that reach their time to live.
+
+A table in the provisioned mode therefore takes a read capacity at or above
+`2 / view_us` for each owner and each waiting host, with this service's rate
+beside it, and a write capacity at or above the owners' writes. The store
+class sends each request once, so a read the table throttles is a failed
+read and a write it throttles ends with an unknown outcome
+(`crates/kestrike/src/storage/store/dynamo.rs`). A start whose role read
+fails ends `Rerun::Records` and comes up no sooner than its supervisor's
+next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
+owners' rate costs starts, the planned restarts among them.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -1038,7 +1074,7 @@ so is a `null` in place of any field's value.
 | --- | --- |
 | `state` | The state directory, an absolute path. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
-| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
+| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file. |
