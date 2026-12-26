@@ -2537,13 +2537,19 @@ What the read does not see:
   A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
   the lines of step 3's Expected invariant for this volume and this address, no item of step 3's Deviation
-  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. `bound` and exit 0
+  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. It needs as well
+  that the directory, its record and the device's assignment are vouched unreplaced from that read through
+  the release's return: no restore and no maintenance of `{bind_state_dir}` or of its mappings file, no other
+  write of them, and the volume attached at the address step 3's read named. Whoever can restore or maintain
+  the directory vouches for it to this operator and holds it so until this operator reports the release
+  returned. Where that is not vouched, the binding is left alone and the step escalates; a second read of the
+  record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
   it finds there. The release is run only where the refusal is `ExtendedReportUnsupported`, or one whose item
   of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does in the cases
   it names, where step
-  3's verified result stands, where each read counted, where neither
+  3's verified result stands and its record is vouched unreplaced, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
   of a lock's holder, each at status 1, and where the confirmation and the account came within `{bind_wait}`,
   each whole and
@@ -2590,8 +2596,10 @@ What the read does not see:
     as its section states (The soak's inputs, refusals and verdict).
   - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
     result does not stand for this binding: its read of the record and its devices was not made on the present
-    boot or printed other lines than the Expected invariant's, an item of step 3's Deviation stands open, or
-    a bind or a release of `{bind_state_dir}` ran since that read. Run no release, start no new bind, leave
+    boot or printed other lines than the Expected invariant's, an item of step 3's Deviation stands open,
+    a bind or a release of `{bind_state_dir}` ran since that read, or the directory, its record and the
+    device's assignment are not vouched unreplaced from that read through the release's return. Run no
+    release, start no new bind, leave
     the bind and every process as they are, and escalate to `{escalation_owner}` with what is in hand: the
     owner's lines, the reads of this step and what step 3 recorded.
   - No custody notice and no owner process, a refusal this step makes a release for, step 3's verified result,
