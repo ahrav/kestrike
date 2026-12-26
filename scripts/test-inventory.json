@@ -8014,9 +8014,15 @@
             "select_tests",
             "generated_tests",
             "layout_tests",
-            "metadata_tests"
+            "metadata_tests",
+            "bus_fault_tests"
           ],
           "tests": [
+            "bus_fault_tests::a_bus_fault_with_no_handler_registered_ends_the_program_by_sigbus",
+            "bus_fault_tests::a_fault_that_a_registered_handler_claims_returns_into_the_repaired_read",
+            "bus_fault_tests::a_fault_that_no_registered_handler_claims_ends_the_program_by_sigbus",
+            "bus_fault_tests::an_unclaimed_fault_runs_the_handler_the_program_set_ahead_of_the_registration",
+            "bus_fault_tests::a_claim_does_not_outlive_the_fault_it_was_made_for",
             "metadata_tests::the_installed_metadata_links_every_spdk_and_dpdk_archive_whole_in_reported_order",
             "metadata_tests::only_a_sanitized_plan_drops_the_installs_asan_library",
             "metadata_tests::a_dpdk_library_outside_the_whole_archive_scope_is_refused",
