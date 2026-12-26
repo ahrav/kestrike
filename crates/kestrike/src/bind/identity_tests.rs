@@ -9655,6 +9655,86 @@ fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_pro
     );
 }
 
+/// The places outside `base` that the name walk reports on the way of `below`, an entry's path below `base`, with
+/// the walk's own answer.
+fn reported_outside(base: &Path, below: &str) -> (Option<bool>, Vec<PathBuf>) {
+    use super::identity::{Seen, walk_names};
+    let mut outside = Vec::new();
+    let mut at = base.to_path_buf();
+    let mut report = |seen, place: &Path| {
+        if matches!(seen, Seen::Outside) {
+            outside.push(place.to_path_buf());
+        }
+    };
+    let ended = walk_names(Path::new(below), base, &mut at, &mut 0, &mut report);
+    (ended, outside)
+}
+
+/// The name walk reports the place where a parent step puts it outside its base. A link below `proc` whose text
+/// climbs above the base and comes back ends at the boot ID, below the base, and the walk reports the directory
+/// above the base on the way: the name `proc` is looked up there. A parent step of the entry's own path that
+/// leaves the base is reported the same way. A link whose text steps up and stays below the base is walked with
+/// no report, and so is a descent.
+#[test]
+fn the_name_walk_reports_a_parent_step_that_puts_it_outside_the_base() {
+    let fixture = Fixture::new(4096);
+    let base = fs::canonicalize(&fixture.host.proc).unwrap();
+    let above = base.parent().unwrap().to_path_buf();
+    let held = base.join("held");
+    fs::create_dir(&held).unwrap();
+    symlink("../../proc/sys/kernel/random/boot_id", held.join("above")).unwrap();
+    symlink("../sys/kernel/random/boot_id", held.join("inside")).unwrap();
+    assert_eq!(
+        reported_outside(&base, "held/above"),
+        (Some(true), vec![above.clone()]),
+        "a link whose text climbs above the base and comes back"
+    );
+    assert_eq!(
+        reported_outside(&base, "../proc/sys/kernel/random/boot_id"),
+        (Some(true), vec![above]),
+        "a parent step of the entry's own path that leaves the base"
+    );
+    for below in [
+        "held/inside",
+        "sys/kernel/../kernel/random/boot_id",
+        "sys/kernel/random/boot_id",
+    ] {
+        assert_eq!(
+            reported_outside(&base, below),
+            (Some(true), Vec::new()),
+            "{below}, whose lookup stays below the base"
+        );
+    }
+}
+
+/// The name walk reports the root as the place where the absolute text of a followed link puts it: every name of
+/// such a text is looked up from the root down, outside the base until the text comes below it. A link below
+/// `proc` whose text is the boot ID's absolute path ends at the boot ID and is reported once, at the root. A link
+/// whose text is relative and stays below the base is walked with no report.
+#[test]
+fn the_name_walk_reports_the_root_for_an_absolute_link_text() {
+    let fixture = Fixture::new(4096);
+    let base = fs::canonicalize(&fixture.host.proc).unwrap();
+    let held = base.join("held");
+    fs::create_dir(&held).unwrap();
+    symlink(
+        base.join("sys/kernel/random/boot_id"),
+        held.join("absolute"),
+    )
+    .unwrap();
+    symlink("../sys/kernel/random/boot_id", held.join("inside")).unwrap();
+    assert_eq!(
+        reported_outside(&base, "held/absolute"),
+        (Some(true), vec![PathBuf::from("/")]),
+        "a link whose text is the boot ID's absolute path"
+    );
+    assert_eq!(
+        reported_outside(&base, "held/inside"),
+        (Some(true), Vec::new()),
+        "a link whose text is relative and stays below the base"
+    );
+}
+
 /// The second judgment counts a name looked up at a place the table spells its own way. Under a base whose mount
 /// the table names under another spelling, an entry's lookup can leave the base's canonical name and pass a link at
 /// a place spelled as the table spells the base. Here `held/out` below the base is a link whose text climbs to the

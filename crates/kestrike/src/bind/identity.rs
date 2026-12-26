@@ -2306,16 +2306,20 @@ impl Host {
     /// record's place, type, root, parent and device. The bind's access
     /// mode is no part of it: the bind ahead of its read-only remount shows
     /// the same directory. The layout answers for an entry spelled as a
-    /// descent alone. An entry whose path names a `..`, below `proc` or in
-    /// the spelling of `proc` itself, counts as covered under the bind, and
-    /// so does an entry that is not absolute, which the kernel looks up
-    /// from the working directory. The
+    /// descent alone whose lookup stays below `proc`. An entry whose path
+    /// names a `..`, below `proc` or in the spelling of `proc` itself,
+    /// counts as covered under the bind, and so does an entry that is not
+    /// absolute, which the kernel looks up from the working directory. The
     /// rule resolves `proc` to its canonical name, so its lookups walk no
     /// `..` of that spelling, and they step a `..` below `proc` back
     /// lexically; the kernel's step up to the thread's root directory
-    /// enters a mount on that directory. The guard reads the entry's own
-    /// path: a `..` in the text of a link on the way is stepped as every
-    /// lookup steps it.
+    /// enters a mount on that directory. An entry on whose way a parent
+    /// step, or the absolute text of a followed link, puts the lookup at a
+    /// place outside `proc` counts as covered under the bind too, by the
+    /// report of the [name walk](walk_names): the names behind such a step
+    /// are looked up outside `proc`, also where the lookup comes back below
+    /// it. A link whose text steps up and stays below `proc` is walked as a
+    /// descent is.
     ///
     /// Where the candidate [on top](Mounts::on_top) stands below `proc`,
     /// every other layout counts:
@@ -2598,8 +2602,9 @@ impl Host {
     /// mounts there, with root `/`, and a mount strictly below `base` covers
     /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
     /// is the only candidate below `base`, it is the
-    /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
-    /// and `entry` is absolute and names no `..`, the exception
+    /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind),
+    /// `entry` is absolute and names no `..`, and no step of its lookup
+    /// puts it at a place outside `base`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. An
     /// entry whose mounts at or below `base` are all
     /// [hidden](Mounts::hidden) counts as covered. An entry that is not
@@ -2694,7 +2699,7 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some(lookups) = entry
+        let Some((lookups, left)) = entry
             .strip_prefix(base)
             .ok()
             .and_then(|below| lookups(&real, below))
@@ -2702,7 +2707,7 @@ impl Host {
             return true;
         };
         let judge =
-            |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups);
+            |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups, left);
         if let Some(covered) = judge(&named) {
             return covered;
         }
@@ -2728,7 +2733,9 @@ impl Host {
     /// for an earlier place where a name is looked up in that descent.
     /// `None` where no rule refuses the entry and no record of the table,
     /// reached or hidden, stands at or below `named` on that way, so that
-    /// no mount there answers for it.
+    /// no mount there answers for it. `left` is the walk's report that a
+    /// step of the lookup put it at a place outside `base`, which refuses
+    /// the admitted bind as a `..` in the entry's own path does.
     #[expect(clippy::too_many_arguments)]
     fn covered_at(
         &self,
@@ -2739,6 +2746,7 @@ impl Host {
         named: &Path,
         inside: &Path,
         lookups: &[PathBuf],
+        left: bool,
     ) -> Option<bool> {
         let table = &mounts.table;
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
@@ -2805,10 +2813,12 @@ impl Host {
                     !table[top].whole(own) || !self.stands_on(base, table[top].id)
                 } else {
                     // The admitted bind is attached to the whole mount at
-                    // `base`, the mount `base` must stand on.
+                    // `base`, the mount `base` must stand on, and answers
+                    // for a lookup that stays below `base`.
                     base != self.proc
                         || own != "proc"
                         || strays
+                        || left
                         || !mounts.own_sys_bind(&candidates, top, own)
                         || !(mounts.parent(top))
                             .is_some_and(|whole| self.stands_on(base, table[whole].id))
@@ -3622,52 +3632,101 @@ fn block_device(opened: &fs::Metadata, number: (u32, u32)) -> bool {
 /// path and returns `ELOOP` at the next one.
 pub(super) const LINKS_FOLLOWED: u32 = 40;
 
-/// The walk returns `None` if reading a name or a link fails or if it follows
-/// more than [`LINKS_FOLLOWED`] links.
-fn lookups(real: &Path, below: &Path) -> Option<Vec<PathBuf>> {
+/// The places where a name is looked up on the way of `below`, an entry's
+/// path below `real`, the canonical name of its base, each relative to
+/// `real`, as [`walk_names`] hands them on. A place outside `real` is not
+/// kept. The flag beside the places is the walk's report that a parent
+/// step, or the absolute text of a followed link, put it at a place outside
+/// `real`.
+///
+/// `None` where the walk gives none: reading a name or a link fails, or it
+/// follows more than [`LINKS_FOLLOWED`] links.
+fn lookups(real: &Path, below: &Path) -> Option<(Vec<PathBuf>, bool)> {
     let mut places = Vec::new();
+    let mut left = false;
     let mut at = real.to_path_buf();
     let mut links = 0;
-    walk_names(below, &mut at, &mut links, &mut |place| {
-        if let Ok(inside) = place.strip_prefix(real) {
-            places.push(inside.to_path_buf());
-        }
-    })?;
-    Some(places)
+    walk_names(
+        below,
+        real,
+        &mut at,
+        &mut links,
+        &mut |seen, place| match seen {
+            Seen::Outside => left = true,
+            Seen::Name => {
+                if let Ok(inside) = place.strip_prefix(real) {
+                    places.push(inside.to_path_buf());
+                }
+            }
+        },
+    )?;
+    Some((places, left))
 }
 
+/// What [`walk_names`] tells its caller of a place on the way.
+#[derive(Clone, Copy)]
+pub(super) enum Seen {
+    /// A name is looked up at the place: the end of a descent, a link, or a
+    /// name that is absent.
+    Name,
+    /// A parent step, or the absolute text of a followed link, put the walk
+    /// at the place, outside its base. The names behind it are looked up
+    /// from there, and the descent they begin can end below the base again,
+    /// where its end alone does not show where it began.
+    Outside,
+}
+
+/// Walks the names of `path` from `at`, a place at or below `base`, and
+/// tells `seen` of each place where a name is looked up and of each place
+/// outside `base` that a parent step or an absolute text puts it at, each
+/// with what the walk [saw](Seen) there. A step
+/// that stays at or below `base` is not reported: a link whose text steps
+/// up inside the base is walked as a descent is.
+///
 /// The deepest lookup represents each uninterrupted descent: every earlier
 /// name in that descent is a prefix. An absent name ends the whole walk,
-/// including the pending suffix of a path that led through a link.
-fn walk_names(
+/// including the pending suffix of a path that led through a link. `None`
+/// where reading a name or a link fails and where the walk follows more
+/// than [`LINKS_FOLLOWED`] links; otherwise whether the walk reached the
+/// end of `path`.
+pub(super) fn walk_names(
     path: &Path,
+    base: &Path,
     at: &mut PathBuf,
     links: &mut u32,
-    record: &mut impl FnMut(&Path),
+    seen: &mut impl FnMut(Seen, &Path),
 ) -> Option<bool> {
     let mut descending = false;
     for component in path.components() {
         match component {
-            Component::RootDir => *at = PathBuf::from("/"),
+            Component::RootDir => {
+                *at = PathBuf::from("/");
+                if !at.starts_with(base) {
+                    seen(Seen::Outside, at);
+                }
+            }
             Component::ParentDir => {
                 if descending {
-                    record(at);
+                    seen(Seen::Name, at);
                     descending = false;
                 }
                 at.pop();
+                if !at.starts_with(base) {
+                    seen(Seen::Outside, at);
+                }
             }
             Component::Normal(name) => {
                 at.push(name);
                 match fs::symlink_metadata(&*at) {
                     Ok(found) if found.is_symlink() => {
-                        record(at);
+                        seen(Seen::Name, at);
                         *links += 1;
                         if *links > LINKS_FOLLOWED {
                             return None;
                         }
                         let target = fs::read_link(&*at).ok()?;
                         at.pop();
-                        if !walk_names(&target, at, links, record)? {
+                        if !walk_names(&target, base, at, links, seen)? {
                             return Some(false);
                         }
                         descending = false;
@@ -3679,7 +3738,7 @@ fn walk_names(
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) =>
                     {
-                        record(at);
+                        seen(Seen::Name, at);
                         return Some(false);
                     }
                     Err(_) => return None,
@@ -3689,7 +3748,7 @@ fn walk_names(
         }
     }
     if descending {
-        record(at);
+        seen(Seen::Name, at);
     }
     Some(true)
 }
