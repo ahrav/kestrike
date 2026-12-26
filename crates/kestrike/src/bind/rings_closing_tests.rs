@@ -283,8 +283,9 @@ fn a_closing_pass_reads_a_table_of_many_processes_on_the_calling_thread() {
 /// A process table planted for a count of what a closing pass holds:
 /// `processes` processes, each with `descriptors` descriptors on one file
 /// and `rings` rings in the table under its ID, each ring with one file
-/// registered, and with one more thread, on a table of its own, for each
-/// of `threads` above one.
+/// registered, and with one more thread for each of `threads` above one,
+/// on a table of its own that holds one descriptor and one ring with one
+/// file registered.
 #[derive(Clone, Copy, Debug)]
 struct Planted {
     processes: usize,
@@ -310,6 +311,9 @@ const PATHS: usize = 16;
 /// The reads a closing pass makes of the record of a ring that stands in
 /// the table under its process's ID.
 const READS: usize = 4;
+/// The reads a closing pass makes of the record of a ring that stands in
+/// a thread's own table: one in each of its two passes over that table.
+const THREAD_READS: usize = 2;
 
 impl Planted {
     /// A fixture whose process table holds these counts, its processes
@@ -330,6 +334,8 @@ impl Planted {
             for thread in 1..self.threads {
                 let tid = 10_000 * u32::try_from(thread).unwrap() + pid;
                 fixture.open_on_thread(pid, tid, &file);
+                let table = format!("{pid}/task/{tid}");
+                hold_ring(&fixture, &table, 100_000, &ring_info(&["file"]));
             }
         }
         fixture
@@ -341,7 +347,8 @@ impl Planted {
     /// processes, and of the one process it is reading the threads, the
     /// rings of one table and the task's paths. No term counts a
     /// descriptor: the pass reads each link as the listing returns it and
-    /// keeps none.
+    /// keeps none. A thread's table holds one ring, no more than the table
+    /// under a process's ID in any row, so the term of the rings covers it.
     fn ceiling(self, fixture: &Fixture) -> usize {
         let path = fixture.host.proc.as_os_str().len() + 64;
         RECORDS
@@ -351,14 +358,23 @@ impl Planted {
             + RING * self.rings
             + PATHS * path
     }
+
+    /// The slots a closing pass reads of the rings' records over this
+    /// table: each ring holds one file registered, a ring in the table
+    /// under a process's ID is read [`READS`] times and the one ring in
+    /// each other thread's table [`THREAD_READS`] times.
+    fn slots(self) -> usize {
+        self.processes * (READS * self.rings + THREAD_READS * (self.threads - 1))
+    }
 }
 
 /// What one closing pass over `fixture`'s table held: the most bytes live
 /// at once beside what the calling thread held before the pass, the bytes
 /// it left live behind it, and the slots it read of rings' records. The
 /// pass accepts no name, so it keeps none, and it reads each ring's
-/// record [`READS`] times: the table under a process's ID ahead of the
-/// process's threads and behind them, in two passes each.
+/// record as [`Planted::slots`] counts: the table under a process's ID
+/// ahead of the process's threads and behind them, in two passes each, and
+/// each other thread's table once between them, in two passes.
 fn closing_pass_held(fixture: &Fixture) -> (usize, usize, usize) {
     let kernel = Kernel::read(&fixture.host.proc);
     let slots = AtomicUsize::new(0);
@@ -383,7 +399,9 @@ fn closing_pass_held(fixture: &Fixture) -> (usize, usize, usize) {
 /// one process it is reading as names and the rings of one table by
 /// number, and reads each descriptor's link as the listing returns it. A
 /// pass that kept a path for each process, or a name for each descriptor
-/// of a table, would hold more than these rows allow.
+/// of a table, would hold more than these rows allow. A ring stands in
+/// each thread's own table as well, and the pass reads its slot: a pass
+/// that read no thread's table would read fewer slots than the row holds.
 ///
 /// Each row holds the bytes a pass held against the ceiling of its
 /// counts, and each row but the first against the first, which it differs
@@ -427,7 +445,7 @@ fn a_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_counts() {
         );
         assert_eq!(
             slots,
-            READS * row.processes * row.rings,
+            row.slots(),
             "premise: the pass read every ring of {row:?}"
         );
         assert!(
@@ -471,7 +489,7 @@ fn the_closing_passes_of_one_try_hold_at_once_what_one_pass_holds() {
     let (one, _, slots) = closing_pass_held(&fixture);
     assert_eq!(
         slots,
-        READS * 64,
+        row.slots(),
         "premise: a pass reads every ring of {row:?}"
     );
     assert!(
