@@ -1093,7 +1093,8 @@ const STARTED: Duration = Duration::from_secs(600);
 /// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
 /// hour, so that no start beside other cases outlasts it, and the case requires the run to return
 /// within four seconds of that observation: the stalled step's start stands ahead of the
-/// observation, and the run starts nothing behind it.
+/// observation, and the run starts nothing behind it. The four seconds hold that 500 ms timeout,
+/// the stop and, for `tla2sany.SANY` alone, the end of the capture's thread.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -2160,7 +2161,9 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
 }
 
 /// `waitpid` reports the exec stop of a traced child as a status. `end_by` returns the joined
-/// `TimedOut` while that child stays stopped.
+/// `TimedOut` while that child stays stopped. The other sleeper requests a sleep of 30 seconds,
+/// and `end_by` must kill it before it ends by itself, so the traced child's start counts against
+/// that time.
 #[test]
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
