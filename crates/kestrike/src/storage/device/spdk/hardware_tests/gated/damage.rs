@@ -20,8 +20,8 @@
 //!   start that is refused ahead of its tenure, at its binding for one, writes none.
 //! - NAMED-OR-ACCOUNTED: behind a damage record and a warm open a miss of a filled key passes only where the record
 //!   names the key and no later session filled it. Behind a refused open every miss passes only where that start's
-//!   account holds the refusal's code and a damage, and behind the first accepted open that follows it, a cold one,
-//!   by the same account. A cycle goes no further: a later open is excused by no account.
+//!   account holds the reason code of the start's open record and a damage, and behind the first accepted open that
+//!   follows it, a cold one, by the same account. A cycle goes no further: a later open is excused by no account.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -280,13 +280,14 @@ impl Account {
         recorded(dir, "account", ordinal, base)
     }
 
-    /// Whether the account gives a refused open's loss a cause: it holds the refusal's code and a damaged unit or
-    /// a damaged suffix.
-    fn accounts(&self) -> bool {
+    /// Whether the account gives the loss of a refused open a cause: it holds `code`, the reason code of its
+    /// start's open record, as the refusal's, and a damaged unit or a damaged suffix.
+    fn accounts(&self, code: &str) -> bool {
         let damaged = |counts: Counts| {
             counts.failed_units > 0 || counts.unread_units > 0 || counts.suffix_damage > 0
         };
-        self.refusal.is_some() && (self.counts.is_some_and(damaged) || self.first.is_some())
+        let coded = self.refusal.as_deref() == Some(code);
+        coded && (self.counts.is_some_and(damaged) || self.first.is_some())
     }
 }
 
@@ -858,8 +859,8 @@ pub(super) struct Behind {
     pub(super) damages: Vec<(Damage, Option<u64>)>,
     /// The account of `last`.
     pub(super) account: Option<Account>,
-    /// The account of the latest start whose refused open an account gives a cause, behind the first damage and
-    /// with no accepted open between it and `last`.
+    /// The account of the latest start whose refused open an account gives a cause, by the reason code of that
+    /// start's own open record, behind the first damage and with no accepted open between it and `last`.
     pub(super) refused: Option<Account>,
 }
 
@@ -899,10 +900,12 @@ impl Behind {
         let first = damages.first().map_or(last, |(damage, _)| damage.ordinal);
         let mut refused = None;
         for ordinal in between("open", first)? {
-            refused = match open(ordinal)?.open {
+            let opening = open(ordinal)?;
+            refused = match opening.open {
                 Opened::Refused => {
                     let account = Account::read(dir, base, ordinal)?;
-                    account.filter(Account::accounts).or(refused)
+                    let accounts = |account: &Account| account.accounts(&opening.reason_code);
+                    account.filter(accounts).or(refused)
                 }
                 Opened::Warm | Opened::Cold => None,
             };
@@ -935,9 +938,10 @@ impl Behind {
     /// `ruled` holds the misses of the judged start to the damage and account records in the place of the standing
     /// rules on a missed fill and on the open, `check:3` and `check:open`: it sets `result` and returns the
     /// report's member. `missed` holds the keys whose first read by the standing check missed. Behind a warm open
-    /// each filled key that missed must be named. Behind a refused open its own account, and behind a cold one the
-    /// account of the refused start ahead of it, must give the loss a cause, which every miss then has. Every other
-    /// standing failure stays as it reads. The kind of the open is stated and not judged.
+    /// each filled key that missed must be named. Behind a refused open its own account must give the loss a cause
+    /// by the open's reason code, and behind a cold one the account that [`Behind::read`] kept of the refused start
+    /// ahead of it gives one, which every miss then has. Every other standing failure stays as it reads. The kind
+    /// of the open is stated and not judged.
     pub(super) fn ruled(
         &self,
         opening: &Opening,
@@ -948,11 +952,11 @@ impl Behind {
         let lost = missed.iter().copied().filter(|key| filled(key).is_some());
         let named = |key: &u64| filled(key).is_some_and(|row| self.names(*key, row.session));
         let (named, unnamed): (Vec<u64>, Vec<u64>) = lost.partition(named);
-        let covers = |account: &Option<Account>| account.as_ref().is_some_and(Account::accounts);
+        let covers = |account: &Account| account.accounts(&opening.reason_code);
         let (account, accounted) = match opening.open {
             Opened::Warm => (&self.account, unnamed.is_empty()),
-            Opened::Refused => (&self.account, covers(&self.account)),
-            Opened::Cold => (&self.refused, covers(&self.refused)),
+            Opened::Refused => (&self.account, self.account.as_ref().is_some_and(covers)),
+            Opened::Cold => (&self.refused, self.refused.is_some()),
         };
         let code = result["reason_code"].as_str();
         let replaced = code.is_some_and(|code| ["check:3", "check:open"].contains(&code));

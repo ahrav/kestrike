@@ -653,6 +653,12 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
         undamaged.first = None;
         std::fs::write(&name, line(&undamaged)).unwrap();
         ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
+        // A damage beside another code than the open record's gives no cause.
+        let mut coded = account.clone();
+        coded.refusal = Some("LoadRefusal::Limits".to_owned());
+        std::fs::write(&name, line(&coded)).unwrap();
+        ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
+        std::fs::write(&name, line(&undamaged)).unwrap();
         let lost = *laid.filled().first().unwrap();
         for record in ["start", "tenure", "open", "account"] {
             let at = |ordinal| exercise.base.state.join(record_name(record, ordinal));
@@ -661,6 +667,8 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
             std::fs::write(at(last + 2), text.replace(&of, &by)).unwrap();
         }
         let (cold, ()) = laid.start((last + 3, &given), |_| {
+            ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
+            std::fs::write(&name, line(&coded)).unwrap();
             ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
             std::fs::write(&name, line(&account)).unwrap();
             ruled(check(&exercise), (true, "cold"), "opened cold");
@@ -828,9 +836,9 @@ fn opened_as(open: Opened, reason: &str) -> Opening {
 }
 
 /// Made accounts of one refused start, with no act on a volume: the rule on a refused open and on the cold open
-/// behind it. An account gives the loss a cause by the refusal's code beside a failed unit, an unread unit, a
-/// damaged suffix or a first unit damage, and the report states the account that the rule judged by with its
-/// fall back.
+/// behind it. An account gives the loss a cause by the reason code of the refused open beside a failed unit, an
+/// unread unit, a damaged suffix or a first unit damage, and by no other code. The report states the account that
+/// the rule judged by with its fall back.
 #[test]
 fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_report_states_it() {
     let code = "LoadRefusal::StaleWrite cause=Saved";
@@ -860,6 +868,7 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
         ("suffix-tails", Value::Null, Some(code), false),
         ("installed", Value::Null, Some(code), false),
         ("failed-units", unit, None, false),
+        ("failed-units", Value::Null, Some("another code"), false),
     ];
     let ledger = rows_of(&[(Op::Fill, 0, 1, SESSION)]);
     for (count, first, refusal, accounts) in cases {
@@ -881,8 +890,14 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
                 (&json!(accounts), &json!(code), &json!(word)),
                 "{count}"
             );
+            // The report states the account that the rule judged by: behind a cold open none where none gave the
+            // refused open a cause.
+            let kept = match open == Opened::Refused || accounts {
+                true => &stated,
+                false => &Value::Null,
+            };
             let read = (&report["account"], &report["fallback"]);
-            assert_eq!(read, (&stated, &stated["fallback"]), "{count}: {word}");
+            assert_eq!(read, (kept, &kept["fallback"]), "{count}: {word}");
         };
         // Behind the refused open the account is the judged start's own, and no key is read.
         let own = Behind {
@@ -890,10 +905,11 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
             ..behind(Kind::BlockChunk, &[])
         };
         judged(own, Opened::Refused, code, &[]);
-        // Behind the cold open that follows, the judged start's own account holds no refusal.
+        // Behind the cold open that follows, the judged start's own account holds no refusal, and the records' reader
+        // kept the refused start's account only where it gives that start's open a cause.
         let later = Behind {
             account: Some(made("installed", Value::Null, None)),
-            refused: Some(account.clone()),
+            refused: accounts.then(|| account.clone()),
             ..behind(Kind::BlockChunk, &[])
         };
         judged(later, Opened::Cold, "opened cold", &[0]);
