@@ -400,21 +400,22 @@ The listing gap is LISTING-FRESH (`gap_origin` in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`). A complete listing
 continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
-behind a tick that ran over, at most one tick period behind that tick's
-end, and at or after that end. The run reports each tick's end to the loop
-with the tick's number (`ZoneLoop::ended`): the reading it takes behind
-the tick's publish, the print of its lines and the line on a slow publish,
-ahead of its wait. An end for another tick than the last complete
-listing's changes nothing, and a second end for one tick changes nothing.
-A tick's own length therefore leaves
-its listing inside the gap. A zone whose every tick runs over prints the
-overrun line on every tick and the gap line on none, and its loss evidence
-grows from tick to tick. A loop that stood still between two ticks prints
-the gap line: for more
-than one tick period behind a tick that ran over, or so that two tick
+behind a tick that ran over, at most one tick period behind that tick's end,
+and at or after that end. The run reports each tick's end to the loop with
+the number of the tick's survey, `tick` of its status (`ZoneLoop::ended`):
+the reading it takes behind the tick's publish, the print of its lines and
+the line on a slow publish, ahead of its wait. The loop takes the first end
+under the number of its last survey. An end under another number, that of an
+earlier survey which a repeat inside half a tick period followed among them,
+and a second end change nothing, for the listings and for the spacing of the
+hosts' reports alike. A tick's own length therefore leaves its listing
+inside the gap. A zone whose every tick runs over prints the overrun line on
+every tick and the gap line on none, and its loss evidence grows from tick
+to tick. A loop that stood still between two ticks prints the gap line: for
+more than one tick period behind a tick that ran over, or so that two tick
 starts stand more than two tick periods apart behind one that did not. A
-failed listing and one that names a row in two forms restart the dwells
-and runs at once, whatever the times.
+failed listing and one that names a row in two forms restart the dwells and
+runs at once, whatever the times.
 
 The run tells a tick that worked from one that stood still by the tick's
 marks of progress. It reads the loop's clock behind each store read and
