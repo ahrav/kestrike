@@ -2435,6 +2435,7 @@
             "failover::zone_loop::tests::replace::fence::a_listing_that_fails_from_the_fence_s_first_tick_alarms_fence_at_the_bound_with_no_request_sent",
             "failover::zone_loop::tests::replace::fence::one_call_a_tick_sends_one_fence_detach_a_tick_and_waits_budget_for_the_other",
             "failover::zone_loop::tests::replace::fence::a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_on_every_tick",
+            "failover::zone_loop::tests::replace::fence::a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps",
             "failover::zone_loop::tests::replace::fence::a_binding_behind_a_retried_flip_s_read_refuses_a_displaced_record_that_already_reads_active",
             "failover::zone_loop::tests::replace::fence::the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced_entry",
             "failover::zone_loop::tests::replace::fence::the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full_record_shed",
