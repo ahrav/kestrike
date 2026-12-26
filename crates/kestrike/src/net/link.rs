@@ -1359,10 +1359,11 @@ pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     drawn: u64,
 ) {
     assert_eq!(transport.rx_drawn(), drawn, "the frames drawn so far");
-    // What each call returns is its scene's to judge.
+    // What each call returns is its scene's to judge. The count is read behind each call, so one that fell behind the receive and came back at the reclaim is seen.
     let _ = transport.receive(pool, &mut [], &mut []);
+    assert_eq!(transport.rx_drawn(), drawn, "a receive into no slot");
     transport.reclaim();
+    assert_eq!(transport.rx_drawn(), drawn, "a reclaim");
     let _ = transport.send(&[]);
-    let after = transport.rx_drawn();
-    assert_eq!(after, drawn, "a call that drew no frame left the count");
+    assert_eq!(transport.rx_drawn(), drawn, "a send of no datagram");
 }
