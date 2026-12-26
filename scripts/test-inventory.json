@@ -3682,6 +3682,7 @@
             "host::first_end_tests::resume::a_page_read_of_the_resume_that_fails_over_a_usable_client_parks_unheld_with_the_bare_restart_s_refusal_and_status",
             "host::first_end_tests::resume::a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that_read_with_no_parked_status",
             "host::first_end_tests::resume::a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusal_and_its_flip",
+            "host::first_end_tests::resume::a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_next_e_and_parks_where_page_0_is_fenced",
             "host::first_end_tests::resume::with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_the_requests_of_a_bare_restart",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
             "host::gate::tests::the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_attach",

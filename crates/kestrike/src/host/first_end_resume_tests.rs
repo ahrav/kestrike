@@ -14,6 +14,7 @@ enum Behind {
     Bump,
     HostId,
     Register,
+    Acquire,
 }
 
 const SPANS: [Behind; 3] = [Behind::Bump, Behind::HostId, Behind::Register];
@@ -38,20 +39,24 @@ impl<F: fresh::Device> fresh::Device for Ending<'_, F> {
         self.device.register(own)
     }
 
-    fn acquire(&mut self, _: Pair) -> Result<(), Failed> {
-        resume_unwind(Box::new(Exited))
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        if self.behind != Behind::Acquire {
+            resume_unwind(Box::new(Exited));
+        }
+        self.device.acquire(own)
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        unreachable!("the first start ends ahead of its Acquire")
+        assert_eq!(self.behind, Behind::Acquire, "the first start ended");
+        resume_unwind(Box::new(Exited))
     }
 
     fn write(&mut self, _: &Fenced, _: u64, _: &[u8; RECORD_LEN]) -> Result<(), Failed> {
-        unreachable!("the first start ends ahead of its Acquire")
+        unreachable!("the first start ends ahead of its fresh Report")
     }
 
     fn read(&mut self, _: &Fenced, _: u64) -> Result<Vec<u8>, Failed> {
-        unreachable!("the first start ends ahead of its Acquire")
+        unreachable!("the first start ends ahead of its fresh Report")
     }
 }
 
@@ -97,6 +102,7 @@ fn first_start_ending(behind: Behind, pages: u16) -> Volume {
     let connected = !matches!(fencer.release(), Release::Unconnected);
     assert_eq!(connected, behind != Behind::Bump, "{behind:?}");
     let registered: &[&str] = match behind {
+        Behind::Acquire => &["register", "acquire"],
         Behind::Register => &["register"],
         Behind::Bump | Behind::HostId => &[],
     };
@@ -107,7 +113,7 @@ fn first_start_ending(behind: Behind, pages: u16) -> Volume {
             volume.registry.borrow().medium,
         ),
         (1, registered.to_vec(), 0),
-        "{behind:?}: the bump committed and no Acquire was issued"
+        "{behind:?}: the bump committed and no medium command was issued"
     );
     let record = fresh_tests::local_record();
     assert_eq!(
@@ -162,7 +168,7 @@ fn resumed_start<R>(
             );
             let tenure = super::super::recover_tests::tenure(recovery);
             let register: &[&str] = match behind {
-                Behind::Register => &[],
+                Behind::Register | Behind::Acquire => &[],
                 Behind::Bump | Behind::HostId => &["register"],
             };
             let mut expected = vec!["report", "report"];
@@ -601,4 +607,92 @@ fn a_page_read_of_the_resume_that_fails_over_a_usable_client_parks_unheld_with_t
         (bare_part, bare_status),
         "the hold on a failed page read publishes the bare restart's refusal and parked status"
     );
+}
+
+#[test]
+fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_next_e_and_parks_where_page_0_is_fenced()
+ {
+    use crate::failover::report::RecoveryCheck;
+    for fenced in [false, true] {
+        let volume = first_start_ending(Behind::Acquire, 2);
+        volume.registry.borrow_mut().preempt_unregisters = true;
+        let earlier = (fresh_tests::shard_now(&volume.store).generation.get() << 32) | 2;
+        if fenced {
+            let mut first = client(&volume.store);
+            let page = first.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+            let next = CoveragePage {
+                fence: earlier,
+                ..page.value().clone()
+            };
+            first.replace(&page, next).unwrap();
+        }
+        let own = fresh_tests::own();
+        let (disk, control) = host_over(&volume.registry, &volume.media, own);
+        let arena = arena_with(16, 9);
+        let clock = Driving::new(&control, []);
+        let mut attempts = RecoveryStatus::NO_ATTEMPT;
+        let mut refusals = Refusals::default();
+        let issued = commands(&volume.registry).len();
+        let _resuming = Resuming::set();
+        let recovery = recover(
+            &HostGate::qualified(),
+            (Role::Restart, reached_over(&volume.store)),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&volume.store),
+                local: &mut owner_records(&volume.setup),
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut refusals,
+            },
+            fencer_of(disk, own, &arena, &clock),
+            Box::new(crate::storage::gate_fixture::ZeroClock),
+            (&mut attempts, 0),
+        );
+        let sent = commands(&volume.registry)[issued..].to_vec();
+        let part = attempts.recovery(0);
+        let bumps = fresh_tests::shard_now(&volume.store).attempts;
+        if fenced {
+            let Recovery::Ended(ended) = recovery else {
+                panic!("the resume activated over a page 0 fenced at the generation");
+            };
+            let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
+            assert_eq!(ended.exit, parked);
+            assert_eq!(sent, ["report", "preempt", "report"]);
+            assert_eq!(
+                (part.kind, part.outcome, part.check),
+                (
+                    Some(RecoveryKind::Restart),
+                    Some(RecoveryOutcome::Refused),
+                    Some(RecoveryCheck::Unheld)
+                )
+            );
+            let run = (7, super::super::link::Incarnation::new(1).unwrap());
+            let key = (&fresh_tests::holder(), shard(), run);
+            let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
+            assert!(status.is_some(), "the park's parked status is built");
+            assert_eq!(bumps, 2, "the restart's bump alone");
+            assert_eq!(fence_of(&volume, 0), earlier);
+            drop(ended);
+        } else {
+            let tenure = super::super::recover_tests::tenure(recovery);
+            let resumed = ["report", "register", "acquire", "report"];
+            assert_eq!(sent[..3], ["report", "preempt", "report"]);
+            assert_eq!(sent[3..], resumed);
+            assert_eq!(
+                (part.kind, part.outcome),
+                (Some(RecoveryKind::Fresh), Some(RecoveryOutcome::Completed))
+            );
+            assert_eq!(bumps, 3, "the restart's bump and the resume's");
+            let (generation, epoch) = tenure.session();
+            assert_eq!(epoch.get(), 6, "the session of the resume's own bump");
+            assert_eq!(
+                Opening::accepted(&tenure, Role::Restart),
+                Opening::Cold(generation, epoch)
+            );
+            assert!(tenure.warm().is_none() && !tenure.opens_warm());
+            let own_session = (generation.get() << 32) | u64::from(epoch.get());
+            assert_eq!(fence_of(&volume, 0), own_session);
+        }
+        assert_eq!(refusals, Refusals::default(), "fenced {fenced}");
+    }
 }
