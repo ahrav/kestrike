@@ -803,7 +803,7 @@ impl Operation {
         let now_us = turn.now_us;
         // The turn's deadline step ran first, so the wait is above zero; the engine bounds what its frames carry of it.
         let wait_us = self.deadline_us.saturating_sub(now_us);
-        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else the wait, with `room` where the engine has no room yet.
+        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else the wait, with `room` where the engine has no room yet. Spent request numbers are neither, and show the policy nothing.
         let refused = |refused, room| match refused {
             PutRefused::NoSession => Offered::Refused(Signal::Lost),
             PutRefused::Unrouted => Offered::Refused(Signal::Unrouted),
