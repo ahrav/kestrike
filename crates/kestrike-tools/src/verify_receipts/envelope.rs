@@ -27,8 +27,8 @@ use crate::guest_binder::{
 use crate::json::{Integer, Object, Text, Value};
 use crate::measure::sha256::is_hex;
 use crate::qualified_envelope::{
-    self, Basis, Domain, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps, guest_resource_gaps,
-    host_gaps, protected_reference,
+    self, Basis, Domain, MEASURED_LINE, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps,
+    guest_resource_gaps, host_gaps, measured_line, protected_reference,
 };
 use crate::text::{newlines, text};
 use crate::{paths, python};
@@ -545,14 +545,14 @@ pub(super) fn lineage_gaps_with(
     )])
 }
 
-fn reference_lines(receipt: &Object) -> Vec<&Text> {
+fn rows_lines<'a>(receipt: &'a Object, prefix: &str) -> Vec<&'a Text> {
     let Some(Value::Object(tool)) = receipt.get("tool") else {
         return Vec::new();
     };
     let Some(Value::Array(pins)) = tool.get("provenance") else {
         return Vec::new();
     };
-    let prefix = Text::from(REFERENCE_LINE);
+    let prefix = Text::from(prefix);
     pins.iter()
         .filter_map(|pin| match pin {
             Value::String(pin) if pin.starts_with(&prefix) => Some(pin),
@@ -565,15 +565,18 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
     let native = dict_of(get(envelope, "native"));
     let inputs = dict_of(get(receipt, "inputs"));
     let bound = inputs.get(ARCHIVE_ROWS);
-    let lines = match domain {
-        Domain::Qemu => reference_lines(receipt),
-        Domain::Asan => Vec::new(),
+    let (prefix, whose) = match domain {
+        Domain::Qemu => (REFERENCE_LINE, "the artifact reference's"),
+        Domain::Asan => (MEASURED_LINE, "the lane's measured"),
     };
+    let lines = rows_lines(receipt, prefix);
     if lines.len() > 1 {
         return vec![text!(
             "the receipt's tool.provenance holds ",
             lines.len(),
-            " lines for the artifact reference's archives_sha256"
+            " lines for ",
+            whose,
+            " archives_sha256"
         )];
     }
     let stated = lines.first().copied();
@@ -587,8 +590,9 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
                 " and the envelope holds no native.archives_sha256"
             )],
             (Some(_), None) => vec![text!(
-                "the receipt's tool.provenance holds a line for the artifact reference's \
-                 archives_sha256, and the receipt binds no digest of ",
+                "the receipt's tool.provenance holds a line for ",
+                whose,
+                " archives_sha256, and the receipt binds no digest of ",
                 *ARCHIVE_ROWS
             )],
         };
@@ -621,12 +625,21 @@ fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
             " the receipt binds"
         )],
     };
-    if domain == Domain::Qemu && stated != Some(&protected_reference(digest)) {
-        gaps.push(text!(
+    match domain {
+        Domain::Qemu if stated != Some(&protected_reference(digest)) => gaps.push(text!(
             "the envelope names archives_sha256 ",
             digest,
             ", and no line of the receipt's tool.provenance states it as the artifact reference's"
-        ));
+        )),
+        Domain::Asan if stated.is_some_and(|line| *line != measured_line(digest)) => {
+            gaps.push(text!(
+                "the envelope names archives_sha256 ",
+                digest,
+                ", and the receipt's tool.provenance states another line for the lane's measured \
+                 archives_sha256"
+            ));
+        }
+        _ => {}
     }
     gaps
 }

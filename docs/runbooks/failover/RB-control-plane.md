@@ -1347,6 +1347,15 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
   it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
+  A `<d>` above the sum of the silent window, one report period and one tick period (`silent=`,
+  `report_period_us=` and `tick_us=` of the line `times in force` that the same invocation printed at its
+  start; 80 s at a report period of 10 s and the default `tick_us`) on each tick: at that tick length the loop
+  reads no standby's nomination, so a loop that acts starts no new takeover fence, and a takeover whose owner's
+  attach is live waits while the ticks stay that long. A fence whose end is written and a mark that stands need
+  no nomination. A `<d>` above the fresh window (`fresh=` of that line) on each tick: the loop reads no named
+  standby silent at that tick length. The spacing of two tick starts decides both, and `<d>` is a lower reading
+  of it ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). Where that line of the
+  invocation is not in the journal, record the sum as unread. State these readings in the escalation.
   Leave the unit running.
 - The unit is active and the journal holds a line on a slow publish, on the tick of the late status or the one
   ahead of it: the tick's reads ended and its publish or its print took long, so the status came late with no

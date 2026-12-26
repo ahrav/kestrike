@@ -188,6 +188,29 @@ mod cases {
         assert!(took >= limit && took < LIMIT, "{took:?}");
         assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
         assert_eq!(late.to_string(), "the writer ran 300ms without its stop");
+        let first = Instant::now();
+        let readings = [Duration::ZERO, limit, limit + Duration::from_nanos(1)];
+        let mut read = 0;
+        let scripted = install_with(&file, b"", 0o755, "exec /bin/sleep 30", LIMIT, |child| {
+            stopped_at_its_open(child, limit, || {
+                let past = readings.get(read).copied();
+                read += 1;
+                first + past.unwrap_or(Duration::from_secs(3600))
+            })
+        })
+        .expect_err("a writer that runs on is refused on the scripted clock");
+        assert_eq!(
+            read, 3,
+            "a reading at the limit waits, and the first reading past the limit refuses"
+        );
+        assert_eq!(scripted.kind(), io::ErrorKind::TimedOut, "{scripted}");
+        assert_eq!(scripted.to_string(), late.to_string());
+        assert!(
+            childless(),
+            "the writer refused on the scripted clock is reaped"
+        );
+        assert!(absent(&file), "that writer published no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
 
         let copies = "set -C; umask 077; exec /bin/cat > executable";
         let copied = format!("the writer ended ahead of its stop: code {exited}, status 0");
@@ -214,7 +237,7 @@ mod cases {
             let waited =
                 rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
             reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
-            stopped_at_its_open(child, LIMIT)
+            stopped_at_its_open(child, LIMIT, Instant::now)
         })
         .expect_err("the look at a reaped writer fails");
         assert_eq!(
@@ -229,7 +252,7 @@ mod cases {
 
         let mut left = None;
         let exits = install_with(&file, b"", 0o755, "exit 7", LIMIT, |child| {
-            let refused = stopped_at_its_open(child, LIMIT);
+            let refused = stopped_at_its_open(child, LIMIT, Instant::now);
             let look = report(child.id(), libc::WEXITED | libc::WNOWAIT);
             left = Some(look.map_err(|error| error.raw_os_error()));
             refused
@@ -253,7 +276,7 @@ mod cases {
             STOPS_AT_ITS_OPEN,
             LIMIT,
             |child| {
-                stopped_at_its_open(child, LIMIT)?;
+                stopped_at_its_open(child, LIMIT, Instant::now)?;
                 let look = report(child.id(), libc::WSTOPPED | libc::WNOWAIT);
                 kept = Some(look.map_err(|error| error.raw_os_error()));
                 let writer = rustix::process::Pid::from_child(child);
@@ -308,6 +331,8 @@ mod cases {
     /// its standard output, open for writing. A writer that exits, one that stops on the null
     /// device, on another file or on the staged file open for reading, and one that runs past the
     /// limit each cause `install_beside_with` to return an error identifying the failed condition.
+    /// On a scripted clock, a reading at the limit keeps `stopped_at_its_open` waiting and the next
+    /// reading, one nanosecond past the limit, ends it with `TimedOut`.
     /// A writer stopped at its open installs the file even when another child's exit is pending,
     /// and that exit stays waitable.
     #[test]
