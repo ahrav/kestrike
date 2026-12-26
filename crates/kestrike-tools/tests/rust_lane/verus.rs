@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 
+use crate::rust_lane_checker_tools::mounting;
 use super::{Lane, made};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -139,7 +140,7 @@ impl Verus {
 #[test]
 fn a_declared_version_that_names_a_path_outside_the_verus_cache_removes_nothing_and_fetches_nothing()
  {
-    for version in ["../../victim", "..", "", "a/../../../victim"] {
+    for version in ["../../victim", "..", "", "a/../../../victim", "../../fresh"] {
         let verus = Verus::new();
         let declaration = verus.root.join(DECLARATION);
         let text = fs::read_to_string(&declaration).expect("the declaration reads");
@@ -147,7 +148,12 @@ fn a_declared_version_that_names_a_path_outside_the_verus_cache_removes_nothing_
         fs::write(&declaration, text.replace(&pin, &format!("\"{version}\"")))
             .expect("the declaration is written");
         let outside = verus.lane.path("home/victim");
-        for kept in [&outside, &verus.lane.path("home/.cache/kestrike-verus/a")] {
+        let staged = verus.lane.path("home/fresh.partial");
+        for kept in [
+            &outside,
+            &staged,
+            &verus.lane.path("home/.cache/kestrike-verus/a"),
+        ] {
             fs::create_dir_all(kept).expect("a directory of the case is made");
         }
         let step = verus.run(&[("STUB_IDENTITY_EXIT", "2"), ("STUB_EXIT", "0")]);
@@ -158,7 +164,7 @@ fn a_declared_version_that_names_a_path_outside_the_verus_cache_removes_nothing_
                 "the declared Verus version {version} names no entry of the tool cache; the lane removes no other path\n"
             )
         );
-        assert!(outside.is_dir(), "{version:?}");
+        assert!(outside.is_dir() && staged.is_dir(), "{version:?}");
         assert!(verus.fetches().is_empty(), "{version:?}");
     }
 }
@@ -195,6 +201,25 @@ fn a_cached_verus_install_off_its_declared_tree_is_fetched_afresh() {
     assert_eq!(verus.fetches(), ["fetch"]);
     assert!(
         verus.failure().contains("fetch failed"),
+        "{}",
+        verus.failure()
+    );
+}
+
+#[test]
+fn a_verus_install_over_a_mount_below_its_cache_entry_leaves_the_mount_and_fetches_nothing() {
+    let verus = Verus::new();
+    verus.cached();
+    let Some(startup) = mounting(&verus.lane) else {
+        return;
+    };
+    let step = verus.run(&[("BASH_ENV", &startup), ("STUB_EXIT", "0")]);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(verus.fetches(), Vec::<String>::new());
+    let kept = fs::read_to_string(verus.root.join("kept"));
+    assert_eq!(kept.ok().as_deref(), Some("mounted\n"), "{}", step.stderr);
+    assert!(
+        verus.failure().contains("rm -rf --one-file-system"),
         "{}",
         verus.failure()
     );

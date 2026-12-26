@@ -346,10 +346,10 @@ readonly MOUNT_CASE
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
 # QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
 # the remaining steps of EVIDENCE as named. It is empty where that entry cannot be entered.
-# During reinstallation, QUINT_REPLACES preserves the last line of the failed cache check for step failure reports.
+# During reinstallation, CACHE_DIFFERS preserves the last line of the failed cache check for `fail`.
 QUINT_UNCHECKED=
 QUINT_PHYSICAL=
-QUINT_REPLACES=
+CACHE_DIFFERS=
 LANE_WORD=${1:-}
 if [ "${1:-}" = quint ]; then
   QUINT_UNCHECKED=1
@@ -484,6 +484,7 @@ deadline() {
 
 fail() {
   local unwritten summary=.
+  set -- "$1${CACHE_DIFFERS:+; $CACHE_DIFFERS}"
   # While QUINT_UNCHECKED is nonempty, fail writes `::error::$1` to standard error. If QUINT_PHYSICAL is
   # nonempty, fail attempts to append `- red: $1` when the resolved summary path lies outside EVIDENCE and its
   # final entry is a non-symlink or is missing.
@@ -764,7 +765,7 @@ step() {
     case " $* " in
       *" PEAK_RSS_RECORD=$EVIDENCE/$name-peak.txt "*) compiler_bound --failed "$name" ;;
     esac
-    fail "$name failed; see $name.txt in the evidence${QUINT_REPLACES:+; $QUINT_REPLACES}"
+    fail "$name failed; see $name.txt in the evidence"
   }
   exec {log}>&-
 }
@@ -2679,14 +2680,14 @@ genmc() {
 # so the next run retries installation after an interrupted fetch or extraction.
 verus_install() {
   local prefix=$1 url=$2 digest=$3 staging=$1.partial
-  rm -rf "$prefix" "$staging"
+  rm -rf --one-file-system -- "$prefix" "$staging"
   mkdir -p "$staging"
   step fetch deadline 10m curl -fsSL -o "$staging/verus.zip" "$url"
   [ "$(sha256sum "$staging/verus.zip" | cut -d' ' -f1)" = "$digest" ] \
     || fail "the Verus archive digest differs from the declared $digest"
   step unpack unzip -q "$staging/verus.zip" -d "$staging"
   rm "$staging/verus.zip"
-  mv "$staging" "$prefix"
+  mv -T -- "$staging" "$prefix"
 }
 
 verus() {
@@ -2743,27 +2744,30 @@ tlc_install() {
   local prefix=$1 staging=$1.partial java jar
   [ -n "${GH_TOKEN:-}" ] \
     || fail "GH_TOKEN must grant read access to the TLA+ tools release asset; locally, export GH_TOKEN=\$(gh auth token)"
-  read -r java jar < <(bash scripts/tool.sh lane-read tlc-urls verification/tlc/expected.json)
+  read -r java jar < <(bash scripts/tool.sh lane-read tlc-urls verification/tlc/expected.json) \
+    || fail "the lane could not read the declared URLs of the TLC tools"
   [[ $jar == https://api.github.com/* ]] \
     || fail "the declared TLA+ tools jar stands at $jar, and the lane sends GH_TOKEN to https://api.github.com/ alone"
-  rm -rf "$prefix" "$staging"
-  mkdir -p "$staging/jdk"
+  rm -rf --one-file-system -- "$prefix" "$staging" \
+    || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
+  mkdir -p "$staging/jdk" || fail "the lane could not make $staging/jdk"
   step fetch deadline 10m curl -fsSL -o "$staging/jdk.tar.gz" "$java"
   step fetch tlc_fetch_jar "$staging" "$jar"
   bash scripts/tool.sh lane-read tlc-digests verification/tlc/expected.json \
     | (cd "$staging" && sha256sum --check --strict --quiet) || fail "a TLC tool archive differs from its declared digest"
   step unpack tar -xzf "$staging/jdk.tar.gz" -C "$staging/jdk" --strip-components=1
-  rm "$staging/jdk.tar.gz"
-  mv "$staging" "$prefix"
+  rm "$staging/jdk.tar.gz" || fail "the lane could not remove the JDK archive from $staging"
+  mv -T -- "$staging" "$prefix" || fail "the lane could not put the TLC install in place at $prefix"
 }
 
 # curl reads the authorization header from a mode-0600 file to keep GH_TOKEN out of its argument list.
 tlc_fetch_jar() {
   local staging=$1 url=$2 auth=$1/jar.auth code=0
-  (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$auth")
-  deadline 5m curl -fsSL -H "@$auth" -H "Accept: application/octet-stream" -o "$staging/tla2tools.jar" "$url" \
-    || code=$?
-  rm -f "$auth"
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$auth") \
+    || fail "the lane could not write the header file $auth"
+  deadline 5m curl -q -fsSL --proto '=https' --proto-redir '=https' -H "@$auth" -H "Accept: application/octet-stream" \
+    -o "$staging/tla2tools.jar" "$url" || code=$?
+  rm -f "$auth" || fail "the lane could not remove the header file $auth"
   return "$code"
 }
 
@@ -2775,15 +2779,16 @@ tlc_tools() {
   local prefix=$1 cache=$HOME/.cache/kestrike-tlc differs
   local -a compared=(bash scripts/tool.sh judge-tlc installed --jdk "$prefix/jdk" --jar "$prefix/tla2tools.jar")
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{16}-[0-9a-f]{16}$ ]] \
-    || fail "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under $cache: $prefix; the lane makes and removes no other path"
+    || fail "the TLC tool cache entry is not 16 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane makes and removes no other path"
   if [ -f "$prefix/tla2tools.jar" ]; then
     differs=$("${compared[@]}" 2>&1) && return
-    differs=${differs##*$'\n'}
-    [ -n "${GH_TOKEN:-}" ] \
-      || fail "the lane starts nothing of the cached TLC install, which differs from its declaration: $differs; with GH_TOKEN the lane installs it anew"
-    echo "the lane installs the cached TLC tools anew: $differs"
+    differs="the lane starts nothing of the cached TLC install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
+    [ -n "${GH_TOKEN:-}" ] || fail "$differs; with GH_TOKEN the lane installs it anew"
+    echo "$differs; the lane installs it anew"
+    CACHE_DIFFERS=$differs
   fi
   tlc_install "$prefix"
+  CACHE_DIFFERS=
   differs=$("${compared[@]}" 2>&1) \
     || fail "the TLC tools differ from their declaration behind their install: ${differs##*$'\n'}"
 }
@@ -2846,28 +2851,31 @@ tlc() {
 # after later registry releases, and the staged Node.js and `node_modules` trees must match their declared digests before
 # the entry is published.
 quint_install() {
-  local prefix=$1 staging=$1.partial apalache name sha url
-  apalache=$(quint_apalache)
-  rm -rf "$prefix" "$staging"
-  mkdir -p "$staging/jdk" "$staging/node" "$staging/home/$apalache" "$staging/npm"
+  local prefix=$1 apalache=$2 staging=$1.partial name sha url archives
+  archives=$(bash scripts/tool.sh lane-read quint-archives verification/quint/expected.json) \
+    || fail "the lane could not read the declared Quint tool archives"
+  rm -rf --one-file-system -- "$prefix" "$staging" \
+    || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
+  mkdir -p "$staging/jdk" "$staging/node" "$staging/home/$apalache" "$staging/npm" || fail "the lane could not make $staging"
   while read -r name sha url; do
     step fetch deadline 10m curl -fsSL -o "$staging/$name" "$url"
-    printf '%s  %s\n' "$sha" "$name" >> "$staging/archives.sha256"
-  done < <(bash scripts/tool.sh lane-read quint-archives verification/quint/expected.json)
+    printf '%s  %s\n' "$sha" "$name" >> "$staging/archives.sha256" || fail "the lane could not write $staging/archives.sha256"
+  done <<< "$archives"
   (cd "$staging" && sha256sum --check --strict --quiet archives.sha256) || fail "a Quint tool archive differs from its declared digest"
   step unpack tar -xzf "$staging/jdk.tar.gz" -C "$staging/jdk" --strip-components=1
   step unpack tar -xJf "$staging/node.tar.xz" -C "$staging/node" --strip-components=1
   step unpack tar -xzf "$staging/apalache.tgz" -C "$staging/home/$apalache"
   # The lockfile resolves Quint as `file:quint.tgz` beside it.
-  cp verification/quint/package.json verification/quint/package-lock.json "$staging/npm/"
-  mv "$staging/quint.tgz" "$staging/npm/quint.tgz"
+  cp verification/quint/package.json verification/quint/package-lock.json "$staging/npm/" \
+    && mv "$staging/quint.tgz" "$staging/npm/quint.tgz" || fail "the lane could not stage the Quint package in $staging/npm"
   step npm deadline 10m "$staging/node/bin/node" "$staging/node/bin/npm" ci --prefix "$staging/npm" \
     --no-audit --no-fund --ignore-scripts
   # The declared digest covers the installed packages alone, without npm's hidden lockfile.
-  rm "$staging/npm/node_modules/.package-lock.json" "$staging/npm/quint.tgz"
-  rm "$staging/jdk.tar.gz" "$staging/node.tar.xz" "$staging/apalache.tgz" "$staging/archives.sha256"
+  rm "$staging/npm/node_modules/.package-lock.json" "$staging/npm/quint.tgz" \
+    "$staging/jdk.tar.gz" "$staging/node.tar.xz" "$staging/apalache.tgz" "$staging/archives.sha256" \
+    || fail "the lane could not remove the archives and npm's lockfile from $staging"
   step trees bash scripts/tool.sh judge-quint trees --node "$staging/node" --modules "$staging/npm/node_modules"
-  mv "$staging" "$prefix"
+  mv -T -- "$staging" "$prefix" || fail "the lane could not put the Quint install in place at $prefix"
 }
 
 # Quint looks for Apalache under `QUINT_HOME/apalache-dist-VERSION`.
@@ -2882,20 +2890,21 @@ quint_prefix() {
 }
 
 quint_tools() {
-  local prefix=$1 cache=$HOME/.cache/kestrike-quint apalache differs
+  local prefix=$1 apalache=$2 cache=$HOME/.cache/kestrike-quint differs
   local -a compared
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
-    || fail "the Quint tool cache entry is not 12 hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
-  apalache=$(quint_apalache)
+    || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
+  [[ $apalache =~ ^apalache-dist-[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
+    || fail "the declared Apalache version gives ${apalache:-no name}, which names no one directory of the Quint tool cache entry; the lane makes no other path"
   compared=(bash scripts/tool.sh judge-quint installed --jdk "$prefix/jdk" --node "$prefix/node"
     --apalache "$prefix/home/$apalache" --modules "$prefix/npm/node_modules")
   if [ -x "$prefix/npm/node_modules/.bin/quint" ]; then
     differs=$("${compared[@]}" 2>&1) && return
-    QUINT_REPLACES="the lane starts nothing of the cached Quint install, which differs from its declaration: ${differs##*$'\n'}"
-    echo "$QUINT_REPLACES; the lane installs it anew"
+    CACHE_DIFFERS="the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
+    echo "$CACHE_DIFFERS; the lane installs it anew"
   fi
-  quint_install "$prefix"
-  QUINT_REPLACES=
+  quint_install "$prefix" "$apalache"
+  CACHE_DIFFERS=
   differs=$("${compared[@]}" 2>&1) \
     || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
 }
@@ -2919,7 +2928,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
+  local prefix apalache workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
   local index born branch started
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
@@ -3095,7 +3104,8 @@ quint() {
   target_dir
   judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   prefix=$(quint_prefix)
-  step quinttools quint_tools "$prefix"
+  apalache=$(quint_apalache)
+  step quinttools quint_tools "$prefix" "$apalache"
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P && printf x)
     prefix=${prefix%$'\nx'}
@@ -3114,7 +3124,7 @@ quint() {
     fail "git show-ref could not read the checkout's commit: ${head%%$'\n'*}"
   fi
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
-    --apalache "$prefix/home/$(quint_apalache)" \
+    --apalache "$prefix/home/$apalache" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
   unset -v QUINT_TOOLS
@@ -3699,7 +3709,8 @@ case "${1:-}" in
   tlc) tlc "${2:?usage: rust-lane.sh tlc pr|scheduled}" ;;
   quinttools)
     QUINT_PREFIX=$(quint_prefix)
-    step quinttools quint_tools "$QUINT_PREFIX" ;;
+    QUINT_APALACHE=$(quint_apalache)
+    step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
   quint) quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;

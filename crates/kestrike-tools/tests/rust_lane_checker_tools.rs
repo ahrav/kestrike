@@ -595,6 +595,13 @@ fn the_tlc_jar_fetch_reads_its_token_from_a_header_file_and_the_jdk_fetch_sends_
     }
     for (name, call) in &by_output {
         let argv = &call.argv;
+        if name == "tla2tools.jar" {
+            assert_eq!(argv[0], "-q", "curl reads its startup file ahead of a later -q");
+            let options = argv.join(" ");
+            for held in ["--proto =https ", "--proto-redir =https "] {
+                assert!(options.contains(held), "{held}: {argv:?}");
+            }
+        }
         assert_eq!(
             argv.iter().filter(|arg| *arg == "-o").count(),
             1,
@@ -716,7 +723,7 @@ fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fet
         assert!(resolved.starts_with(&outside), "{tool}: {resolved:?}");
         assert_eq!(step.code, Some(1), "{tool}: {}", shown(&lane, &step));
         let failure = lane.read("evidence/failure.txt");
-        let reason = "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under ../home/.cache/kestrike-tlc: ../home/.cache/kestrike-tlc/";
+        let reason = "the TLC tool cache entry is not 16 lowercase hexadecimal digits of each declared digest under ../home/.cache/kestrike-tlc: ../home/.cache/kestrike-tlc/";
         assert!(failure.starts_with(reason), "{tool}: {failure}");
         assert!(failure.contains(planted), "{tool}: {failure}");
         assert_eq!(read(&entry.join("kept")), "outside the cache\n", "{tool}");
@@ -736,18 +743,38 @@ fn a_jar_declared_at_another_host_is_sent_no_token_and_fetches_nothing() {
         "https://api.github.com@example.invalid/tla2tools.jar",
     ] {
         let lane = Lane::new();
+        let fetched = hexdigest(b"tla2tools.jar\n");
+        let planted = Planted {
+            jar: b"another jar\n",
+            sha256: fetched.clone(),
+            install: hexdigest(b""),
+        };
+        let staged = lane.path(&format!(
+            "home/.cache/kestrike-tlc/{}-{}.partial/kept",
+            &hexdigest(b"jdk.tar.gz\n")[..16],
+            &fetched[..16]
+        ));
+        fs::create_dir_all(staged.parent().expect("a parent")).expect("a stage is made");
+        fs::write(&staged, "staged\n").expect("a staged file");
         let Install {
             step, entry, calls, ..
-        } = tlc_install(&lane, JavaDigest::Elsewhere(url), Some(TOKEN), &[]);
-        assert_eq!(step.code, Some(1), "{url}: {}", shown(&lane, &step));
-        assert_eq!(
-            lane.read("evidence/failure.txt"),
-            format!(
-                "the declared TLA+ tools jar stands at {url}, and the lane sends GH_TOKEN to https://api.github.com/ alone\n"
-            )
+        } = tlc_lane(
+            &lane,
+            JavaDigest::Elsewhere(url),
+            Some(&planted),
+            "tlctools",
+            Some(TOKEN),
+            &[],
         );
+        assert_eq!(step.code, Some(1), "{url}: {}", shown(&lane, &step));
+        let failure = lane.read("evidence/failure.txt");
+        let reason = format!(
+            "the declared TLA+ tools jar stands at {url}, and the lane sends GH_TOKEN to https://api.github.com/ alone; the lane starts nothing of the cached TLC install, "
+        );
+        assert!(failure.starts_with(&reason), "{url}: {failure}");
         assert_eq!(calls.len(), 0, "{url}");
-        assert!(absent(&entry), "{url}");
+        assert_eq!(read(&entry.join("tla2tools.jar")), "another jar\n", "{url}");
+        assert_eq!(read(&staged), "staged\n", "{url}");
     }
 }
 
@@ -811,7 +838,7 @@ fn a_cached_tlc_install_that_differs_from_its_declaration_is_refused_with_nothin
             _ => ("jdk", java_tree(), install),
         };
         let reason = format!(
-            "the lane starts nothing of the cached TLC install, which differs from its declaration: judge-tlc: {differs}{entry}/{file} digests to {found}, declared {declared}; with GH_TOKEN the lane installs it anew\n"
+            "the lane starts nothing of the cached TLC install, which did not pass the comparison with its declaration: judge-tlc: {differs}{entry}/{file} digests to {found}, declared {declared}; with GH_TOKEN the lane installs it anew\n"
         );
         assert_eq!(failure, reason, "{row}");
     }
@@ -864,6 +891,85 @@ fn a_cached_tlc_install_that_differs_from_its_declaration_is_installed_anew_unde
             let failure = lane.read("evidence/failure.txt");
             let reason = "the TLC tools differ from their declaration behind their install: judge-tlc: the JDK tree ";
             assert!(failure.starts_with(reason), "{row}: {failure}");
+        }
+    }
+}
+
+const MOUNTING: &str = r#"[ -z "${STUB_KEPT-}" ] || return 0
+export STUB_KEPT=$PWD/kept
+exec unshare --user --map-root-user --mount /bin/bash -c '
+  at=$(echo "$HOME"/.cache/kestrike-*/*)/mounted
+  mkdir "$at" && mount -t tmpfs none "$at" && echo mounted > "$at/kept" || exit 97
+  /bin/bash "$@"
+  code=$?
+  cat "$at/kept" > "$STUB_KEPT"
+  exit "$code"' bash "$0" "$@"
+"#;
+
+/// `mounting` returns the path to a `BASH_ENV` script that restarts the lane in new user and mount
+/// namespaces with a tmpfs below the one tool cache entry of `HOME`, or `None` where `unshare` fails.
+pub(crate) fn mounting(lane: &Lane) -> Option<String> {
+    let mut probe = lane.command("unshare");
+    probe.args(["--user", "--map-root-user", "--mount", "true"]);
+    let probe = lane.run(probe);
+    if probe.code != Some(0) {
+        eprintln!("skipped: no mount in a user namespace: {}", probe.stderr);
+        return None;
+    }
+    let startup = lane.path("mounting.sh");
+    created(&startup, MOUNTING);
+    let startup = startup.to_str().expect("a scratch path is UTF-8");
+    Some(startup.to_owned())
+}
+
+#[test]
+fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command() {
+    let removal = "the lane could not remove the tool cache entry ";
+    let fails = |on: &str, program: &str| {
+        let real = shell_word(&which(program));
+        format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n")
+    };
+    for (program, on, fetched, reason) in [
+        ("mount", "", 0, removal),
+        ("rm", "-rf*", 0, removal),
+        ("mkdir", "*.partial/jdk", 0, "the lane could not make "),
+        ("rm", "*/jar.auth", 2, "the lane could not remove the header file "),
+        ("mv", "*", 2, "the lane could not put the TLC install in place at "),
+    ] {
+        let lane = Lane::new();
+        let mut inherited = Vec::new();
+        let startup = match program {
+            "mount" => match mounting(&lane) {
+                Some(startup) => startup,
+                None => continue,
+            },
+            _ => {
+                executable(&lane.bin().join(program), &fails(on, program));
+                String::new()
+            }
+        };
+        if !startup.is_empty() {
+            inherited.push(("BASH_ENV", startup.as_str()));
+        }
+        let planted = Planted {
+            jar: b"another jar\n",
+            sha256: hexdigest(b"tla2tools.jar\n"),
+            install: hexdigest(b""),
+        };
+        let ran = tlc_lane(
+            &lane,
+            JavaDigest::Whole,
+            Some(&planted),
+            "tlctools",
+            Some(TOKEN),
+            &inherited,
+        );
+        let row = format!("{program} {on}: {}", shown(&lane, &ran.step));
+        assert_eq!(ran.step.code, Some(1), "{row}");
+        assert!(lane.read("evidence/failure.txt").starts_with(reason), "{row}");
+        assert_eq!(ran.calls.len(), fetched, "{row}");
+        if program == "mount" {
+            assert_eq!(lane.read("root/kept"), "mounted\n", "{row}");
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::fis_support::entry_rejections::root;
 use crate::planted_support::{WORD, note, url};
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
 use crate::restart::{executable, shell_word};
+use crate::rust_lane_checker_tools::mounting;
 use crate::rust_lane::tool::{host, peak_binary};
 use crate::rust_lane::{LIMIT, Lane};
 
@@ -86,6 +87,7 @@ case "$1 $2 $3" in
     echo judge >> "$STUB_CALLS"
     [ -z "${STUB_JUDGED:-}" ] || printf '%s\n' "${@:4}" > "$STUB_JUDGED"
     [ -z "${STUB_REPORT:-}" ] || printf '%s\n' "$STUB_REPORT" > "$5/report.json"
+    [ -z "${STUB_AT_JUDGE:-}" ] || eval "$STUB_AT_JUDGE"
     exit "${STUB_JUDGE:-0}" ;;
 esac
 case "$1 $2" in
@@ -612,10 +614,15 @@ fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
 
 impl Kept {
     fn run(&self, word: &str) -> (Run, Option<String>) {
+        self.run_under(word, &[])
+    }
+
+    fn run_under(&self, word: &str, inherited: &[(&str, &str)]) -> (Run, Option<String>) {
         let mut command = quint(&self.lane, &self.root, &[word]);
         command
             .env("STUB_STARTS", self.lane.path("starts"))
-            .env("STUB_TREES", self.lane.path("trees"));
+            .env("STUB_TREES", self.lane.path("trees"))
+            .envs(inherited.iter().copied());
         let step = self.lane.run(command);
         let starts = self.lane.path("starts");
         (step, (!absent(&starts)).then(|| read(&starts)))
@@ -648,7 +655,7 @@ fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_noth
         assert_eq!(
             kept.lane.read("evidence/failure.txt"),
             format!(
-                "fetch failed; see fetch.txt in the evidence; the lane starts nothing of the cached Quint install, which differs from its declaration: judge-quint: the {tool} tree {}/{tree} digests to {}, declared {}\n",
+                "fetch failed; see fetch.txt in the evidence; the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: judge-quint: the {tool} tree {}/{tree} digests to {}, declared {}\n",
                 kept.entry.display(),
                 manifest(program, true),
                 manifest(program, false)
@@ -722,7 +729,7 @@ fn a_declared_digest_that_names_a_path_outside_the_quint_cache_removes_nothing_a
         assert_eq!(step.code, Some(1), "{planted}: {}", shown(&step));
         assert_eq!(calls(&lane), "", "{planted}");
         let failure = lane.read("evidence/failure.txt");
-        let reason = "the Quint tool cache entry is not 12 hexadecimal digits of each declared digest under ";
+        let reason = "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under ";
         assert!(failure.starts_with(reason), "{planted}: {failure}");
         assert!(failure.contains(planted), "{planted}: {failure}");
     }
@@ -741,8 +748,88 @@ fn a_declared_digest_that_names_a_path_outside_the_quint_cache_removes_nothing_a
         assert_eq!(read(&outside), "kept\n", "{word}: {}", shown(&step));
         assert_eq!(calls(&lane), "", "{word}");
         let failure = lane.read("evidence/failure.txt");
-        let reason = "the Quint tool cache entry is not 12 hexadecimal digits of each declared digest under ";
+        let reason = "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under ";
         assert!(failure.starts_with(reason), "{word}: {failure}");
+    }
+}
+
+#[test]
+fn an_apalache_version_that_is_no_directory_name_or_no_text_leaves_the_quint_cache_as_it_stands() {
+    let no_name = "the declared Apalache version gives ";
+    let unread = "rust-lane.sh failed at line ";
+    for (version, reason) in [
+        (r#""version": "/../../../../victim""#, no_name),
+        (r#""version": """#, no_name),
+        (r#""version": "0.0.0/x""#, no_name),
+        (r#""versions": "0.0.0""#, unread),
+    ] {
+        for (planted, word) in [
+            (None, "quinttools"),
+            (Some("none"), "quinttools"),
+            (Some("java"), "quinttools"),
+            (Some("java"), "quint"),
+        ] {
+            let kept = cached(planted, "none");
+            let at = kept.root.join("verification/quint/expected.json");
+            let declared = read(&at);
+            let (ahead, apalache) = declared.split_once(r#""apalache": {"#).expect("the tool");
+            let apalache = apalache.replacen(r#""version": "0.0.0""#, version, 1);
+            fs::write(&at, format!("{ahead}\"apalache\": {{{apalache}")).expect("the pins");
+            let outside = kept.lane.path("home/.cache/victim/kept");
+            written(&outside, "kept\n");
+            let (step, starts) = kept.run(word);
+            let row = format!("{version} {planted:?} {word}: {}", shown(&step));
+            assert_eq!(step.code, Some(1), "{row}");
+            assert_eq!((calls(&kept.lane).as_str(), starts), ("", None), "{row}");
+            let failure = kept.lane.read("evidence/failure.txt");
+            assert!(failure.starts_with(reason), "{row}: {failure}");
+            assert!(failure.contains("quint_apalache") || reason == no_name, "{row}: {failure}");
+            assert_eq!(read(&outside), "kept\n", "{row}");
+            let java = kept.entry.join("jdk/bin/java");
+            assert_eq!(java.is_file(), planted.is_some(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command() {
+    let removal = "the lane could not remove the tool cache entry ";
+    let staged = "the lane could not stage the Quint package in ";
+    for (program, on, fetched, reason) in [
+        ("mount", "", 0, removal),
+        ("rm", "-rf*", 0, removal),
+        ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
+        ("cp", "verification/*", 4, staged),
+        ("rm", "*/archives.sha256", 4, "the lane could not remove the archives and npm's lockfile from "),
+        ("mv", "-T*", 4, "the lane could not put the Quint install in place at "),
+    ] {
+        let kept = cached(Some("java"), "none");
+        executable(&kept.lane.bin().join("curl"), FETCHED);
+        executable(&kept.lane.bin().join("tar"), UNPACKED);
+        let mut startup = None;
+        if program == "mount" {
+            startup = mounting(&kept.lane);
+            if startup.is_none() {
+                continue;
+            }
+        } else {
+            let real = shell_word(&which(program));
+            let fails = format!(
+                "#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n"
+            );
+            executable(&kept.lane.bin().join(program), &fails);
+        }
+        let inherited: Vec<(&str, &str)> = startup.iter().map(|at| ("BASH_ENV", &**at)).collect();
+        let (step, _) = kept.run_under("quinttools", &inherited);
+        let row = format!("{program} {on}: {}", shown(&step));
+        assert_eq!(step.code, Some(1), "{row}");
+        let failure = kept.lane.read("evidence/failure.txt");
+        assert!(failure.starts_with(reason), "{row}: {failure}");
+        assert!(failure.contains("; the lane starts nothing of the cached Quint install, "), "{row}: {failure}");
+        assert_eq!(calls(&kept.lane), "curl\n".repeat(fetched), "{row}");
+        if startup.is_some() {
+            assert_eq!(read(&kept.root.join("kept")), "mounted\n", "{row}");
+        }
     }
 }
 
@@ -1865,6 +1952,22 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
     assert_eq!(lane.read("evidence/report.json"), "{\"code\": 0}\n");
     assert_eq!(lane.read("evidence/exit.txt"), "0\n");
     assert!(absent(&evidence.join("failure.txt")));
+    let lock = "Cargo.lock changed during the lane; a command resolved the workspace without --locked\n";
+    for (at, code, failure) in [
+        ("kill -KILL \"$PPID\"", None, None),
+        ("printf '# resolved\\n' >> Cargo.lock", Some(1), Some(lock)),
+    ] {
+        let mut ended = quint(&lane, &root, &["quint", "join"]);
+        ended
+            .env("STUB_REPORT", r#"{"code": 0}"#)
+            .env("STUB_AT_JUDGE", at);
+        let step = lane.run(ended);
+        assert_eq!(step.code, code, "{at}: {}", shown(&step));
+        assert_eq!(lane.read("evidence/exit.txt"), "pending\n", "{at}");
+        let written = evidence.join("failure.txt");
+        let written = (!absent(&written)).then(|| read(&written));
+        assert_eq!(written.as_deref(), failure, "{at}");
+    }
 }
 
 #[test]
