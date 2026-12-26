@@ -151,7 +151,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "82"},
+   "equals": "83"},
   {"case": "a_committed_activation_keeps_a_staged_watermark_in_place_beside_a_watermark_the_reset_did_not_read",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "store that holds no shard record, `reset` reads, before its first removal"}, {"before": "For a second name of the watermark's file the line asks for the removal"}],
