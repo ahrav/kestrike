@@ -668,8 +668,8 @@ impl UnfitRecord {
         error.get_ref()?.downcast_ref()
     }
 
-    fn linked(error: &io::Error) -> bool {
-        matches!(Self::of(error), Some(Self::Linked(_)))
+    fn link_count(error: &io::Error) -> bool {
+        matches!(Self::of(error), Some(Self::Linked(_) | Self::Removed(_)))
     }
 }
 
@@ -958,7 +958,7 @@ impl Store for LocalStore {
         let name = record_name(key);
         let file = match self.open(&name, true) {
             Ok(file) => file,
-            Err(error) if UnfitRecord::linked(&error) => {
+            Err(error) if UnfitRecord::link_count(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
             Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
