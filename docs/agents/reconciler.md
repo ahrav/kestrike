@@ -2341,6 +2341,58 @@ empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
 
+An upgrade, or a way back, on a host whose unit runs goes in this order.
+Keep the file that runs at a path that no unit starts, under the digest of
+the status reader entry's running-file record: the install removes its
+name, and the process holds the file only until it ends. Ahead of the
+install of a new executable, read where each input stands. A build that
+holds the rule of [State directory](#state-directory) refuses at its
+start, with exit 2, an input that an earlier build ran with in the state
+directory, and the unit does not start again behind exit 2. `verdict`
+opens no state directory, so the read is of the three paths, in a shell
+of the service's user or of root:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+state=$(realpath -e -- "$(jq -r .state -- "$config")") &&
+  for path in "$config" "$(jq -r .directory -- "$config")" "$(jq -r .status_key -- "$config")"; do
+    for form in "$path" "$(realpath -e -- "$path")"; do
+      case "$form" in "$state"/*) echo "inside $path" ;; /*) echo "outside $path" ;; *) echo "unread $path" ;; esac
+    done
+  done
+```
+
+It prints two lines for each input, one for the path as it is written
+and one for the path that `realpath` resolves it to, each held as text
+against the resolved path of `state`. Go on only where six lines read
+`outside`. An `inside` line names an input that the new build's start
+refuses: install nothing, and take that input to the escalation owner of
+step 3 of `docs/runbooks/failover/RB-control-plane.md` with the line. An
+`unread` line, and a run that prints fewer than six lines, is a read
+that failed and shows no place. Six `outside` lines do not show that the
+start passes: `init` and `run` compare by device and inode number every
+directory that the walk of a path passes, and the read walks no path. It
+reads `outside` for three inputs that a start refuses: a link outside
+the state directory that leads through a link in it, a file outside it
+that has a second name at a name the service writes there, and a link in
+it that the configuration names through another path to that directory.
+Run the new executable's `verdict` as well, from the path it is staged
+at, which no unit starts, as the paragraph on the unit's restarts below
+states: its exit 2 holds the install too. Place the new file with
+`install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
+which replaces the name; `cp` over the name of a file that runs fails
+with `Text file busy`. Bring the new build's unit file where it differs,
+and reload the service manager (`systemctl daemon-reload`). Restart the
+unit (`systemctl restart kestrike-reconciler`), since without a restart
+the former file runs until its next exit. Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where that
+first run ends by exit 2 or 4 with a line that no run of the former file
+printed, the escalation owner that step names rules whether the kept file
+goes back, since the new line can name a true hazard; the kept file
+goes back only where `sha256sum` of it, read again at that time, prints
+the digest of its running-file record, which covers it under the status
+reader entry.
+
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
