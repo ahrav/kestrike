@@ -410,6 +410,8 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     let warm = &mut report.warm;
     warm.failed_units = 1;
     warm.unread_units = 2;
+    warm.disputed_units = 12;
+    warm.disputed_blocks = 13;
     warm.first_damage = Some(UnitDamage::Chunk { unit: 3 });
     warm.suffix_damage = 4;
     warm.suffix_tails = 5;
@@ -428,6 +430,8 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
             held_units: 7,
             failed_units: 1,
             unread_units: 2,
+            disputed_units: Some(12),
+            disputed_blocks: Some(13),
             suffix_damage: 4,
             suffix_tails: 5,
             suffix_dropped: 6,
@@ -534,5 +538,27 @@ fn absent_pairs_sum_the_five_clock_causes_and_leave_a_passed_live_deadline_uncou
             times
         };
         assert_eq!(absent_pairs(&one), counted, "{cause:?}");
+    }
+}
+
+#[test]
+fn the_retention_account_s_disputed_counts_stop_at_65_534() {
+    let rows: [(u32, u64, u16, u16); 5] = [
+        (0, 0, 0, 0),
+        (1, 2, 1, 2),
+        (65_534, 65_533, 65_534, 65_533),
+        (65_535, 65_536, 65_534, 65_534),
+        (u32::MAX, u64::MAX, 65_534, 65_534),
+    ];
+    for (units, blocks, sealed_units, sealed_blocks) in rows {
+        let mut report = RecoveryReport::default();
+        report.warm.disputed_units = units;
+        report.warm.disputed_blocks = blocks;
+        let account = Retention::of(&report);
+        assert_eq!(
+            (account.disputed_units, account.disputed_blocks),
+            (Some(sealed_units), Some(sealed_blocks)),
+            "{units} {blocks}"
+        );
     }
 }

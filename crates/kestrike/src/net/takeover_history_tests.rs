@@ -7497,6 +7497,8 @@ fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
         held_units: 0,
         failed_units: 0,
         unread_units: 0,
+        disputed_units: Some(0),
+        disputed_blocks: Some(0),
         suffix_damage: 0,
         suffix_tails: 0,
         suffix_dropped: 0,

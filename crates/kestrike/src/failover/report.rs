@@ -8,7 +8,7 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
@@ -72,8 +72,8 @@
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
 //! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `326 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 66,630 bytes, within one sixth of the
+//!   `326 + 522·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold; `MAX_LEN` is 67,142 bytes, within one sixth of the
 //!   store's item limit, as a compile-time assertion checks. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
@@ -161,7 +161,7 @@ pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 8;
+pub const SCHEMA: u16 = 9;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -174,9 +174,10 @@ const AUTHORITY_LEN: usize =
 /// Twelve label bytes, the second flags byte, the flagged attempt count (5) and age (9), five flagged recovery
 /// times, the retention account, the suffix backlog gauge and flagged lag, the recovery I/O gauge and flagged
 /// saturated windows, the attach gauge, four flagged store outcome counts, the two coverage gauges, the
-/// invalidation gauge and the flagged read-defect, served and absent-pair counts.
+/// invalidation gauge, the flagged read-defect, served and absent-pair counts and the two 2-byte disputed counts.
 const RECOVERY_LEN: usize =
-    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9;
+    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9 + 4;
+const DISPUTED_MOST: u16 = u16::MAX - 1;
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
@@ -202,7 +203,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 246 && MAX_LEN == 66_630);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 522 && HOST_LEN == 246 && MAX_LEN == 67_142);
 const _: () =
     assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
@@ -814,6 +815,8 @@ pub struct Retention {
     /// Slot units that failed a check, and slot units the device could not read.
     pub failed_units: u32,
     pub unread_units: u32,
+    pub disputed_units: Option<u16>,
+    pub disputed_blocks: Option<u16>,
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
@@ -1774,6 +1777,13 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.count(e.read_defects);
     w.count(e.served);
     w.count(e.absent_pairs);
+    let disputed = e.retention.map_or([Some(0); 2], |kept| {
+        [kept.disputed_units, kept.disputed_blocks]
+    });
+    for count in disputed {
+        let known = count.map_or(u16::MAX, |count| count.min(DISPUTED_MOST));
+        w.put(known.to_be_bytes());
+    }
     debug_assert!(w.at == ENTRY_LEN, "the fields cover the entry");
 }
 
@@ -2329,6 +2339,14 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.read_defects = f.count()?;
     out.served = f.count()?;
     out.absent_pairs = f.count()?;
+    let disputed = [f.bytes(), f.bytes()].map(u16::from_be_bytes);
+    match out.retention.as_mut() {
+        Some(kept) => {
+            [kept.disputed_units, kept.disputed_blocks] =
+                disputed.map(|count| (count != u16::MAX).then_some(count));
+        }
+        None => flag(disputed == [0, 0])?,
+    }
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
         == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
@@ -2360,6 +2378,8 @@ fn take_retention(bytes: &[u8; RETENTION]) -> Result<Option<Retention>, ReportEr
         held_units,
         failed_units,
         unread_units,
+        disputed_units: None,
+        disputed_blocks: None,
         suffix_damage: f.u32(),
         suffix_tails: f.u32(),
         suffix_dropped: f.u64(),

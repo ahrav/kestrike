@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (8, 8), (8, 8)),
-    ("Report", (7, 7), (7, 7)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -61,8 +61,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (9, 9), (9, 9)),
-    ("Report", (8, 8), (8, 8)),
+    ("Link", (10, 10), (10, 10)),
+    ("Report", (9, 9), (9, 9)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 20] = [
+const BREAKS: [Break; 22] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -287,6 +287,24 @@ const BREAKS: [Break; 20] = [
         migration: Migration::Owed {
             before: Versions::one(7),
             after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "disputed-read-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(9),
+            after: Versions::one(10),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "disputed-read-counts-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(8),
+            after: Versions::one(9),
             work: "format-step-migrations",
         },
     },
