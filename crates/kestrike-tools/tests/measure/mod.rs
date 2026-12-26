@@ -436,7 +436,7 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-fn unread_pipe() -> std::io::PipeWriter {
+pub(crate) fn unread_pipe() -> std::io::PipeWriter {
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
