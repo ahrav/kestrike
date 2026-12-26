@@ -148,6 +148,10 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("(read at commit `{ID}`)\n"),
         format!("rows:read at commit `{ID}`\n"),
         format!("the rows \u{2014} read at commit `{ID}`\n"),
+        format!("the rows\u{a0}read at commit `{ID}`\n"),
+        format!("the rows\u{3000}read at commit `{ID}`\n"),
+        format!("\u{201c}kept\u{201d}read at commit `{ID}`\n"),
+        format!("stray\u{201d}read at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&declared), [(1, ID.to_owned())], "{declared}");
     }

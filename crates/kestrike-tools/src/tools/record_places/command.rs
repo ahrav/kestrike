@@ -38,6 +38,8 @@ const UNTRACED: [(&str, &str); 3] = [
     ("GIT_TRACE2_PERF", "0"),
 ];
 
+const OWN: [&str; 3] = ["rev-parse", "--resolve-git-dir", ".git"];
+
 /// `run` returns 120 where a write to a stream fails.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
@@ -107,10 +109,19 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         })
     };
     if reading == Reading::Pinned {
+        // A repository whose `core.worktree` names `top` prints `top` as its top level, so `OWN`
+        // holds `top` to its own `.git` entry.
         let strayed = match output(&start, &LEVEL) {
             Ok(printed) => apart(top, &printed),
             Err(sentence) => Some(sentence),
         };
+        let strayed = strayed.or_else(|| {
+            let own = output(&start, &OWN).err()?;
+            Some(format!(
+                "{} holds no repository of its own: {own}",
+                top.display()
+            ))
+        });
         if let Some(sentence) = strayed {
             return refused(&sentence);
         }

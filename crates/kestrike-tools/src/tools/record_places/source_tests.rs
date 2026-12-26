@@ -33,6 +33,7 @@ fn words_stand_on_each_line_that_holds_them_whole() {
     assert_eq!(standing(b"one\r\ntwo\r\n", "two\r"), [2]);
     assert_eq!(standing(b"ab", "abc"), []);
     assert_eq!(standing(b"a\n\nb\n", "\n"), []);
+    assert_eq!(standing(b"a\0b\n\xff\0words\n", "words"), [2]);
 }
 
 #[cfg(target_os = "linux")]

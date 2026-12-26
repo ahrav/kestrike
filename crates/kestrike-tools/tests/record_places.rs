@@ -577,6 +577,57 @@ fn pinned_has_no_verdict_for_a_bare_repository_at_the_top() {
     assert!(stderr.contains("must be run in a work tree"), "{stderr}");
 }
 
+fn printed_level(fixture: &Fixture, top: &Path) -> String {
+    let mut level = fixture.repo.command("git");
+    level
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(top);
+    let level = level.output().expect("git starts");
+    String::from_utf8(level.stdout).expect("git writes UTF-8")
+}
+
+fn no_own_repository(top: &Path) -> String {
+    format!(
+        "{NAME}: {} holds no repository of its own: git rev-parse --resolve-git-dir .git: exit \
+         status: 128: fatal: not a gitdir '.git'\n",
+        top.display()
+    )
+}
+
+#[test]
+fn pinned_has_no_verdict_for_a_copy_that_the_repository_above_names_as_its_work_tree() {
+    let fixture = fixture("record-places-work-tree");
+    let copy = fixture.repo.repo.join("with:colon").join("copy");
+    fixture.copied(&copy);
+    let copy = fs::canonicalize(&copy).expect("the copy resolves");
+    let named = copy.to_str().expect("the path is UTF-8");
+    fixture.repo.git(&["config", "core.worktree", named]);
+    assert_eq!(printed_level(&fixture, &copy), format!("{named}\n"));
+    let refused = (Some(2), String::new(), no_own_repository(&copy));
+    assert_eq!(fixture.run_at(&copy, "pinned", &[]), refused);
+}
+
+/// A Git directory with `core.bare` false and `core.worktree` set to its own path reports that
+/// path as its top level. `pinned` holds the top level to a `.git` entry inside it.
+#[test]
+fn pinned_has_no_verdict_for_a_git_directory_that_names_itself_as_its_work_tree() {
+    let fixture = fixture("record-places-own-work-tree");
+    let bare = fixture.repo.temp.join("bare");
+    let path = bare.to_str().expect("the path is UTF-8");
+    fixture.repo.git(&["clone", "--quiet", "--bare", ".", path]);
+    let bare = fs::canonicalize(&bare).expect("the directory resolves");
+    let named = bare.to_str().expect("the path is UTF-8");
+    for setting in [["core.bare", "false"], ["core.worktree", named]] {
+        let mut set = fixture.repo.command("git");
+        set.arg("config").args(setting).current_dir(&bare);
+        assert!(set.status().expect("git starts").success());
+    }
+    fixture.copied(&bare);
+    assert_eq!(printed_level(&fixture, &bare), format!("{named}\n"));
+    let refused = (Some(2), String::new(), no_own_repository(&bare));
+    assert_eq!(fixture.run_at(&bare, "pinned", &[]), refused);
+}
+
 #[test]
 fn pinned_reads_a_packed_blob_under_a_caller_s_trace_variables() {
     let fixture = fixture("record-places-trace");
