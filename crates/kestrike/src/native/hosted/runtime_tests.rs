@@ -111,8 +111,9 @@ pub(crate) struct Gate {
     sources: AtomicUsize,
     /// The PUT DATA frames the link took from the driver's sends.
     put_data: AtomicU64,
-    /// The CANCEL frames the link took from the driver's sends, and the PUT CANCEL frames it took.
+    /// The CANCEL frames the link took from the driver's sends.
     cancels: AtomicU64,
+    /// The PUT CANCEL frames the link took from the driver's sends.
     put_cancels: AtomicU64,
     /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
     asked: Mutex<(u64, u64)>,
@@ -2860,9 +2861,9 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
-/// Behind a containment the stop closes its driver on a lost link, and the port takes no frame. Over the native transport on a mock port, the port announces a reset behind the first turn and the second turn's service runs a recovery. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread. The link reads lost behind the body's return, as it stood at the close: on such a link the burst refuses each send before it builds a frame. A body stopped directly behind the recovery's turn and one stopped three turns later read alike, in the count of the frames the port took among the rest. The control is a recovery whose stop of the port is not proven and whose watchdog asked nothing: its link is lost as well and its port took the same count. No frame falls due in the turns behind the recovery, since the resend of the opening frame lies five milliseconds out, and the engine holds no get over a mock port, so the count shows no offer that the lost link refused; that refusal is the burst's own, which `an_unproven_stop_loses_the_link_and_keeps_memory_held` holds.
+/// Behind a containment the stop closes its driver on a lost link, and the port takes no frame. Over the native transport on a mock port a reset stands pending from the start, so the service behind the first turn runs a recovery ahead of the client's first send: the opening frame falls due in the second turn. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread. The link reads lost behind the body's return, as it stood at the close, and the port took no frame, under a body stopped directly behind the recovery's turn and under one stopped three turns later, whose polls offer the opening frame to the lost link. The premise: with no reset pending, those four turns bring the port that frame. The control is a recovery whose stop of the port is not proven and whose watchdog asked nothing: its link is lost as well, and its port took no frame. The engine holds no get over a mock port, so the close itself offers the lost link no frame; that a send on a link that is not up is closed before it reaches the port is the burst's own, which `a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call` holds.
 ///
-/// The case rejects a recovery whose watchdog asked to contain and which leaves the link up or down for the stop's close.
+/// The case rejects a recovery whose watchdog asked to contain and which leaves the link up, for the turns behind it or for the stop's close: its port takes the opening frame.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2870,28 +2871,31 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
 #[test]
 fn a_stop_behind_a_containment_closes_its_driver_on_a_lost_link_and_the_port_takes_no_frame() {
     let stopped = |port: fn(&mut MockPort), watch: RecoveryWatch, turns: u32| {
-        let step = |script: &Counted, _: &Handle, turn: u32| {
-            script.reset.set(turn == 1);
-            turn < turns
-        };
+        let step = |_: &Counted, _: &Handle, turn: u32| turn < turns;
         let (link, report) = over_watched_mock_port(SIX, port, watch, |_| {}, step);
         (link, report.episode.containment_requested, report.sent)
     };
+    let (up, _, sent) = stopped(|_| {}, mock::watch(), 4);
+    assert!(
+        up == Link::Up && sent > 0,
+        "the premise: four turns on a link that is up bring the port the opening frame"
+    );
     let expired = || RecoveryWatch::new(Duration::ZERO, Arc::<Containment>::default());
-    let at_once = stopped(|_| {}, expired(), 2);
+    let pending = |port: &mut MockPort| port.reset = true;
+    for turns in [1, 4] {
+        assert_eq!(
+            stopped(pending, expired(), turns),
+            (Link::Lost, true, 0),
+            "a stop {turns} turns in, behind a recovery whose watchdog asked to contain"
+        );
+    }
+    let unproven = |port: &mut MockPort| {
+        port.reset = true;
+        port.proven_stops = 0;
+    };
     assert_eq!(
-        (at_once.0, at_once.1),
-        (Link::Lost, true),
-        "the link at the close behind a recovery whose watchdog asked to contain"
-    );
-    assert_eq!(
-        stopped(|_| {}, expired(), 5),
-        at_once,
-        "three turns more behind the containment, and the frames the port took"
-    );
-    assert_eq!(
-        stopped(|port| port.proven_stops = 0, mock::watch(), 5),
-        (Link::Lost, false, at_once.2),
+        stopped(unproven, mock::watch(), 4),
+        (Link::Lost, false, 0),
         "the control: a link lost with nothing asked of the watchdog"
     );
 }

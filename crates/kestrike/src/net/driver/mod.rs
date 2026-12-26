@@ -580,7 +580,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// Closes the driver at `now_us`, which is at or after the time of every earlier call, and gives its transport back: closes each endpoint's engine client, in endpoint order, by [`Client::close`] as it stands, and takes the transport out of the hub once each client is gone with its port. A client's close ends as cancelled each get it has not decided and hands the CANCELs to the transport until every one went out or the transport refuses a send; it makes no receive call, waits for no reply and resends nothing. A send the transport refuses ends that client's pass alone, so the whole close makes at most one refused send call for each endpoint and waits for nothing.
     ///
-    /// The close runs no turn and writes no terminal: an operation that has none gets none of the driver's, which its caller ends, and a terminal that was written and not taken goes with the driver. The gets it cancels count in each client's fetch report, which the close consumes with the client, so a caller reads [`counters`](Self::counters) ahead of the call.
+    /// The close runs no turn and writes no terminal: an operation that has none gets none of the driver's, which its caller ends, and a terminal that was written and not taken goes with the driver. The gets it cancels count in each client's fetch report, which the close consumes with the client, so a caller reads [`counters`](Self::counters) ahead of the call. A driver that is dropped with no close sends nothing and drops its transport.
     ///
     /// Returns the report of the close's sends with the transport, whose device the caller stops. The report is the clients' reports of their closes folded into one, field by field: `received`, `accepted`, `sent`, `dropped`, `unrouted` and `decided` are each the sum over the clients, held at the field's last value where the sum would pass it; `blocked` is true where the transport refused a send of any client's close, so that CANCELs stayed unsent; and `failed` and `other_version` each hold what the last client in endpoint order that reported one named. A close makes no receive call, so it leaves `received`, `accepted`, `unrouted` and `decided` zero and `other_version` unset. A CANCEL whose send the transport failed counts as gone out and lost: it shows in `failed` and not in `blocked`.
     #[must_use = "the report's `blocked` and `failed` say whether a CANCEL stayed unsent or was lost"]
@@ -751,7 +751,7 @@ fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
     }
 }
 
-/// Two reports of the engine's clients folded into one, `later` the report of the later client in endpoint order: each count is the sum, held at its last value where the sum would pass it, `blocked` holds where either's sends were refused, and `failed` and `other_version` are each `later`'s where it reports one and `earlier`'s where it reports none. Every field is named, so a field the report gains is folded here or fails to build.
+/// Two reports of the engine's clients folded into one by the rule [`Driver::close`] states, `later` the report of the later client in endpoint order. Every field is named, so a field the report gains is folded here or fails to build.
 fn folded(earlier: PollReport, later: PollReport) -> PollReport {
     PollReport {
         received: earlier.received.saturating_add(later.received),
