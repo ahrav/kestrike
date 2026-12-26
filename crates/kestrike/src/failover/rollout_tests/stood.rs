@@ -18,11 +18,12 @@ enum Withheld {
     WarmUp,
     Designation,
     Halt,
+    HaltInput,
     RebuildWait,
     KeptBound,
 }
 
-const WITHHELD: [Withheld; 9] = [
+const WITHHELD: [Withheld; 10] = [
     Withheld::Hosts,
     Withheld::Store,
     Withheld::ControlPlane,
@@ -30,6 +31,7 @@ const WITHHELD: [Withheld; 9] = [
     Withheld::WarmUp,
     Withheld::Designation,
     Withheld::Halt,
+    Withheld::HaltInput,
     Withheld::RebuildWait,
     Withheld::KeptBound,
 ];
@@ -65,7 +67,7 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
             world.inputs.designating = true;
             (State::Held, Some(Reason::Enrolling))
         }
-        Withheld::Halt => {
+        Withheld::Halt | Withheld::HaltInput => {
             world.inputs.store_alarm = true;
             (State::Halted, Some(Reason::StoreRegression))
         }
@@ -80,6 +82,14 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
     };
     for held in 1..=30 {
         world.later(1_000);
+        if cause == Withheld::HaltInput {
+            assert_eq!(
+                gate.deliverable(restart.id, &world.observation()),
+                Err(Reason::StoreRegression),
+                "{held},000 us behind the admission, on a view that no tick read"
+            );
+            continue;
+        }
         let outcome = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             read(&outcome),
