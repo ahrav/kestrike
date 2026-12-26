@@ -904,9 +904,11 @@ Two readings wait on a tick that leaves a shard unread:
   the whole reading). A volume that left state `error`
   counts by that listing's judgement at once (LOST-CARRIED in
   `crates/kestrike/src/failover/report/status/build.rs`). The row fires
-  again at each status whose count is above the last one read, so a loss
-  that begins while another volume counts as lost raises a page of its
-  own.
+  again at each status whose count is above the last one read. A loss that
+  begins while another volume counts as lost raises that page where it
+  raises the count: two losses that begin on one status raise one page,
+  and one that takes the place of a volume that stopped counting raises
+  none.
 
 The share of ticks that leave a shard unread grows with the zone. As an
 example, where each read fails independently with one chance in 1,000 and a
