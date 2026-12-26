@@ -1130,7 +1130,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                let bound = self.bound(request, &lock, false, &read, &asked);
+                let bound = self.bound(request, &lock, None, &read, &asked);
                 drop(lock);
                 (bound, kept, read.take(), asked.take())
             }
@@ -1177,27 +1177,8 @@ impl<K: Kernel> Binder<K> {
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<Rebound, BindError> {
         let earlier = self.earlier_record(request, lock)?;
-        let refusal = match self.bound(request, lock, true, read, asked) {
-            Ok(mappings) => return Ok((earlier.boot, mappings)),
-            Err(refusal) => refusal,
-        };
-        let record = OsStr::new(MAPPINGS_NAME);
-        let unkept = |error| BindError::Step {
-            step: "mappings",
-            error: Some(error),
-            state: self.state(earlier.first_bdf()),
-        };
-        match lock.directory().link_metadata(record) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                checkpoint::step("republish", "", || {
-                    earlier.write_in(lock.directory(), record)
-                })
-                .map_err(unkept)?;
-            }
-            Err(error) => return Err(unkept(error)),
-        }
-        Err(refusal)
+        let mappings = self.bound(request, lock, Some(&earlier), read, asked)?;
+        Ok((earlier.boot, mappings))
     }
 
     fn earlier_record(
@@ -1222,11 +1203,12 @@ impl<K: Kernel> Binder<K> {
         Ok(record)
     }
 
+    /// When `over` is `Some`, the caller must supply the earlier boot's record read under `lock`.
     fn bound(
         &self,
         request: &BindRequest<'_>,
         lock: &OwnerLock,
-        over: bool,
+        over: Option<&Mappings>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<Mappings, BindError> {
@@ -1237,7 +1219,7 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
-                Ok(_) if over => {}
+                Ok(_) if over.is_some() => {}
                 Ok(_) => {
                     return Err(BindError::AlreadyBound {
                         state_dir: self.state_dir.clone(),
@@ -1352,28 +1334,53 @@ impl<K: Kernel> Binder<K> {
             nvme,
             eni: eni.as_ref().map(|(_, checked)| checked.binding.clone()),
         };
-        checkpoint::step("publish", "", || {
-            mappings.write_in(lock.directory(), record)
-        })
-        .map_err(|error| BindError::Step {
+        let unkept = |error| BindError::Step {
             step: "mappings",
             error: Some(error),
             state: self.state(mappings.first_bdf()),
-        })?;
+        };
+        let earlier = over.map(|earlier| Mappings {
+            boot: earlier.boot.clone(),
+            ..mappings.clone()
+        });
+        let earlier_again = |earlier: &Mappings, cause: &dyn fmt::Display| {
+            checkpoint::step("republish", "", || {
+                earlier.write_in(lock.directory(), record)
+            })
+            .map_err(|failed| {
+                let text =
+                    format!("{failed}, in the write of the earlier boot's record behind: {cause}");
+                io::Error::new(failed.kind(), text)
+            })
+        };
+        if let Err(error) = checkpoint::step("publish", "", || {
+            mappings.write_in(lock.directory(), record)
+        }) {
+            let error = match earlier
+                .as_ref()
+                .map(|earlier| earlier_again(earlier, &error))
+            {
+                Some(Err(both)) => both,
+                _ => error,
+            };
+            return Err(unkept(error));
+        }
         let mut moved = Vec::new();
         if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read, asked) {
-            let error = match self.restore_moved(&mappings, &moved) {
-                Ok(()) => match checkpoint::step("unlink", "", || {
+            let error = match (self.restore_moved(&mappings, &moved), &earlier) {
+                (Ok(()), Some(earlier)) => match earlier_again(earlier, &error) {
+                    Ok(()) => error,
+                    Err(both) => unkept(both),
+                },
+                (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
-                    Err(discard) if moved.is_empty() => BindError::Step {
-                        step: "mappings",
-                        error: Some(discard),
-                        state: self.state(mappings.first_bdf()),
-                    },
+                    Err(discard) if moved.is_empty() => unkept(discard),
                     _ => error,
                 },
-                Err(restore) => return Err(BindError::Unrestored(Box::new((error, restore)))),
+                (Err(restore), _) => {
+                    return Err(BindError::Unrestored(Box::new((error, restore))));
+                }
             };
             return Err(match error {
                 BindError::Step { step, error, state } => BindError::Step {

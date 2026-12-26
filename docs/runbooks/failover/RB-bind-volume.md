@@ -357,8 +357,13 @@ boot of this instance that names the devices of its command (`Binder::bind_earli
 each kind, `ebs`, `nvme` and `hdd`, and with the ENI where the record names one. It makes every check of a bind,
 and it finds each device by its identity, as every bind does: a controller that came back at another address
 than the record's binds.
-The record stands until the bind's own record takes its name, so a run that refuses leaves a record of the
-earlier boot for the next run, and `kestrike-bind --help` states the one moment in which a cut leaves none.
+The record stands until the bind's own record takes its name, and each record write of the run replaces the
+entry at the record's name by one rename, so the directory holds a record at every moment of a run. A run that
+refuses with its devices on their kernel drivers leaves a record of the earlier boot for the next run: the
+record it read, or one it wrote in the place of its own, with the earlier boot's ID and the devices at the
+addresses it resolved. Three ends leave a record of this boot, which each later start of the boot refuses: a
+run that ended `Unrestored`, a run that was killed behind its record, and a run whose write of the earlier
+boot's record failed, which prints `mappings failed` with that failure and the bind's refusal.
 
 The unit makes no read of step 2: at a boot no person reads the holders, and the tool's check and its count are
 the only guard, with the limits that What the code does states. So the unit rests on the host's order. Each unit
@@ -433,17 +438,20 @@ prints the lines of step 3's Expected invariant, each `driver:` line ending in `
   below.
 - A journal line `start operation timed out. Terminating.`: a run passed the unit's 1,800 seconds, the service
   manager sent it `SIGTERM`, which the tool ignores, and killed it 90 seconds later where it still ran
-  (`TimeoutStopSec=90`). The unit then starts again as behind a refusal. A run that was killed ahead of its
-  record leaves the record of the earlier boot, and the next start binds over it. A run that was killed
-  behind its record leaves a record of this boot, and each later start refuses with `EarlierRecord(ThisBoot)`:
-  the killed run is a bind that ended with no line, and step 3's item on that end holds, with its escalation.
+  (`TimeoutStopSec=90`). The unit then starts again as behind a refusal. A killed run leaves one of two
+  records, and the next start shows which. The record of the earlier boot stands where the kill came ahead of
+  the run's own record, or behind the write that put the earlier boot's record in its place: the next start
+  binds over it. A record of this boot stands where the kill came between the two, and each later start refuses
+  with `EarlierRecord(ThisBoot)`. In each case the killed run is a bind that ended with no line, and step 3's
+  item on that end holds, with its escalation. Run no bind and no release on the record alone.
 - `ActiveState=failed` behind runs that exited 1: no run exited 0, and no unit that names this one in
   `Requisite=` started. Route by the first line of the last run in the journal:
   - `Mappings(Io(..))` with the cause line `the state directory <directory> holds no record named mappings`:
-    nothing licenses a bind at this boot. The directory was never bound, a release removed its record, or a run
-    was cut in the moment `kestrike-bind --help` states. The bind is step 3, an operator's act.
+    nothing licenses a bind at this boot. The directory was never bound, or a release removed its record. The
+    bind is step 3, an operator's act.
   - `EarlierRecord(ThisBoot)`: the record is of this boot, as behind a bind by hand in this boot, behind a run
-    of this boot that was killed behind its record, or behind a run that ended `Unrestored`. The run left the
+    of this boot that was killed behind its record, behind a run that ended `Unrestored`, or behind a run whose
+    first line reads `mappings failed`. The run left the
     record and the devices as they stood. Make step 3's read of the record and its devices. Where it prints the
     Expected invariant's lines, the bind of this boot stands and nothing is due; otherwise the escalation of
     step 3's item on `AlreadyBound` holds. Run no bind and no release on this refusal. The unit stays `failed`

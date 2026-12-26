@@ -135,8 +135,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "The record is the bind's one licence: the bind runs only where the record names this instance, a boot ID other than this boot's, and the devices of the command, which are the volume under its `--kind`, with the `--serial` where the command gives one, and the ENI, each by its ID, with no volume and no ENI on one side alone.",
         "Ahead of every lock of a device and with the record kept, it refuses with `Mappings(Io(..))` of kind `NotFound` where the directory holds no record, as ahead of a first bind and behind a release, with `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and with `EarlierRecord(Devices)` where the record names other devices.",
         "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
-        "A bind that refuses behind that step removes its own record once its devices are restored, as every bind does, and the tool then writes the record of the earlier boot again from the fields it read, so the next run with the option meets such a record again.",
-        "between the removal of a refused bind's record and the write of the earlier one a cut leaves no record, and the next run with the option refuses as in an empty directory.",
+        "Each record write of a bind with the option replaces the entry at the record's name by one rename, under the state directory's lock, so the directory holds a record at every moment of the run.",
+        "A bind that refuses behind that step with its devices on their kernel drivers, and a bind whose `mappings` step fails, writes in the place of its own record a record of the earlier boot's ID that names the devices this run resolved, at the addresses whose locks the run holds, so the next run with the option binds over it.",
+        "Where that write failed ahead of its rename, the bind's own record stands, of this boot and over devices on their kernel drivers, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`.",
+        "The same holds behind a power cut on XFS and on ext4 with its journal and its write barriers, where a rename replaces an entry whole; on another file system the tool states nothing for a power cut.",
+        "The cases behind these sentences end a run by an unwind in the test's process on a running host, and no run cut a host's power.",
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
