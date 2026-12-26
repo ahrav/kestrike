@@ -2840,6 +2840,46 @@ fn a_rustc_path_with_an_equals_sign_gets_the_empty_wrappers() {
     built_with(&tree, &[], &rustc, "");
 }
 
+/// The stand-in rustc lowers the descriptor limit of the build's shell to 3 while that shell reads
+/// the probe, so bash cannot open the pipe of the build's command substitution. The build's shell is
+/// the stand-in's parent, or that parent's parent where bash forked for the substitution and the two
+/// processes have identical `/proc` command lines.
+const RUSTC_THAT_TAKES_THE_DESCRIPTORS: &str = r#"#!/bin/sh
+shell=$PPID
+above=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$shell/status")
+if cmp -s "/proc/$shell/cmdline" "/proc/$above/cmdline"; then shell=$above; fi
+prlimit --pid "$shell" --nofile=3:3 || exit 1
+echo 'rustc 1.99.0 (stand-in)'
+"#;
+
+/// The pre-existing binary makes an erroneous launch observable in the log.
+#[test]
+fn a_build_whose_substitution_bash_cannot_make_is_refused_and_starts_no_old_binary() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    script(
+        &tree.at("toolchain/bin/rustc"),
+        RUSTC_THAT_TAKES_THE_DESCRIPTORS,
+    );
+    let output = tree.call(&["scan-weakened-tests"]);
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("cannot make pipe for command substitution"),
+        "bash names the substitution it could not make: {output:?}"
+    );
+    assert!(
+        stderr.ends_with("tool.sh: the build of kestrike-tools failed\n"),
+        "{output:?}"
+    );
+    let log = tree.take_log();
+    assert!(
+        !log.iter()
+            .any(|line| line.starts_with("cargo ") || line.starts_with("binary ")),
+        "neither Cargo nor a binary started: {log:?}"
+    );
+}
+
 /// With a working binary of an earlier call in place, each state the launcher refuses exits 127 with its
 /// line and starts no binary: rustup absent from `PATH`, a `show` that names no host, two, or an empty
 /// one before the host, a host with a `/`, a failing `toolchain list`, a list without the pin, a failing
@@ -4037,6 +4077,11 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
             "a link to an empty directory with two slashes behind it",
             vec![format!("{}//", at("link"))],
             format!("{}// is not a directory", at("link")),
+        ),
+        (
+            "a link to an empty directory with a dot component behind it",
+            vec![format!("{}/./", at("link"))],
+            format!("{}/./ ends in a dot component", at("link")),
         ),
         (
             "a directory that holds an entry",

@@ -154,6 +154,7 @@ prepare() {
   if [[ -n $output ]]; then
     # A trailing slash forces path resolution to follow the final symlink.
     [[ -d $output && ! -L ${output%"${output##*[!/]}"} ]] || fail "$output is not a directory"
+    [[ ${output%"${output##*[!/]}"} != */. ]] || fail "$output ends in a dot component"
     ([[ -r $output ]] && GLOBIGNORE= && set +f && shopt -u failglob && shopt -s nullglob dotglob &&
       set -- "$output"/* && (($# == 0))) 2>/dev/null || fail "$output is not an empty directory"
   fi
@@ -280,7 +281,8 @@ prepare() {
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
     log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
-      --target-dir "$output" 2>&1) && built=yes
+      --target-dir "$output" 2>&1 && printf '\n%s' 'tool.sh: built') || :
+    [[ $log != *$'\n''tool.sh: built' ]] || built=yes
   fi
   if [[ -z $built ]]; then
     printf '%s\n' "$log" >&2 || true
