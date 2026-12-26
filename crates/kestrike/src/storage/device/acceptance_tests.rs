@@ -52,7 +52,7 @@ fn attached_sealed(facts: &AttachFacts, assumed: bool) -> Vec<(Key, DeviceAccept
     by_key(rows, |(key, _)| *key)
 }
 
-fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
+pub(super) fn fields_of(kind: DeviceKind, pci: (u16, u16)) -> Fields {
     match (kind, pci) {
         (DeviceKind::Ebs, EBS_PCI) => EBS,
         (DeviceKind::Nvme, CD01) => NVME_CD01,
