@@ -2751,6 +2751,62 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
     }
 }
 
+/// The prefix writer's hook holds `states` to an array of state objects. A string, an object and an array with
+/// a member that is no object, each of the trace's length, exit 1 at that trace, whose file gets no record
+/// under `#meta.prefix`.
+#[test]
+fn a_prefix_states_value_that_is_no_array_of_objects_exits_1_with_no_record() {
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "prefix_fixtures")
+        .expect("the prefix writer is listed");
+    let name = "ceWarm";
+    let no_array = "'states' is a JSON value other than an array";
+    for (shape, refusal) in [
+        ("string", no_array),
+        ("object", no_array),
+        ("member", "state 1: a JSON value other than an object"),
+    ] {
+        let scratch = Scratch::new("test");
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |trace| {
+            let mut data = parsed(&reply(trace));
+            if trace.name == name {
+                let Some(Value::Array(mut states)) = data.get("states").cloned() else {
+                    panic!("a committed trace holds states");
+                };
+                let value = match shape {
+                    "string" => Value::String("s".repeat(states.len()).as_str().into()),
+                    "object" => {
+                        let mut members = Object::new();
+                        for at in 0..states.len() {
+                            members.insert(format!("m{at}"), Value::Bool(true));
+                        }
+                        Value::Object(members)
+                    }
+                    _ => {
+                        states[1] = Value::Bool(true);
+                        Value::Array(states)
+                    }
+                };
+                data.insert("states", value);
+            }
+            json::text(&Value::Object(data))
+        });
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{name}.itf.json"));
+        assert_eq!(
+            stderr(&result),
+            format!("prefix_fixtures: {}: {refusal}\n", file.display()),
+            "{shape}"
+        );
+        assert_eq!(result.status.code(), Some(1), "{shape}");
+        let left = parsed(&fs::read_to_string(&file).expect("the child's output stays"));
+        let meta = object(left.get("#meta"), "#meta");
+        assert!(meta.get("prefix").is_none(), "{shape}: {meta:?}");
+    }
+}
+
 #[test]
 fn a_read_only_standard_stream_exits_120() {
     let read_only = || fs::File::open("/dev/null").expect("/dev/null opens");
