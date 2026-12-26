@@ -92,6 +92,15 @@ pub struct ClientConfig {
     pub batch: u32,
 }
 
+/// A field of [`ClientConfig`] held to a minimum of its own, which [`ClientError::Config`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientConfigField {
+    /// `fetch.retry_us`.
+    FetchRetryUs,
+    /// `upload.retry_us`.
+    UploadRetryUs,
+}
+
 /// The memory a client borrows or takes: the receive pool and release board outlive it, and the request table moves into it.
 pub struct ClientMemory<'m> {
     pub receive: &'m PacketPool<'m>,
@@ -109,6 +118,8 @@ pub enum ClientError {
     Keys(KeyError),
     Fetch(FetchCoreError),
     Budget(EngineBudgetExceeded),
+    /// The named retry interval is zero, under its minimum of one microsecond.
+    Config(ClientConfigField),
     /// The batch is zero.
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
