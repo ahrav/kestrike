@@ -133,6 +133,10 @@ pub(super) struct State<'s, 'm> {
     second: Option<RequestId>,
     /// The other peer's GET beside a saturated share.
     peer: Option<RequestId>,
+    /// The GET [`share_left_two`] issued and has not yet retired.
+    draining: Option<RequestId>,
+    /// The number of GETs [`share_left_two`] cancelled and retired.
+    drained: u32,
     fill: Option<WritableFill<'s, 'm, TestPlatform>>,
     /// A fill of several extents whose placement the history keeps across
     /// its steps.
@@ -499,6 +503,9 @@ fn invalidation_skipped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// A GET of key 1 from the uploading client, which holds no other GET.
 fn fresh_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if let Some(put) = world.history.put {
+        let _ = world.scene.clients[0].retire(put);
+    }
     match world.scene.clients[0].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -2800,8 +2807,44 @@ fn released_unreclaimed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     released_in_domain(world, now)
 }
 
-/// The GET client holds two GETs whose reads stay held, filling its share.
+/// Fills `client`'s share up to its last two records with draining
+/// requests. The client issues GETs for `key(1)` one at a time,
+/// cancels each once the device holds its read and retires it. The owner's
+/// record of each drains with its held read and stays charged to the peer,
+/// and the client can issue the next GET. The function returns `false`
+/// until the owner counts each cancelled GET as draining. The caller's
+/// script holds reads from before the first call until its release step.
+fn share_left_two(world: &mut Mixed<'_, '_, '_>, client: usize, now: u64) -> bool {
+    let peer = PeerId(u16::try_from(client).expect("a client index"));
+    if let Some(id) = world.history.draining {
+        if world.history.held.len() <= world.history.drained as usize {
+            return false;
+        }
+        world.scene.clients[client].cancel(id);
+        if !world.scene.clients[client].retire(id) {
+            return false;
+        }
+        world.history.draining = None;
+        world.history.drained += 1;
+    }
+    if world.scene.owner.peer_census(peer).draining < world.history.drained {
+        return false;
+    }
+    if world.history.drained + 2 == world.plan.peer_share() {
+        return true;
+    }
+    if let Ok(id) = world.scene.clients[client].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
+        world.history.draining = Some(id);
+    }
+    false
+}
+
+/// The GET client fills its share: draining records up to the last two,
+/// then two GETs whose reads stay held.
 fn saturate(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if world.history.hold_reads && !share_left_two(world, 1, now) {
+        return STAY;
+    }
     match world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -2816,7 +2859,7 @@ fn saturate(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 fn reads_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.history.held.len() >= 2
+    world.history.held.len() >= world.history.drained as usize + 2
 }
 
 /// A third GET past the saturated share: it waits in the client or is
@@ -2948,7 +2991,9 @@ fn peer_exact_charged(
     let saturating = charged(world, PeerId(1));
     let other = charged(world, PeerId(0));
     let held = (saturating.active + saturating.draining) as usize;
-    if held > super::OWNER.peer_requests as usize || held < world.history.ids.len().min(2) {
+    if held > world.plan.peer_share() as usize
+        || held < world.history.drained as usize + world.history.ids.len().min(2)
+    {
         return fail(
             world,
             Obligation::Resources,
@@ -2996,7 +3041,7 @@ fn saturated_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn read_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    !world.history.held.is_empty()
+    world.history.held.len() > world.history.drained as usize
 }
 
 /// Stops the owner without proof: the device never quiesces.
@@ -5343,6 +5388,13 @@ const fn one_read_command(history: History) -> History {
     }
 }
 
+const fn four_slots(history: History) -> History {
+    History {
+        geometry: super::Geometry::FourSlots,
+        ..history
+    }
+}
+
 /// `history` whose script starts `uploads` uploads.
 const fn uploading(history: History, uploads: u32) -> History {
     History { uploads, ..history }
@@ -5813,13 +5865,13 @@ pub(crate) const HISTORIES: [History; 95] = [
             "the cancelled request drained after its terminal",
         ],
     ),
-    history(
+    four_slots(history(
         "h2-get-beside",
         &H2_GET_BESIDE,
         H2_BESIDE_WITNESSES,
         CUSTODY_HISTORY,
         Expect::Pass,
-    ),
+    )),
     history(
         "h2-get-uncancelled",
         &H2_GET_UNCANCELLED,
@@ -5950,18 +6002,18 @@ pub(crate) const HISTORIES: [History; 95] = [
         &[CENSUS_ARMED, "old read held"],
     ),
     uploading(
-        history(
+        four_slots(history(
             "h2-put",
             &H2_PUT,
             H2_PUT_WITNESSES,
             CUSTODY_HISTORY,
             Expect::Pass,
-        ),
+        )),
         2,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "h2-put-no-effect",
                 &H2_PUT_NO_EFFECT,
                 H2_PUT_WITNESSES,
@@ -5970,7 +6022,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                     Obligation::History,
                     "a cancelled upload whose DATA was accepted claimed no effect",
                 ),
-            ),
+            )),
             2,
         ),
         &[
@@ -5981,7 +6033,7 @@ pub(crate) const HISTORIES: [History; 95] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "h2-put-stale",
                 &H2_PUT_STALE,
                 H2_PUT_WITNESSES,
@@ -5990,7 +6042,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                     Obligation::History,
                     "a successor took its predecessor's wire identity",
                 ),
-            ),
+            )),
             2,
         ),
         &[
@@ -6144,7 +6196,7 @@ pub(crate) const HISTORIES: [History; 95] = [
             "owner closed with DATA in flight",
         ],
     ),
-    history("h4-get", &H4_GET, H4_WITNESSES, H4, Expect::Pass),
+    four_slots(history("h4-get", &H4_GET, H4_WITNESSES, H4, Expect::Pass)),
     uploading(
         history("h4-put", &H4_PUT, H4_PUT_WITNESSES, H4, Expect::Pass),
         1,
@@ -6182,7 +6234,7 @@ pub(crate) const HISTORIES: [History; 95] = [
         &["upload stalled before its DATA"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-starved",
             &H4_GET_STARVED,
             H4_WITNESSES,
@@ -6191,11 +6243,11 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Progress,
                 "an eligible peer's GET starved behind a saturated share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-duplicated",
             &H4_GET_DUPLICATED,
             H4_WITNESSES,
@@ -6204,11 +6256,11 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Resources,
                 "a peer's charge left its live requests or its share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     control(
-        history(
+        four_slots(history(
             "h4-get-wrong-peer",
             &H4_GET_WRONG_PEER,
             H4_WITNESSES,
@@ -6217,7 +6269,7 @@ pub(crate) const HISTORIES: [History; 95] = [
                 Obligation::Resources,
                 "a peer's charge left its live requests or its share",
             ),
-        ),
+        )),
         &["share saturated", "saturating reads held"],
     ),
     history(

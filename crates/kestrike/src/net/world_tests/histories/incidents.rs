@@ -3516,7 +3516,7 @@ pub(super) const MANY_FRAGMENTS_LEN: usize = 6 * FRAGMENT_LEN as usize - 100;
 
 /// The source bytes the uploading client holds at once while it uploads
 /// `many_fragments()`: every one of its source slots full.
-const MANY_SOURCE_BYTES: u32 = super::super::OWNER.caps.slots * FRAGMENT_LEN;
+const MANY_SOURCE_BYTES: u32 = super::super::super::put_tests::SOURCES * FRAGMENT_LEN;
 
 fn many_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     clear_rules(world, now);
@@ -3547,6 +3547,9 @@ fn many_begin_untapped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 fn many_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if let Some(put) = world.history.put {
+        let _ = world.scene.clients[0].retire(put);
+    }
     match world.scene.clients[0].get(key(2), 0, 1 << 20, now, super::super::WAIT_US) {
         Ok(id) => {
             world.history.ids.push(id);
@@ -3983,6 +3986,15 @@ pub(super) fn a_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     fresh_get(world, now)
 }
 
+/// Draining records leave two slots in A's share for A's first GET and
+/// its pending upload.
+pub(super) fn a_get_in_a_drained_share(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if !share_left_two(world, 0, now) {
+        return STAY;
+    }
+    a_get(world, now)
+}
+
 fn upload_charged(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let begun = world.scene.owner.put_report().begun > world.history.begun;
     let pending = world
@@ -4125,7 +4137,7 @@ fn b_charged(
     }
     let a = charged(world, PeerId(0));
     let b = charged(world, PeerId(1));
-    let share = super::super::OWNER.peer_requests;
+    let share = world.plan.peer_share();
     if a.active + a.draining > share || b.active + b.draining > 1 || a.active + a.draining == 0 {
         return fail(
             world,
@@ -4147,7 +4159,7 @@ fn b_charged(
         .marks
         .contains(&"the pending upload holds A's share");
     let attempts = world.scene.owner.put_report().begun - world.history.begun;
-    if pending && (attempts != 1 || a.active + a.draining != 2) {
+    if pending && (attempts != 1 || a.active + a.draining != share) {
         return fail(
             world,
             Obligation::Resources,
@@ -4160,7 +4172,7 @@ fn b_charged(
 
 const I5: [Step; 16] = [
     step("arm", always, arm),
-    step("a-get", active_put, a_get),
+    step("a-get", active_put, a_get_in_a_drained_share),
     step("a-read-held", read_held, mark_read_held),
     step("a-put-begin", active_put, put_begin),
     step("a-put-prepare", always, put_prepare),
@@ -4666,8 +4678,14 @@ fn i7_hold_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, "reads held")
 }
 
-fn i7_share_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.scene.owner.peer_census(PeerId(1)).active >= 2 && world.history.held.len() >= 2
+fn i7_share_held(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    world.scene.owner.peer_census(PeerId(1)).active >= 2 && reads_held(world, now)
+}
+
+/// The history holds the reads to keep the peer's share full until the
+/// owner records a peer-pressure refusal.
+pub(super) fn share_refused(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world.scene.owner.serve_report().refused_pressure.peer > 0
 }
 
 /// Client 1's GET past its saturated share; with `delayed`, its refusal
@@ -4751,7 +4769,7 @@ const I7_GET_DELAYED: [Step; 7] = [
     step("hold-reads", always, i7_hold_reads),
     step("saturate", active_get, saturate),
     step("third-get", i7_share_held, i7_third_get_delayed),
-    step("release-reads", always, release_reads),
+    step("release-reads", share_refused, release_reads),
     step("third-refused", i7_get_decided, i7_third_refused),
     step("row", i7_quiet, i7_get_row),
     JUDGE,
@@ -9662,15 +9680,15 @@ pub(crate) const INCIDENTS: [History; 117] = [
             "old work drained",
         ],
     ),
-    history(
+    four_slots(history(
         "i4-get-share",
         &I4_GET_SHARE,
         I4_SHARE_WITNESSES,
         I4_SHARE,
         Expect::Pass,
-    ),
+    )),
     control(
-        history(
+        four_slots(history(
             "i4-get-share-extended",
             &I4_GET_SHARE_EXTENDED,
             I4_SHARE_WITNESSES,
@@ -9679,11 +9697,11 @@ pub(crate) const INCIDENTS: [History; 117] = [
                 Obligation::Resources,
                 "a pressured request outlived its one deadline",
             ),
-        ),
+        )),
         &["saturating reads held", "a GET past the share was issued"],
     ),
     control(
-        history(
+        four_slots(history(
             "i4-get-share-peer-late",
             &I4_GET_SHARE_PEER_LATE,
             I4_SHARE_WITNESSES,
@@ -9692,7 +9710,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                 Obligation::Progress,
                 "an eligible peer's GET starved behind a saturated share",
             ),
-        ),
+        )),
         &["saturating reads held"],
     ),
     uploading(
@@ -9796,12 +9814,18 @@ pub(crate) const INCIDENTS: [History; 117] = [
         &["upload stalled before its DATA"],
     ),
     uploading(
-        history("i5", &I5, I5_WITNESSES, I5_OBLIGATIONS, Expect::Pass),
+        four_slots(history(
+            "i5",
+            &I5,
+            I5_WITNESSES,
+            I5_OBLIGATIONS,
+            Expect::Pass,
+        )),
         1,
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-a-capped-late",
                 &I5_A_CAPPED_LATE,
                 I5_WITNESSES,
@@ -9810,14 +9834,14 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Resources,
                     "a GET past a peer's share outlived its one deadline",
                 ),
-            ),
+            )),
             1,
         ),
         &["A issued a GET past its share"],
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-globalized-cap",
                 &I5_GLOBALIZED,
                 I5_WITNESSES,
@@ -9826,7 +9850,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Resources,
                     "a peer's share was charged with another peer's work",
                 ),
-            ),
+            )),
             1,
         ),
         &[
@@ -9836,7 +9860,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-wrong-peer",
                 &I5_WRONG_PEER,
                 I5_WITNESSES,
@@ -9845,7 +9869,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Resources,
                     "a peer's share was charged with another peer's work",
                 ),
-            ),
+            )),
             1,
         ),
         &[
@@ -9855,7 +9879,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-b-uncharged",
                 &I5_B_UNCHARGED,
                 I5_WITNESSES,
@@ -9864,14 +9888,14 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Resources,
                     "a retained GET left its peer's share before its release",
                 ),
-            ),
+            )),
             1,
         ),
         &["holds armed", "A's GET past its share was refused typed"],
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-b-late",
                 &I5_B_LATE,
                 I5_WITNESSES,
@@ -9880,14 +9904,14 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Progress,
                     "an eligible peer's GET starved behind a saturated share",
                 ),
-            ),
+            )),
             1,
         ),
         &["the pending upload holds A's share"],
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i5-b-timed-out",
                 &I5_B_TIMED_OUT,
                 I5_WITNESSES,
@@ -9896,7 +9920,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Progress,
                     "an eligible peer's GET starved behind a saturated share",
                 ),
-            ),
+            )),
             1,
         ),
         &[
@@ -9905,13 +9929,13 @@ pub(crate) const INCIDENTS: [History; 117] = [
         ],
     ),
     uploading(
-        history(
+        four_slots(history(
             "i5-get-masking",
             &I5_MASKED_READ,
             I5_WITNESSES,
             I5_OBLIGATIONS,
             Expect::Unsuccessful("the pending upload holds A's share"),
-        ),
+        )),
         1,
     ),
     control(
@@ -10020,13 +10044,13 @@ pub(crate) const INCIDENTS: [History; 117] = [
         Expect::Pass,
     ),
     uploading(
-        history(
+        four_slots(history(
             "i4-put-request",
             &I4_PUT_REQUEST,
             I4_REQUEST_WITNESSES,
             I4,
             Expect::Pass,
-        ),
+        )),
         2,
     ),
     sourcing(
@@ -10136,26 +10160,26 @@ pub(crate) const INCIDENTS: [History; 117] = [
     ),
     getting(
         uploading(
-            history(
+            four_slots(history(
                 "i7-begin-refused-readmitted",
                 &I7_BEGIN_DELAYED,
                 I7_BEGIN_DELAYED_WITNESSES,
                 I7,
                 Expect::Pass,
-            ),
+            )),
             2,
         ),
         [0, 0],
     ),
     getting(
         uploading(
-            history(
+            four_slots(history(
                 "i7-begin-refused-prompt",
                 &I7_BEGIN_PROMPT,
                 I7_BEGIN_PROMPT_WITNESSES,
                 I7,
                 Expect::Pass,
-            ),
+            )),
             2,
         ),
         [0, 0],
@@ -10187,23 +10211,23 @@ pub(crate) const INCIDENTS: [History; 117] = [
         [0, 0],
     ),
     getting(
-        history(
+        four_slots(history(
             "i7-get-refused-readmitted",
             &I7_GET_DELAYED,
             I7_GET_DELAYED_WITNESSES,
             I7,
             Expect::Pass,
-        ),
+        )),
         [0, 3],
     ),
     getting(
-        history(
+        four_slots(history(
             "i7-get-refused-prompt",
             &I7_GET_PROMPT,
             I7_GET_PROMPT_WITNESSES,
             I7,
             Expect::Pass,
-        ),
+        )),
         [0, 3],
     ),
     getting(
@@ -10452,7 +10476,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
         I12_LIVE_PREMISE,
     ),
     control(
-        history(
+        four_slots(history(
             "i4-get-share-untyped",
             &I4_GET_SHARE_UNTYPED,
             I4_SHARE_WITNESSES,
@@ -10461,7 +10485,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                 Obligation::Resources,
                 "a GET past the share ended without a typed pressure outcome",
             ),
-        ),
+        )),
         &["saturating reads held", "a GET past the share was issued"],
     ),
     control(
@@ -10485,7 +10509,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "i4-put-request-untyped",
                 &I4_PUT_REQUEST_UNTYPED,
                 I4_REQUEST_WITNESSES,
@@ -10494,7 +10518,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
                     Obligation::Resources,
                     "an upload past its share ended without its typed pressure",
                 ),
-            ),
+            )),
             2,
         ),
         &[

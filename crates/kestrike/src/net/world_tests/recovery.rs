@@ -527,6 +527,9 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
         let mut hits = 0;
         let mut answered = true;
         for &name in self.keys {
+            if !answered {
+                break;
+            }
             let scene = self.scene.as_mut().expect("a living scene");
             let (outcome, bytes) = scene.read(1, name, 0);
             let outcome = if self.plant == Plant::Revived {

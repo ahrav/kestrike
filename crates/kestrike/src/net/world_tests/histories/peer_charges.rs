@@ -336,13 +336,13 @@ const BEFORE_B_READ: &[&str] = &[A_HOLDS_ONE, CHARGED_BEFORE];
 
 pub(super) const PEER_CHARGES: [History; 6] = [
     uploading(
-        history(
+        four_slots(history(
             "pc1-get-beside-a-get-and-an-upload",
             &TWO_HELD,
             TWO_HELD_WITNESSES,
             JUDGED,
             Expect::Pass,
-        ),
+        )),
         1,
     ),
     history(
@@ -354,13 +354,13 @@ pub(super) const PEER_CHARGES: [History; 6] = [
     ),
     control(
         uploading(
-            history(
+            four_slots(history(
                 "pc1-get-and-upload-judged-on-the-other-peer",
                 &TWO_JUDGED_ON_B,
                 TWO_HELD_WITNESSES,
                 JUDGED,
                 Expect::Violation(Obligation::Resources, MISCHARGED),
-            ),
+            )),
             1,
         ),
         &[A_HOLDS_TWO],

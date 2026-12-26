@@ -133,6 +133,7 @@ fn parked_gets_meet_every_fault_under_the_turn_controller() {
                     followers: 1,
                     ..OWNER.follow
                 }),
+                geometry: super::Geometry::FourSlots,
                 ..stalled
             },
         ),

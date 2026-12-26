@@ -120,7 +120,7 @@ use super::super::fetch::Outcome as Fetched;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::super::put_tests::{Drawn, Scene, fenced_coverage, scenes_drawn};
 use super::super::requests::RequestId;
 use super::super::rules::MANIFEST;
@@ -3778,7 +3778,8 @@ fn nest<'c>(
     let drawn = numbered()
         .map(|(cell, setup)| {
             let (shape, chunk_len) = Geometry::Fixture.shape();
-            let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
+            let mut storage =
+                crate::storage::owner_fixture::storage_with_read_share(shape, chunk_len, 8, 3);
             storage.install_hasher(setup.hasher.clone());
             let (_, _, links) = actors(cell as u8);
             let drawn = Drawn {
@@ -3789,7 +3790,7 @@ fn nest<'c>(
             (storage, drawn)
         })
         .collect();
-    scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
+    scenes_drawn(drawn, FOUR_SLOTS, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
         for ((cell, setup), mut scene) in numbered().zip(scenes) {
             // `install_coverage` accepts a fencing only before the owner's
