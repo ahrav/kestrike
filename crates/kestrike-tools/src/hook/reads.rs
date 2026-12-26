@@ -282,6 +282,8 @@ pub(super) fn project_url(url: &str) -> bool {
 /// the path in another case, uses the bounds for other repositories: the destination's
 /// remote-tracking refs, which can be stale.
 /// `git remote set-url origin` with the manifest's spelling makes it a clone of the project again.
+/// `git remote set-url origin` preserves the existing `refs/remotes/origin/main`.
+/// When a fetch updates `refs/remotes/origin/main`, the ref points to the commit `origin` advertised for `main`.
 pub(super) fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
     let shown = output(reads, &["remote", "get-url", "origin"])?;
     let url = String::from_utf8_lossy(&shown.stdout);

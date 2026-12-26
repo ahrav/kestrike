@@ -214,13 +214,33 @@ the other one already names:
   component is `.` is refused.
 - `chaos/project.yaml`: the two items of `trusted_base` on unfenced reach give the one
   rule and the one word on bypass as github.com's response of 26 December 2026 held them,
-  say that the response shows neither whether the rule is in force on `main` today nor
-  who else may bypass it, and name the token's permissions as those github.com stated at
-  its making; no probe shows what a token with the permission administration or workflows
-  could do. `chaos/READINESS.md` holds the earlier wording of those two items and of the
-  two items above until the claim is rendered behind the make.
+  with the enforcement it named for the default branch, say that the response lists no
+  bypass actor and that no probe reads it again, and name the token's permissions as
+  those github.com stated at its making; no probe shows what a token with the permission
+  administration or workflows could do. The first item says what the fence receipts show
+  of the campaign's credential, the installation of a GitHub App, and that no probe reads
+  whether a session holds a GitHub login elsewhere.
+- `crates/kestrike-tools/src/chaos_harness/sweep.rs`, `hook/guard.rs` and `hook/mod.rs`:
+  the copy of a refused sweep's standard error holds `<path>` and `<user>` for each
+  absolute path and user's number that its replacements leave, as
+  `chaos/loop/stops/record-guard-main-bound.md` states.
 
-No judge, harness step, ledger row, status, run or receipt changes with these rows. Of the
+Two texts of `chaos/ledger.json` change with these rows, and neither is read by a judge
+or bound by a receipt of a run. `enforced_by` of the fence `ks-no-workflow-file-push`
+names the token's permissions as the item of `trusted_base` does; a fence receipt binds
+its row's two probe strings alone. The detail of the claim's item on the seven lying
+kinds says that no generated profile draws one, that the scripted control
+`pc2-cache-hidden` plants the seventh, and that no run of record began it: each
+`sweep-status.json` of the fifteen runs counts `begun` 0 for that history.
+
+`chaos/READINESS.md` holds those two texts and the four changed items of `trusted_base`
+in the form the render prints, brought there by hand, since the validator renders no
+claim while a receipt is stale. The render behind the make is the check of those six
+lines.
+
+Beside the copy of a refused sweep's standard error, no harness step changes with these
+rows, and no judge, status, run or receipt, and no ledger row's check, control or
+threshold. Of the other
 functions they change, the chaos tools call one: `process::pidfd`, which `started` of
 `crates/kestrike-tools/src/chaos_harness/stopper.rs` calls for each command of a run.
 `pidfd` answers as it did except for a returned 0. The kernel gives 0 as a new descriptor

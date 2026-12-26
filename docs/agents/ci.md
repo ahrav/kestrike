@@ -6249,7 +6249,9 @@ a clone of this repository whose URL names the host with a port or a trailing
 dot, or the path in another case: the destination's remote-tracking refs then
 bound its ranges, with the limit stated for them above, and
 `git remote set-url origin` with the manifest's spelling of the URL makes it a
-clone of this repository again. The test
+clone of this repository again. Fetch `main` from `origin` ahead of the first
+push behind that change: the tool then takes `refs/remotes/origin/main`, which
+still names what the earlier URL held, as a commit the project holds. The test
 reads this clone's configuration and makes no network read, so it shows where
 this clone records `origin` to point and nothing of what that remote holds. A
 tip a bound reaches sends nothing.

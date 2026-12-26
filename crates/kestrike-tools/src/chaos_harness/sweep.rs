@@ -375,7 +375,8 @@ impl Sweep<'_, '_> {
             // the sweep's standard error is the record file an invalid receipt names.
             if !matches!(code, 3 | 4) {
                 let refusal = relative(&text_of(&scratch.join("sweep.err")), self.places);
-                write_new(&out.join("sweep-refusal.txt"), refusal.to_string())?;
+                let refusal = crate::hook::unhosted(&refusal.to_string());
+                write_new(&out.join("sweep-refusal.txt"), refusal)?;
             }
             return Ok(swept.status_exit.is_some());
         }

@@ -148,8 +148,16 @@ check prints nothing on that tip and exits 0.
   `sweep-refusal.txt` in the run's evidence directory, and
   `crates/kestrike-tools/src/chaos_harness/run.rs` hands it the replacements that
   `run.json` takes: each path stands relative to the campaign's directory, and the cgroup
-  root by its last name. The file's cases stand in `run_tests.rs` and `sweep_tests.rs`
-  beside them. Both sources are hashed into each chaos tool's build digest.
+  root by its last name. Behind those replacements the copy holds `<path>` for each
+  absolute path that is left, up to the next white space or quote, and `<user>` for the
+  digits of each user's number, by the pattern the record guard reads a new record with
+  (`unhosted` of `crates/kestrike-tools/src/hook/guard.rs`); the words around a replaced
+  path stay. A sweep can end with a line that names an ancestor of the cgroup root or
+  the campaign's directory with no slash behind it, which no replacement of `run.json`
+  meets, and the guard reads JSON records alone. The file's cases stand in `run_tests.rs`
+  and `sweep_tests.rs`
+  beside them, and the rewrite's in `crates/kestrike-tools/src/hook_tests.rs`. Both sources
+  and `hook/guard.rs` are hashed into each chaos tool's build digest.
 
 The second row changes files of `CHAOS_DIRECTORIES` of
 `crates/kestrike-tools/build.rs`, as the record guard's row changes files of `CHAOS_FILES`,
@@ -158,3 +166,22 @@ starts from the changed tree before the sitting has approved, and no tip that ho
 stale receipt is pushed. The doc sentence of `spawned` in
 `crates/kestrike-tools/src/process.rs` stays out of the diff, so that file is no part of
 it, and `crates/kestrike-tools/src/main.rs` is no part of it either.
+
+## The read behind the item on `main`'s rule, added on 2026-12-26
+
+The item of `trusted_base` on the reach to `main` cites one read of github.com. No record
+of the repository held it, so it stands here. Read at 2026-12-26T07:46Z through
+github.com's REST interface, under the token of the campaign's GitHub App installation:
+the repository's list of rulesets, then each of the two it lists.
+
+| Ruleset | Enforcement | Target | Rules | `current_user_can_bypass` | Bypass list |
+| --- | --- | --- | --- | --- | --- |
+| `main: changes arrive by pull request, owner reviews .github` | `active` | the default branch | `pull_request`, with one required approving review and a code owner's review required | `never` | no `bypass_actors` member in the response |
+| `main: no deletion, no force push` | `active` | the default branch | `deletion`, `non_fast_forward` | `never` | no `bypass_actors` member in the response |
+
+The response shows the state at that minute and lists no bypass actor to this token, so it
+does not show who else may bypass either ruleset, and no probe reads it again. An earlier
+read of the same day, made for the first wording of the item, gave the first ruleset's
+rule and the same word on bypass. The fence receipts show the installation of a GitHub
+App on one repository as the credential that `gh` had stored on the worker; no probe
+reads whether a session holds a GitHub login elsewhere, and the item says so.
