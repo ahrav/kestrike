@@ -3635,6 +3635,7 @@
             "host::incarnation::tests::envelope::a_restart_whose_warm_plan_passes_the_budget_clears_once_and_the_next_restart_opens_cold",
             "host::incarnation::tests::every_closure_unwinding_as_it_drops_beside_such_a_vetting_step_ends_the_incarnation_unwound_in_a_process_of_its_own",
             "host::incarnation::tests::records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted",
+            "host::incarnation::tests::refused_connect::a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_transport_returned",
             "host::incarnation::tests::refused_connect::a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_says_so",
             "host::incarnation::tests::refused_connect::a_refused_connect_s_custody_reaches_the_stop_where_an_unused_clock_s_drop_changes_the_exit",
             "host::incarnation::tests::refused_connect::a_restart_role_whose_connect_refused_runs_its_stop_once_with_the_same_custody",

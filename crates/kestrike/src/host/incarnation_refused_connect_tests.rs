@@ -3,7 +3,9 @@
 //! fencer released no disk: the custody says that the connect ran and refused ([`Held::Refused`]), the stop runs
 //! once with it on an exit that parks and on one that does not, and no park follows a stop that failed for it.
 //! The two controls hold the ends whose connect never ran: the transport alone ahead of a park, and no stop
-//! behind an exit that does not park.
+//! behind an exit that does not park. One more case holds the end of a connect closure that unwound and
+//! returned nothing, which is released as a connect that never ran is: no stop, no park, and the transport in
+//! the result.
 //!
 //! Each case's connect counts the controllers it kept, one a call: one where the connect ran, none where it
 //! never ran.
@@ -17,6 +19,19 @@ fn keeping(kept: &Rc<Cell<u32>>) -> Drive<'static> {
     Drive {
         refused: Some(SpdkAttachError::Connect),
         connecting: Box::new(move || kept.set(kept.get() + 1)),
+        ..Drive::plain()
+    }
+}
+
+/// A drive whose connect counts one kept controller a call in `kept` and unwinds behind its count, so the
+/// closure returns neither a driver nor an attach error.
+fn unwinding(kept: &Rc<Cell<u32>>) -> Drive<'static> {
+    let kept = Rc::clone(kept);
+    Drive {
+        connecting: Box::new(move || {
+            kept.set(kept.get() + 1);
+            std::panic::resume_unwind(Box::new("the connect unwound"));
+        }),
         ..Drive::plain()
     }
 }
@@ -152,4 +167,28 @@ fn control_an_end_whose_connect_never_ran_and_does_not_park_runs_no_stop() {
         (&ran.events[..], ending.stopped, ran.custody),
         (&["told"][..], Stopped::Nothing(()), None)
     );
+}
+
+/// A connect closure that unwinds returns neither a driver nor an attach error, so the fencer releases as it
+/// does for a connect that never ran, and the sequence's unwind boundary ends the incarnation
+/// `Rerun(Unwound)`, which does not park. The caller is told of the refused open once, no stop runs, no park
+/// follows, and the transport and the store client return in the result. The rows are the two roles whose
+/// sequence calls the connect: a restart role, and a fresh role, whose connect runs behind its bump. An
+/// incarnation that ran a stop there would read `stop` among its events and a custody, and one that lost the
+/// transport in the unwinding frame would have none to return in `Stopped::Nothing`.
+#[test]
+fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_transport_returned() {
+    for (role, world) in [("restart", World::warm(false)), ("fresh", World::fresh())] {
+        let (link, kept) = (Link::default(), Rc::default());
+        let ran = incarnation(&world, &link, unwinding(&kept));
+        let ending = ran.ending.expect("a role that holds a sequence ends");
+        assert_eq!(kept.get(), 1, "{role}: premise: the connect ran once");
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{role}");
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left, ran.custody),
+            (&["told"][..], Stopped::Nothing(()), None, None),
+            "{role}: no stop and no park, and the transport in the result"
+        );
+        assert!(ending.client.is_some(), "{role}: the store client returns");
+    }
 }
