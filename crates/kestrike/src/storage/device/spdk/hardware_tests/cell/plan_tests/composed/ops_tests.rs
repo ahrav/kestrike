@@ -419,26 +419,39 @@ fn a_restarted_fill_that_ends_at_once_and_a_mutation_of_its_key_that_ends_in_the
 }
 
 #[test]
-fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key() {
+fn an_invalidation_revokes_the_writes_of_its_own_key_alone_and_only_where_its_start_is_accepted() {
     for (older, word) in [(fill(1, 1), Word::Fill), (fill(1, 2), Word::Replace)] {
         let ended = |ran: &Looped, word: Word| -> Vec<Outcome> {
             let of_the_word = (ran.samples.iter()).filter(|(held, _)| *held == word);
             of_the_word.map(|(_, sample)| sample.outcome).collect()
         };
         let rows = [older, row(Op::Invalidate, 1, 1)];
-        let answers: [(u64, &[Answer]); 1] = [(
-            1,
-            &[
-                Answer::Later(2, Outcome::Error),
-                Answer::Now(Outcome::Error),
-            ],
-        )];
-        let ran = looped(&rows, &answers, false);
-        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
-        assert_eq!(ended(&ran, word), [Outcome::Error]);
-        assert_eq!(ended(&ran, Word::Invalidate), [Outcome::Error], "{word:?}");
-        assert!(ran.tally.refused.is_empty(), "{:?}", ran.tally.refused);
+        for (unaccepted, cause) in [
+            (Outcome::Error, None),
+            (Outcome::Refused, Some(("invalidate", 1))),
+        ] {
+            let answers: [(u64, &[Answer]); 1] = [(
+                1,
+                &[Answer::Later(2, Outcome::Error), Answer::Now(unaccepted)],
+            )];
+            let ran = looped(&rows, &answers, false);
+            assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+            assert_eq!(ended(&ran, word), [Outcome::Error], "{unaccepted:?}");
+            assert_eq!(ended(&ran, Word::Invalidate), [unaccepted], "{word:?}");
+            assert_eq!(causes(&ran.tally), Vec::from_iter(cause), "{unaccepted:?}");
+            assert_eq!(
+                ran.tally.absent, 0,
+                "{unaccepted:?}: an invalidation of an absent key that is not acknowledged"
+            );
+        }
 
+        let other = Row {
+            request: Request {
+                key: 2,
+                ..older.request
+            },
+            ..older
+        };
         let rows = [older, row(Op::Invalidate, 1, 1), row(Op::Invalidate, 1, 1)];
         for acknowledged in [
             Answer::Later(1, Outcome::Acked),
@@ -464,6 +477,15 @@ fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key()
                 [("revoked", 1)],
                 "{word:?}: the accepted invalidation stays on record behind the one that failed"
             );
+
+            let apart: [(u64, &[Answer]); 2] = [
+                (2, &[Answer::Later(3, Outcome::Error)]),
+                (1, &[acknowledged]),
+            ];
+            let ran = looped(&[other, row(Op::Invalidate, 1, 1)], &apart, false);
+            assert_eq!(ended(&ran, word), [Outcome::Error], "a write of key 2");
+            assert_eq!(ended(&ran, Word::Invalidate), [Outcome::Acked]);
+            assert!(ran.tally.refused.is_empty(), "{:?}", ran.tally.refused);
         }
     }
 }
