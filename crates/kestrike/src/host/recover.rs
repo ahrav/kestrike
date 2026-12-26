@@ -1240,9 +1240,17 @@ pub(crate) fn standing(
 /// volume's recovery status as [`recover`] left it for the incarnation that ended with `exit`, its last attempt
 /// refused with the incarnation's refusal. The status carries no tenure, so no heartbeat entry, progress baseline or
 /// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
-/// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
+/// attempt is none of the holds this function names (another refusal class, an attempt that still runs, as after a
 /// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
 /// A held restart reports `Status` for `Refusal::Unsent` when both `recovery.unsent()` and `entry.held_unsent()` are true.
+///
+/// A restart that held in its lineage arm builds the status the same way, with the entry
+/// [`VolumeEntry::held_lineage`] names: its last attempt reads kind `lineage`, check `recorded-holder` and next
+/// `hold`, the refusal of the arm's Register, preempt or Report #2 behind its acknowledged bump, or of a full
+/// registrant table ahead of that bump. `target` is the `(g, owner, E)` that refusal names, the record the bump
+/// left or the one the restart read, so the entry's `(g, 2E)` is the tenure at which the shard record stands. A
+/// restart's plain recorded-holder hold, whose attempt keeps kind `restart`, and a hold at a device check build
+/// none.
 ///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
@@ -1266,7 +1274,7 @@ pub fn held_status(
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
     let unsent = recovery.unsent() && entry.held_unsent();
-    (entry.held_restart() || unsent).then(|| Status {
+    (entry.held_restart() || unsent || entry.held_lineage()).then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),

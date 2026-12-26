@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -51,7 +51,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)), so the stall starts no restart
   and reaches no device check. A restart that holds at a device check ends its incarnation and hands over no
   status: the host code builds a final status for a held incarnation only behind a bump whose reply is unknown
-  or that was not sent, a refused warm load and a root of an unsupported version (`held_status`,
+  or that was not sent, behind a refusal of the restart's lineage arm at its Register, its preempt, its Report #2
+  or a full registrant table ([the lineage arm refused](#the-lineage-arm-refused)), a refused warm load and a
+  root of an unsupported version (`held_status`,
   `held_load_status` and `unsupported_status` in `recover.rs`). So the host agent seals no entry of such a hold,
   `hold-device` reads none, and the planner raises `DeviceFailureHold` for none, as
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) states for the store holds, until an owner binary

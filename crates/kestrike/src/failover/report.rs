@@ -52,6 +52,11 @@
 //!   predecessor's, the session the takeover would preempt.
 //! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
 //!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
+//! - A restart that held in its lineage arm reports a diagnostic entry of the same shape with the recovery part of
+//!   the arm's own hold ([`VolumeEntry::held_lineage`]): kind `lineage`, outcome `refused`, check `recorded-holder`
+//!   and next `hold`. Its tenure is the `(g, 2E)` at which the shard record stands: the record the arm's
+//!   acknowledged bump left or, where the arm refused at a full registrant table ahead of its bump, the record the
+//!   restart read. The decoder holds no rule for that shape.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -676,8 +681,10 @@ pub struct VolumeEntry {
     /// the owner nor the replacement role.
     pub role: Option<RecordedRole>,
     /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_restart`]),
-    /// the [`held_tenure`] of the record the restart read; for a waiting standby's takeover entry
-    /// ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's target.
+    /// the [`held_tenure`] of the record the restart read; for the diagnostic entry of a restart that held in its
+    /// lineage arm ([`VolumeEntry::held_lineage`]), the [`held_tenure`] of the record its refusal names; for a
+    /// waiting standby's takeover entry ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's
+    /// target.
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
@@ -903,6 +910,20 @@ impl Recovery {
                 Some(RecoveryCheck::Bump),
                 Some(RecoveryNext::Hold),
                 Some(StoreClass::Refused),
+            )
+    }
+
+    /// Whether this is the recovery part of the lineage arm's own hold: kind `lineage`, outcome `refused`, check
+    /// `recorded-holder` and next `hold`. A restart leaves it that refused at the arm's Register, its preempt or its
+    /// Report #2 behind the arm's acknowledged bump, or at a full registrant table ahead of that bump
+    /// ([`RecoveryStatus::refuse`]). A restart's plain recorded-holder hold reads kind `restart` and is none.
+    pub fn lineage_hold(&self) -> bool {
+        (self.kind, self.outcome, self.check, self.next)
+            == (
+                Some(RecoveryKind::Lineage),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::RecordedHolder),
+                Some(RecoveryNext::Hold),
             )
     }
 
@@ -1519,6 +1540,27 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         activated && self.recovery.refused_bump_hold() && *self == diagnostic
+    }
+
+    /// Whether this is the diagnostic entry of a restart that held in its lineage arm: the shape of
+    /// [`VolumeEntry::held_restart`] with the recovery part of [`Recovery::lineage_hold`]. Its tenure is
+    /// [`held_tenure`] of the `(g, owner, E)` the refusal names, where the shard record stands until a later write
+    /// moves it. Behind the arm's acknowledged bump that is the record the bump left, and its tenure names the session
+    /// the bump activated, under which no owner served. At a full registrant table, ahead of the bump, it is the
+    /// record the restart read, whose tenure names no session of the held incarnation and can equal the tenure of
+    /// the earlier session whose bump set `E`. [`VolumeEntry::decode`] holds no rule for this shape, so a reader that
+    /// keys a series or a join on an entry's tenure tells this entry apart by this predicate.
+    pub fn held_lineage(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let diagnostic = Self {
+            role: Some(RecordedRole::Owner),
+            tenure: self.tenure,
+            phase: Some(Phase::Held),
+            ended: Some(Ended::Held),
+            recovery: self.recovery,
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        activated && self.recovery.lineage_hold() && *self == diagnostic
     }
 
     /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops

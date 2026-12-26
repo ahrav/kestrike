@@ -5461,6 +5461,98 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
     );
 }
 
+/// [`VolumeEntry::held_lineage`] takes the entry `held_status` builds for a restart that held in its lineage arm,
+/// which is none of the other held shapes, and refuses each departure from it: a recovery part of another kind,
+/// check, next step or outcome, another role, phase or exit label, no tenure, and one more field present. The
+/// decoder holds no rule for the shape, so the entry with one more field present decodes as it was encoded, where
+/// the same departure from a bump hold's entry is refused.
+#[test]
+fn the_lineage_hold_predicate_takes_the_arm_s_own_hold_and_refuses_each_departure() {
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let held = crate::host::agent::tests::lineage_hold_final(&read, run)
+        .entry
+        .expect("the lineage hold's entry");
+    assert!(held.held_lineage() && held.recovery.lineage_hold());
+    assert!(!held.held_restart() && !held.held_unsent() && !held.held_load());
+    assert_eq!(
+        held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+        Ok(held)
+    );
+    let part = |recovery: Recovery| VolumeEntry { recovery, ..held };
+    let counted = VolumeEntry {
+        served: Some(0),
+        ..held
+    };
+    let departures = [
+        (
+            "kind",
+            part(Recovery {
+                kind: Some(RecoveryKind::Restart),
+                ..held.recovery
+            }),
+        ),
+        (
+            "check",
+            part(Recovery {
+                check: Some(RecoveryCheck::Unfenced),
+                ..held.recovery
+            }),
+        ),
+        (
+            "next",
+            part(Recovery {
+                next: Some(RecoveryNext::Stop),
+                ..held.recovery
+            }),
+        ),
+        (
+            "outcome",
+            part(Recovery {
+                outcome: Some(RecoveryOutcome::Running),
+                ..held.recovery
+            }),
+        ),
+        (
+            "role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+        (
+            "phase",
+            VolumeEntry {
+                phase: Some(Phase::Parked),
+                ..held
+            },
+        ),
+        (
+            "label",
+            VolumeEntry {
+                ended: Some(Ended::Refused),
+                ..held
+            },
+        ),
+        (
+            "tenure",
+            VolumeEntry {
+                tenure: None,
+                ..held
+            },
+        ),
+        ("served", counted),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.held_lineage(), "{name}");
+    }
+    assert_eq!(
+        VolumeEntry::decode(&entry_bytes(&counted)),
+        Ok(counted),
+        "the decoder holds no rule for the shape"
+    );
+}
+
 #[test]
 fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};

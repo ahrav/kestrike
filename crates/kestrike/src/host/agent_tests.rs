@@ -79,9 +79,10 @@ pub(super) fn early_credit() -> bool {
     EARLY_CREDIT.with(Cell::get)
 }
 
-/// The plant under which the final held entry of a restart whose bump was not sent, or of a bring-up held on a
-/// refused warm load, credits its owned role in the producer-missing gauge. The entry of a restart held after a bump
-/// whose reply is unknown, the shape `VolumeEntry::held_restart` names, stays uncredited under it.
+/// The plant under which the final held entry of a restart whose bump was not sent, of a restart that held in its
+/// lineage arm, or of a bring-up held on a refused warm load, credits its owned role in the producer-missing gauge.
+/// The entry of a restart held after a bump whose reply is unknown, the shape `VolumeEntry::held_restart` names,
+/// stays uncredited under it.
 pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
@@ -5103,13 +5104,17 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
 }
 
 /// `held_status` builds a final status only from a recovery status whose last attempt is a restart held after a
-/// bump whose reply is unknown, as `recover` leaves it: another exit, another bump error, an attempt that still
-/// runs, a completed attempt, an attempt of another kind, no attempt and a read at `E = 0` give none.
+/// bump whose reply is unknown or that was not sent, or one that held in its lineage arm's own hold, as `recover`
+/// leaves it: another exit, another bump error, an attempt that still runs, a completed attempt, a fresh attempt,
+/// no attempt and a read at `E = 0` give none. The arm's own hold is a refusal at its full-table check, its
+/// Register, its preempt or its Report #2 command, each of which reads kind `lineage`: every other
+/// recorded-holder hold keeps kind `restart` and gives none, a plain one, an `unfenced` one, a superseded arm, a
+/// failed reread and a Report #2 that shows the holder among them, and so does a hold at a device check.
 #[test]
 fn held_status_builds_only_the_held_restart_s_final_status() {
     use super::super::recover::held_status;
     use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
-    use crate::failover::restart::{Check, Refused};
+    use crate::failover::restart::{Check, Failed, Lineage, Refused};
     use crate::storage::store::StoreError;
     let read = record(1, OWN, None);
     let target = Target::of(&read);
@@ -5188,6 +5193,50 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
         },
     };
     assert_eq!(built(&unread, unknown), None);
+    let of = |check: Check| {
+        RecoveryRefusal::from(&Refused {
+            check,
+            flip: None,
+            recovery: Some(target),
+        })
+    };
+    let unreported = || Check::SecondReport(Failed(None));
+    let arm = [
+        Lineage::Full,
+        Lineage::Register(Failed(None)),
+        Lineage::Preempt(Failed(None)),
+        Lineage::Confirm(Box::new(unreported())),
+    ];
+    for step in arm {
+        let name = format!("{step:?}");
+        let status = built(&held, refused(running, of(Check::Lineage(step)))).expect(&name);
+        assert_eq!(
+            (status.phase, status.tenure, status.target, status.ended),
+            (Phase::Held, None, Some(target), Some(Ended::Held)),
+            "{name}"
+        );
+        let entry = status.entry.unwrap();
+        assert!(
+            entry.held_lineage() && !entry.held_restart() && !entry.held_unsent(),
+            "{name}"
+        );
+    }
+    let full = refused(running, of(Check::Lineage(Lineage::Full)));
+    assert_eq!(built(&Exit::Stopped, full), None, "another exit");
+    assert_eq!(built(&unread, full), None, "a full table read at E = 0");
+    let beside = [
+        Check::RecordedHolder,
+        Check::Unfenced,
+        Check::Lineage(Lineage::Superseded),
+        Check::Lineage(Lineage::Reread(StoreError::Unavailable)),
+        Check::Lineage(Lineage::Confirm(Box::new(Check::RecordedHolder))),
+        Check::FirstReport(Failed(None)),
+        unreported(),
+    ];
+    for check in beside {
+        let name = format!("{check:?}");
+        assert_eq!(built(&held, refused(running, of(check))), None, "{name}");
+    }
 }
 
 /// The control: a latch that seals only while its status is fresh drops the held restart's entry from the report

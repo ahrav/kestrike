@@ -334,8 +334,9 @@ pub struct Unbegun<'a, D: Disk> {
     /// parked status at the one role read of its own that it judges ([`incarnate`]).
     pub foreign: bool,
     /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
-    /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
-    /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
+    /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or held in
+    /// its lineage arm, or the status of a fresh acquisition's refusal that reruns
+    /// (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
     pub unheld: Option<Status>,
 }
@@ -346,7 +347,8 @@ pub struct Unbegun<'a, D: Disk> {
 /// incarnation's start in `recovery`, and with [`Announce::taken_us`] above zero the later ones bound the wait
 /// for the agent's take, which ends on that bound only as the clock's readings advance. A restart that
 /// [`recover`] ends held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent,
-/// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
+/// or held in its lineage arm, at a device command of the arm or at a full registrant table, hands its
+/// [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
 /// reading unwinds. A fresh acquisition whose sequence refuses with no retirement request and reruns hands over
 /// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
 /// [`recover`](mod@super::recover)). An end that hands no status over, a held one with none among them, reads the
@@ -1500,7 +1502,7 @@ pub enum Incarnated<S, L, Z, T> {
 /// bounds of `inputs` ([`Periods::within`]) are such a refused open too, ahead of [`begin`]: the incarnation ends
 /// with the fault [`UNWINDOWED`], publishes no `Starting` status, issues no store request, connects nothing and
 /// starts no lane, and its client and its transport return with no stop. A restart held behind its bump, of
-/// unknown reply or refused as unsent, and a fresh acquisition whose refusal reruns
+/// unknown reply or refused as unsent, or held in its lineage arm, and a fresh acquisition whose refusal reruns
 /// hand over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
 /// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
 /// in [`Ending::unpublished`].

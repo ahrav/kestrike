@@ -144,7 +144,7 @@
   {"case": "the_committed_store_outage_drill_reads_a_refused_bump_outside_the_report_and_names_a_held_restarts_ends",
    "document": "crates/kestrike/src/host/recover.rs",
    "region": [],
-   "in": ["(entry.held_restart() || unsent).then(|| Status {",
+   "in": ["(entry.held_restart() || unsent || entry.held_lineage()).then(|| Status {",
           "if shard.owner == holder.host {\n        return if shard.attempts > 0 {\n            Role::Restart"]},
   {"case": "the_committed_store_outage_drill_reads_a_refused_bump_outside_the_report_and_names_a_held_restarts_ends",
    "document": "crates/kestrike/src/failover/report.rs",

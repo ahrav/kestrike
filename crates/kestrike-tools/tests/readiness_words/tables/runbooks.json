@@ -948,7 +948,7 @@
    "in": ["(None, Some(recovery)) => Exit::Held { recovery },",
           "Coverage::Sequence => split(refused),\n        },\n        _ => split(refused),",
           "FenceRefused::Fence(Withdraw::Store(_) | Withdraw::NoPage { .. } | Withdraw::Unpaired)",
-          "(entry.held_restart() || unsent).then(|| Status {",
+          "(entry.held_restart() || unsent || entry.held_lineage()).then(|| Status {",
           "let unsent = recovery.unsent() && entry.held_unsent();"]},
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "crates/kestrike/src/failover/restart.rs",

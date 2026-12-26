@@ -62,7 +62,9 @@
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
-//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. So does the final status of a
+//!   restart that held in its lineage arm, which `held_status` builds as well: its entry stands at the tenure of
+//!   the shard record its refusal names. The latch clears on a later status of
 //!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
@@ -715,6 +717,7 @@ impl Agent {
                         && entry.phase != Some(Phase::Standby)
                         && !entry.held_restart()
                         && (held_credited || !entry.held_unsent())
+                        && (held_credited || !entry.held_lineage())
                         && (held_credited || !entry.held_load())
                         && !ended_early(entry)
                 })
@@ -756,7 +759,10 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && (entry.held_restart() || entry.held_unsent() || entry.held_load())
+                    && (entry.held_restart()
+                        || entry.held_unsent()
+                        || entry.held_lineage()
+                        || entry.held_load())
             }
             None if status.phase == Phase::Standby && entry.tenure.is_some() => {
                 entry.waiting_takeover()
@@ -776,7 +782,7 @@ impl Agent {
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
+    /// restart held behind its bump or in its lineage arm, or for a bring-up held on a refused warm load: phase `Held`
     /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
