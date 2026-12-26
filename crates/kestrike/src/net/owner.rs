@@ -3818,6 +3818,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit. Ahead of the pass, a request whose acquisition an earlier turn unwound in ends with the read admission's status, as a parked request does behind an unwound turn; its end empties the answer the reply ring still queues for it.
     fn wake(&mut self, now_us: u64) {
+        // A note that stands here was left by a turn that unwound inside the acquisition, which leaves the owner poisoned, so the admission refuses.
         if let Some(id) = self.waking.take()
             && let Err(status) = self.read_admission()
         {

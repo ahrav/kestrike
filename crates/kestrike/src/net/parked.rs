@@ -132,19 +132,28 @@
 //!   peer's pacing tokens in turn: a START, a fragment, a COMPLETE or an
 //!   ERROR of the peer that finds no token behind an answer is owed the
 //!   peer's next one. The answer that reaches that token first stands
-//!   aside, and the poll's reply rounds end where they come back to it, so
-//!   the poll's request frames take the token; a frame that the transport
+//!   aside, and the poll's reply rounds end where they come back to it:
+//!   each other peer's ring stages one reply at most behind it in that
+//!   poll, and a request frame that the poll's request round reaches
+//!   behind it takes the token; a frame that the transport
 //!   then leaves unsent is owed the token again. The answer stands aside
-//!   once: where no request frame takes the token in that poll, the answer
-//!   takes it in a later one. A request frame that finds no token behind
+//!   once: where the poll's request round reaches no frame of the peer
+//!   behind it, with none ready or with the batch or the shaper ending the
+//!   round first, the answer or a request frame takes the token in a later
+//!   poll, whichever that poll stages first. A request frame that finds no token behind
 //!   another request frame is owed nothing, so neither a transfer nor the
 //!   answers hold the other back for the transfer's length. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
 //!   caps what one poll can spend, therefore leaves a ready START or ERROR
-//!   of the same peer each second token and the answers the others; the
+//!   of the same peer each second token and the answers the others, where
+//!   the request round reaches that frame in the poll in which the answer
+//!   stands aside; the
 //!   retries ahead of the capped wait draw answers faster than one in each
-//!   capped wait. The bound that remains is the pacer's own. Where it
+//!   capped wait. Where the batch or the shaper ends that round ahead of
+//!   the frame, the answer can take the token in a later poll, and the
+//!   frame is then owed again where it finds none. Beyond that, the bound
+//!   that remains is the pacer's own. Where it
 //!   frees fewer tokens inside a reader's ladder than the peer's ready
 //!   request frames and its parked GETs' answers both need there, one of
 //!   them ends by its reader's wait on a healthy owner. A reply of another
@@ -293,8 +302,9 @@ pub struct ParkedReport {
     /// Parked GETs a wake visit ended: by the producer's terminal, the
     /// observation's or the acquisition's refusal, the read's refusal
     /// (`ForeignLease` before the acquisition or the read's own after it),
-    /// or the wake-time admission and deadline checks; and GETs a wake ended
-    /// behind a turn that unwound inside their acquisition.
+    /// or the wake-time admission and deadline checks; and GETs whose
+    /// acquisition a turn unwound in, each counted at the owner's next wake,
+    /// which ends the request unless it ended in between.
     pub ended: u64,
     /// Followers detached because their own request ended first.
     pub detached: u64,
@@ -796,7 +806,7 @@ impl<'s, P: Platform> Parked<'s, P> {
         self.end(id, End::Woke);
     }
 
-    /// Counts a visit that ended request `id` with `status`.
+    /// Counts a visit that ended request `id` with `status`, or the wake behind a turn that unwound inside `id`'s acquisition.
     #[cfg_attr(not(test), expect(unused_variables))]
     pub(super) fn ended(&mut self, id: RequestId, status: Status) {
         self.report.ended += 1;

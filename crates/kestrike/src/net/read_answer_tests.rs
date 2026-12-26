@@ -7,6 +7,7 @@ use super::requests::{RequestId, RequestTable};
 use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest};
 use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
 use super::served::Request;
+use super::session::Admitted;
 
 type Chunk = Box<[u8]>;
 
@@ -493,19 +494,25 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
     );
 }
 
-/// A core whose pacer holds one token for a peer and frees one in each
-/// millisecond, with a GET of four fragments of peer 0 admitted and its
-/// whole object delivered, so its START and its fragments stand ready.
-fn paced() -> (Core<Chunk>, Header) {
+/// A core of `peers` peers whose pacer holds one token for a peer and
+/// frees one in each millisecond.
+fn paced_among(peers: u16) -> Core<Chunk> {
     let config = ServeConfig {
         rate_per_sec: 1_000,
         burst: 1,
         max_wait_us: DEADLINE_US,
         ..CONFIG
     };
-    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
-    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
-        .expect("the core fits its budget");
+    let table = RequestTable::<Request<Chunk>>::new(4, peers, 2);
+    let budget = &mut EngineBudget::new(1 << 20);
+    Core::new(config, table, peers, 128, 0, 4, budget).expect("the core fits its budget")
+}
+
+/// [`paced_among`] two peers, with a GET of four fragments of peer 0
+/// admitted and its whole object delivered, so its START and its fragments
+/// stand ready.
+fn paced() -> (Core<Chunk>, Header) {
+    let mut core = paced_among(2);
     let request = asked(4);
     let id = admitted(&mut core, &request);
     deliver(&mut core, id, 4, 0..4, 0);
@@ -627,20 +634,37 @@ fn an_answer_stands_aside_once_for_a_frame_that_went_away() {
 }
 
 /// Another peer's reply staged behind an answer that stood aside brings no
-/// reply round back to that answer ahead of the request frames. Peers 0
-/// and 1 each have an answer queued at every poll, peer 0 has its GET's
-/// frames ready, and both pacers free their tokens in the same polls. The
-/// second poll starts at peer 0: its answer stands aside, peer 1's answer
-/// is staged behind it, and the START takes peer 0's token. Peer 0's
-/// tokens go to its answer and its request frames in turn, whatever peer 1
-/// sends. A core whose reply round came back to the answer would send it
-/// at the second poll and give the frames each third token.
+/// reply round back to that answer ahead of the request frames. Each of
+/// three peers has an answer queued at every poll, peers 0 and 1 have a
+/// GET's frames ready, and the pacers free their tokens in the same polls.
+/// The second poll starts at peer 0: the answers of peers 0 and 1 stand
+/// aside, peer 2's answer is staged behind them, the reply rounds end
+/// where they come back to peer 0, and each START takes its peer's token.
+/// The tokens of peers 0 and 1 go to their answers and their request
+/// frames in turn, whatever peer 2 sends. A core whose reply round came
+/// back to the answers would send both at the second poll; one that ended
+/// its rounds at the first answer that stood aside would send peer 2
+/// nothing there; and one that ended them at the last such answer would
+/// send peer 0's answer in the place of its START.
 #[test]
 fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside() {
-    let (mut core, _) = paced();
+    let mut core = paced_among(3);
+    for peer in 0..2 {
+        let from = Admitted {
+            peer: PeerId(peer),
+            ..session(4)
+        };
+        let GetOutcome::Read { id, .. } = core.get(from, &asked(4), 0) else {
+            panic!("premise: a new GET of peer {peer} starts a read");
+        };
+        core.read_started(id);
+        deliver(&mut core, id, 4, 0..4, 0);
+    }
     let mut polls = Vec::new();
     for poll in 0..4 {
-        let _ = (answer_of(&mut core, 0), answer_of(&mut core, 1));
+        for peer in 0..3 {
+            let _ = answer_of(&mut core, peer);
+        }
         let mut sent = Vec::new();
         core.poll(poll * 1_000, 64, |frames| {
             frames
@@ -649,16 +673,16 @@ fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside(
         });
         polls.push(sent);
     }
-    let answers = |first: u16| vec![(first, Kind::Parked), (1 - first, Kind::Parked)];
+    let answers = vec![(0, Kind::Parked), (1, Kind::Parked), (2, Kind::Parked)];
     assert_eq!(
         polls,
         [
-            answers(0),
-            vec![(1, Kind::Parked), (0, Kind::Start)],
-            answers(0),
-            vec![(1, Kind::Parked), (0, Kind::Data)],
+            answers.clone(),
+            vec![(2, Kind::Parked), (0, Kind::Start), (1, Kind::Start)],
+            answers,
+            vec![(2, Kind::Parked), (0, Kind::Data), (1, Kind::Data)],
         ],
-        "each poll's frames by peer: peer 0's answer and its request frames take its tokens in turn beside peer 1's answers"
+        "each poll's frames by peer: the answers and the request frames of peers 0 and 1 take their tokens in turn beside peer 2's answers"
     );
 }
 
@@ -693,5 +717,45 @@ fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
             [vec![(Kind::Error, 0)], vec![START], vec![PARKED]]
         ),
         "the refusal takes the token behind the first answer, the owed START the next, and the queued answer the one behind it"
+    );
+}
+
+/// A request frame that finds no token behind a reply of another kind is
+/// owed nothing, also where an answer took the token ahead of that reply.
+/// The answer takes the first token while the GET has no frame ready, and
+/// a refusal takes the second. The GET's object then arrives and an
+/// answer is queued, and neither finds a token in that millisecond. The
+/// answer takes the third token and the START the fourth. A core whose
+/// refusal left the answer's mark standing would owe the START the third
+/// token and send it ahead of the answer.
+#[test]
+fn a_request_frame_that_finds_no_token_behind_a_refusal_is_owed_nothing() {
+    let mut core = paced_among(2);
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    let _ = parked_answer(&mut core);
+    let first = sent(&mut core, 0);
+    let conflicting = Header {
+        key: [8; 32],
+        ..request
+    };
+    let refused = core.get(session(4), &conflicting, 0);
+    let second = sent(&mut core, 1_000);
+    deliver(&mut core, id, 4, 0..4, 1_000);
+    let queued = parked_answer(&mut core);
+    let polls = [1_000, 2_000, 3_000].map(|now| sent(&mut core, now));
+    assert!(
+        matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+            && queued == Answer::Queued,
+        "premise: the ring queues a refusal and, behind its send, an answer: {refused:?}, {queued:?}"
+    );
+    assert_eq!(
+        (first, second, polls),
+        (
+            vec![PARKED],
+            vec![(Kind::Error, 0)],
+            [vec![], vec![PARKED], vec![START]]
+        ),
+        "behind the refusal's token neither the START nor the queued answer finds one, and the answer takes the next token ahead of the START, which was owed none"
     );
 }

@@ -15,8 +15,8 @@
 //! allocations while it answers; a reader that takes no PARKED frame; an
 //! owner that drains under a follower; a reader whose parked GETs fill
 //! its request share; a peer's miss and hit beside its parked GETs
-//! under a pacer that frees no more tokens than their answers take; and
-//! a wake whose acquisition unwinds.
+//! under a pacer that frees no more tokens than their answers take; a
+//! wake whose acquisition unwinds; and an unwind outside an acquisition.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -1142,7 +1142,7 @@ fn a_paced_wake() {
             "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
         );
         assert!(
-            sent[2..].iter().all(|sent| sent.request == hit),
+            sent.len() == 4 && sent[2..].iter().all(|sent| sent.request == hit),
             "the two tokens behind the START carry the other GET's frames and no further answer: {sent:?}"
         );
         assert_eq!(
@@ -1195,17 +1195,14 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// pacer, with the upload's last fragment supplied and the fill published:
 /// the owner's next turn wakes the request. With `each_turn`, a frame of
 /// the request arrives in every turn up to there, so an answer stands
-/// queued behind the pacer. Returns the request's wire ID and its deadline,
-/// 100 ms behind its first frame, as a turn.
-fn published_behind_a_parked_request(scene: &mut Scene<'_, '_>, each_turn: bool) -> (u64, u64) {
+/// queued behind the pacer. Returns the request's wire ID.
+fn published_behind_a_parked_request(scene: &mut Scene<'_, '_>, each_turn: bool) -> u64 {
     let (put, object) = open_upload(scene);
     let at = own_request(scene);
-    let wait_ms = 100;
     let frame = |scene: &mut Scene<'_, '_>| Header {
-        remaining_ms: wait_ms,
+        remaining_ms: 100,
         ..scene.get(1, at, NAME)
     };
-    let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
     let first = frame(scene);
     scene.inject(1, &first);
     let sent = sent_in(scene, 30);
@@ -1229,23 +1226,22 @@ fn published_behind_a_parked_request(scene: &mut Scene<'_, '_>, each_turn: bool)
         scene.owner.put_report().published == published + 1 && parked(scene) == 1,
         "premise: the fill published and the wake has yet to visit its follower"
     );
-    (at, deadline)
+    at
 }
 
 /// One turn in which the next retain of a storage right unwinds, through
-/// the storage's hook on a retain's compare-exchange. Returns the frames
-/// the owner sent toward client 1 in the turn, or `None` where the turn
-/// unwound, and whether the hook ran.
-fn turn_unwinding_at_a_retain(scene: &mut Scene<'_, '_>) -> (Option<Vec<Header>>, bool) {
+/// the storage's hook on a retain's compare-exchange. Returns whether the
+/// turn unwound and whether the hook ran.
+fn turn_unwinding_at_a_retain(scene: &mut Scene<'_, '_>) -> (bool, bool) {
     INTERPOSE_BEFORE_RETAIN.with(|hook| {
         hook.set(Some(|_| {
             std::panic::resume_unwind(Box::new("the retain unwound"))
         }));
     });
-    let turned = std::panic::AssertUnwindSafe(|| sent_in(scene, 1));
-    let sent = std::panic::catch_unwind(turned).ok();
+    let turn = std::panic::AssertUnwindSafe(|| sent_in(scene, 1));
+    let unwound = std::panic::catch_unwind(turn).is_err();
     let fired = INTERPOSE_BEFORE_RETAIN.with(|hook| hook.take().is_none());
-    (sent, fired)
+    (unwound, fired)
 }
 
 /// A wake's acquisition that unwinds leaves no answer of its request
@@ -1257,41 +1253,42 @@ fn turn_unwinding_at_a_retain(scene: &mut Scene<'_, '_>) -> (Option<Vec<Header>>
 /// with the unwind, so the owner holds the request parked no longer and no
 /// read is bound to it. The owner's next turn ends the request with the
 /// status of its read admission behind an unwound turn, `OwnerUnavailable`,
-/// far ahead of its deadline, and the end empties the queued answer: a
+/// which no deadline gives, and the end empties the queued answer: a
 /// frame of the request that arrives in that turn draws no answer, and the
-/// one frame the owner sends for the request is that ERROR.
+/// one frame the owner sends for the request is that ERROR. The wake
+/// counts the request once among those it ended.
 #[test]
 fn an_acquisition_that_unwinds_leaves_no_answer_of_its_request_queued() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
-        let (at, deadline) = published_behind_a_parked_request(&mut scene, true);
+        let at = published_behind_a_parked_request(&mut scene, true);
         let before = scene.owner.report();
         let duplicate = scene.get(1, at, NAME);
         scene.inject(1, &duplicate);
-        let (sent, fired) = turn_unwinding_at_a_retain(&mut scene);
+        let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
         let (queued, shared, ..) = counts(&scene, &before);
         let table = scene.owner.parked_view();
         assert!(
-            sent.is_none()
+            unwound
                 && fired
                 && scene.owner.poisoned()
                 && (table.count, scene.owner.report().parked.woke) == (0, 0)
                 && queued + shared == 1,
-            "premise: the turn unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {}, hook fired {fired}, {} parked, {queued} queued and {shared} shared in the turn",
-            sent.is_none(),
+            "premise: the turn unwound inside the wake's acquisition, behind the take of the request's follower and ahead of its read, with the request's answer queued: unwound {unwound}, hook fired {fired}, {} parked, {queued} queued and {shared} shared in the turn",
             table.count
         );
         let before = scene.owner.report();
         let duplicate = scene.get(1, at, NAME);
         scene.inject(1, &duplicate);
         let behind = sent_in(&mut scene, 60);
-        assert!(
-            scene.turn + 100 < deadline,
-            "premise: the window ends far ahead of the request's deadline"
-        );
         assert_eq!(
             counts(&scene, &before),
             (0, 0, 0, 1),
             "a frame of the request behind the unwind draws no answer"
+        );
+        assert_eq!(
+            scene.owner.report().parked.ended - before.parked.ended,
+            1,
+            "the wakes behind the unwind count the request once among those a wake ended"
         );
         let named: Vec<_> = (behind.iter())
             .map(|sent| (sent.kind, sent.request, sent.status))
@@ -1311,11 +1308,14 @@ fn an_acquisition_that_unwinds_leaves_no_answer_of_its_request_queued() {
 /// woken request keeps its read: behind the unwind the owner goes on
 /// sending its START and fragments and no ERROR. An owner that kept its
 /// note of a woken request behind the acquisition's return would end that
-/// request at the unwind, as one whose acquisition unwound.
+/// request at the unwind, as one whose acquisition unwound. The other
+/// GET's frame arrives in the turn behind the wake's, where the retain of
+/// its lookup runs ahead of that turn's wake: a wake under an open
+/// admission takes the note whether or not the acquisition reset it.
 #[test]
 fn an_unwind_outside_an_acquisition_leaves_a_woken_request_reading() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
-        let (at, _) = published_behind_a_parked_request(&mut scene, false);
+        let at = published_behind_a_parked_request(&mut scene, false);
         let mut sent = Vec::new();
         for _ in 0..400 {
             if scene.owner.report().parked.woke == 1 {
@@ -1325,15 +1325,14 @@ fn an_unwind_outside_an_acquisition_leaves_a_woken_request_reading() {
         }
         let other = scene.get(1, request(3, 1), 1);
         scene.inject(1, &other);
-        let (turned, fired) = turn_unwinding_at_a_retain(&mut scene);
+        let (unwound, fired) = turn_unwinding_at_a_retain(&mut scene);
         assert!(
-            turned.is_none()
+            unwound
                 && fired
                 && scene.owner.poisoned()
                 && (parked(&scene), scene.owner.report().parked.woke) == (0, 1)
                 && sent.iter().all(|sent| sent.kind != Kind::Error),
-            "premise: the request woke and reads, and a later turn unwound in the lookup of another GET: unwound {}, hook fired {fired}, sent {sent:?}",
-            turned.is_none()
+            "premise: the request woke and reads, and a later turn unwound in the lookup of another GET: unwound {unwound}, hook fired {fired}, sent {sent:?}"
         );
         let behind = sent_in(&mut scene, 100);
         let of_request: Vec<_> = (behind.iter())
@@ -1365,10 +1364,10 @@ fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_pace
 /// frees a peer no more tokens in one capped retry wait than the GETs the
 /// peer may hold parked draw answers there, one each.
 fn limit_owner() -> OwnerConfig {
-    let capped_us = capped_us(&client_config(1).fetch);
+    let capped = capped_us(&client_config(1).fetch);
     OwnerConfig {
         serve: ServeConfig {
-            rate_per_sec: u64::from(OWNER.follow.peer_followers) * 1_000_000 / capped_us,
+            rate_per_sec: u64::from(OWNER.follow.peer_followers) * 1_000_000 / capped,
             burst: 1,
             ..OWNER.serve
         },
@@ -1427,8 +1426,13 @@ fn a_share_at_the_limit() {
                 OWNER.follow.peer_followers,
                 "premise: the peer holds parked GETs at its follower cap"
             );
-            let link =
-                |scene: &Scene<'_, '_>| [0, 1].map(|side| scene.nets[1].borrow().report(side));
+            // What each direction of the reader's link has dropped, by the link's own counts.
+            let link = |scene: &Scene<'_, '_>| {
+                [0, 1].map(|side| {
+                    let at = scene.nets[1].borrow().report(side);
+                    at.lost + at.full + at.missed + at.truncated + at.blocked + at.errors
+                })
+            };
             let carried = link(&scene);
             let before = scene.owner.report();
             let serve = scene.owner.serve_report();
@@ -1466,17 +1470,7 @@ fn a_share_at_the_limit() {
                 now.refused_by_status != serve.refused_by_status,
                 now.replays - serve.replays,
             );
-            // What the reader's link dropped in the window, by its own count in both directions.
-            let lost = [0, 1].map(|side| {
-                let (now, then) = (link(&scene)[side], carried[side]);
-                (now.lost + now.full + now.missed + now.truncated + now.blocked + now.errors)
-                    - (then.lost
-                        + then.full
-                        + then.missed
-                        + then.truncated
-                        + then.blocked
-                        + then.errors)
-            });
+            let lost = [0, 1].map(|side| link(&scene)[side] - carried[side]);
             assert!(
                 waiting == [None, None]
                     && parked(&scene) == 2
