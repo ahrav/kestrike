@@ -150,7 +150,7 @@
 //! With these a fill's record is serviced behind its fill, and maintenance evicts from a volume whose slots
 //! pass the floor while the tenure can record the removal. The module's cases hold both over a simulated
 //! device: an owner started from the plan's values publishes a PUT past its four fill records, and an owner
-//! started warm over ten residents under a plan of eight keys evicts four.
+//! started warm over ten residents under a plan of six keys evicts six.
 //!
 //! What the terms cost, and what stands open:
 //!
@@ -173,19 +173,18 @@
 //!   evict them, up to the storage's slots, which for a sizing of one extent are a slot for each key and the
 //!   spare's: a claim that finds no slot free is refused. An object under a lease is not evicted, and a tenure
 //!   whose journal stands at its bound refuses each removal that needs a record, as the text on the delta region
-//!   says, until the tenure ends. A fresh
-//!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
-//!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
-//!   unrecorded change released, and the time from a pass's proof to the log's opening.
+//!   says, until the tenure ends. A fresh tenure ahead of its first publication records no removal and evicts,
+//!   but for two spans in which a capture pass holds the suffix required ahead of its opening, and a removal is
+//!   refused: a pass behind one that an unrecorded change released, and the time from a pass's proof to the
+//!   log's opening.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
 //!   placeable units lie under the mark, so every placement of such an object reads short of units while no
 //!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
 //!   that one object of the largest size the storage places can rest, where the free units beside it lie in
 //!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
 //!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
-//!   refused with it. A sizing of one key or of two does not pass the cap and, where it reaches that check, is
-//!   refused by the storage's own validation of the free-slot floor, and one of no key by its validation of
-//!   the slot count.
+//!   refused with it. A sizing of no key, of one or of two does not pass the cap and, where it reaches that
+//!   check, is refused by the storage's own validation of the free-slot floor.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
@@ -441,10 +440,11 @@ fn layout(keys: u64, largest: u64, puts: u32) -> Result<Layout, String> {
 /// residents. A retired object keeps its slot until service returns its extent, and it charges a unit or more.
 /// The storage refuses every claim while the retired units stand at the retired allowance, which is `puts`
 /// charges of the largest object and so, for an object of one extent, at most those units: a claim that the
-/// allowance admits finds fewer retired objects than that. For an `object_bytes` of more extents the allowance
-/// is wider than those units, and the cap holds a row for each further extent of each key beside the spare.
-/// The count is the one the gated lab owner's sizing asks of its pool
-/// (`hardware_tests::gated::sizing::object_slots`), at the plan's cap and for an extent's largest charge.
+/// allowance admits finds fewer retired objects charged to it than that. The count leaves two things out. A
+/// retirement that parked on a busy pool gate holds its slot and charges the allowance only once service
+/// converts it. And for an `object_bytes` of more extents the allowance is wider than those units; the cap then
+/// holds a row for each further extent of each key, which is no bound of the allowance for few keys. A claim
+/// that finds no slot free is refused as storage pressure, as a claim at the allowance is.
 fn spare(puts: u32) -> u64 {
     let puts = u64::from(puts);
     puts * (EXTENT_CHARGE_LIMIT / IO_UNIT as u64) + puts + 1
@@ -981,7 +981,7 @@ impl Plan {
     /// Two plans of an equal layout differ in their keys where their largest objects, each with its metadata,
     /// span different extents, and with the body cap in every mark sized from it. The plan of fewer keys holds
     /// a higher free-slot floor, and its maintenance evicts toward its own count; a case of this module starts
-    /// one warm over the volume the other filled and holds its four evictions. Each eviction of such a start is
+    /// one warm over the volume the other filled and holds its six evictions. Each eviction of such a start is
     /// a change of the starting tenure and is recorded in its suffix, beside its PUTs and expiries, so a surplus
     /// that the delta region does not hold leaves the tenure at its journal's bound above its count. The
     /// module's text on the delta region says what a tenure at its bound refuses and what ends it; each tenure

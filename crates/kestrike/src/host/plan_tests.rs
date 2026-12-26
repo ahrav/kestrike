@@ -1412,16 +1412,15 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 /// the lab configuration and on a sizing of 4,098 object slots. A capture pass starts only on a pool of at most
 /// the policy's slot bound, under a side list that holds a pass's whole snapshot, so a policy sized for fewer
 /// slots than the plan's storage holds starts none; 3,967 keys of one extent hold an entry each beside the
-/// spare's 131, 4,098. The
-/// policy's bounds are written out for that sizing: a pass of at most the 4,098 entries the index admits, over
-/// the storage's 4,098 slots, with a side list of an entry and a word for each of them. An idle tenure's pass
-/// starts at the ceiling and walks 41 slots a turn, 29 turns over the lab's slots and 100 over the wider sizing's,
-/// then writes the one unit of its empty checkpoint and publishes it, so the record names the checkpoint inside
-/// the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named none by then is
-/// stopped, and the case fails for the checkpoint it does not name. The policy's pacing, the capture's headroom
-/// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset. A
-/// sizing of two entries a key holds the pass, the side list and the slot bound to the storage's slots and
-/// not to its keys and the spare.
+/// spare's 131, 4,098. The policy's bounds are written out for that sizing: a pass of at most the 4,098 entries
+/// the index admits, over the storage's 4,098 slots, with a side list of an entry and a word for each of them.
+/// An idle tenure's pass starts at the ceiling and walks 41 slots a turn, 29 turns over the lab's slots and 100
+/// over the wider sizing's, then writes the one unit of its empty checkpoint and publishes it, so the record
+/// names the checkpoint inside the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that
+/// has named none by then is stopped, and the case fails for the checkpoint it does not name. The policy's
+/// pacing, the capture's headroom and the roll cap are written out as well, and the two members the plan leaves
+/// to its caller stand unset. A sizing of two entries a key holds the pass, the side list and the slot bound to
+/// the storage's slots and not to its keys and the spare.
 #[test]
 fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start() {
     let wide = Config {
