@@ -195,9 +195,12 @@ on that finding in step 6 of the route describes the tree of 24 December alone.
 The diff put to the sitting carries these rows more, each in a frozen path this note or
 the other one already names:
 
-- `crates/kestrike-tools/src/hook/plan.rs` and `hook/reads.rs`: the record guard takes the
-  object of `refs/remotes/origin/main` as a bound only where the push's URL, the hook's
-  second argument, and the URL of `origin` both name this repository. A push to another
+- `crates/kestrike-tools/src/hook/plan.rs` and `hook/reads.rs`: where the push's URL, the
+  hook's second argument, names this repository, the ref line's remote commit is no bound
+  and the destination's remote-tracking refs name no commit, the record guard asks that
+  URL for `refs/heads/main` with `git ls-remote`, with no prompt and for at most ten
+  seconds, and takes the commit of the answer as a bound where this clone holds it. A
+  push to another
   repository keeps the bounds it had, so it still reads a record in a commit that the
   project's main branch holds. `.githooks/pre-push` hands the URL to the tool.
 - `crates/kestrike-tools/src/process.rs`: the read of `self/status` opens with

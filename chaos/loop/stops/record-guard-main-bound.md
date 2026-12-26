@@ -1,12 +1,13 @@
-# Stop: the record guard's bound for a destination with no tracking refs changes two frozen files of the hook, and the fifteen runs of record go stale
+# Stop: the record guard asks the destination for its main branch, in one joined change of frozen files, and the fifteen runs of record go stale
 
 Receipts of record, read at `ee9911ff55d23d10c8f964835995b029b70b3c50` on 2026-12-26.
 Request: name the run and receipt pairs a session may retire, fifteen pairs with 34
 receipts, for one make of those runs under new run ids behind the sitting that approves
-the change's diff. This note stands ahead of the commit that holds the change, as step 1
-of "When the receipts of record are made again" of `docs/agents/chaos.md` asks. The tip
-that holds this note holds no line of the change, and the contract check prints nothing
-on it and exits 0.
+the change's diff. This note was first filed ahead of the commit that holds the record
+guard's row, as step 1 of "When the receipts of record are made again" of
+`docs/agents/chaos.md` asks, at a tip that held no line of the change and on which the
+contract check printed nothing and exited 0. The head that holds these lines holds the
+whole joined change, which "The whole joined change" below lists file by file.
 
 ## The change
 
@@ -18,27 +19,31 @@ clone never fetched, leaves a new ref with no bound: the listing goes down to th
 commit, reads records that the project's main branch already holds, and
 refuses the first push of a branch that changes no record.
 
-Two files that `frozen_paths` of `chaos/project.yaml` lists change in code:
+The record guard's row changes two files that `frozen_paths` of `chaos/project.yaml`
+lists, in code:
 
 - `crates/kestrike-tools/src/hook/reads.rs`. The read of the object of
   `refs/remotes/origin/main`, which `sent_commits` makes for a clone whose `origin` names
   this repository, moves into one function, and `sent_commits` calls it. Its bounds stay
   as they are. The comparison of a URL with this repository's moves into one function
-  too, which reads the push's URL for the plan, and the test of `origin`'s URL becomes
-  visible to the plan.
-- `crates/kestrike-tools/src/hook/plan.rs`, in `record_commits`. Where `origin` names this
-  repository and the push's URL, the hook's second argument, names it too, the listing
-  takes that object as one more bound, beside the line's remote commit and the
-  destination's remote-tracking refs. A record in a commit that the project's main branch
-  holds then refuses no push to the project, and a new record above that branch is read
-  as before. A push to another repository, by a URL or by a remote's name, keeps the
-  bounds it had: that repository may lack a commit the project's main branch holds, so
-  the guard still reads its records.
-
-Where the diff put to the sitting also carries one sentence of the doc comment of
-`spawned` in `crates/kestrike-tools/src/process.rs`, which names `spawned_hooked` as the
-start for settings that register a hook, that file is a third frozen path of the same
-digest and the same make; whether it does is settled ahead of the exact diff.
+  too, which reads the push's URL for the plan. A new function, `destination_main`, runs
+  `git ls-remote` on a URL for `refs/heads/main`, with `GIT_TERMINAL_PROMPT=0`, both
+  output streams on pipes and a wait of ten seconds, and returns the commit of the answer
+  where this clone holds it.
+- `crates/kestrike-tools/src/hook/plan.rs`, in `record_commits`. Where the push's URL,
+  the hook's second argument, names this repository, the ref line's remote commit is no
+  bound and the destination's remote-tracking refs name no commit, the listing asks
+  `destination_main` and takes its commit as one more bound, beside the line's remote
+  commit and the destination's remote-tracking refs. A record in a commit that the
+  destination's main branch holds then refuses no first push to the project, and a new
+  record above that branch is read as before. The bound is what the destination reports
+  at the push: this clone's `refs/remotes/origin/main` records a fetch from whatever
+  `origin` named then, and it bounds the guard as a remote-tracking ref of the
+  destination alone. A destination that gives no answer in the wait, and a commit this
+  clone lacks, give no bound, and the guard then reads the tip's whole history. A push to
+  another repository, by a URL or by a remote's name, asks nothing and keeps the bounds
+  it had: that repository may lack a commit the project's main branch holds, so the guard
+  still reads its records.
 
 Two more frozen files change in cases alone:
 `crates/kestrike-tools/src/chaos_harness/stopper_tests.rs` and
@@ -90,7 +95,10 @@ out again after the read, it exits 1 with 44 lines: 34 `stale-receipt`, and
 `ks-bound-record-passes-its-checks`, `ks-no-fill-admitted-after-close`,
 `ks-required-events-reached` and `ks-ordering-controls-caught`, whose live and control
 receipts are among the stale ones. The digests cover the files' bytes, so the change
-itself gives the same lines.
+itself gives the same lines. On the tree that holds the whole joined change the check
+exits 1 with 59 lines: the same 34 `stale-receipt`, five `witness-missing` and five
+`control-missing`, and 15 `row-changed-after-run`, one for each run, which the ledger
+texts of the carrier's note bring.
 
 ## The route
 
@@ -120,8 +128,9 @@ sitting has approved, and no tip that holds a stale receipt is pushed.
 
 ## Recommendation
 
-Option 1. The guard then reads the records of the commits a push to the project adds
-above the project's main branch, a push to another repository keeps its bounds, and every
+Option 1. The guard then reads the records of the commits a first push to the project
+adds above the main branch that the destination reports, a push to another repository
+keeps its bounds, and every
 other line, bound and refusal of
 the hook stays as it is. The diff is the sitting's to approve, and the fifteen pairs are
 the owner's to name for retirement, or the named delegate's. Filing this note retires no
@@ -163,9 +172,36 @@ The second row changes files of `CHAOS_DIRECTORIES` of
 `crates/kestrike-tools/build.rs`, as the record guard's row changes files of `CHAOS_FILES`,
 so it makes the same 34 receipts stale and no other. No run of a scenario or of a probe
 starts from the changed tree before the sitting has approved, and no tip that holds a
-stale receipt is pushed. The doc sentence of `spawned` in
-`crates/kestrike-tools/src/process.rs` stays out of the diff, so that file is no part of
-it, and `crates/kestrike-tools/src/main.rs` is no part of it either.
+stale receipt is pushed. `crates/kestrike-tools/src/process.rs` is part of the joined
+diff: the rows of the carrier's review and the rows on the read of `self/status` and on
+`pidfd` change it, as the next section lists.
+
+## The whole joined change, added on 2026-12-26
+
+One exact diff over the paths of `frozen_paths` goes to the sitting. It holds the three
+rows above and the follow of the carrier's review rows, which
+`chaos/loop/stops/carrier-review-rows.md` states row by row, and it changes 21 files:
+
+| File | What changes |
+| --- | --- |
+| `chaos/project.yaml` | Items of `trusted_base`: the campaign's credential, the rule on `main`, the token's permissions, the ruling on `ks-no-fill-admitted-after-close` and the witness minimums |
+| `crates/kestrike-tools/src/hook/plan.rs`, `hook/reads.rs` | The record guard's bound, as "The change" states |
+| `hook/guard.rs`, `hook/mod.rs` | `unhosted`, which writes `<path>` and `<user>` into the copy of a refused sweep's standard error |
+| `chaos_harness/run.rs`, `chaos_harness/sweep.rs` | The copy of a refused sweep's standard error takes the record's path rewrite and `unhosted` |
+| `chaos_harness/run_tests.rs`, `sweep_tests.rs`, `stopper_tests.rs`, `reach_tests.rs` | Cases, outside each digest |
+| `process.rs` | The read of `self/status` opens without blocking and refuses an entry that is no regular file; `pidfd` returns an error for a returned 0; `sent_own` and `received` carry a child's process descriptor; `stop_opened` returns the typed `Unstopped` |
+| `fixtures/quint.rs`, `fixtures/write.rs` | The pooled start's report by a process descriptor, the stop of a child that reached no worker, a lost starter thread's report of its child, and the serial writer's two refusals |
+| `scripts/tool.sh` | A refusal's status, the launcher's functions kept out of the binary's environment, a closed `--build` descriptor, the link test of a fresh-build path without its trailing slashes, the build's own last line beside Cargo's exit 0, and the refusal of a fresh-build path that ends in a dot component |
+| `chaos_judges/core/judge.rs`, `chaos_judges/core/decode.rs`, `chaos_contract/projection.rs`, `hook/table.rs`, `tools/chaos_validate_contract.rs` | Comments alone |
+| `chaos_judges/core/run_record_tests.rs` | One doc line of a case's constant, outside each digest |
+
+Each path of the table that names no directory of the repository's top stands under
+`crates/kestrike-tools/src/`. Of the
+functions the diff changes, the chaos tools call `process::pidfd`, through `started` of
+`chaos_harness/stopper.rs`, and the harness's copy of a refused sweep's standard error;
+the carrier's note says what holds of each. Every file of the table but
+`chaos/project.yaml` and the case files is hashed into each chaos tool's build digest, so
+the joined change makes the 34 receipts of the fifteen `-1225` runs stale and no other.
 
 ## The read behind the item on `main`'s rule, added on 2026-12-26
 
