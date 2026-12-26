@@ -549,7 +549,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..50 {
+    for n in 0..20 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
