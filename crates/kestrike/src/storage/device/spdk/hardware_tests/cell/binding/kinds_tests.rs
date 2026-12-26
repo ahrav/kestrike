@@ -942,7 +942,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     let measure = include_str!("../measure.rs");
     ordered(
         measure,
-        "\nfn measured(",
+        "\nunsafe fn measured(",
         &[
             concat!(
                 "if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {\n",
@@ -5049,7 +5049,7 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
-            "\nfn measure_command(",
+            "\nunsafe fn measure_command(",
             "command(var, &|binder| measuring(var, binder))",
         ),
         (

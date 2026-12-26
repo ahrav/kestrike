@@ -2723,7 +2723,7 @@ pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, Stri
 
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
-/// `taken` passes close-on-exec duplicates of `go` and `ready` to [`stepping`]. After validation, `taken` closes both originals; [`Step`] owns the duplicates.
+/// `taken` uses close-on-exec duplicates for the [`Step`] and leaves `go` and `ready` open.
 fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
@@ -2735,12 +2735,18 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
         return Err(SIDE.to_owned());
     };
     let ends = stepping((held_go, held_ready))?;
-    for fd in [go, ready] {
-        // SAFETY: The starter must transfer ownership of the original `fd` to the command and leave it open until `taken` closes it.
-        drop(unsafe { OwnedFd::from_raw_fd(fd) });
-    }
     Step::new(ends)
         .map_err(|error| format!("KESTRIKE_CELL_STEP: the gate's start: {:?}", error.kind()))
+}
+
+/// # Safety
+///
+/// `go` and `ready` are open descriptors, and the caller transfers sole ownership of both.
+pub(crate) unsafe fn handed_closed((go, ready): (i32, i32)) {
+    for fd in [go, ready] {
+        // SAFETY: the caller transfers sole ownership of the open descriptor `fd`.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+    }
 }
 
 pub(crate) const FREE_PAGES: &str = "/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages";
@@ -2897,15 +2903,25 @@ pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
+/// # Safety
+///
+/// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
+pub(crate) unsafe fn command(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    kind: Kind<'_>,
+) -> i32 {
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { binding::HeldLog::begin() };
-    let exit = queued(|| measured(var, kind));
+    // SAFETY: the caller of `command` transfers the ownership that `measured` requires.
+    let exit = queued(|| unsafe { measured(var, kind) });
     drop(held);
     exit
 }
 
-fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
+/// # Safety
+///
+/// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
+unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -2927,6 +2943,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         Err(reason) => return usage(&reason),
     };
     let host = Host::system();
+    if let Some(handed) = inputs.step {
+        // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
+        unsafe { handed_closed(handed) };
+    }
     // SAFETY: The `geteuid` contract permits an unconditional call.
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
@@ -3099,7 +3119,9 @@ fn measure() {
 
 pub(crate) fn run() -> ! {
     super::said::entered();
-    std::process::exit(command(&|name| std::env::var_os(name), &ebs));
+    // SAFETY: If `KESTRIKE_CELL_STEP` is set, the starter transfers sole ownership of the two descriptors it names to this process. `run` calls `command` once and exits.
+    let exit = unsafe { command(&|name| std::env::var_os(name), &ebs) };
+    std::process::exit(exit);
 }
 
 #[test]

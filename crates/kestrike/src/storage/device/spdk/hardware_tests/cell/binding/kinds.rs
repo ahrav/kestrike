@@ -1006,8 +1006,12 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
-fn measure_command(var: Var<'_>) -> i32 {
-    command(var, &|binder| measuring(var, binder))
+/// # Safety
+///
+/// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
+unsafe fn measure_command(var: Var<'_>) -> i32 {
+    // SAFETY: the caller of `measure_command` transfers the ownership that `command` requires.
+    unsafe { command(var, &|binder| measuring(var, binder)) }
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -1146,7 +1150,8 @@ fn measure() {
 fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
-    let status = measure_command(&|name| std::env::var_os(name));
+    // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
+    let status = unsafe { measure_command(&|name| std::env::var_os(name)) };
     std::process::exit(noted(status, "measure"));
 }
 

@@ -20963,7 +20963,7 @@ fn a_measure_command_s_failed_print_waits_behind_the_stop_mark_s_hold() {
     let finished = body("\npub(crate) fn finished(");
     assert_eq!(finished.matches("super::said::said(").count(), 1);
     assert_eq!(finished.matches("stderr").count(), 0, "{finished}");
-    let command = body("\nfn measured(");
+    let command = body("\nunsafe fn measured(");
     assert_eq!(command.matches(" finished(").count(), 0, "{command}");
     assert_eq!(command.matches(" finished_held(&sealed_in, ").count(), 1);
 }
@@ -20996,7 +20996,7 @@ fn the_measure_command_holds_native_lines_until_its_queue_is_written() {
                 }
                 None
             };
-            super::measure::command(&var, &|_| Err("the row names no kind".to_owned()))
+            unsafe { super::measure::command(&var, &|_| Err("the row names no kind".to_owned())) }
         });
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
@@ -21137,15 +21137,15 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
         let text = &source[source.find(from).unwrap()..];
         &text[..text.find("\n}\n").unwrap()]
     };
-    let command = body("\npub(crate) fn command(");
+    let command = body("\npub(crate) unsafe fn command(");
     let comment = |line: &&str| line.trim_start().starts_with("//");
     let code: Vec<&str> = command.lines().filter(|line| !comment(line)).collect();
     let whole = concat!(
-        "kind: Kind<'_>) -> i32 {\n    let held = unsafe { binding::HeldLog::begin() };\n",
-        "    let exit = queued(|| measured(var, kind));\n    drop(held);\n    exit",
+        "    kind: Kind<'_>,\n) -> i32 {\n    let held = unsafe { binding::HeldLog::begin() };\n",
+        "    let exit = queued(|| unsafe { measured(var, kind) });\n    drop(held);\n    exit",
     );
     assert!(code.join("\n").ends_with(whole), "{command}");
-    assert_eq!(command.lines().filter(comment).count(), 1, "{command}");
+    assert_eq!(command.lines().filter(comment).count(), 2, "{command}");
     let lines: Vec<&str> = command.lines().collect();
     let call = "    let held = unsafe { binding::HeldLog::begin() };";
     let at = lines.iter().position(|line| *line == call).unwrap();
@@ -21162,7 +21162,11 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
     let scoped = ") -> T {\n    let _said = super::said::Deferred::begin();\n    run()";
     assert!(queued.ends_with(scoped), "{queued}");
     assert_eq!(source.matches("measured(").count(), 2, "measure.rs");
-    assert_eq!(source.matches("\nfn measured(").count(), 1, "measure.rs");
+    assert_eq!(
+        source.matches("\nunsafe fn measured(").count(),
+        1,
+        "measure.rs"
+    );
     assert_eq!(source.matches("stderr").count(), 0, "measure.rs");
     let usage = body("\nfn usage(");
     let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\"));";

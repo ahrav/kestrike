@@ -5972,7 +5972,9 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
     let command = body("fn measured(");
     let gate = [
         concat!(
-            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
+            "lethost=Host::system();",
+            "ifletSome(handed)=inputs.step{unsafe{handed_closed(handed)};}",
+            "ifunsafe{libc::geteuid()}!=0",
             "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
             "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
             "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
@@ -6240,7 +6242,7 @@ fn the_measure_command_s_admission_holds_the_lifecycle_lock_or_refuses_ahead_of_
     assert_eq!(held(), Ok(()), "the lock ends with the returned file");
 
     let source = include_str!("measure.rs");
-    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &source[source.find("\nunsafe fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",

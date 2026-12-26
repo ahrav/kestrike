@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure::cell_checked;
+use super::measure::{cell_checked, handed_closed};
 use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
@@ -1416,10 +1416,8 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
 
     let mut changed = whole.clone();
     for _ in 0..2 {
-        let numbers = [
-            go.try_clone().unwrap().into_raw_fd(),
-            ready.try_clone().unwrap().into_raw_fd(),
-        ];
+        let ends = (go.try_clone().unwrap(), ready.try_clone().unwrap());
+        let numbers = [ends.0.as_raw_fd(), ends.1.as_raw_fd()];
         let handed = format!("{},{}", numbers[0], numbers[1]);
         changed.insert("KESTRIKE_CELL_STEP".to_owned(), handed);
         for number in numbers {
@@ -1431,6 +1429,14 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         let checked = checked.unwrap_or_else(|why| panic!("{why}"));
         assert!(checked.step.is_some());
         for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
+            assert!(
+                on_pipe.len() == 4 && on_pipe.contains(&number),
+                "{on_pipe:?}"
+            );
+        }
+        // SAFETY: `into_raw_fd` gives up the sole ownership of each open descriptor.
+        unsafe { handed_closed((ends.0.into_raw_fd(), ends.1.into_raw_fd())) };
+        for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
             assert!(!on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
@@ -1441,6 +1447,11 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
             }
         }
     }
+    let pair = format!("{go_fd},{ready_fd}");
+    let refused = refusal(&whole, &[("STEP", &pair), ("HUGEPAGES", "1")]);
+    let refused = refused.unwrap_or_default();
+    assert!(refused.starts_with("hugepages: "), "{refused}");
+    assert_eq!([held_on(&go).len(), held_on(&ready).len()], [2, 2]);
     drop(quiet);
     let (mut release, mut word, mut heard) = (release, word, [0u8; 1]);
     release.write_all(b"g").unwrap();

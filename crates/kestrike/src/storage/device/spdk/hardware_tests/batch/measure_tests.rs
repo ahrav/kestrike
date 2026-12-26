@@ -456,7 +456,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
-    let standing = body(STANDING, "\nfn measured(", end);
+    let standing = body(STANDING, "\nunsafe fn measured(", end);
     let own = body(OWN, "\npub(super) fn bound(", end);
     let calls = [
         "kind_gate(var,host,",
