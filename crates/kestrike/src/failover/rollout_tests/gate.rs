@@ -815,30 +815,29 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
 }
 
 #[test]
-fn a_measure_build_declares_writes_of_the_sealed_root_and_a_product_build_the_atomic_root_alone() {
+fn every_build_declares_writes_of_the_sealed_root_and_is_refused_beside_an_atomic_only_peer_in_both_orders()
+ {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let block = Family::RecoveryBlock;
-    let seals = cfg!(feature = "measure");
-    let declared = match seals {
-        true => Versions::both(atomic, sealed),
-        false => product_block(atomic, sealed),
-    };
-    assert_eq!(current.versions(block), declared);
+    assert_eq!(
+        current.versions(block),
+        Versions::both(atomic, sealed),
+        "a row that follows the feature `measure` declares the atomic root alone in a product build"
+    );
     let peer = with_row(current, block, Versions::one(atomic));
-    let beside = |refusal: fn(Family) -> FormatRefusal| match seals {
-        true => Err(refusal(block)),
-        false => Ok(()),
-    };
     assert_eq!(
         compatible(&current, &peer),
-        beside(FormatRefusal::TargetReads)
+        Err(FormatRefusal::TargetReads(block))
     );
     assert_eq!(
         compatible(&peer, &current),
-        beside(FormatRefusal::PresentReads)
+        Err(FormatRefusal::PresentReads(block))
     );
+    let landed = with_row(current, block, product_block(atomic, sealed));
+    assert_eq!(compatible(&current, &landed), Ok(()));
+    assert_eq!(compatible(&landed, &current), Ok(()));
 }
 
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
@@ -1097,7 +1096,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             _ => range,
         };
         let range = match family {
-            Family::RecoveryBlock if cfg!(feature = "measure") => reads,
+            Family::RecoveryBlock => reads,
             _ => range,
         };
         assert_eq!(
@@ -2107,8 +2106,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 4] = [
-        ("the listing failed", |_| None),
+    let cases: [(&str, Relist); 3] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -2129,6 +2127,16 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     for (case, relist) in cases {
         assert_refused_inventory(&standby_outcomes(None, relist, |_| {}), case);
     }
+    let (restart, transfer) = standby_outcomes(None, |_| None, |_| {});
+    assert_eq!(
+        (restart.state, restart.reason, &restart.admitted),
+        (State::Held, Some(Reason::ControlPlane), &Vec::new()),
+        "a listing that failed shows no standby of the host's own shards"
+    );
+    assert_eq!(
+        transfer.decisions,
+        [Decision::Refused(Reason::ControlPlane)]
+    );
 }
 
 /// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
@@ -2154,7 +2162,7 @@ fn a_retired_volume_of_an_omitted_shard_is_read_in_no_listing() {
         |world| world.entry(6).volume_state = Some(Deleted),
     ];
     for (at, spoil) in cases.into_iter().enumerate() {
-        let outcomes = standby_outcomes(None, |_| None, spoil);
+        let outcomes = standby_outcomes(None, rowless, spoil);
         assert_admitted(&outcomes, &format!("case {at}"));
     }
 }

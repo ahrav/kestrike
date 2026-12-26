@@ -480,11 +480,26 @@ pub(crate) mod closing {
         ] {
             node(&at(name), kind);
             let mut queue = watched(&at(name));
-            let answer = kept(&at(name), OsStr::new(NONE));
+            let (handed, taken) = std::sync::mpsc::channel();
+            let named = at(name);
+            std::thread::spawn(move || handed.send(kept(&named, OsStr::new(NONE))));
+            let answer = taken
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("the word waits at {name}"));
             ended.push((name, answer, opened(&mut queue)));
             expected.push((name, refused(&at(name), "it is no regular file"), false));
         }
         assert_eq!(ended, expected);
+    }
+
+    #[test]
+    fn a_file_name_that_holds_a_nul_byte_is_refused_with_the_open_s_sentence() {
+        use std::os::unix::ffi::OsStrExt;
+        let file = OsStr::from_bytes(b"log\0.txt");
+        assert_eq!(
+            kept(file, OsStr::new(ABC)),
+            refused(file, "file name contained an unexpected NUL byte")
+        );
     }
 
     #[test]

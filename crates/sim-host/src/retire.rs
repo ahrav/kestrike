@@ -29,8 +29,14 @@ pub const EXIT_DISPOSE_REFUSED: u8 = 12;
 pub const EXIT_DISPOSE_BUSY: u8 = 13;
 /// `campaign dispose` exited 4 (held).
 pub const EXIT_DISPOSE_HELD: u8 = 14;
+/// `retire` exits before `campaign dispose` when the listing's disposition
+/// count for the finding differs from the count the call names.
+pub const EXIT_HISTORY: u8 = 15;
 
 const DISPOSE_WAIT: Duration = Duration::from_secs(600);
+/// `LISTINGS_BOUND` caps total listing bytes per document. It equals the
+/// bound of one listing, so the first root of a call fits.
+const LISTINGS_BOUND: u64 = snapshot::OUTPUT_BOUND;
 
 /// The state directory `dir` after [`moved`] checked it for `build`.
 struct Moved {
@@ -145,6 +151,8 @@ impl Moved {
     fn dispose_args(&self, campaign: &str, finding: &str) -> Result<Vec<OsString>, String> {
         let (key, _) = self.retirable(campaign)?;
         let confirm = state::roots(&self.dir).join(key).join("confirm/state");
+        file::existing_private_dir(&confirm)
+            .map_err(|error| format!("{}: {error}", confirm.display()))?;
         Ok(vec![
             "dispose".into(),
             "--state".into(),
@@ -157,25 +165,62 @@ impl Moved {
             format!("the assignment moved to build {}", self.assigned).into(),
         ])
     }
+
+    fn history(&self, campaign: &str, finding: &str) -> Result<u64, String> {
+        let (key, _) = self.retirable(campaign)?;
+        let dir = state::roots(&self.dir).join(key);
+        let program = build::campaign(&self.dir, &self.build);
+        let (_, listing) = snapshot::listing(&program, &dir, 0, Halt::OnStop)?;
+        let (rows, _) = snapshot::arrays(&listing)
+            .ok_or("campaign findings printed no findings and release_blockers arrays")?;
+        let mut held = rows.iter().filter(|row| row["id"] == finding);
+        let (Some(row), None) = (held.next(), held.next()) else {
+            return Err(format!(
+                "the listing of root {key} holds no one row of finding {finding}"
+            ));
+        };
+        let entries = row["dispositions"].as_array().ok_or_else(|| {
+            format!("the listing of root {key} holds no dispositions of finding {finding}")
+        })?;
+        Ok(entries.len() as u64)
+    }
 }
 
 /// `listed` returns a per-root listing report and a completeness flag.
 /// `listed` retains a row for every root that [`Moved::roots`] returns,
 /// including a root whose confirmed count or listing fails: that row
 /// carries the error in the listing's place and clears the flag.
-fn listed(moved: &Moved) -> (Value, bool) {
+fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
     let program = build::campaign(&moved.dir, &moved.build);
     let mut complete = true;
+    let mut held: u64 = 0;
     let roots: Vec<Value> = moved
         .roots()
         .into_iter()
         .map(|(campaign, root)| {
             let dir = state::roots(&moved.dir).join(campaign);
-            let listing = snapshot::confirmed(&dir)
+            let past = |held: u64, phrase: &str| {
+                format!(
+                    "the listings of this call hold {held} bytes {phrase}, past their total of \
+                     {bound}: resolve the roots listed ahead of it and list again"
+                )
+            };
+            let listing = unstopped()
+                .and_then(|()| {
+                    if held > bound {
+                        Err(past(held, "ahead of this root"))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .and_then(|()| snapshot::confirmed(&dir))
                 .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop))
-                .and_then(|(_, listing)| {
-                    let shaped =
-                        listing["findings"].is_array() && listing["release_blockers"].is_array();
+                .and_then(|(bytes, listing)| {
+                    held = held.saturating_add(bytes.len() as u64);
+                    if held > bound {
+                        return Err(past(held, "with this root's"));
+                    }
+                    let shaped = snapshot::arrays(&listing).is_some();
                     shaped.then_some(listing).ok_or_else(|| {
                         "campaign findings printed no findings and release_blockers arrays"
                             .to_owned()
@@ -256,13 +301,34 @@ fn retire(
 ) -> Result<u8, String> {
     let moved = moved(&options.state, &options.build, instance)?;
     let Some(disposal) = &options.disposal else {
-        let (document, complete) = listed(&moved);
-        writeln!(out, "{document:#}").map_err(|error| format!("standard output: {error}"))?;
+        let (document, complete) = listed(&moved, LISTINGS_BOUND);
+        out.write_all(format!("{document:#}\n").as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|error| format!("standard output: {error}"))?;
         return Ok(if complete { EXIT_DONE } else { EXIT_UNLISTED });
     };
     let args = moved.dispose_args(&disposal.root, &disposal.finding)?;
+    unstopped()?;
+    let held = moved.history(&disposal.root, &disposal.finding)?;
+    if held != disposal.dispositions {
+        let _ = writeln!(
+            err,
+            "sim-host retire: finding {} of root {} holds {held} dispositions and the call names \
+             {}; no disposition was written",
+            disposal.finding, disposal.root, disposal.dispositions
+        );
+        return Ok(EXIT_HISTORY);
+    }
+    unstopped()?;
     let program = build::campaign(&moved.dir, &moved.build);
     Ok(disposed(&program, &args, out, err))
+}
+
+fn unstopped() -> Result<(), String> {
+    if signal::stopping() {
+        return Err("a stop was requested, so no command of the build was started".into());
+    }
+    Ok(())
 }
 
 pub fn run(options: &Retire) -> u8 {
@@ -270,17 +336,14 @@ pub fn run(options: &Retire) -> u8 {
         .map_err(|error| format!("signal handlers: {error}"))
         .and_then(|()| instance::instance_id())
         .and_then(|instance| {
-            retire(
-                options,
-                &instance,
-                &mut std::io::stdout(),
-                &mut std::io::stderr(),
-            )
+            let mut out =
+                crate::standard_output().map_err(|error| format!("standard output: {error}"))?;
+            retire(options, &instance, &mut out, &mut std::io::stderr())
         });
     match ended {
         Ok(code) => code,
         Err(refusal) => {
-            eprintln!("sim-host retire: {refusal}");
+            let _ = writeln!(std::io::stderr(), "sim-host retire: {refusal}");
             EXIT_REFUSED
         }
     }

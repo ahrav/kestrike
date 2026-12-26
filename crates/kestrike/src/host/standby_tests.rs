@@ -168,6 +168,7 @@ struct Standby<'t> {
     /// A witness the detector sends behind one the arm took: after each call of the source that takes a witness,
     /// the source holds what this returns.
     behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
+    sends: Option<&'t dyn Fn(u64) -> Option<Revalidated>>,
     /// The volume's recovery status as the run finds it; no attempt unless a case sets it.
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
@@ -210,6 +211,7 @@ fn standby<'t>(
         on_wait: None,
         window_us: 2 * super::duties::STATUS_US,
         behind: None,
+        sends: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
         step_us: 0,
@@ -314,7 +316,8 @@ fn stood(
                 passed
             },
             nominations: || {
-                let taken = pending.take();
+                let sent = || run.sends.and_then(|sends| sends(run.now.get()));
+                let taken = pending.take().or_else(sent);
                 if let (Some(_), Some(behind)) = (taken, run.behind) {
                     pending.set(behind());
                 }
@@ -558,6 +561,44 @@ fn a_takeover_at_the_mark_whose_owner_leaves_the_record_ahead_of_its_write_commi
 }
 
 #[test]
+fn a_raise_ahead_of_the_write_at_the_mark_refuses_it_and_the_next_role_read_takes_the_present_attempt()
+ {
+    let store = store(shard_record(), marked(with_c()));
+    let registry = own_holds();
+    let now = Cell::new(999);
+    let raised = ShardRecord {
+        attempts: shard_record().attempts + 1,
+        ..shard_record()
+    };
+    let armed = Cell::new(true);
+    let raises = || {
+        if armed.replace(false) {
+            rewrite(&store, |_| raised);
+        }
+    };
+    let stood = stood(
+        &store,
+        &Standby {
+            on_local: Some(&raises),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            if period == 2 {
+                assert_eq!(shard_now(&store), raised, "the first write commits nothing");
+                assert!(commands(&registry).is_empty());
+            }
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!((stood.exit, stood.periods), (None, 2));
+    assert_eq!(stood.recovery.attempts, Some(2));
+    assert_eq!(shard_now(&store), taken(&raised, c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
 fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_owner() {
     let named = |standby| ShardRecord {
         standby,
@@ -568,6 +609,20 @@ fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_
         ..shard_record()
     };
     let both = with_c_and_b();
+    let (spare, _) = shard_record().spare.expect("the fixture names a spare");
+    let elsewhere = ShardRecord {
+        active: spare,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Default::default(),
+        ..shard_record()
+    };
+    let generation = elsewhere.generation.get() + 1;
+    let flipped = ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+        ..elsewhere
+    };
     let rows = [
         (
             "no enrolled pair",
@@ -583,6 +638,13 @@ fn a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_
             c_host(),
         ),
         ("a mark of an earlier owner", behind, both, c_host()),
+        ("a mark on another volume", elsewhere, with_c(), c_host()),
+        (
+            "a mark of the generation before",
+            flipped,
+            with_c(),
+            c_host(),
+        ),
     ];
     for (row, record, volume, host) in rows {
         let store = store(record, marked(volume));
@@ -3634,4 +3696,74 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
     let refused = (Some(RecoveryOutcome::Refused), unfenced, Some(2));
     assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
     assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
+}
+
+#[test]
+fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_local_reads() {
+    const WINDOW_US: u64 = 1_000_000;
+    let silent_us = crate::failover::zone_loop::tests::config::bounds().silent_us();
+    let mut oldest = Vec::new();
+    for windows in 1..=6 {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let link = super::Link::default();
+        let now = Cell::new(0);
+        let (taken, held) = (Cell::new(0), Cell::new(None));
+        let ages = RefCell::new(Vec::new());
+        let sends = |at: u64| {
+            let window = at / WINDOW_US;
+            if window <= taken.get() {
+                return None;
+            }
+            taken.set(window);
+            let until_us = at + WINDOW_US;
+            Some(Revalidated {
+                until_us,
+                ..witness
+            })
+        };
+        let published = |bound: u64| {
+            held.set(link.status.take().or(held.get()));
+            let at = now.get() + bound;
+            let age = held.get().and_then(|status: super::Status| {
+                let entry = status.entry.filter(|entry| entry.waiting_takeover())?;
+                let refused = entry.recovery.check == Some(RecoveryCheck::Unfenced);
+                refused.then_some(entry.recovery.age_us? + at - status.sampled_us?)
+            });
+            ages.borrow_mut().extend(age);
+        };
+        let slow = || {
+            for _ in 0..10 * windows {
+                published(0);
+                now.set(now.get() + WINDOW_US / 10);
+            }
+        };
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(&link),
+                slices: 5,
+                window_us: WINDOW_US,
+                on_wait: Some(&published),
+                on_local: Some(&slow),
+                sends: Some(&sends),
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |_, stop| {
+                stop.store(now.get() > 60 * WINDOW_US, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped), "reads of {windows}");
+        let ages = ages.into_inner();
+        oldest.push(ages.into_iter().max().expect("a published refusal"));
+    }
+    let expected: Vec<u64> = (1..=6).map(|reads| (2 * reads + 1) * WINDOW_US).collect();
+    assert_eq!(
+        oldest, expected,
+        "the oldest age of a published status by the length of a read"
+    );
+    assert!(oldest.iter().all(|&age| age < silent_us));
 }
