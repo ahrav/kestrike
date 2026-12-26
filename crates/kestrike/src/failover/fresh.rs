@@ -1,5 +1,5 @@
 //! Fresh acquisition brings a new owner to the fencing boundary (FB) on the pre-attached spare a flip made its shard's
-//! active volume, then activates the tenure there. [`Fresh::run`] orders its effects in this sequence and refuses at
+//! active volume, then activates the tenure there. `Fresh::run` orders its effects in this sequence and refuses at
 //! the first failed check: the record and listing checks, which end with the fencing's own judgment of the shard
 //! record's page cap (`Fencing::page_bytes`); the local record and the enrollment of its pair in the volume record,
 //! both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an acknowledgment; the host ID,
@@ -19,7 +19,7 @@
 //!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
 //!   or write: where a caller made one, this host's own controller may have been reset and connected ahead of a
 //!   refusal. At `E > 0` the volume belongs to the restart sequence.
-//! - NoWriteBeforeFB: [`Fresh::run`] passes [`Device::write`] and [`Device::read`] the FB value minted by its own fresh Report.
+//! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::write`] and [`Device::read`].
 //! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
 //!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
 //!   activates `a = 4`.
@@ -50,13 +50,13 @@
 //!   for this host's attach, then the bump, then Register. A pair the volume record refuses requests the empty
 //!   spare's flip, and an enrollment write without an acknowledgment requests nothing; a rerun finds the enrolled
 //!   pair or writes it.
-//! - KEY-PER-ATTACH: [`Fresh::run`] hands [`LocalRecords::persist`] the one key the volume record admits for this
+//! - KEY-PER-ATTACH: `Fresh::run` passes [`LocalRecords::persist`] the one key the volume record admits for this
 //!   host's live attach, the key of the pair already recorded for it or else [`VolumeRecord::attach_key`]. On a key
-//!   mismatch, `persist` returns an error before [`Fresh::run`] writes to the local record, the volume record or the
+//!   mismatch, `persist` returns an error before `Fresh::run` writes to the local record, the volume record or the
 //!   device.
 //! - RetainedRefusal: a refusal from the activation write onward that requests a flip calls
 //!   [`LocalRecords::retain_refusal`], so the next restart refuses at its local-record step with `Local::Retained` and
-//!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before [`Fresh::run`] returns.
+//!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before `Fresh::run` returns.
 //!   Every other end of a run, the end of its process included, writes no retention. A failed retention refuses with
 //!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; when the removal
 //!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
@@ -67,8 +67,8 @@
 //!   tenure's authority, so a delayed write of a predecessor's activation record, or a torn activation unit, refuses
 //!   this attempt with no flip: `E = 1` sends the next start to the restart sequence on the same volume, and no
 //!   activation-unit content causes volume replacement.
-//! - OWNER-FENCED-BEFORE-STANDBY: [`Fresh::run`] fences its coverage pages only after `Fenced::fresh` accepts the
-//!   fresh Report. [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
+//! - OWNER-FENCED-BEFORE-STANDBY: `Fresh::run` fences its coverage pages only after `Fenced::fresh` accepts the fresh Report.
+//!   [`Reconciler::record_standby`](crate::failover::reconcile::Reconciler::record_standby) and
 //!   [`enroll_standby`](crate::failover::reconcile::enroll_standby) check page 0 for a fence of the shard record's
 //!   generation, so a standby registers only after that Report.
 
@@ -115,7 +115,7 @@ pub trait Device {
 /// The fresh path's local-record effects on the host's state directory.
 pub trait LocalRecords {
     /// Durably writes the local record for the holder's attachment under `key` at the shard record's attempt counter
-    /// `attempt`. [`Fresh::run`] bumps `E` only after `persist` succeeds. `key` is the one key the volume record
+    /// `attempt`. `Fresh::run` increments `E` only after `persist` succeeds. `key` is the one key the volume record
     /// admits for the holder's live attach: the key of the pair already recorded for it, or else
     /// [`VolumeRecord::attach_key`] (KEY-PER-ATTACH). An implementation returns [`AdmissionError::Key`], before any
     /// write, when the record it would write or keep carries another full key than `key`. If the attachment has a
@@ -185,7 +185,7 @@ pub enum Check {
         page: u16,
     },
     /// [`LocalRecords::retain_refusal`] failed with `error` for the refusal of `original`: a bump of unknown
-    /// outcome, or a check from the activation write onward that requests a flip. [`Fresh::run`] returns
+    /// outcome, or a check from the activation write onward that requests a flip. `Fresh::run` returns
     /// [`Check::Retention`] with the flip from `original`.
     Retention {
         original: Box<Check>,
@@ -394,7 +394,7 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,

@@ -398,7 +398,7 @@ impl Flipped {
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
 /// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
-/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// [`Client::bump_bound`], the standby for `Client::take_over`. Only these three methods produce [`Bumped`], each
 /// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
@@ -1354,7 +1354,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
     /// `target`, names no standby or another standby than `successor`, or holds `E = 0`, before
     /// [`StoreError::AttemptsExhausted`]; otherwise the errors of [`Client::bump`].
-    pub fn take_over(
+    pub(crate) fn take_over(
         &mut self,
         read: &Read<ShardRecord>,
         target: Target,

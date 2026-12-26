@@ -429,7 +429,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 
 /// The caller publishes the incarnation's `Starting` status before this call (STARTING-ORDER in [`super`]).
 ///
-/// Runs the sequence `role` names, once: [`Restart::run`] for [`Role::Restart`] and [`Fresh::run`] for
+/// Runs the sequence `role` names, once: `Restart::run` for [`Role::Restart`] and `Fresh::run` for
 /// [`Role::Fresh`], through `fencer`. The serving authority comes only from the sequence's success, through
 /// [`ServingAuthority::restarted`] or [`ServingAuthority::activated`] on `clock`, and the tenure takes the driver
 /// [`Fencer::release`] returns with the fencer's arena. A success whose fencer still holds a command ends
@@ -466,9 +466,6 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// the time of this incarnation's start on the owner's turn clock. A restart or fresh role starts one
 /// attempt of its kind at `now_us` before its sequence runs, and the call ends it as STATUS-FOLLOWS-SEQUENCE
 /// states; every other role leaves `recovery` as it is.
-///
-/// [`Restart::run`]: crate::failover::restart::Restart::run
-/// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
     _gate: &HostGate,
     (role, reached): (Role, Reached),
@@ -901,7 +898,7 @@ pub struct Signals<'w, W, N, T> {
 ///   wait or still unread in `signals.nominations`, waits for the first period whose role read shows the enrolled
 ///   pair.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
-/// - `Role::Standby`, when `signals.nominations` returns a witness that [`Takeover::nominated`] accepts at
+/// - `Role::Standby`, when `signals.nominations` returns a witness that `Takeover::nominated` accepts at
 ///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
 ///   the period's volume record. The run judges its later volume reads against those peers: a host whose attach
 ///   is recorded during the run with an entry that binds no instance and is still unenrolled at such a read refuses `Volume(Events)` with no flip
@@ -962,7 +959,6 @@ pub struct Signals<'w, W, N, T> {
 /// their own, and the unwind goes on with its own payload, past the wait's other values, which LENT-DROPS in
 /// [`super`] holds to a drop that does not unwind.
 ///
-/// [`Takeover::nominated`]: crate::failover::takeover::Takeover::nominated
 /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
 /// [`Takeover::next`]: crate::failover::takeover::Takeover::next
 #[expect(

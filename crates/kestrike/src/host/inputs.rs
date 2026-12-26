@@ -160,7 +160,7 @@ pub fn single_fresh(
     }
 }
 
-/// `None` under each refusal of [`Takeover::nominated`]: a witness of another shard, or one that expired.
+/// `takeover` returns `None` if the nomination witness names another shard or `now` is at or past its expiry.
 pub fn takeover<'a>(
     inputs: &Inputs,
     peers: &'a [Peer],

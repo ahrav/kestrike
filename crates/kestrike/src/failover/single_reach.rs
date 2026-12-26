@@ -247,7 +247,9 @@ pub struct Restart<'a> {
 }
 
 impl Restart<'_> {
-    /// ```
+    /// The compiler reports E0624 when another crate calls `Restart::run`:
+    ///
+    /// ```compile_fail,E0624
     /// use kestrike::failover::restart::LocalSource;
     /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
     /// use kestrike::storage::store::{Client, Store, WatermarkLog};
@@ -261,22 +263,7 @@ impl Restart<'_> {
     ///     let _ = restart.run(client, local, device);
     /// }
     /// ```
-    ///
-    /// ```compile_fail,E0277
-    /// use kestrike::failover::restart::LocalSource;
-    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
-    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
-    ///
-    /// fn run<S: Store, L: WatermarkLog>(
-    ///     restart: &Restart<'_>,
-    ///     client: &mut Client<S, L>,
-    ///     local: &impl LocalSource,
-    ///     device: &mut impl Device,
-    /// ) {
-    ///     let _ = restart.run(client, local, device);
-    /// }
-    /// ```
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &impl HoldSource,
@@ -507,7 +494,7 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         local: &mut impl HoldRecords,
