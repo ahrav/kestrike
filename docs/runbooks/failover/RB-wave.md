@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -1302,8 +1302,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   composition and the clock pass its start admission, which judges that composition and one reading of a
   clock reader opened for the next start: while the admission refuses, the owner starts no roll and asks again
   once per view period, so a `roll` on that flag stands until both pass or the tenure ends. The section of
-  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) takes the clock probe's
-  three reads ahead of any change of the configuration.
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) runs the clock probe and
+  judges its lines ahead of any change of the configuration.
   The `handoff-due` row of the deploy guide [RB-route-deploy](RB-route-deploy.md) tells an owner with no capture
   policy by its `entries.captures.refused`, which reads unavailable; no report field shows a missing roll cap.
   [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
@@ -1457,7 +1457,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   every `progress-unverified` read `Gate::host_moves` as well: a standing move shows that the gate withheld each
   copy it had yet to send while its view held no verified inventory, and shows nothing of a copy sent before the
   move stood; an owner that refuses a copy, `Busy` under a roll, `NotServing` or `LowSequence`, leaves no entry of it in its report, and the deploy phase sends the operation again under a new sequence once the resend interval has passed, while the record stands at the admitted tenure, no entry of the owner's report names the operation and the gate reads the action deliverable and holds no resume of it (`Deploy::resend`), so the halt shows that no verification was read inside the bound and proves the outcome of no copy),
-  `resumed-twice`.
+  `resumed-twice` (the action's owner resumed in place on its retry as well: open
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) ahead of any rollback,
+  since an owner whose duties hold the composition of its next start resumes a restart that its start admission
+  refuses, for a line of the next configuration or for the clock that the next start's reader reads, and that
+  section's first act tells the two apart; a refusal for the clock ends with no rollback of the release).
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
   an `Abandon`.
 - **Timeout:** none.
@@ -1530,7 +1534,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 - **Deviation:** the gate reads `Halted` again with the same reason: the cause still stands; return to step 5. It
   reads `resumed-twice`: the action's owner resumed in place again on its retry. The retry stays unreleased, so a
   `Resume` latches again (`Gate::tick`) and a `Rollback` of another release id is refused `busy` (`Gate::start`
-  in `failover/rollout/gate.rs`): abandon the retry by step 7 under its `resumed-twice` proof, then roll back.
+  in `failover/rollout/gate.rs`). Open
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) ahead of any rollback and
+  take its first act. Where that act names the clock, abandon the retry by step 7 under its `resumed-twice`
+  proof and roll nothing back: the release is sound, a rollback's restart would be refused on the same clock,
+  and that section states the way on behind the abandon. Where the act leads to the configuration, or the
+  owner's duties hold no composition of its next start, abandon the retry by step 7 under its `resumed-twice`
+  proof, then roll back.
   The gate halts `resumed-twice` for a handoff's retry too (`Gate::action_halt`), and a handoff belongs to no
   release (`Action::release`): there no release is at fault and no rollback follows. Its case ends at the abandon
   of the retry by step 7 and an approved `Resume` after it.

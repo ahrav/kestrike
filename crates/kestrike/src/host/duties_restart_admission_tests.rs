@@ -21,6 +21,7 @@ thread_local! {
     /// `NOW` holds the turn time the probe last saw and `CHECKS` the value of `NOW` at each `next_start` call.
     static NOW: Cell<u64> = const { Cell::new(0) };
     static CHECKS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    static CAP_US: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 struct Next {
@@ -88,11 +89,14 @@ fn composed_with(
                 .set(probe.drained.get() || turn.owner.draining().is_some());
         },
         || {
+            let cap = CAP_US.get().map(|cap| {
+                crate::failover::planned::Deadline::new(cap).expect("a request cap above zero")
+            });
             requested_with(
                 (warm(), request, deliver),
                 Answer::Commit,
                 Built::BOTH,
-                super::super::roll_tests::deadline(),
+                cap.unwrap_or(super::super::roll_tests::deadline()),
                 |slot| {
                     let duties = slot.as_mut().expect("the harness keeps its duties");
                     duties.set_composing(Box::new(Next {
@@ -763,6 +767,7 @@ fn a_next_clock_bound_below_the_width_of_the_next_start_s_reading_is_refused_whe
         reason: Some(ClockReason::Contract(ClockContractFailure::WidthExceeded)),
         width_ns: 2_000_000,
         bound_ns: 1_000_000,
+        waits: false,
     };
     assert_eq!(refused.stage(), "load");
     refused_before_any_drain(narrow_clock(), refused);
@@ -806,20 +811,21 @@ fn reason_of(reading: Reading) -> ClockReason {
     }
 }
 
-fn clocked(reading: Reading) -> StartRefusal {
+fn clock_refusal(reading: Reading, waits: bool) -> StartRefusal {
     StartRefusal::Clock {
         reason: Some(reason_of(reading)),
         width_ns: reading.latest - reading.earliest,
         bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
+        waits,
     }
 }
 
+fn clocked(reading: Reading) -> StartRefusal {
+    clock_refusal(reading, false)
+}
+
 fn awaited(reading: Reading) -> StartRefusal {
-    StartRefusal::Awaited {
-        reason: Some(reason_of(reading)),
-        width_ns: reading.latest - reading.earliest,
-        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
-    }
+    clock_refusal(reading, true)
 }
 
 fn read_as(reading: Reading, waits: bool) -> Composition {
@@ -928,7 +934,7 @@ fn a_requested_restart_waits_with_the_tenure_serving_while_a_clock_daemon_starte
     );
     assert!(!waited.drained.get(), "a drain began under the wait");
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 10_000, "{checks:?}");
+        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(kept.begun.get(), Some(0), "a drain begun inside the wait");
@@ -956,6 +962,35 @@ fn a_requested_restart_whose_reader_s_wait_ends_with_no_trusted_reading_resumes_
     assert_eq!(kept.refused.get(), Some(clocked(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, Some(Resume::Store));
     assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_requested_restart_whose_deadline_passes_under_an_awaited_reading_resumes_deadline_before_any_drain()
+ {
+    const CAP: u64 = 1_000_000;
+    let control = unrequested();
+    let (left, kept, waited, checks) = with_cell(&FILL_AFTER_RESUME, true, || {
+        with_cell(&CAP_US, Some(CAP), || {
+            let waits = read_as(UNSYNCHRONIZED, true);
+            waiting((restart_request, at_open), vec![waits], |_| {}, None)
+        })
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert!(checks.len() >= 2, "{checks:?}");
+    let asked = checks[checks.len() - 1] - checks[0];
+    assert!(asked < CAP, "the check ran past the deadline: {checks:?}");
+    assert!(waited.turns.get() > 0 && !waited.drained.get());
+    assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
+    assert_eq!(left.resumed, Some(Resume::Deadline));
+    let resumed = ExitStatus::Resumed(Resume::Deadline);
+    assert_eq!(left.status, Some(resumed));
+    assert_eq!(left.started, None, "the request's machine started");
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside the wait");
     assert!(left.admission_open && left.session_kept);
     assert_eq!(left.filled, Some(true));
     assert_eq!(left.exit, Exit::Stopped);
@@ -1009,7 +1044,7 @@ fn a_bound_roll_waits_under_an_awaited_reading_and_starts_in_the_same_tenure_onc
     );
     assert!(waited.turns.get() >= 200 && !waited.drained.get());
     for pair in checks[..3].windows(2) {
-        assert!(pair[1] - pair[0] >= 10_000, "{checks:?}");
+        assert!(pair[1] - pair[0] >= 100_000, "{checks:?}");
     }
     assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
     assert_eq!(left.resumed, None);

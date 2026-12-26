@@ -45,7 +45,9 @@ mod segment_v2_tests;
 
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;
-pub use clock::{ClockScale, PhysicalClock, Reading, StartReading, Trust, Untrusted};
+pub use clock::{
+    ClockScale, PhysicalClock, ProviderShape, Reading, StartReading, Trust, Untrusted,
+};
 pub use clock_record::{MAPPING_WAIT, inspect_writer};
 pub use clock_writer::{
     AUDITED_WRITERS, AuditedWriter, ClockWriter, RecordRefusal, WriterRecord, living_start,

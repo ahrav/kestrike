@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, Waiting, begin, dutied, incarnate,
-    settle, written,
+    Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Waiting, begin, dutied,
+    incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -1318,7 +1318,7 @@ fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_
     }
 }
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 10] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
@@ -1377,6 +1377,17 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
                 plain,
             ),
             capturing(),
+        ),
+        (
+            "next start: a request intake with no composition",
+            (
+                Serving {
+                    next_start: None,
+                    ..builder([false, false, true, true])
+                },
+                plain,
+            ),
+            builder([false, false, true, true]),
         ),
     ]
 }
@@ -3181,24 +3192,26 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 }
 
 #[test]
-fn a_request_intake_with_no_composition_of_the_next_start_refuses_the_duties() {
+fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
+    let judged = |serving: &Serving| {
+        let unlimited = EngineBudget::unlimited();
+        unserved(serving, &inputs().bounds(), unlimited, false)
+    };
     for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
             next_start: None,
             ..builder(mask)
         };
-        let refused = build(uncomposed, &mut EngineBudget::unlimited());
-        assert!(
-            matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("next start: ")),
-            "{mask:?}: {refused:?}"
-        );
+        let fault = Exit::Fault(UNCOMPOSED.to_owned());
+        assert_eq!(judged(&uncomposed), Some(fault), "{mask:?}");
+        assert_eq!(judged(&builder(mask)), None, "{mask:?}");
     }
-    // A roll cap builds with `next_start: None`: the request intake alone requires `next_start`.
     for mask in [[true, false, false, true], [true, true, false, true]] {
         let unplanned = Serving {
             next_start: None,
             ..builder(mask)
         };
+        assert_eq!(judged(&unplanned), None, "{mask:?}");
         let composes = build_at(unplanned, &mut EngineBudget::unlimited(), 0, |duties| {
             (duties.builders()[1], duties.composes())
         });

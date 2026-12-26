@@ -15,7 +15,7 @@ use super::super::placement::PlacementConfig;
 use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::portable::{
     ClockContractFailure, ClockInput, ClockOther, ClockReason, ClockScale, PhysicalClock,
-    ProviderCause, Reading, StartReading, Trust, Untrusted,
+    ProviderCause, ProviderShape, Reading, StartReading, Trust, Untrusted,
 };
 use super::super::publish_tests::PAGE;
 use super::super::recovery::{LoadCause, LoadRefusal, MetadataOutcome, session_at};
@@ -53,7 +53,7 @@ pub(crate) struct Composition {
     pub(crate) pools: Vec<PoolSpec>,
     pub(crate) depth: u16,
     pub(crate) tick: TickConfig,
-    pub(crate) clock: Box<dyn PhysicalClock>,
+    pub(crate) clock: ProviderShape,
     /// `serving` holds the factory of the start's serving clock and one clock it made.
     pub(crate) serving: (Serving, Box<dyn ServingClock>),
     pub(crate) arena_budget: EngineBudget,
@@ -121,7 +121,7 @@ impl Composition {
             pools,
             depth: DEPTH,
             tick: TICK,
-            clock: ScriptedClock::trusted(),
+            clock: ProviderShape::of(&*ScriptedClock::trusted()),
             serving: (zero_clock, zero_clock()),
             shaped: false,
             arena_budget: EngineBudget::new(usize::MAX),
@@ -163,7 +163,7 @@ impl Composition {
             buffers: buffer_config(&self.pools),
             depth: self.depth,
             tick: self.tick,
-            clock: &*self.clock,
+            clock: self.clock,
             serving_clock: &*self.serving.1,
             shaped: self.shaped,
             arena_budget: self.arena_budget,
@@ -337,7 +337,7 @@ fn attached_over<D: Disk>(
         storage,
         arena,
         disk,
-        clock_on(next.clock.scale()),
+        clock_on(next.clock.scale),
         authority,
         next.depth,
         next.tick,
@@ -413,7 +413,7 @@ fn loaded(composition: &Composition, written: &Written, reading: Reading) -> Loa
     let arena = arena_over(&composition.pools);
     let mut authority = authority(written, layout(), None).expect("the record names a checkpoint");
     authority.clock = (composition.serving.0)();
-    let (clock, script) = ScriptedClock::on(next.clock.scale());
+    let (clock, script) = ScriptedClock::on(next.clock.scale);
     script.queue(&[reading]);
     let (disk, control) = driver(written, next.queue_depth);
     let mut budget = next.budget;
@@ -752,14 +752,15 @@ fn a_clock_scale_other_than_the_serving_one_is_refused_where_its_own_attach_admi
     let (serving, next) = (ClockScale::UtcSmeared, ClockScale::UtcStepped);
     let both = Composition::fixture(POOLS, BUDGET).changed(|c| {
         c.storage.volume.clock.scale = next;
-        c.clock = clock_on(next);
+        c.clock = ProviderShape::of(&*clock_on(next));
     });
     assert_eq!(started(&both, &written), Ok(()));
     let refused = StartRefusal::Scale { serving, next };
     assert_eq!(admitted(&both, &written), Err(refused));
     assert_eq!(refused.stage(), "plan");
 
-    let provider = Composition::fixture(POOLS, BUDGET).changed(|c| c.clock = clock_on(next));
+    let provider = Composition::fixture(POOLS, BUDGET)
+        .changed(|c| c.clock = ProviderShape::of(&*clock_on(next)));
     let attach = StartRefusal::Attach(AttachError::ClockScale {
         provider: next,
         contract: serving,
@@ -1266,6 +1267,7 @@ fn a_clock_bound_below_the_width_of_the_start_s_own_reading_is_refused_by_the_lo
         reason: Some(width),
         width_ns: 2_000_000,
         bound_ns: 1_999_999,
+        waits: false,
     };
     assert_eq!(volume.admit_start(&below.start(), source), Err(refused));
     assert_eq!(refused.stage(), "load");
@@ -1308,6 +1310,7 @@ fn the_reading_of_the_start_s_own_reader_is_judged_and_the_serving_volume_s_read
         reason: Some(reason),
         width_ns: 0,
         bound_ns: 4_000_000,
+        waits: false,
     };
     assert_eq!(volume.admit_start(&stopped.start(), source), Err(refused));
 
@@ -1321,6 +1324,7 @@ fn the_reading_of_the_start_s_own_reader_is_judged_and_the_serving_volume_s_read
         reason: Some(ClockReason::MissingInput(ClockInput::Sample)),
         width_ns: 2_000_000,
         bound_ns: 4_000_000,
+        waits: false,
     };
     let unread = volume.admit_start(&unsampled.start(), source);
     assert_eq!(unread, Err(refused), "a reading with no sample ahead of it");
@@ -1347,10 +1351,11 @@ fn a_reading_that_the_start_s_own_wait_still_covers_is_answered_awaited() {
         (unsynchronized, provider(Untrusted::Unknown), 0),
         (wide, width, 5_000_000),
     ] {
-        let awaited = StartRefusal::Awaited {
+        let awaited = StartRefusal::Clock {
             reason: Some(reason),
             width_ns,
             bound_ns: 4_000_000,
+            waits: true,
         };
         let waiting = read_as(reading, true);
         assert_eq!(volume.admit_start(&waiting.start(), source), Err(awaited));
@@ -1359,6 +1364,7 @@ fn a_reading_that_the_start_s_own_wait_still_covers_is_answered_awaited() {
             reason: Some(reason),
             width_ns,
             bound_ns: 4_000_000,
+            waits: false,
         };
         let over = read_as(reading, false);
         assert_eq!(volume.admit_start(&over.start(), source), Err(ended));

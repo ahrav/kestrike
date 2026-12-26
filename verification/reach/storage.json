@@ -700,7 +700,6 @@
 {"enum":"storage::volume::fence::GateRefusal","variant":"DuplicateOwnRecord","sites":[["storage/volume/fence.rs","GateRefusal::from","path"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:sim-no-reservations"},
 {"enum":"storage::volume::fence::GateRefusal","variant":"NotHolder","sites":[["storage/volume/fence.rs","GateRefusal::from","path"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:sim-no-reservations"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Attach","sites":[["storage/volume/next_start.rs","Volume::admit_start","call"]],"state":"unmeasured"},
-{"enum":"storage::volume::next_start::StartRefusal","variant":"Awaited","sites":[["storage/volume/next_start.rs","clock_admits","struct"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Buffers","sites":[["storage/volume/next_start.rs","Volume::admit_start","value"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Chain","sites":[["storage/volume/next_start.rs","Volume::admit_start","call"]],"state":"unmeasured"},
 {"enum":"storage::volume::next_start::StartRefusal","variant":"Clock","sites":[["storage/volume/next_start.rs","clock_admits","struct"]],"state":"unmeasured"},
