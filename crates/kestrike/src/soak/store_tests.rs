@@ -5067,6 +5067,90 @@ fn a_join_over_a_log_below_a_live_client_s_marks_is_refused_with_every_file_as_i
 }
 
 #[test]
+fn a_join_refused_ahead_of_its_write_leaves_the_live_client_and_the_next_join_running() {
+    use crate::storage::store::OWNER_ERRNO;
+    let mut seen = Vec::new();
+    for case in ["failed lookup", "second link", "older log"] {
+        let state = state(&format!("shared-join-refused-{}", case.replace(' ', "-")));
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let store = state.join(STORE_DIR);
+        let (log, aside) = (store.join("watermark"), state.join("aside"));
+        let older = fs::read(&log).unwrap();
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        let (mut live, _) = gated_client(&lock).unwrap();
+        let read = live.read::<ShardRecord>(key).unwrap();
+        let bumped = read.version().next().unwrap();
+        live.bump(&read).map(drop).unwrap();
+        match case {
+            "failed lookup" => OWNER_ERRNO.set(Some(libc::EMFILE)),
+            "second link" => fs::hard_link(&log, &aside).unwrap(),
+            _ => {
+                fs::rename(&log, &aside).unwrap();
+                staged(&log, &older);
+            }
+        }
+        let refused = gated_client(&lock).map(drop).is_err();
+        assert_eq!(OWNER_ERRNO.take(), None, "{case}: the join took the errno");
+        match case {
+            "failed lookup" => {}
+            "second link" => fs::remove_file(&aside).unwrap(),
+            _ => fs::rename(&aside, &log).unwrap(),
+        }
+        let read = live.read::<ShardRecord>(key).map(|read| {
+            let above = read.version() > bumped;
+            (above, live.bump(&read).is_ok())
+        });
+        let joined = gated_client(&lock).map(drop);
+        drop(live);
+        drop(lock);
+        remove(&state);
+        seen.push((case, refused, read, joined));
+    }
+    let running = |case| (case, true, Ok((false, true)), Ok(()));
+    assert_eq!(
+        seen,
+        ["failed lookup", "second link", "older log"].map(running),
+        "a join whose lookup of the log's user fails, over a log with a second link, and over an older log: \
+         (whether it is refused; behind it the live client's read, as whether it lies above the client's own \
+         bump, and whether the client's next bump commits; the next join)"
+    );
+}
+
+#[test]
+fn a_join_writes_no_older_log_that_takes_the_name_behind_its_read() {
+    const OLDER: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let state = state("shared-join-replaced");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let log = state.join(STORE_DIR).join("watermark");
+    let older = state.join("older");
+    staged(&older, OLDER);
+    let stood = fs::metadata(&older).unwrap().ino();
+    let (live, _) = gated_client(&lock).unwrap();
+    let to = log.clone();
+    crate::storage::store::SIZED.set(Some(Box::new(move || fs::rename(&older, &to).unwrap())));
+    let joined = gated_client(&lock).map(drop).is_err();
+    let untaken = crate::storage::store::SIZED.take().is_some();
+    let kept = (
+        fs::metadata(&log).unwrap().ino() == stood,
+        fs::read(&log).unwrap() == OLDER,
+    );
+    drop(live);
+    drop(lock);
+    remove(&state);
+    assert!(
+        !untaken,
+        "premise: the older log took the name behind the join's first look"
+    );
+    assert_eq!(
+        (joined, kept),
+        (true, (true, true)),
+        "(whether the join is refused; whether the format 3 log at the name keeps its inode and its bytes)"
+    );
+}
+
+#[test]
 fn a_shared_client_s_raise_keeps_the_checkpoint_that_another_client_adopted() {
     use crate::failover::records::NamedCheckpoint;
     let state = state("shared-log-adopted");

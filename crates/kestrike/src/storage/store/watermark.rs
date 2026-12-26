@@ -1169,7 +1169,7 @@ impl FileLog {
     fn seen(&self, pinned: &File, owner: u32) -> io::Result<(Watermark, bool, u64)> {
         let file = crate::bind::reopened_regular(&self.name, pinned, false)
             .map_err(|error| Unloaded::read(error, false))?;
-        let bytes = own_bytes(&file, owner, || ())?;
+        let bytes = own_bytes(&file, owner, sized)?;
         let (mark, _, _, version) =
             Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         let read = crate::bind::past_pin("metadata read of the opened log");
@@ -1367,16 +1367,30 @@ impl WatermarkLog for FileLog {
     /// from its parent directory's. That check precedes the read and every write.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
+        let read = self.admitted()?;
+        self.finished(read)
+    }
+}
+
+/// `Admitted` holds a log file that passed the reload's read-only checks, together with the bytes and marks the
+/// reload read from that file.
+pub(crate) struct Admitted {
+    file: File,
+    bytes: Vec<u8>,
+    pub(crate) mark: Watermark,
+    slots: BTreeMap<Entry, usize>,
+    capacity: usize,
+    version: u16,
+    owner: u32,
+}
+
+impl FileLog {
+    pub(crate) fn admitted(&self) -> io::Result<Admitted> {
         let owner = owner()?;
         let file = (self.dir.regular_placed(&self.name, true))
             .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = own_bytes(&file, owner, || {
-            #[cfg(test)]
-            if let Some(change) = SIZED.take() {
-                change();
-            }
-        })?;
+        let bytes = own_bytes(&file, owner, sized)?;
         let (mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         #[cfg(test)]
@@ -1384,6 +1398,28 @@ impl WatermarkLog for FileLog {
             change();
         }
         unshared(&self.dir, &self.name, &file)?;
+        Ok(Admitted {
+            file,
+            bytes,
+            mark,
+            slots,
+            capacity,
+            version,
+            owner,
+        })
+    }
+
+    pub(crate) fn finished(&mut self, read: Admitted) -> io::Result<Watermark> {
+        self.table = None;
+        let Admitted {
+            file,
+            bytes,
+            mark,
+            slots,
+            capacity,
+            version,
+            owner,
+        } = read;
         let table = match version == FORMAT {
             true => {
                 file.write_all_at(&bytes, 0)?;
@@ -1515,6 +1551,13 @@ fn unconverted(error: io::Error) -> io::Error {
     }
 }
 
+fn sized() {
+    #[cfg(test)]
+    if let Some(change) = SIZED.take() {
+        change();
+    }
+}
+
 fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
     let (mut seen, mut shared, mut long) = (false, false, false);
     let read = read_log(file, |meta| {
@@ -1628,7 +1671,7 @@ fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Err
 thread_local! {
     pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
-    pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 

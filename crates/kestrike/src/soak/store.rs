@@ -108,6 +108,8 @@ use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, Vo
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
+#[cfg(any(test, feature = "measure"))]
+use crate::storage::store::Admitted;
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, Outcome, Refusal, Regression, Store,
     StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write, unshared,
@@ -1273,6 +1275,11 @@ impl HeldLog {
         self.log.seed()
     }
 
+    #[cfg(any(test, feature = "measure"))]
+    fn admitted(&self) -> io::Result<Admitted> {
+        self.log.admitted().map_err(|error| self.located(error))
+    }
+
     fn located(&self, error: io::Error) -> io::Error {
         match UnreadFormat::of(&error) {
             Some(cause) => {
@@ -1662,22 +1669,27 @@ impl SharedLog {
         }
     }
 
-    fn written<T>(&mut self, call: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
-        if std::mem::replace(&mut self.failed, true) {
-            return Err(io::Error::other(
+    fn standing(&self) -> io::Result<()> {
+        match self.failed {
+            true => Err(io::Error::other(
                 "an earlier write of the store's shared watermark log failed",
-            ));
+            )),
+            false => Ok(()),
         }
+    }
+
+    fn written<T>(&mut self, call: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        self.standing()?;
+        self.failed = true;
         let done = call(self)?;
         self.failed = false;
         Ok(done)
     }
 
     fn seed(&mut self) -> io::Result<()> {
-        self.written(|shared| {
-            shared.covered(&Watermark::default())?;
-            shared.log.seed()
-        })
+        self.standing()?;
+        self.covered(&Watermark::default())?;
+        self.written(|shared| shared.log.seed())
     }
 
     /// # Errors
@@ -1700,8 +1712,9 @@ impl WatermarkLog for SharedLog {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        self.standing()?;
+        self.covered(mark)?;
         self.written(|shared| {
-            shared.covered(mark)?;
             shared.marks = mark.clone();
             shared.log.record(mark)
         })
@@ -1715,11 +1728,11 @@ impl WatermarkLog for SharedLog {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
+        self.standing()?;
+        let read = self.log.admitted()?;
+        self.covered(&read.mark)?;
         self.written(|shared| {
-            // If the loaded watermark falls below `marks`, `reload` refuses the join before writing the log file.
-            shared.covered(&shared.log.load()?)?;
-            let mark = shared.log.reload()?;
-            shared.covered(&mark)?;
+            let mark = shared.log.log.finished(read)?;
             shared.marks = mark.clone();
             Ok(mark)
         })
