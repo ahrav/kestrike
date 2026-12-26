@@ -309,6 +309,17 @@ Pull requests and pushes to `main` run, in dependency order:
    has a record of that job cite a test of one of the four adds the test's
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
    missing name of each of the four.
+   A test that a record of that job cites and that one required target of
+   another crate lists, as the tools crate's `tools` target lists a case
+   of its own, is that target's test. The selector's declaration leaves it
+   out of the list of the target that names the job and refuses the
+   inventory where a second required target lists the test as well, and
+   `bash scripts/tool.sh verify-receipts admit` looks the test up in the
+   sources of the target that lists it. A change that has a record of
+   that job cite such a test adds the test's name to that target's entry
+   of the inventory and to `LISTED_BY_ANOTHER_CRATE` in
+   `crates/kestrike-tools/src/selector/other_crate_tests.rs`, which a case
+   of the selector's library holds to the tests the declaration left out.
 
    Check and clippy link no test binary, so the lane's eight build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
