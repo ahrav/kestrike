@@ -212,7 +212,7 @@
    "out": ["Bump"]},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "crates/kestrike/src/failover/restart.rs",
-   "region": [{"after": "pub fn run"}],
+   "region": [{"after": "pub(crate) fn run"}],
    "count": {"return Err(refuse(confirm(Check::RecordedHolder)));": 1, ".map_err(|refusal| refuse(confirm(Check::NotSole(refusal))))?;": 1}},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "crates/kestrike/src/storage/store/client.rs",

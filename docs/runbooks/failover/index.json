@@ -121,7 +121,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -156,7 +156,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -906,7 +906,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -1043,7 +1043,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -1118,7 +1118,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3477,7 +3477,7 @@
    "actions": [
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3487,7 +3487,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3651,7 +3651,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3726,7 +3726,7 @@
    "actions": [
     {
      "path": "crates/kestrike/src/failover/restart.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
@@ -3761,7 +3761,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/takeover.rs",
-     "symbol": "pub fn run",
+     "symbol": "pub(crate) fn run",
      "sha256": null
     },
     {
