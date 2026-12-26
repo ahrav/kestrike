@@ -298,27 +298,33 @@ pub(super) fn alone(arguments: &[String]) -> Result<(), String> {
     ))
 }
 
-/// Refuses a start of a case on the bound volume that is not [`alone`] on one test thread. A case runs this as
-/// its first statement, ahead of the binding step: it reads the process's arguments and nothing else, so a
-/// refused start has bound and attached nothing.
+/// The start of a case on the bound volume, in its one order. It refuses a start that is not [`alone`] on one
+/// test thread: ahead of that check it reads the process's arguments and nothing else, so a refused start has
+/// bound and attached nothing. It then runs `bind`, the case's binding step, and behind it blocks the file size
+/// signal on the case's thread, ahead of the side's record and of any attach: from there on a line past the
+/// file size limit is a refused write, which the record latches, and no signal, whose default action would end
+/// the process with the controller attached. The block stands behind the binding step, which takes the owner
+/// lock and starts the environment with nothing attached, so a signal there ends a process that holds no
+/// controller. Each case runs this as its first statement.
 ///
 /// # Panics
 ///
-/// With the refusal of [`alone`].
-pub(super) fn start_alone() {
+/// With the refusal of [`alone`], and where the thread's mask does not take the block.
+pub(super) fn start_alone<B>(bind: impl FnOnce() -> B) -> B {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Err(refusal) = alone(&arguments) {
         panic!("{refusal}");
     }
-}
-
-pub(super) fn holder() {
-    start_alone();
-    let (lock, env) = bound();
+    let bound = bind();
     assert!(
         connect::file_size_signal_blocked(),
         "the case blocks the file size signal on its thread"
     );
+    bound
+}
+
+pub(super) fn holder() {
+    let (lock, env) = start_alone(bound);
     let (pace, own, issuer) = (Wall(Instant::now()), pair(1), pair(2));
     let pairs = [("holder", own), ("issuer", issuer)];
     let mut side = open((Form::OtherKeys, "holder"), (own, limits()), &pace, &pairs);
@@ -346,12 +352,7 @@ pub(super) fn holder() {
 }
 
 pub(super) fn issuer() {
-    start_alone();
-    let (lock, env) = bound();
-    assert!(
-        connect::file_size_signal_blocked(),
-        "the case blocks the file size signal on its thread"
-    );
+    let (lock, env) = start_alone(bound);
     let (pace, own, holder) = (Wall(Instant::now()), pair(2), pair(1));
     let pairs = [("issuer", own), ("holder", holder)];
     let mut side = open((Form::OtherKeys, "issuer"), (own, limits()), &pace, &pairs);

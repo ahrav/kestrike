@@ -20,15 +20,13 @@ use crate::storage::ReservationLimits;
 use crate::storage::owner_fixture::TestPlatform;
 
 pub(in super::super) fn own_key() {
-    start_alone();
-    let (lock, mappings) = locked();
-    let host = Host::system();
-    let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
-    let (recorded, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert!(
-        connect::file_size_signal_blocked(),
-        "the case blocks the file size signal on its thread"
-    );
+    let (lock, recorded, env) = start_alone(|| {
+        let (lock, mappings) = locked();
+        let host = Host::system();
+        let behind = start_behind(|| recorded_pair(&lock, &host), || started(&mappings));
+        let (recorded, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+        (lock, recorded, env)
+    });
     let own = recorded.pair();
     let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let pace = Wall(Instant::now());

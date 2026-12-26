@@ -232,7 +232,7 @@ fn a_diagnostic_standard_error_refuses_is_dropped_and_the_bring_up_goes_on() {
 }
 
 /// Whether the calling thread blocks the file size signal.
-fn blocks_the_file_size_signal() -> bool {
+pub(super) fn blocks_the_file_size_signal() -> bool {
     let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: with a null new set, `pthread_sigmask` only writes the calling thread's mask into `mask`, which
     // `sigismember` then reads.

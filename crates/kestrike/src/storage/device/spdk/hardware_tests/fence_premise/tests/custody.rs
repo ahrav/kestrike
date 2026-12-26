@@ -1,6 +1,7 @@
 //! The stop's custody and the trial's credit, without hardware: what holds a case to its proven stop where an
 //! output refuses a line or takes none, and what keeps a trial that the fence did not cover alone from reading
-//! `counted`. The cases of a start that is not alone on one test thread, of a side's line that its output does
+//! `counted`. The cases of a start that is not alone on one test thread, of the start's block of the file size
+//! signal, of a side's line that its output does
 //! not take, of the stop's prints where standard error refuses them, of the holder's wait behind a meeting,
 //! of a meeting that holds a controller's event or another ending that the fence did not give, of such an
 //! ending on a write set up behind the meeting, and of a finish under a watchdog that expired.
@@ -19,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::{hex, piped};
 use super::super::LINE_BOUND;
-use super::super::cases::{alone, finish, holder, issuer, restart, say_refused};
+use super::super::cases::{alone, finish, holder, issuer, restart, say_refused, start_alone};
 use super::super::handoff::Handoff;
 use super::super::pace::Pace;
 use super::super::reading::Word;
@@ -28,6 +29,7 @@ use super::super::reserve::STEP;
 use super::super::session::{holding, pair, settle};
 use super::super::stamp::Form;
 use super::super::writer::Class;
+use super::bringup::blocks_the_file_size_signal;
 use super::refusals::at_descriptor_1;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
@@ -196,6 +198,34 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
             "{case}: a second name is refused"
         );
     }
+}
+
+/// The start of a case blocks the file size signal on the case's thread, behind its binding step. A child of
+/// its own, which the child helper starts alone on one test thread, takes the signal's block off its thread and
+/// runs the cases' one start with a stand-in for the binding step. The stand-in runs with the signal still
+/// unblocked, so the block stands behind the binding, and behind the start the thread blocks the signal: a
+/// line past the file size limit is from there on a refused write and no signal. A start that left the block
+/// out would return with the signal at its default action, under which such a line ends the process.
+#[test]
+fn the_start_of_a_case_blocks_the_file_size_signal_behind_its_binding_step() {
+    let name = "the_start_of_a_case_blocks_the_file_size_signal_behind_its_binding_step";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), DEADLINE, || {
+        let signal = crate::net::serving::only(libc::SIGXFSZ);
+        // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes the mask of
+        // this thread alone, which holds no pending signal.
+        let unblocked =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) };
+        assert_eq!(unblocked, 0);
+        let blocked_at_the_binding = start_alone(blocks_the_file_size_signal);
+        assert!(
+            !blocked_at_the_binding,
+            "the binding step runs ahead of the signal's block"
+        );
+        assert!(
+            blocks_the_file_size_signal(),
+            "the start left the signal blocked on the case's thread"
+        );
+    });
 }
 
 /// A pipe at its capacity whose reading end stays open and unread, and the count of bytes it holds: its writing

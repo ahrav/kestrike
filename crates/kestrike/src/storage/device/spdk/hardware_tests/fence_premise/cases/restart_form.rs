@@ -232,23 +232,21 @@ pub(in super::super) fn tapped(side: &Side<'_>, pace: &Wall, trial: &mut Trial, 
 }
 
 pub(in super::super) fn restart() {
-    start_alone();
-    let (lock, mappings) = locked();
-    let host = Host::system();
-    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let behind = start_behind(
-        || {
-            let recorded = recorded_pair(&lock, &host)?;
-            enrolled(recorded.record().clone(), limits)
-        },
-        || started(&mappings),
-    );
-    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
-    assert!(
-        connect::file_size_signal_blocked(),
-        "the case blocks the file size signal on its thread"
-    );
-    let own = enrolled.record.pair();
+    let (lock, host, enrolled, env) = start_alone(|| {
+        let (lock, mappings) = locked();
+        let host = Host::system();
+        let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+        let behind = start_behind(
+            || {
+                let recorded = recorded_pair(&lock, &host)?;
+                enrolled(recorded.record().clone(), limits)
+            },
+            || started(&mappings),
+        );
+        let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+        (lock, host, enrolled, env)
+    });
+    let (own, limits) = (enrolled.record.pair(), enrolled.limits);
     let pace = Wall(Instant::now());
     let names = (Form::Restart, "restart");
     let mut side = open(names, (own, limits), &pace, &[("own", own)]);
