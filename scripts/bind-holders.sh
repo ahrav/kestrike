@@ -36,9 +36,7 @@
 # `kestrike-bind` refuses each bind beside it as `rings-unread`, whichever volume the bind names. The tool
 # refuses as well beside a slot whose last part, behind its last `/`, is longer than 4,096 bytes, and the scan
 # prints no line for that slot: a pattern that counts a part's bytes costs thousands of times the scan's own for
-# each byte of a path another process chose. One run with GNU grep 3.8 over a slot's text of 256 KB, in parts of
-# 4,096 bytes, took 53 microseconds a byte with such a pattern and about 10 nanoseconds with the scan's. A
-# process can choose a file's name, so behind the mark of a
+# each byte of a path another process chose. A process can choose a file's name, so behind the mark of a
 # line of the scans by text each byte outside printable ASCII prints as `?`, each run of blanks prints as one
 # blank, and then the texts `device confirmed:`, `name match only:` and `no name shown:` print as
 # `device?confirmed:`, `name?match?only:` and `no?name?shown:`: no carriage return or escape sequence of a name
