@@ -191,7 +191,8 @@ fn refusal_beside(files: &[(&str, &str)]) -> Option<(String, usize, &'static str
 /// `local` at 7 would have the binder read a route of table 7 as the kernel's own entry of an address. A file
 /// that gives protocol 4 or scope 253 another name takes `static` or `link` out of `ip`'s table, which prints
 /// the built-in name before it reads the file and looks a word up behind it, so a replay of the recorded name
-/// would fail on every run.
+/// would fail on every run. A link whose target is gone is an entry that stands and cannot be read, as a listed
+/// drop-in file, as a kind's own file and as a drop-in directory: it is no absent entry.
 #[test]
 fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() {
     let number = "a number outside the form or its range";
@@ -299,6 +300,16 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         refusal(&looped),
         Some(("/etc/iproute2/rt_realms".to_owned(), 0, unread))
     );
+    for link in [
+        "etc/iproute2/rt_tables.d/site.conf",
+        "etc/iproute2/rt_scopes",
+        "usr/share/iproute2/rt_protos.d",
+    ] {
+        let gone = Fixture::new(4096);
+        fs::create_dir_all(gone.root.join(link).parent().unwrap()).unwrap();
+        symlink("gone", gone.root.join(link)).unwrap();
+        assert_eq!(refusal(&gone), Some((format!("/{link}"), 0, unread)));
+    }
 }
 
 /// The stock files, written in the stock form into each of the three directories, pass, and a bind and a
