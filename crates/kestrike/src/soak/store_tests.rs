@@ -5000,26 +5000,41 @@ fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
     };
     let created = two.create_shard(four).map(|read| read.version());
     let joined = gated_client(&lock).map(drop);
+    let loaded = raw.load().map(drop).map_err(|error| error.to_string());
+    let (shard, bytes) = (store.join("shard-1"), before["shard-1"].2.clone());
+    fs::write(&shard, b"cut").unwrap();
+    let over_a_cut_shard = gated_client(&lock).map(drop);
+    fs::write(&shard, bytes).unwrap();
     let kept = entries(&store) == before;
     drop((one, two, raw));
     let next = gated_client(&lock).map(drop);
     drop(lock);
     remove(&state);
+    let standing = "an earlier write of the store's shared watermark log failed";
     assert_eq!(
-        (failed, read, created, joined, kept, next),
+        (
+            failed,
+            read,
+            created,
+            (joined, loaded, over_a_cut_shard),
+            kept,
+            next
+        ),
         (
             vec![Err(StoreError::Log); 2],
             Err(StoreError::Unavailable),
             Err(StoreError::Refused(Refusal::Unsent)),
-            Err(
-                "soak watermark: an earlier write of the store's shared watermark log failed"
-                    .to_owned()
+            (
+                Err(format!("soak watermark: {standing}")),
+                Err(standing.to_owned()),
+                Err(format!("soak watermark: {standing}"))
             ),
             true,
             Ok(()),
         ),
         "(the reads whose raise failed; behind it another live client's read of a marked record and its \
-         create, and a join; whether every file of the store keeps its bytes; an open behind the last \
+         create, (a join, a load of the log through the shared handle, and a join over a shard record that does \
+         not load); whether every file of the store keeps its bytes; an open behind the last \
          client's end)"
     );
 }

@@ -1704,6 +1704,7 @@ impl SharedLog {
 #[cfg(any(test, feature = "measure"))]
 impl WatermarkLog for SharedLog {
     fn load(&self) -> io::Result<Watermark> {
+        self.standing()?;
         self.log.load()
     }
 
@@ -1764,8 +1765,10 @@ impl Shared {
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
             drop(values);
             let shared = Self(Some(value));
-            let first =
-                shared.with(|held| first_run(&held.store, &mut held.log, SharedLog::seed))?;
+            let first = shared.with(|held| {
+                held.log.standing().map_err(unopened)?;
+                first_run(&held.store, &mut held.log, SharedLog::seed)
+            })?;
             return Ok((shared, first));
         }
         let store = LocalStore::over(dir, owner).map_err(failed)?;
