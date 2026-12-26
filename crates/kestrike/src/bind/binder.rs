@@ -26,9 +26,10 @@
 //! [`private_state_dir`] and [`prepare_state_dir`] hand out no descriptor,
 //! and a caller that opens the path by name behind them relies on the
 //! rule's outcome instead: only root and the expected owner can change a
-//! name on the way. The walk's reads through `/proc/thread-self`, of a
-//! caller's user and of a level it makes, hold where `/proc` is the
-//! kernel's process file system.
+//! name on the way. A caller's read of its user as the owner of
+//! `/proc/thread-self`, and the walk's making of a level through
+//! `/proc/thread-self/fd`, hold where `/proc` is the kernel's process file
+//! system.
 //!
 //! THE RELEASE'S RECORD: a successful release reports, to its caller inside
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
@@ -410,7 +411,7 @@ pub fn shell_word(path: &Path) -> Option<String> {
 /// Checks that only root or `owner` can write `state_dir` or any directory
 /// on the way to it, or retarget a link on that way, so no other user can
 /// swap in a planted lock or mappings file between this check and the opens
-/// beneath the directory. The check is one walk, [`Trusted::walk`]: it
+/// beneath the directory. The check is one walk (`Trusted::walk`): it
 /// judges every entry the resolution of `state_dir` passes through, a link
 /// inside another link's text and the directories above it included, on a
 /// descriptor it holds, and judges none by its name. Each entry must stand

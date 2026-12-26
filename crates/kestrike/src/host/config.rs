@@ -60,9 +60,10 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
-    /// path's resolution reads: the first such path from `/` down, as the binder's walk of the file's parent
-    /// refuses it under the rule of [`private_state_dir`](crate::bind::private_state_dir).
+    /// The binder's walk of the file's parent refused an entry under the rule of
+    /// [`private_state_dir`](crate::bind::private_state_dir): the first entry from `/` down that another user
+    /// than root and the caller's can write or retarget, that stands on no local file system, or that the
+    /// walk can open no directory at, an absent entry and a regular file among them.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,

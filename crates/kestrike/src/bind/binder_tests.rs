@@ -3905,7 +3905,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     let exists = io::ErrorKind::AlreadyExists;
     assert_eq!(refused(&file, owner), (exists, file.clone(), Err(exists)));
     // The rule's check makes nothing and ends at a directory: a regular file is an entry it opens no
-    // directory at, whoever owns it.
+    // directory at, the expected owner's private file included.
     let ended = super::binder::Trusted::read(owner).unwrap().walk(&file);
     assert_eq!(
         ended

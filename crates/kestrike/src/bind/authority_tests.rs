@@ -7851,8 +7851,8 @@ fn the_rule_reads_the_calling_thread_s_user() {
 /// thread, `/proc/thread-self/fd/<n>`, byte for byte: for it the check walks the lock's saved canonical path.
 /// Each neighbor of that form is walked as given and refused at `/proc`, though all but the last two lead to
 /// the locked directory. A form told by its path's components would take the spelling with a `/` behind the
-/// number as the entry itself. The lock keeps the absolute form of the path it was given, which holds no
-/// doubled `/` and no `.`.
+/// number as the entry itself. The lock keeps the absolute form of the path it was given, which holds no `.`
+/// and no doubled `/` but a leading pair; that pair is no part of the form, and the check walks it as given.
 #[test]
 fn the_directory_check_takes_a_descriptor_s_own_entry_alone_as_no_path_to_walk() {
     use std::os::fd::AsRawFd;

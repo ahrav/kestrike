@@ -243,10 +243,10 @@ impl HeldDirectory {
         Path::new(ANCHOR).join(self.0.as_raw_fd().to_string())
     }
 
-    /// Whether `path` is, byte for byte, a path [`anchored`](Self::anchored) gives: the entry of one
-    /// descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. The kernel leads such
-    /// an entry to the descriptor's own directory, and no user's link or directory stands on the way. A
-    /// spelling with anything more, a trailing `/` or a doubled one among them, is no such path.
+    /// Whether `path` has, byte for byte, the form of a path [`anchored`](Self::anchored) gives: the entry of
+    /// one descriptor of the calling thread, [`ANCHOR`], one `/` and decimal digits alone. The kernel leads
+    /// such an entry to the descriptor's own directory, and no user's link or directory stands on the way. A
+    /// spelling with anything more, a trailing `/` or a doubled one among them, has no such form.
     pub(crate) fn anchors(path: &Path) -> bool {
         let spelled = path.as_os_str().as_bytes();
         let number = spelled
