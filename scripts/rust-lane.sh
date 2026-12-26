@@ -11,10 +11,17 @@
 [[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
 [[ :$SHELLOPTS: == *:posix:* ]] ||
   POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
-\unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
+\unset -f unset exit set shopt unalias printf readonly disown && \unalias -a || {
   { \unset -f printf; } 2> /dev/null &&
     \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
+}
+# The job table can hold jobs the startup file started, and `kill` rejects a job specification that matches two
+# jobs. `disown -a` clears the startup file's jobs before the lane starts its own, so the stop's job
+# specifications match the lane's jobs alone.
+disown -a || {
+  printf 'rust-lane.sh: `disown -a` fails, so a job the startup file left can match a job specification of the stop\n' >&2 || :
+  exit 2
 }
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -208,7 +215,8 @@ REGISTRY_TESTS=4
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
-# its lab module and, behind them, the cases of its word `run`.
+# its lab module and, behind them, the cases of its word `run` and then those of its words `supervise` and
+# `status`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -254,7 +262,16 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
   run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
   run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
-  run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal)
+  run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
+  supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
+  supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
+  supervise_tests::a_supervision_s_end_names_the_word_s_status
+  supervise_tests::a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record
+  supervise_tests::status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands
+  supervise_tests::supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start
+  supervise_tests::the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end
+  supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor
+  supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -342,6 +359,12 @@ MOUNT_CASE=(
   state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement
   state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step
   state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes
+  state::tests::an_open_under_a_covered_descriptor_directory_is_refused_for_a_path_that_reaches_another_directory
+  state::tests::a_recorded_watermark_is_found_in_the_held_directory_under_a_covered_descriptor_directory
+  state::tests::an_empty_state_directory_lists_no_entry_under_a_covered_descriptor_directory
+  state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
+  status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
+  status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -466,6 +489,8 @@ on_signal() {
       said+="${said:+$'\n'}rust-lane.sh: the ID $held that the shell holds for its job $job names no child of this shell: the lane sends no signal there"
     elif kill "-$signal" "$job" 2>/dev/null; then
       wait "$held" 2>/dev/null || [ "$?" -ne 125 ] || [ "$signal" != TERM ] || code=125
+    else
+      said+="${said:+$'\n'}rust-lane.sh: the signal $signal to the job $job, which the shell holds under the ID $held, failed: the lane waits for no end of that job"
     fi
   done
   if [ -n "$said" ]; then
@@ -965,8 +990,11 @@ judge() {
   exec {ended}<&-
   if [ "$waited" -gt 128 ]; then
     echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
-    kill -KILL '%?COPY' 2>/dev/null || true
-    wait "$copier" 2>/dev/null || true
+    if kill -KILL '%?COPY' 2>/dev/null; then
+      wait "$copier" 2>/dev/null || true
+    else
+      echo "judge: the signal KILL to the job %?COPY, which the shell holds under the ID $copier, failed: the lane waits for no end of that job" >&2
+    fi
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi

@@ -114,9 +114,9 @@ use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Gated, Inside, Tenured};
+use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
 use super::reading::{Attached, Owed};
-use crate::bind::FreshRecords;
+use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
     ACTIVATION_UNIT, FIRST_SLOT_UNIT, Layout, MAX_ROOT_UNIT, ROOT_UNITS,
@@ -1523,7 +1523,7 @@ impl Hold {
     /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
     /// and leaves the first slot's still to come.
     /// [`Hold::takes`] tells the other slot's write by the first slot's recorded start and length.
-    fn passed(&mut self, range: (u64, u32)) {
+    fn passed(&mut self, number: u64, range: (u64, u32)) {
         let start = range.0;
         if shaped(Instant::RootSlotWrite, range) {
             self.first_root.get_or_insert(range);
@@ -1533,23 +1533,25 @@ impl Hold {
         }
         let block = shaped(Instant::SuffixWrite, range)
             && placed(Instant::SuffixWrite, (self.delta, self.payload), range);
+        let end = start.saturating_add(u64::from(range.1));
+        let delta = start < self.payload && end > self.delta;
         if let Some(behind) = self.behind.as_mut() {
             behind.fed |= start >= self.payload;
             if block && behind.fed {
-                behind.blocks.push(range);
+                behind.blocks.push(number);
             }
-            behind.fed &= !block;
+            behind.fed &= !delta;
         }
     }
 
-    fn landed(&mut self, range: (u64, u32), whole: bool) {
+    fn landed(&mut self, number: u64, range: (u64, u32), whole: bool) {
         let regions = (self.delta, self.payload);
         let Some(behind) = self.behind.as_mut() else {
             return;
         };
         let slot = Instant::CheckpointWrite;
         behind.slotted |= whole && shaped(slot, range) && placed(slot, regions, range);
-        let Some(at) = behind.blocks.iter().position(|block| *block == range) else {
+        let Some(at) = behind.blocks.iter().position(|block| *block == number) else {
             return;
         };
         behind.blocks.swap_remove(at);
@@ -1568,9 +1570,10 @@ pub(crate) const PUBLICATION: &str = "publication";
 
 #[derive(Debug, Default)]
 struct Behind {
-    /// A payload write sets `fed`; the next one-unit write within the delta region clears `fed`.
+    /// A payload write sets `fed`; the next write that shares a byte with the delta region clears `fed`.
     fed: bool,
-    blocks: Vec<(u64, u32)>,
+    /// `landed` matches the `number` that `passed` stored in `blocks`.
+    blocks: Vec<u64>,
     published: u64,
     slotted: bool,
     captured: bool,
@@ -1624,18 +1627,21 @@ pub(crate) fn refuted(
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
     let mut hold = Hold::replaying(of, (delta, payload), None);
-    ahead.iter().any(|range| {
+    ahead.iter().enumerate().any(|(number, range)| {
         let named = hold.takes(*range);
-        hold.passed(*range);
+        hold.passed(number as u64, *range);
         named
     })
 }
 
+/// A write that a driver accepted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taken {
     pub(crate) range: (u64, u32),
     pub(crate) number: usize,
-    pub(crate) done: usize,
+    /// `done` counts `write` lines and `completed` lines, respectively, before this write's `completed`
+    /// line. `None` means the write has no `completed` line.
+    pub(crate) done: Option<(usize, usize)>,
     pub(crate) whole: bool,
 }
 
@@ -1645,29 +1651,27 @@ pub(crate) fn publications(
     taken: &[Taken],
     (held, bound): ((u64, u32), usize),
 ) -> Option<u64> {
-    if !placed(of.instant, regions, held) {
-        return None;
-    }
     let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
     let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
     for write in taken.iter().filter(|write| write.number < bound) {
-        events.push((write.number, true, write));
-        if write.done <= bound {
-            events.push((write.done, false, write));
+        events.push(((write.number, true, 0), write));
+        if let Some((place, order)) = write.done.filter(|(place, _)| *place <= bound) {
+            events.push(((place, false, order), write));
         }
     }
-    events.sort_by_key(|(place, submitted, _)| (*place, *submitted));
-    for (_, submitted, write) in events {
+    events.sort_by_key(|(at, _)| *at);
+    for ((_, submitted, _), write) in events {
+        let number = write.number as u64;
         if !submitted {
-            hold.landed(write.range, write.whole);
+            hold.landed(number, write.range, write.whole);
         } else if hold.takes(write.range) && !removes(of.instant) {
             return None;
         } else {
-            hold.passed(write.range);
+            hold.passed(number, write.range);
         }
     }
-    let published = hold.behind.map_or(0, |behind| behind.published);
-    (published > 0).then_some(published)
+    let published = hold.behind.as_ref().map_or(0, |behind| behind.published);
+    hold.takes(held).then_some(published)
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
@@ -1728,7 +1732,7 @@ const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept",
 /// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
 /// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
 /// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
-/// rule and the read share. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
+/// rule, the read share and the kind. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
 /// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
 /// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
@@ -1756,14 +1760,13 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "command": transfer.command,
         "block_write": rule,
         "read_share": share,
+        "kind": facts.kind.name(),
     })
 }
 
-/// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
-/// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
-/// lowercase hexadecimal, and an unknown block-write rule or read share. It builds the facts through the cache's own
-/// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
-/// structures is the one a driver's attach gives.
+/// `attested` requires the value forms that [`evidence`] writes, over its 13 members or over the 12 without `kind`.
+/// `attested` uses [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`] to decode Identify data the same way
+/// the driver does at attach.
 pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let stated = stated.as_object()?;
     let whole = |name: &str| stated.get(name)?.as_u64();
@@ -1793,6 +1796,10 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
     let share = stated.get("read_share")?.as_str()?;
     let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
+    let (kind, members) = match stated.get("kind") {
+        Some(kind) => (DeviceKind::parse(kind.as_str()?)?, 13),
+        None => (DeviceKind::Ebs, 12),
+    };
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -1801,11 +1808,11 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
             capacity: whole("capacity")?,
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
-        kind: crate::bind::DeviceKind::Ebs,
+        kind,
         block_write: *block_write,
         read_share: *read_share,
     };
-    (stated.len() == 12).then_some(facts)
+    (stated.len() == members).then_some(facts)
 }
 
 /// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the
@@ -2280,7 +2287,7 @@ impl<D: Disk> HoldAt<D> {
         let flying = (writes.flying.iter()).find(|(flying, ..)| *flying == number);
         let range = flying.map(|&(_, start, len)| (start, len));
         if let (Some(range), Some(hold)) = (range, writes.hold.as_mut()) {
-            hold.landed(range, whole);
+            hold.landed(number, range, whole);
         }
     }
 
@@ -2432,7 +2439,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             // The driver took the write: it counts among the writes ahead of a hold that is still armed.
             Ok(()) => {
                 if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed((device.start(), device.byte_len()));
+                    hold.passed(number, (device.start(), device.byte_len()));
                 }
             }
             Err(refusal) => {
@@ -2589,6 +2596,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
         self.inner.gated(rig)
+    }
+
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        held: Restarting<'_>,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.restart(rig, local, held)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {

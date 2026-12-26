@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -249,6 +249,10 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     `create_attempts_max` to the receipt's `attempt:` or above in the reconciler's zone configuration, which lets the
     loop create one more volume under the same receipt. Any other `fence:` beside such a receipt: record both
     and escalate.
+  - Two limits of these reads. The count `part.owners_lost_unfenced` leaves a shard out from the tick that
+    plans its replacement, so a receipt of this cause can stand beside a count of 0. And a receipt of this
+    cause at `phase: issued` whose record's owner serves again waits at that phase: the loop reads no volume
+    that the provider made under the receipt's `token:`, so record the token and add it to the escalation.
 - **Expected invariant:** the read changes nothing.
 - **Timeout:** none.
 - **Deviation:** `no item:` under the key, or a receipt at a generation below the record's: the candidate stands

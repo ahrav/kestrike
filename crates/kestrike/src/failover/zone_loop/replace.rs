@@ -488,11 +488,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = loss_run(self.bounds.config().loss_ticks);
         let admitted = complete_loss(&judged, needed);
         let Some(receipt) = pending(records).cloned() else {
+            let shards = tick.view.directory.shards();
+            let listed = shards.iter().find(|entry| entry.shard == shard);
+            let layout = listed.map(|listed| listed.layout);
             if !lost || (others == 0 && !admitted) {
                 let decision = unfenced_exit(&self.bounds, tick.view, records);
-                return self.exit(gate, (shard, target), decision, (budget, &*effects));
+                let at = (shard, target);
+                return self.exit(gate, at, (decision, layout), (budget, &*effects));
             }
-            return self.decide(gate, (shard, &record), others, (budget, &*effects));
+            let Some(layout) = layout else {
+                return (Verdict::Wait(Reason::Unreported), None);
+            };
+            return self.decide(gate, (shard, &record), others, layout, (budget, &*effects));
         };
         let caused = receipt.cause != Cause::Loss;
         if !next_generation(&record, &receipt) || (caused && !receipt.cause.names(&record)) {
@@ -1029,6 +1036,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
+        layout: Layout,
         (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() && others == 0 {
@@ -1036,7 +1044,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let evidence = (record.active, Health::Lost);
         let decision = decide(record, evidence, others);
-        let layout = self.bounds.config().replacement;
         let started = (self.reconciler).replacement(gate, shard, evidence, others, layout);
         self.started(shard, started, decision, provider)
     }
@@ -1045,7 +1052,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         at: (Shard, Target),
-        decision: Decision,
+        (decision, layout): (Decision, Option<Layout>),
         (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         let hold = matches!(decision, Decision::Hold(_));
@@ -1053,10 +1060,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(release) = release.filter(|_| decision != Decision::Retain) else {
             return (Verdict::Wait(Reason::Unconfirmed), None);
         };
+        let Some(layout) = layout else {
+            return (Verdict::Wait(Reason::Unreported), None);
+        };
         if !budget.spend_write() && !hold {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        let layout = self.bounds.config().replacement;
         let started = (self.reconciler).unfenced_exit(gate, &release, at, hold, layout);
         let decision = match &started {
             Ok(Some(read)) if read.value().held => Decision::Hold(Some(read.value().request)),

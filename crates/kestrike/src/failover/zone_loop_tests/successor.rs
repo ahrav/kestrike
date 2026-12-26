@@ -638,9 +638,20 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             true => cell.lose(record.owner.get()),
             false => cell.silent.push(record.owner.get()),
         }
+        let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+        let mut named_at = None;
         for at in 0..70 {
             let (survey, named, slot) = tick(&mut cell);
-            assert_eq!(state_of(survey.plan(), 1), PROTECTED, "{gone}: tick {at}");
+            let row = state_of(survey.plan(), 1);
+            if row == stalled {
+                named_at.get_or_insert(at);
+            }
+            let expected = if named_at.is_some() {
+                stalled
+            } else {
+                PROTECTED
+            };
+            assert_eq!(row, expected, "{gone}: tick {at}");
             assert_eq!(
                 (kinds(&survey), named, slot),
                 (vec![], Some(standby), Some(standby)),
@@ -649,6 +660,11 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             let row = &survey.status().shards[0];
             assert_eq!((row.overdue, cell.shard(1).owner), (false, record.owner));
         }
+        assert_eq!(
+            named_at.is_some_and(|at| at < 30),
+            gone,
+            "{gone}: {named_at:?}"
+        );
     }
 }
 
@@ -727,12 +743,27 @@ fn a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_
     let refusing = record.standby.unwrap();
     cell.fixture.refusing.insert((refusing.get(), 1));
     cell.lose(record.owner.get());
+    let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+    let mut named_at = None;
     for at in 0..30 {
         let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        let row = state_of(survey.plan(), 1);
+        if row == stalled {
+            named_at.get_or_insert(at);
+        }
+        let expected = if named_at.is_some() {
+            stalled
+        } else {
+            PROTECTED
+        };
+        assert_eq!(row, expected, "tick {at}");
         let held = (kinds(&survey), named, slot);
         assert_eq!(held, (vec![], Some(refusing), Some(refusing)), "tick {at}");
     }
+    assert!(
+        named_at.is_some(),
+        "the row names the standby that does not act"
+    );
 }
 
 #[test]
@@ -881,6 +912,52 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
     let (survey, named, slot) = tick(&mut cell);
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
     assert_eq!((named, slot), (Some(second), Some(second)));
+}
+
+#[test]
+fn a_successor_that_never_waits_yields_its_slot_at_the_bound_beside_an_unhealthy_owner_that_serves()
+{
+    use crate::failover::zone_loop::config::OWNER_REPORT_US;
+    for serves in [true, false] {
+        let (mut cell, silent, first) = succeeding(9);
+        let owner = cell.shard(1).owner;
+        cell.fixture.stopped.insert((first.get(), 1));
+        cell.fixture.health.insert(owner.get(), UNHEALTHY);
+        let mut served = cell.fixture.serves(owner.get());
+        assert_eq!(served.len(), 1, "the owner's report holds shard 1 alone");
+        served[0].report_age_us = serves.then_some(OWNER_REPORT_US);
+        let (mut ended, mut second) = (None, None);
+        for at in 0..30 {
+            let survey = cell.survey_of(|number| match number == owner.get() {
+                true => served.clone(),
+                false => Vec::new(),
+            });
+            let _ = cell.actuate(&survey);
+            cell.after_actuate();
+            let named = cell.shard(1).standby;
+            let steps = kinds(&survey);
+            assert!(
+                !steps.contains(&("designate", first)),
+                "serves {serves}: tick {at}"
+            );
+            if steps.contains(&("end", first)) {
+                ended = ended.or(Some(at));
+            }
+            if named != Some(silent) {
+                second = named;
+                break;
+            }
+        }
+        assert_eq!(
+            ended,
+            serves.then_some(12),
+            "serves {serves}: beside an owner that reads unhealthy and whose report shows the shard served at \
+             the record's tenure, the survey that takes the first's slot is the one it is beside a healthy \
+             owner; beside an unhealthy owner whose report gives no Report age the slot stands"
+        );
+        assert_eq!(second.is_some(), serves, "serves {serves}: {second:?}");
+        assert_ne!(second, Some(first), "serves {serves}");
+    }
 }
 
 #[test]
