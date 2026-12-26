@@ -2646,15 +2646,25 @@ impl Host {
     /// mount's root: for a plain directory inside the mount the table
     /// gives no origin. The mount is read from the `statx` record that
     /// held `base` to its canonical name, so the origin is that of the
-    /// directory the lookups were walked from. The second judgment counts
-    /// the places looked up below the canonical name of `base`, and no
-    /// name looked up at a place spelled through the place the table
-    /// prints.
+    /// directory the lookups were walked from.
+    ///
+    /// Each judgment holds the table's places against one name of `base`,
+    /// its origin: the canonical name for the first, the place the table
+    /// prints for the second. A place where a name is looked up counts as
+    /// below `base` under the canonical name or under the judgment's own
+    /// origin, so the second judgment counts a name looked up at a place
+    /// spelled as the table spells the mount, and a mount that supplies a
+    /// link there is a candidate. A place under neither name is outside
+    /// what the candidates of a judgment hold: where a judgment answers,
+    /// such a place counts the entry as covered, under the whole mount as
+    /// under the admitted bind.
     ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
+    /// A name looked up outside `base` is the entry of whatever mount
+    /// holds that place, which no candidate is.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
@@ -2699,15 +2709,27 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some((lookups, left)) = entry
+        let Some((places, left)) = entry
             .strip_prefix(base)
             .ok()
-            .and_then(|below| lookups(&real, below))
+            .and_then(|below| lookups(root, &real, below))
         else {
             return true;
         };
-        let judge =
-            |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups, left);
+        // A judgment counts a place as below `base` under the canonical
+        // name or under its own origin. Where it answers, a place under
+        // neither counts the entry as covered.
+        let judge = |origin: &Path| {
+            let lookups: Vec<&Path> = (places.iter())
+                .filter_map(|place| {
+                    let below = place.strip_prefix(&named);
+                    below.or_else(|_| place.strip_prefix(origin)).ok()
+                })
+                .collect();
+            let covered =
+                self.covered_at(mounts, base, own, entry, origin, inside, &lookups, left)?;
+            Some(covered || lookups.len() != places.len())
+        };
         if let Some(covered) = judge(&named) {
             return covered;
         }
@@ -2728,9 +2750,10 @@ impl Host {
 
     /// [`covered`](Self::covered) with the table's places held against
     /// `named`, a place of `base` relative to the root. `inside` is the
-    /// entry's resolved path below `base`. `lookups` holds the end of each
-    /// descent below `base` on the way to it, and a prefix of one stands
-    /// for an earlier place where a name is looked up in that descent.
+    /// entry's resolved path below `base`. `lookups` holds, relative to
+    /// `base`, the end of each descent below it on the way to the entry,
+    /// and a prefix of one stands for an earlier place where a name is
+    /// looked up in that descent.
     /// `None` where no rule refuses the entry and no record of the table,
     /// reached or hidden, stands at or below `named` on that way, so that
     /// no mount there answers for it. `left` is the walk's report that a
@@ -2745,7 +2768,7 @@ impl Host {
         entry: &Path,
         named: &Path,
         inside: &Path,
-        lookups: &[PathBuf],
+        lookups: &[&Path],
         left: bool,
     ) -> Option<bool> {
         let table = &mounts.table;
@@ -3633,34 +3656,30 @@ fn block_device(opened: &fs::Metadata, number: (u32, u32)) -> bool {
 pub(super) const LINKS_FOLLOWED: u32 = 40;
 
 /// The places where a name is looked up on the way of `below`, an entry's
-/// path below `real`, the canonical name of its base, each relative to
-/// `real`, as [`walk_names`] hands them on. A place outside `real` is not
-/// kept. The flag beside the places is the walk's report that a parent
-/// step, or the absolute text of a followed link, put it at a place outside
-/// `real`.
+/// path below `real`, the canonical name of its base, as [`walk_names`]
+/// hands them on, each relative to `root` as the mount table names places.
+/// A place outside `real` is kept: [`Host::covered`] holds each place
+/// against both names of the base. The flag beside the places is the
+/// walk's report that a parent step, or the absolute text of a followed
+/// link, put it at a place outside `real`.
 ///
 /// `None` where the walk gives none: reading a name or a link fails, or it
-/// follows more than [`LINKS_FOLLOWED`] links.
-fn lookups(real: &Path, below: &Path) -> Option<(Vec<PathBuf>, bool)> {
+/// follows more than [`LINKS_FOLLOWED`] links. `None` as well for a place
+/// outside `root`, which no record of the table names.
+fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<PathBuf>, bool)> {
     let mut places = Vec::new();
-    let mut left = false;
+    let (mut left, mut unplaced) = (false, false);
     let mut at = real.to_path_buf();
     let mut links = 0;
-    walk_names(
-        below,
-        real,
-        &mut at,
-        &mut links,
-        &mut |seen, place| match seen {
-            Seen::Outside => left = true,
-            Seen::Name => {
-                if let Ok(inside) = place.strip_prefix(real) {
-                    places.push(inside.to_path_buf());
-                }
-            }
+    let mut note = |seen, place: &Path| match seen {
+        Seen::Outside => left = true,
+        Seen::Name => match place.strip_prefix(root) {
+            Ok(rooted) => places.push(rooted.to_path_buf()),
+            Err(_) => unplaced = true,
         },
-    )?;
-    Some((places, left))
+    };
+    walk_names(below, real, &mut at, &mut links, &mut note)?;
+    (!unplaced).then_some((places, left))
 }
 
 /// What [`walk_names`] tells its caller of a place on the way.
