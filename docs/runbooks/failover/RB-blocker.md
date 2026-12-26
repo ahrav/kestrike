@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1065,14 +1065,25 @@ first drain stage of a requested restart and of a roll at the tenure's bound, an
 withdrawal. It reads the serving volume and issues no device command, no reservation command and no store
 request. The composition carries one reading of the clock reader that its composer opened for the next
 start, under that start's own paths and settings, with the monotonic sample taken ahead of it and the word
-whether that start's own wait for its first trusted reading still runs (`StartClock`, module
+whether that start's own wait for its first trusted reading still runs, and the scale and the size of the
+reader that start opens (`StartClock`, module
 `storage::portable`; the wait's rule is that of `SegmentV2::open_waiting`: at most 30 s, and only while the
 segment is written and, on AArch64, an admitted writer stands). The check asks the load's clock verdict over
 that reading under the next clock contract. The serving volume's own reader is not asked: it can trust, up to
 its snapshot's void-after instant, a snapshot that a reader opened now refuses, and behind a segment made anew
-it can read untrusted for its life. The incarnation's build refuses duties that hold a request intake and no
-composition (`Exit::Fault` `next start: ...`); duties that hold a roll cap and no composition roll at the
-tenure's bound with no check.
+it can read untrusted for its life. An incarnation whose serving inputs hold a request intake and no
+composition ends ahead of its first store request (`Exit::Fault`
+`next start: a request intake with no composition`, `unserved`, module `host::incarnation`); duties that hold a
+roll cap and no composition roll at the tenure's bound with no check.
+
+The wait that the check takes as the next start's own is that start's own only where the start behind the
+composer opens its reader through `SegmentV2::open_waiting`, with the same segment path, marker path, scale,
+attempt count, bracket limit, bound and width as the composer's `StartClock`. A start that opens its reader
+through `SegmentV2::open` makes no wait: a check that waited through a wide part of the daemon's interval
+passes at a narrow moment, and that start's load can take its one reading at a wide moment and hold
+`Unrestorable` with no owner for the shard. A composer that hands a bound of 0 for such a start has nearly
+every ask refused on a sound clock, since a reader's first reading stands ahead of the daemon's next write.
+In this tree the soak's start alone opens its reader through `SegmentV2::open_waiting` (module `soak::bound`).
 
 At this revision nothing but the crate's cases implements `Composes`: no binary of the tree builds an owner
 with a composition, so no deployed owner runs this check, and how a deployment hands its next configuration
@@ -1083,16 +1094,20 @@ The check judges by the serving build's rules. Its verdict equals the next start
 build; across a build change, a rule that differs between the two builds is judged by the serving one.
 
 Whoever composes the next start gives the duties an implementation of `Composes` that returns values it
-already holds and one reading of the next start's clock reader. The duties call it on the owner's thread
+already holds, one reading of the next start's clock reader and that reader's scale and size
+(`StartClock::read` and `StartClock::provider`). The duties call it on the owner's thread
 inside a serving turn, at each of the points above, once per view period while a due roll stays refused and
-once per 10 ms while an action waits for the clock. So it makes no blocking call, performs no I/O beyond that
-reader's bounded reads of memory-backed files and its clock samples, and changes no serving state, and the
+once per 100 ms while an action waits for the clock. So it makes no blocking call, performs no I/O beyond that
+reader's bounded reads and opens of memory-backed files and its clock samples, and changes no serving state, and the
 drop of a payload its unwind carries follows the same rule. The composer opens the reader for the next start
-under that start's own segment path, marker path, attempt count and bracket limit, keeps it while it waits
-or reads trusted inside the contract's width over a snapshot that the daemon stamped within the last second,
-and opens another behind a reader whose wait ended with no such reading and behind a kept reader whose
-snapshot is older: a reader that was opened earlier can go on trusting the last snapshot of a daemon that
-stopped behind it, which a reader opened now refuses. `StartClock::read` does this.
+under that start's own segment path, marker path, attempt count, bracket limit, wait bound and width.
+`StartClock::read` keeps it while it waits or reads trusted inside the contract's width over a snapshot that
+the daemon stamped within the last second, and opens another in four cases: behind a reader whose wait ended
+with no such reading; behind a kept reader whose snapshot is older; where an open of the segment's path or of
+the marker's path gives another file than the one the reader holds, or fails; and behind a reader that last
+read untrusted more than a second ago. A reader that was opened earlier can go on trusting the last snapshot
+of a daemon that stopped behind it, or the file of a path that was removed behind it, and its wait runs on
+between two requests; a reader opened now does none of the three.
 
 A refusal holds the restart and the tenure serves on. For a requested restart the owner's entry reads
 `entries.exit.status` `resumed-store` under the request's id, with admission open and the same tenure. The label
@@ -1117,25 +1132,49 @@ A clock reading that the next start's own wait still covers is no refusal. The n
 its first trusted reading inside the contract's width, so while the composition's reader reports that wait as
 running, the check answers that it waits: a requested restart stays accepted ahead of its first drain stage,
 with its attempt count unchanged and under its capped deadline, and a roll at the bound starts no drain. The
-tenure serves, and the owner asks again every 10 ms. The wait ends with the reader's: at a trusted reading
+tenure serves, and the owner asks again every 100 ms. The wait ends with the reader's: at a trusted reading
 inside the width the action goes on, and where the reader's wait ends with none (a second with no write of the
 segment or, on AArch64, with no admitted writer; a cause that no wait changes; 30 s) the check refuses with the
 load's reason. At the withdrawal's check, behind the drain, a reading that still waits resumes the restart as
-a refusal does: the tenure reopens in place, and the next request waits ahead of its drain.
+a refusal does: the tenure reopens in place, and the next request waits ahead of its drain. A request whose
+capped deadline passes while it waits for the clock ends `resumed-deadline`, before any drain stage and with
+its attempt count unchanged: the entry then reads as it does for a request that waited past its deadline for
+its first view or for an idle capture pass, so take the first act below behind that label as well.
 
 The stage table below cannot be entered from a deployed owner, since no report field carries the stage. With
 the stage unread, the acts are these, in this order:
 
-- First take the clock probe's three reads on the host, as [RB-activation](RB-activation.md) step 12 states
-  them in check 12.2 (`kestrike-inspect clock-probe`, run as the owner's user). The probe opens its files
-  afresh, as the reader of the next start does. Where a read fails or reads blocked, or read 3 is not trusted
-  inside the contract's width, the clock is the cause and no line of the configuration is: leave the
-  configuration and the release as they are and repair the clock by that step and by
-  `crates/kestrike/clock-daemon/README.md`. A roll at the bound asks again by itself, and a wave's action
-  that already halted `resumed-twice` ends by
-  [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7 with no rollback of
-  the release. Go on to the next two acts only where all three reads pass.
-- A requested restart that resumed with a healthy store, or a wave that halted `resumed-twice`: treat every
+- First run the clock probe on the host (`kestrike-inspect clock-probe`;
+  [reading the clock probe](README.md#reading-the-clock-probe) states its words, its lines and its exit
+  statuses). Run it as the user the serving owner's process runs under, with the two paths, the scale, the
+  read attempts and the suspend-bracket limit that the serving owner passes to its reader, the maximum
+  uncertainty of the serving owner's clock contract, and the wait bound of
+  [RB-activation](RB-activation.md) step 12 as `--wait-ms`. Judge the probe's own four lines and its exit
+  status, and nothing more of that step's checks 12.2 and 12.3: their pass also asks an owner reader's own
+  reading and the objects that the paths resolve to, which no command of this tree reads, so by their rule
+  read 3 reads blocked on a sound clock. The probe opens its files afresh, as the reader of the next start
+  does. Three outcomes:
+  - A line fails: the run exits 1 and prints `read=1` with another word than `readable`, `read=2` with
+    another word than `equal`, or `read=3` with a reading that is not `trust=trusted` with `width=inside`
+    inside the bound. The
+    clock is the cause, under the serving owner's own paths and bound, and no line of the configuration is:
+    leave the configuration and the release as they are and repair the clock by that step and by
+    `crates/kestrike/clock-daemon/README.md`. A roll at the bound asks again by itself. A wave's action that
+    already halted `resumed-twice` ends by
+    [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7 with no rollback of
+    the release; the way on behind that abandon stands below this list.
+  - The run is blocked: it exits with another status than 0 or 1, a signal ends it, its report lacks one of
+    the four lines, it was given no wait bound and prints `read=3 blocked`, or its `time-ns` link is not
+    shown equal to the clock daemon's and the owner's. A blocked run names no cause. Change neither the
+    clock nor the configuration, and
+    escalate to `{escalation_owner}` with the run's whole output, its exit status and the owner's entry.
+  - The three lines are good and the run exits 0: a reader opened now, under the serving owner's paths,
+    settings and bound, reads trusted inside that bound. Go on to the next two acts. A next start that names
+    another segment path or marker path, other reader settings or a lower maximum uncertainty than the
+    serving owner's is refused under its own values, which this run did not take: each of them is a line of
+    the configuration like any other, as the `load` row states.
+- A requested restart that resumed with a healthy store (`resumed-store`, or `resumed-deadline` behind a wait
+  for the clock), or a wave that halted `resumed-twice`: treat every
   line of the next start's configuration that differs from the serving configuration as the cause. Put each of
   them back and roll the release back by [RB-rollback](RB-rollback.md); the retry that halted the gate ends by
   [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7 under its
@@ -1143,9 +1182,25 @@ the stage unread, the acts are these, in this order:
 - A roll at the bound that stays refused: this runbook holds no act for it. Escalate to `{escalation_owner}`
   with the owner's entry (`entries.roll_due`, `entries.roll_active`, `entries.tenure` and
   `entries.checkpoint`) and the shard's row, and say that the bound roll is held on the next start's
-  composition, with what the clock probe's three reads printed.
+  composition, with the probe's four lines and its exit status.
 - How a corrected line reaches the running owner process is `TBD - BLOCKS EXECUTION`: `Composes` reads no
   configuration file, and nothing but the crate's cases implements it.
+
+Behind the abandon of a retry that halted `resumed-twice` on the clock, the release stands and the wave does
+not go on by itself. The gate proposes the abandoned shard again only once its record moves to a new `(g, E)`
+(`Gate::candidates`), and an abandoned canary stays its release's canary, so that release admits no further
+action in the zone (`Command::Abandon`, module `failover::rollout::gate`). The way on, once the probe's three
+lines are good:
+
+- The abandoned action was the release's canary: a `Start` of another release id, sent through
+  [RB-wave](RB-wave.md#step-2-start-the-wave) step 2 behind the installed release's `Resume`, as
+  [RB-wave](RB-wave.md#step-7-abandon-an-action-that-will-not-produce-evidence) step 7's Deviation states.
+  How the same artifact comes to stand under another release id is `TBD - BLOCKS EXECUTION`: this runbook
+  names no command that makes a release entry.
+- The abandoned action was of any other shard: an approved `Resume` by
+  [RB-wave](RB-wave.md#step-6-resume) step 6 lets the wave go on with its other shards. The abandoned shard's
+  record moves at its owner's next restart, which a roll at its tenure's bound brings with no request; an act
+  that restarts that shard under the installed release sooner is `TBD - BLOCKS EXECUTION`.
 
 Where the stage is read, it says which line to put back:
 
@@ -1154,7 +1209,7 @@ Where the stage is read, it says which line to put back:
 | `validate` | The next start's storage, index or buffer configuration fails its own validation. | Correct the named field of the next start's configuration. |
 | `initialize` | The next start's storage or arena initialization refuses: a root, control or index image past its layout, or an engine budget below the storage's charges or the arena's backing and pool metadata. The refusal is the initialization's own error. | Correct the named budget or the plan that outgrew it. |
 | `attach` | The attach shape that the host gate selects from the device's grant refuses a member, the next driver's queue depth or the record chunk length, or the next start's attach admission refuses, as the same composition's own start would: read commands against the table's depth, a table deeper than the next driver's queue, a Report of the next registrant bound that outgrows the reservation buffers, reservation limits that disagree with the next bounds, a chunk length that divides no receive buffer, bursts above the depth, recovery limits, the engine budget, or metadata units that differ from the record's layout. An unwind of the composition's, the driver's or the clock's code inside the check, a command table at its stop and a record that names a checkpoint beside a fencing that is incomplete or withdrawn read this stage as well. | Correct the named value. An unwind or a stopped table names no value: escalate to `{escalation_owner}` with the owner entry. |
-| `load` | The record names a checkpoint and the next composition has no index or an index with no enabled shard, so its warm load ends before its first read. Or the warm load's clock verdict refuses, under the next clock contract, the reading of the next start's own clock reader that the composition carries, and that reader's wait for a first trusted reading has ended: the reading is untrusted, has no monotonic sample, or is wider than the next contract's maximum uncertainty. The refusal names the load's reason, the reading's width and the bound. An unchanged composition is refused this way while a reader opened now for the next start reads untrusted or wider than the bound: the serving tenure has its load behind it and serves on, where a start would hold. The serving tenure's own reader is not asked, so a clock daemon that stopped behind it refuses the restart and a segment made anew behind it does not. | Put the index of the serving configuration back. For the clock: put the maximum uncertainty back to the serving value where the reading is wider than the new one. An untrusted reading, or one wider than an unchanged bound, is no line of the configuration: a reader opened now reads what the next start's reader would, so take the clock probe's three reads by [RB-activation](RB-activation.md) step 12 and leave the tenure serving. |
+| `load` | The record names a checkpoint and the next composition has no index or an index with no enabled shard, so its warm load ends before its first read. Or the warm load's clock verdict refuses, under the next clock contract, the reading of the next start's own clock reader that the composition carries, and that reader's wait for a first trusted reading has ended: the reading is untrusted, has no monotonic sample, or is wider than the next contract's maximum uncertainty. The refusal names the load's reason, the reading's width and the bound. An unchanged composition is refused this way while a reader opened now for the next start reads untrusted or wider than the bound: the serving tenure has its load behind it and serves on, where a start would hold. The serving tenure's own reader is not asked, so a clock daemon that stopped behind it refuses the restart and a segment made anew behind it does not. | Put the index of the serving configuration back. For the clock: put the maximum uncertainty back to the serving value where the reading is wider than the new one. An untrusted reading, or one wider than an unchanged bound, is no line of the configuration where the next start names the serving owner's segment path, marker path and reader settings: the reader behind a refused reading holds the files that its paths name on that turn and was last read within the second before it, or was opened on that turn, so take the clock probe's lines as the first act above states and leave the tenure serving. A next start that names another segment path, marker path or reader setting is refused under its own values: put that line back. |
 | `plan` | The next composition holds fewer object slots, fewer payload units or a larger clean reserve than the serving storage, or a record chunk length or a clock scale that differs from the serving storage's, or a coverage interval bound below the serving fencing's, or a slot count that newly passes the layout's entry cap. Or its index gives an enabled shard a visible limit below the serving storage's slot count and either enables another shard count than the serving index or gives a shard a limit below the serving one at its position. Or its index leaves a bucket's chain less room than the serving index: a configured base load above the serving one, an overflow reserve below it or a chain depth below it. The refusal names the member, the serving value and the new one; for the clock scale it names both scales, for the entry cap the slot count and the cap, and for the chain room both ratios. | Put the named line of the configuration back to the serving value. The check admits some plans above the serving one, and its pass does not make such a plan safe: the row ONE-SLOT-COUNT of `docs/storage-assumptions.md` asks one slot count, at or below the layout's entry cap, of every composition that can read or write the volume, with at least the writer's payload units and at most its reserve, and this check reads the next start's composition alone. An index whose every enabled shard holds at least the serving slot count is admitted whatever its shard count, where its base load, overflow reserve and chain depth leave no less chain room than the serving index's. Every other change of the shard shape stays refused, and equal shard limits below that count, like equal chain room, do not show that the retained set fits: each storage draws its own hasher key, so a start can route more of the pool into a shard than its limit holds, or more keys into a bucket than its chain holds, and its load then ends `MetadataFailed`. A chunk length, a clock scale, an interval bound, a shard shape or a chain room that is changed on purpose has no procedure in this runbook: `TBD - BLOCKS EXECUTION`. |
 | `record` | The next composition's metadata cap or body cap admits a largest record of fewer units than the serving storage's. The refusal names both unit counts and both payload caps in bytes. | Put the cap back at once: a crash under the changed file meets no check. |
 | `shard-record` | The shard record names a checkpoint that the bound layout cannot hold, or a page cap below one empty coverage page. These are the restart's own checks of the record, asked ahead of the stop. | No line of the configuration repairs it. Retain the record and escalate to `{escalation_owner}` with the shard record item. |
