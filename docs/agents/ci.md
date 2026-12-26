@@ -1664,7 +1664,15 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. Its member
+  provisioned path. The lane removes thirteen files of an earlier attempt
+  from the evidence directory at its start, `envelope.txt` among them. A
+  reference that the inputs file names at one of those files ends the lane
+  ahead of that removal (the word `artifact-apart` of the tool `lane-read`),
+  and the reference stays in place; the script's own start has by then
+  removed `report.json` and `failure.txt`, so a reference at either name
+  reads as missing. A start of `artifact-apart` or of `artifact-rows` that
+  ends with another status than 0 or 1 fails the lane with that status, in
+  place of a refusal's sentence. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file

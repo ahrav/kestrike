@@ -1759,30 +1759,35 @@ GUEST_REQUIRED=(QEMU KERNEL INITRD ARTIFACT)
 # Where the guest's init finds the test executable the lane appends to its initrd.
 GUEST_EXECUTABLE=usr/lib/kestrike/kestrike-tests
 
-# Reads the guest inputs file into GUEST_<NAME> variables, refusing any other
-# line, a repeated name and a carriage return.
+# `guest_inputs` sets the GUEST_<NAME> variables from the guest inputs file.
+# `GUEST_REFUSED` is empty when `guest_inputs` accepts the file. Otherwise,
+# `GUEST_REFUSED` records the reason: an unset path or a missing file, a line
+# outside `KESTRIKE_GUEST_NAME=value`, an unknown or repeated name, a carriage
+# return, or a required input that the file leaves unset.
 guest_inputs() {
   local line name value ref seen=" "
   GUEST_ACCEL=kvm GUEST_MEMORY_MIB=2048 GUEST_CPUS=2 GUEST_BACKING_MIB=64
-  GUEST_QEMU= GUEST_KERNEL= GUEST_INITRD= GUEST_ARTIFACT=
+  GUEST_QEMU= GUEST_KERNEL= GUEST_INITRD= GUEST_ARTIFACT= GUEST_REFUSED=
   [ -n "${KESTRIKE_GUEST_INPUTS:-}" ] \
-    || fail "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file"
+    || { GUEST_REFUSED="KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file"; return; }
   [ -f "$KESTRIKE_GUEST_INPUTS" ] \
-    || fail "the guest inputs file $KESTRIKE_GUEST_INPUTS is missing; the platform owner provisions it"
+    || { GUEST_REFUSED="the guest inputs file $KESTRIKE_GUEST_INPUTS is missing; the platform owner provisions it"; return; }
   while IFS= read -r line || [ -n "$line" ]; do
-    [[ $line != *$'\r'* ]] || fail "the guest inputs file holds a carriage return; write it with Unix line ends"
+    [[ $line != *$'\r'* ]] \
+      || { GUEST_REFUSED="the guest inputs file holds a carriage return; write it with Unix line ends"; return; }
     [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
     [[ $line =~ ^KESTRIKE_GUEST_([A-Z_]+)=(.*)$ ]] \
-      || fail "the guest inputs file holds a line outside KESTRIKE_GUEST_NAME=value: $line"
+      || { GUEST_REFUSED="the guest inputs file holds a line outside KESTRIKE_GUEST_NAME=value: $line"; return; }
     name=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
-    [[ " ${GUEST_INPUTS[*]} " == *" $name "* ]] || fail "the guest inputs file names an unknown input $name"
-    [[ $seen != *" $name "* ]] || fail "the guest inputs file sets KESTRIKE_GUEST_$name twice"
+    [[ " ${GUEST_INPUTS[*]} " == *" $name "* ]] \
+      || { GUEST_REFUSED="the guest inputs file names an unknown input $name"; return; }
+    [[ $seen != *" $name "* ]] || { GUEST_REFUSED="the guest inputs file sets KESTRIKE_GUEST_$name twice"; return; }
     seen+="$name "
     printf -v "GUEST_$name" '%s' "$value"
   done < "$KESTRIKE_GUEST_INPUTS"
   for name in "${GUEST_REQUIRED[@]}"; do
     ref=GUEST_$name
-    [ -n "${!ref}" ] || fail "the guest inputs file sets no KESTRIKE_GUEST_$name"
+    [ -n "${!ref}" ] || { GUEST_REFUSED="the guest inputs file sets no KESTRIKE_GUEST_$name"; return; }
   done
 }
 
@@ -1800,11 +1805,22 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size bound reference refused
-  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
+  local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0
+  earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
+  # The lane checks the artifact reference before removing the files in `earlier`. When the inputs file names a
+  # reference at one of those files, the lane fails before the removal and the reference stays in place. When
+  # `guest_inputs` refuses the inputs file or `artifact-apart` exits with a status other than 0 or 1, the lane
+  # removes the files and then fails.
+  if [ -z "$GUEST_REFUSED" ] && [ -f "$GUEST_ARTIFACT" ]; then
+    refused=$(bash scripts/tool.sh lane-read artifact-apart "$GUEST_ARTIFACT" "${earlier[@]}") || apart=$?
+    [ "$apart" -ne 1 ] || fail "$refused"
+  fi
+  rm -f -- "${earlier[@]}"
+  [ "$apart" -eq 0 ] || fail "lane-read artifact-apart ended with status $apart and judged no name of the artifact reference"
+  [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   unset -v QEMU_REFERENCE
   trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
@@ -1822,7 +1838,11 @@ qemu() {
   [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$reference" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
   bound=$(bash scripts/tool.sh lane-read artifact-rows "$reference" "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
-    || fail "the artifact reference's archives_sha256 was refused: ${bound//"$reference"/"$GUEST_ARTIFACT"}"
+    || code=$?
+  # On exit 1, `artifact-rows` reports its refusal reason. The lane reports every other nonzero status as a
+  # failure to evaluate `archives_sha256`.
+  [ "$code" -ne 1 ] || fail "the artifact reference's archives_sha256 was refused: ${bound//"$reference"/"$GUEST_ARTIFACT"}"
+  [ "$code" -eq 0 ] || fail "lane-read artifact-rows ended with status $code and judged no archives_sha256 of the artifact reference"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
   RUSTFLAGS=$(bash scripts/tool.sh json-field "$reference" rustflags)
