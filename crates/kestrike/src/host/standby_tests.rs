@@ -3577,6 +3577,7 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
 
 #[test]
 fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
     use crate::storage::store_tests::ending_at;
     for (named, version) in [(false, 5), (true, 6)] {

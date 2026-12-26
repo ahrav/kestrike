@@ -2300,6 +2300,7 @@ fn overwrite(store: &Shared, bytes: Vec<u8>) {
 
 #[test]
 fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let next = successor("vol-0c");
     let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
 

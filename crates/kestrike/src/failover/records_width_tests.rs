@@ -329,14 +329,22 @@ fn a_record_is_within_the_limit_up_to_two_to_the_32_less_one_and_past_it_from_tw
             ("a cut at 2^32", wide_version, NARROW + 1, None, past),
             ("an end at 2^32 - 1", narrow, 100, Some(NARROW), Ok(())),
             ("an end at 2^32", wide_version, 100, Some(NARROW + 1), past),
+            ("a cut at 2^48 - 1", wide_version, (1 << 48) - 1, None, past),
         ];
         for (what, version, cut, end, expected) in cases {
             let chain: Vec<[u64; 4]> = (end.iter()).map(|&end| [SESSION, 150, 150, end]).collect();
             let record = ShardRecord::decode(&planted(&golden, version, cut, &chain));
             assert_eq!(
                 record.map(|record| record.within_limit()),
+                Ok(Ok(())),
+                "{what} at {} bytes: this build's journal issues every LSN a decoded record holds",
+                golden.len()
+            );
+            let _narrow = crate::storage::store_tests::narrow_writer();
+            assert_eq!(
+                record.map(|record| record.within_limit()),
                 Ok(expected),
-                "{what} at {} bytes",
+                "{what} at {} bytes, under a writer that ends at 2^32 - 2",
                 golden.len()
             );
         }

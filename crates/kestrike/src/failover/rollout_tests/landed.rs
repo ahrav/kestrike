@@ -33,7 +33,7 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (5, 5), (5, 5)),
+    ("Link", (6, 6), (6, 6)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
@@ -46,7 +46,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),

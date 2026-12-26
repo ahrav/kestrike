@@ -98,7 +98,7 @@ pub(crate) fn seeded() -> Shared {
 }
 
 pub(crate) fn seed_shard(store: &Shared, shard: ShardRecord) {
-    if shard.names_own_session() {
+    if shard.names_own_session() && shard.creatable() {
         client(store).create_shard(shard).unwrap();
         return;
     }
@@ -122,7 +122,7 @@ pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
     };
     let cut = match record.attempts {
         0 => end,
-        _ => crate::storage::LSN_LIMIT - 7,
+        _ => end.saturating_sub(16),
     };
     let suffix = Suffix {
         session,
@@ -158,6 +158,21 @@ pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
         },
     );
     assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
+}
+
+pub(crate) const NARROW_LIMIT: u64 = 0xFFFF_FFFE;
+
+pub(crate) struct NarrowWriter(());
+
+pub(crate) fn narrow_writer() -> NarrowWriter {
+    crate::failover::records::NARROW_WRITER.with(|plant| plant.set(true));
+    NarrowWriter(())
+}
+
+impl Drop for NarrowWriter {
+    fn drop(&mut self) {
+        crate::failover::records::NARROW_WRITER.with(|plant| plant.set(false));
+    }
 }
 
 pub(crate) fn record_under(session: &crate::storage::Session) -> ShardRecord {
@@ -866,10 +881,11 @@ fn flip_clears_named_checkpoint() {
 
 #[test]
 fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_stores_format_2() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let key = Key::Shard(shard());
     let store = seeded();
     attempt(&mut client(&store), OWNER).unwrap();
-    let past = ending_at(stored(&store).1, crate::storage::LSN_LIMIT + 9);
+    let past = ending_at(stored(&store).1, NARROW_LIMIT + 9);
     plant_chain(&store, &past);
     let version = || {
         let value = store.0.borrow().current(&key).unwrap().value.clone();

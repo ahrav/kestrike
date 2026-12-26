@@ -3487,7 +3487,7 @@ fn tenure(
         ancestry: crate::failover::records::Ancestry::new(chain).unwrap(),
         ..crate::storage::store_tests::record()
     };
-    client(&store).create_shard(record).unwrap();
+    crate::storage::store_tests::seed_shard(&store, record);
     let own = Target { attempts, ..own() };
     let host = client(&store);
     (store, host, own)
@@ -4053,14 +4053,15 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     s.set_block_write(atomic).unwrap();
     let store = Shared::new();
     let cut = LSN_LIMIT - 1;
-    client(&store)
-        .create_shard(ShardRecord {
+    crate::storage::store_tests::seed_shard(
+        &store,
+        ShardRecord {
             attempts: 1,
             checkpoint: Some(prior()),
             cut,
             ..record()
-        })
-        .unwrap();
+        },
+    );
     let mut host = client(&store);
     let layout = *suffix_set(1).layout();
     let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
@@ -4142,7 +4143,7 @@ fn spent_open(
     s.set_block_write(crate::storage::device::BlockWrite::Atomic)
         .unwrap();
     let store = Shared::new();
-    client(&store).create_shard(record).unwrap();
+    crate::storage::store_tests::seed_shard(&store, record);
     let own = Target {
         attempts: record.attempts,
         ..own()
@@ -4257,7 +4258,7 @@ fn spent_decision(
     s.set_block_write(crate::storage::device::BlockWrite::Atomic)
         .unwrap();
     let store = Shared::new();
-    client(&store).create_shard(record).unwrap();
+    crate::storage::store_tests::seed_shard(&store, record);
     let own = Target {
         attempts: record.attempts,
         ..own()
@@ -7368,7 +7369,7 @@ fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_
             cut: start,
             ..record()
         };
-        client(&store).create_shard(seeded).unwrap();
+        crate::storage::store_tests::seed_shard(&store, seeded);
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
