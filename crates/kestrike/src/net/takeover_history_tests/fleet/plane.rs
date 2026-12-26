@@ -105,6 +105,9 @@ impl TakeoverPlane {
 
 impl ControlPlane for TakeoverPlane {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        if crate::failover::takeover::tests::unfenced().is_some() {
+            return Err(Unlisted);
+        }
         let mut ids = self.listings.lock().answer(self.holder, volume)?;
         ids.retain(|id| !self.detached(volume, id));
         Ok(ids)
