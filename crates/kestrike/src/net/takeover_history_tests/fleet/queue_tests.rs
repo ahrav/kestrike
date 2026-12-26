@@ -176,7 +176,7 @@ fn a_healthy_wave_and_a_released_handoff_fire_their_thin_rows_in_each_phase_of_t
         assert_eq!(seen.forms.len(), 6, "the fleet's cadence and five phases");
         for form in 1..seen.forms.len() {
             let fired = alarms::rows(&seen.forms[form]);
-            let held = alarms::held(&fired, stated);
+            let held = alarms::held(&fired, stated, false);
             assert_eq!(held, Verdict::Pass, "{run:?} root {root} form {form}");
         }
     }

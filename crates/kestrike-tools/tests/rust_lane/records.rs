@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use crate::pre_push_checks::push::top;
-use crate::restart::executable;
+use crate::pre_push_checks::push::{top, which};
+use crate::restart::{executable, shell_word};
 
 use super::Lane;
 
@@ -14,7 +14,12 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 #[test]
 fn unguarded_command_failure_writes_evidence() {
     let lane = Lane::new();
-    executable(&lane.bin().join("rustup"), "#!/usr/bin/env bash\nexit 1\n");
+    let rustup = format!(
+        "#!/usr/bin/env bash\n[ -d {} ] || exec {} \"$@\"\nexit 1\n",
+        shell_word(&lane.path("evidence")),
+        shell_word(&which("rustup"))
+    );
+    executable(&lane.bin().join("rustup"), &rustup);
     let step = lane.run(lane.lane(top(), Path::new(SCRIPT), &["quarantine"]));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let stood_in = step

@@ -868,8 +868,8 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
     }
 }
 
-/// The volume's attach reads the driver's reservation limits six times in its checks, ahead of its claim of the
-/// storage, and four times in its command table's build, behind the claim; the shape's admission reads none.
+/// Volume attach reads the driver's reservation limits twice during pre-claim checks and four times during
+/// post-claim command-table construction.
 /// A read that unwinds is no refusal: the caller of the start-up receives the read's own payload, and the
 /// authority's serving clock drops once, while its thread is not panicking, under a clock whose drop unwinds and
 /// under one that drops in quiet. Ahead of the claim the authority stayed with the start-up, which dropped it
@@ -881,9 +881,9 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
 /// recovery reads the limits too, so the case sets the driver's plant behind the recovery.
 #[test]
 fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_authority_s_drop() {
-    // The reads of the limits the attach answers ahead of the one that unwinds, and whether that one stands
-    // behind the claim: none to five of the checks' six, then none to three of the build's four.
-    let reads = (0..10).map(|passes| (passes, passes >= 6));
+    // `passes` counts successful reservation-limit reads before the next read unwinds. `claimed` distinguishes a
+    // command-table build unwind from a pre-claim check unwind.
+    let reads = (0..6).map(|passes| (passes, passes >= 2));
     for ((passes, claimed), unwinds) in reads.flat_map(|read| [(read, true), (read, false)]) {
         let gate = HostGate::serving();
         let registry = shared_table(Vec::new());

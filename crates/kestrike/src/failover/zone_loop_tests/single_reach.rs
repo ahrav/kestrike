@@ -701,6 +701,7 @@ fn a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved
 
 #[test]
 fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for end in [NARROW_END, NARROW_END + 1] {
         let mut cell = Cell::new(HOSTS, 1);
         let survey = cell.planned(attaching);
@@ -725,6 +726,7 @@ fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
 
 #[test]
 fn a_replacement_attach_planned_before_the_record_turns_wide_waits_moved() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let recorded: Wanted = |replaced| *replaced == Replaced::Recorded;
     let requested: Wanted = |replaced| matches!(replaced, Replaced::Requested(_));
     for (stage, wanted) in [("record", recorded), ("request", requested)] {
@@ -1130,7 +1132,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
 fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     let mut cell = slot_at_target(Reach::Shared);
     let (surveys, _) = run(&mut cell);
-    assert_eq!(surveys[0].plan().inflight, 1);
+    assert_eq!(surveys[1].plan().inflight, 1);
     let first = surveys.iter().position(|survey| reserves(survey, 2));
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }

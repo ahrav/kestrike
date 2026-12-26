@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-mark-s-newest-listing-under-a-statement",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance in the clause on Reconciler::mark_deposed. Two changes met. One has the mark read the newest listing of the volume inside its own call and refuse Conflict where that listing shows an instance that no attach or ended entry of the record binds. The other has the mark refuse RowMismatch where one of its two settled listings shows an instance that only a row a fresh report contradicts accounts for. Both stand, and the newest listing is held to the statements as the two settled listings are. The clause read \"refuses RowMismatch with no write where either of its two listings shows the instance under the contradicting statement, and writes the mark once both omit it\". It reads \"refuses RowMismatch with no write where either of its two listings, or the newest listing it reads, shows the instance under the contradicting statement, and writes the mark once all three omit it\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the reading in \"or the newest listing it reads\". The listed case failover::reconcile_deposition_tests::a_mark_counts_no_listed_instance_by_a_row_that_a_fresh_report_contradicts holds two rows for it: with both settled listings omitting the instance and the newest listing showing it, the mark is written under no statement and refuses RowMismatch with no write under the contradicting one. With the newest listing judged over every row the second row reads a written mark for RowMismatch, one run on an aarch64 host. LIMITS: the rows run the reconciler's step over a store double; no case of the zone loop's world plants an attachment between the second settled listing and the mark's own read."
+  }
+}

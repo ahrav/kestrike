@@ -1,5 +1,5 @@
 use crate::failover::reconcile::Reconciler;
-use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Health, Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
@@ -587,8 +587,8 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
     fixture.stopped.insert((3, 1));
     for at in 0..=17 {
         match at {
-            6 => assert!(fixture.unhealthy.insert(2)),
-            _ => drop(fixture.unhealthy.remove(&2)),
+            6 => assert!(fixture.health.insert(2, Health::Unhealthy).is_none()),
+            _ => drop(fixture.health.remove(&2)),
         }
         let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
         let silent = seen.survey.silent().len();
@@ -639,7 +639,7 @@ fn an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served
         let mut fixture = zone(1);
         designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
-        assert!(fixture.unhealthy.insert(2));
+        assert!(fixture.health.insert(2, Health::Unhealthy).is_none());
         let mut served = fixture.serves(2);
         assert_eq!(served.len(), 1, "{row}: H2 owns shard 1");
         served[0].report_age_us = Some(GRACE_US);
@@ -808,4 +808,64 @@ fn an_owner_lost_beside_an_unread_standby_reads_blocked_and_fires_shard_blocked(
     assert_eq!(both.1.last(), Some(&unconfirmed));
     assert_eq!(both.2.last(), Some(&Class::Blocked));
     assert!(blocked(&both.2).is_some_and(|at| at >= 20), "{:?}", both.2);
+}
+
+#[test]
+fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    for at in 0..=20 {
+        if at == 10 {
+            fixture.stopped.insert((3, 1));
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s()
+ {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=30 {
+        if at > 0 && at % 10 == 0 {
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 10 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    let sealed = fixture.waits(3).remove(0);
+    assert_eq!(sealed.named, Some(true));
+    for number in 1..=fixture.hosts {
+        let entries = if number == 4 {
+            vec![sealed]
+        } else {
+            Vec::new()
+        };
+        fixture.publish(number, &entries);
+    }
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, NAMED);
+    let stamp = |number: u64| {
+        let reports = &fixture.zone.reports;
+        reports.waited(host(number), sealed.shard, sealed.volume)
+    };
+    assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
 }

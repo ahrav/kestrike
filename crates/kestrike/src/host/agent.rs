@@ -43,7 +43,7 @@
 //!   it healthy and arrived in its current observation generation, the latest receipt among the healthy heartbeats
 //!   admitted since the last unhealthy one is at most `h + jitter` and less than `D·h - tau - jitter` earlier, and
 //!   fewer than `D` stalled windows stand. The reading a track or a retrack starts with therefore vetoes nothing at
-//!   the observer, and neither does the reading of a prober whose windows trail the observer's or that paused: a
+//!   the observer, and neither does the reading of a prober whose windows trail the observer's: a
 //!   silent suspect's last heartbeat, received here at most `jitter` after the observer received it, is at least
 //!   `D·h - tau - jitter` old by this host's clock when the observer's first request can be answered. A prober whose
 //!   windows trail an observer's declaration, or whose new-peer grace holds the declaration back, answers UNKNOWN
@@ -107,8 +107,9 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
-use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
+use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
@@ -133,7 +134,9 @@ pub const STALE_US: u64 = 3 * STATUS_US;
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
     assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
+const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
+const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -302,10 +305,12 @@ type Peered = (
     Option<(ShardGeneration, ActivatedEpoch)>,
 );
 
+/// `Acked` holds a placed host's kept boot and the greatest sequence verified for that boot.
 #[derive(Debug, Clone, Copy)]
 struct Acked {
     host: Host,
     boot: [u8; 16],
+    highest_stamp: u64,
     sequence: u64,
 }
 
@@ -345,7 +350,9 @@ pub struct Agent {
     owned: Option<Vec<(Shard, VolumeId)>>,
     /// The other hosts the last sync's records name, in host order.
     roster: Vec<Host>,
-    /// The last heartbeat admitted from each host of the roster, in host order.
+    /// The other hosts of the last sync's placement, in host order.
+    placed: Vec<Host>,
+    /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
     sequence: u64,
     beat_at: u64,
@@ -359,6 +366,7 @@ pub struct Agent {
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
     peer_read_at: Option<u64>,
+    placed_read_at: Option<u64>,
     /// The fresh serving processes sent the current peer read time, each by its volume, incarnation and tenure, so a
     /// process that restarts on the same volume, or a process that opens another tenure, is sent it again.
     peered: Vec<Peered>,
@@ -375,6 +383,7 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
+    instance: Option<InstanceId>,
     /// The final held statuses ([`Agent::final_held`]) that stand latched under HELD-RESTART-LATCH, one per
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
@@ -406,7 +415,7 @@ impl Agent {
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
-        (writer, build): (Writer, BuildIdentity),
+        (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
     ) -> Result<Self, WatchRefusal> {
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
         keys.probers.sort_unstable_by_key(|(host, _)| *host);
@@ -442,6 +451,7 @@ impl Agent {
             roles: Vec::new(),
             owned: None,
             roster: Vec::new(),
+            placed: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
             beat_at: 0,
@@ -449,6 +459,7 @@ impl Agent {
             progress: (0, 0),
             baselines: Vec::new(),
             peer_read_at: None,
+            placed_read_at: None,
             peered: Vec::new(),
             serving: Vec::new(),
             asked: BTreeMap::new(),
@@ -456,6 +467,7 @@ impl Agent {
             suspecting: false,
             writer,
             build,
+            instance,
             latched: Vec::new(),
             carried: Vec::new(),
             newest: Vec::new(),
@@ -604,6 +616,7 @@ impl Agent {
         let degraded = !healthy || self.suspecting;
         let reading = match reading(liveness) {
             Reading::Dead(_) if degraded => Reading::Unknown,
+            Reading::Dead(_) if self.watch.returning(request.suspect, now) => Reading::Unknown,
             Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
             reading => reading,
         };
@@ -676,11 +689,11 @@ impl Agent {
     }
 
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
-        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. A latch stands
-        // at its volume's fresh row if that row is no final held status and would itself seal. A latch with no such
-        // row stands behind its pass's rows, whether its volume's row is fresh or stale, unless it is the latch of a
-        // hold on a collided or metadata-failed load, which then follows both passes, even for a listed role. Below
-        // the cap all sealing candidates fit; at the cap the added listing takes no place from either pass.
+        // The passes take candidates for roles the last sync lists, then for roles it no longer lists. The latch of a
+        // hold on a collided or metadata-failed load stands at its volume's fresh row if that row is no final held
+        // status and would itself seal, and follows both passes where no such row stands, even for a listed role.
+        // Every other latch stands behind its pass's rows, whether its volume's row is fresh or stale. Below the cap
+        // all sealing candidates fit; at the cap the added listing takes no place from either pass.
         let listed = |status: &&Status| self.roles.contains(&(status.shard, status.volume));
         // A held restart's final status seals its entry only from its latch, which stands outside the freshness rule.
         #[cfg(test)]
@@ -713,18 +726,24 @@ impl Agent {
                 };
                 entry.encode().is_ok().then_some(entry)
             };
-            // A latch stands at the place of its volume's fresh row where that row is no final held status and seals
-            // an entry. The latch then costs its volume no place that the row holds, and a row that seals no entry
-            // gives its latch no place.
-            let stands_at = |row: &Status| !Self::final_held(row) && seals(row).is_some();
+            // The latch of a hold on a collided or metadata-failed load stands at the place of its volume's fresh row
+            // where that row is no final held status and seals an entry: its status took no row, so the latch then
+            // costs its volume no place that the row holds, and a row that seals no entry gives its latch no place.
+            // No other latch stands at a row.
+            let stands_at = |row: &Status| {
+                let hold = |held: &Status| held.volume == row.volume && Self::unrefused_hold(held);
+                (self.latched.iter()).any(hold) && !Self::final_held(row) && seals(row).is_some()
+            };
             let placed = |held: &&Status| {
                 (self.fresh(now)).any(|row| row.volume == held.volume && stands_at(row))
             };
-            // A latch with no such row stands behind the rows of its own pass, while its volume's row is fresh and
-            // once it is stale: where its final status took the volume's row, the row that the status replaced may
-            // have sealed no entry, and behind the pass's rows the latch costs none of them a place. The latch of a
-            // hold on a collided or metadata-failed load alone leaves its pass: its status took no row, so it adds a
-            // listing and stands behind the candidates of both passes, where it costs no other volume a place.
+            // Every other latch stands behind the rows of its own pass, while its volume's row is fresh and once it
+            // is stale. Where its final status took the volume's row, the row that the status replaced may have
+            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the latch is
+            // still its volume's one candidate and the row gives none. Behind the pass's rows the latch costs none
+            // of them a place. The latch of a hold on a collided or metadata-failed load with no row to stand at
+            // leaves its pass: its status took no row, so it adds a listing and stands behind the candidates of both
+            // passes, where it costs no other volume a place.
             let keeps_pass = |held: &&Status| !Self::unrefused_hold(held);
             let placeless = |first: bool, keeps: bool| {
                 (self.latched.iter()).filter(move |held| {
@@ -794,6 +813,7 @@ impl Agent {
             detector: Detector::of(&self.watch.census()),
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
+            instance: self.instance,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),
@@ -1114,8 +1134,13 @@ impl Agent {
         self.roster.sort_unstable();
         self.roster.dedup();
         let roster = &self.roster;
-        (self.acked).retain(|acked| roster.binary_search(&acked.host).is_ok());
         (self.asked).retain(|suspect, _| roster.binary_search(suspect).is_ok());
+        self.placed.clear();
+        let placement = self.watch.placement().iter();
+        (self.placed).extend(placement.map(|(host, _)| *host).filter(|host| *host != own));
+        self.placed.sort_unstable();
+        let placed = &self.placed;
+        (self.acked).retain(|acked| placed.binary_search(&acked.host).is_ok());
         let targets: Vec<(Shard, Target)> = match self.kept.is_empty() {
             true => Vec::new(),
             false => (sync.records.iter())
@@ -1138,20 +1163,54 @@ impl Agent {
             let at = peers.binary_search_by_key(&host, |(peer, _)| *peer);
             at.ok().map(|at| peers[at].1)
         };
-        let header = self.watch.admit(bytes, key, now)?;
-        let acked = Acked {
-            host: header.host,
-            boot: header.boot,
-            sequence: header.sequence,
+        let kept = |host, boot, highest_stamp, sequence| Acked {
+            host,
+            boot,
+            highest_stamp,
+            sequence,
         };
-        match self
+        let (acked, outside) = match self.watch.admit(bytes, key, now) {
+            Ok(h) => (kept(h.host, h.boot, h.booted_at_us, h.sequence), None),
+            Err((_, Some(o))) if self.placed.binary_search(&o.host).is_ok() => {
+                (kept(o.host, o.boot, o.booted_at_us, o.sequence), Some(o))
+            }
+            Err((refusal, _)) => return Err(refusal),
+        };
+        let admitted_by_table = outside.is_none();
+        let acks_recent_heartbeat = (outside.as_ref()).is_some_and(|o| o.acks_recent_heartbeat);
+        let advanced = match self
             .acked
-            .binary_search_by_key(&header.host, |kept| kept.host)
+            .binary_search_by_key(&acked.host, |kept| kept.host)
         {
-            Ok(at) => self.acked[at] = acked,
-            Err(at) => self.acked.insert(at, acked),
+            Ok(at) => {
+                let kept = &mut self.acked[at];
+                let later_boot = acked.highest_stamp > kept.highest_stamp;
+                if kept.boot == acked.boot {
+                    let raised = acked.sequence > kept.sequence;
+                    kept.sequence = kept.sequence.max(acked.sequence);
+                    raised
+                } else if admitted_by_table || later_boot || acks_recent_heartbeat {
+                    *kept = Acked {
+                        highest_stamp: kept.highest_stamp.max(acked.highest_stamp),
+                        ..acked
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(at) => {
+                self.acked.insert(at, acked);
+                true
+            }
+        };
+        let Some(outside) = outside else {
+            return Ok(());
+        };
+        if advanced {
+            self.placed_read_at = self.placed_read_at.max(outside.read_at);
         }
-        Ok(())
+        Err(WatchRefusal::Beat(BeatError::Sender))
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
@@ -1384,7 +1443,7 @@ impl Agent {
     /// read time changes. A process is its status's volume, incarnation and tenure, and the agent remembers only the
     /// processes whose fresh status shows them serving.
     fn peer(&mut self, now: u64, messages: &mut Vec<(VolumeId, Inbound)>) {
-        let read_at = self.watch.peer_read_at();
+        let read_at = self.watch.peer_read_at().max(self.placed_read_at);
         if read_at != self.peer_read_at {
             self.peer_read_at = read_at;
             self.peered.clear();
