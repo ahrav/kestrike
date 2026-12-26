@@ -56,7 +56,7 @@ pub(crate) struct Recoveries {
 
 /// What the polling thread's finished turns left.
 ///
-/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations, the eight-byte ones first and the two narrower ones last, with no padding between two of them. Under the default representation the compiler orders a structure's members by their niches, among other things, and the link in the look's record gives the option of that record another niche than the two counts alone had. Declared so, a member's niche moves no member, and the members a turn's report writes in every pass stand where they stood.
+/// THE MEMBERS STAND AS DECLARED: the structure has the C representation, so its members stand in the order of their declarations: the members aligned to eight bytes first and, in the cases' build, the two narrower ones last, with no padding between two of them. The order fixes the offsets of the members a turn's report writes in every pass, `engine`, `peers` and `refused_reports`. Under the default representation the compiler may order a structure's members by their niches, and a member's niche can change with what the member holds, as the link's spare values serve the option of the look's record for its absent form. Declared so, a member's niche moves no member. A new member aligned to eight bytes goes behind the last such member, and a narrower one goes last. The shell that holds this structure is aligned to 128 bytes, so eight bytes added here can add 128 to the shell.
 #[derive(Default)]
 #[repr(C)]
 struct Turns {
