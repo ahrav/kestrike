@@ -4258,6 +4258,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
 /// Each build records its shape and keeps its storage's log.
 struct Steps {
     address: &'static str,
+    kind: DeviceKind,
     grants: Vec<(u32, u32)>,
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
@@ -4300,6 +4301,7 @@ impl Steps {
     fn new(address: &'static str, grants: &[(u32, u32)], first: &Log) -> Self {
         Self {
             address,
+            kind: DeviceKind::Ebs,
             grants: grants.to_vec(),
             renamed: None,
             renumbered: None,
@@ -4369,7 +4371,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
                 facts.identity.nsid = nsid;
             }
         }
-        disk.set_facts(facts);
+        disk.set_facts_as(self.kind, facts);
         self.requests.push(config.queue_depth);
         if let Some(signal) = self.asks.take() {
             // SAFETY: `raise` takes the signal's number by value and sends it to the calling thread.
@@ -4461,10 +4463,11 @@ fn attached_with<'c>(
 
 fn run_built_under(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     grants: &[(u32, u32)],
 ) -> (Result<Option<SoakFailure>, String>, Steps) {
     let mut steps = Steps::new(address, grants, &Log::default());
+    steps.kind = kind;
     steps.first_shape = first;
     let built = super::bound::first_build(&mut steps).expect("the first storage and arena");
     steps.first = steps.builds[0].1.clone();
@@ -4512,13 +4515,13 @@ fn assert_first_drained_before_the_second_attach(steps: &Steps) {
 
 fn attaches_once(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depth: u32,
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, [depth]);
     assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
     assert_eq!(built_shapes(&steps), [first], "no rebuild");
@@ -4530,13 +4533,13 @@ fn attaches_once(
 
 fn attaches_twice(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depths: [u32; 2],
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, depths);
     assert_eq!(
         outcome,
@@ -4570,7 +4573,8 @@ fn a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_an
                 "premise: the listing shows an armed teardown watchdog"
             );
             drop(armed);
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-two-attaches",
                 first,
@@ -4588,7 +4592,8 @@ fn a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-one-attach", first, 131_072, 24, 131_072);
         },
     );
@@ -4600,27 +4605,22 @@ fn a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-196608", first, 196_608, 24, 131_072);
         },
     );
 }
 
 #[test]
-fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape() {
+fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape",
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
-            attaches_twice(
-                "scripted:soak-nvme-wide-grant",
-                first,
-                262_144,
-                [24, 16],
-                262_144,
-            );
-            assert_eq!(selected(262_144), EBS);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-nvme-wide-grant", first, 262_144, 24, 131_072);
         },
     );
 }
@@ -4631,7 +4631,8 @@ fn a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_gra
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-nvme-narrow-grant",
                 first,
@@ -4650,7 +4651,7 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
         "soak::bound_tests::a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = selected(65_536);
+            let first = (DeviceKind::Ebs, selected(65_536));
             attaches_twice(
                 "scripted:soak-unselected-first-shape",
                 first,
@@ -4663,12 +4664,26 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
 }
 
 #[test]
+fn a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            let kind = DeviceKind::Hdd;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-hdd-one-attach", first, 262_144, 16, 262_144);
+        },
+    );
+}
+
+#[test]
 fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16() {
     crate::exact_child::run(
         "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-one-attach", first, 262_144, 16, 262_144);
         },
     );
@@ -4954,6 +4969,107 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     }
     drop(steps);
     assert!(free(), "the steps' end released the device lock");
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Second {
+    Parked {
+        why: String,
+        attached: bool,
+        claimed: bool,
+    },
+    Returned {
+        refused: Result<(), String>,
+        attached: bool,
+        leases: u32,
+        claimed: bool,
+        released: bool,
+    },
+}
+
+/// During the second attach, every scripted connect on the worker thread returns null.
+fn second_shipped_attach(bdf: &'static str, keeps: bool) -> Second {
+    use super::bound::spdk_for;
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::{DeviceClaim, Scripted, recorded_serving_attach};
+    let (ending, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let setup = recorded_serving_attach(bdf);
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        let claimed = {
+            let (host, nvme) = (setup.host().clone(), nvme.clone());
+            move || DeviceClaim::acquire(&host, &nvme).is_err()
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut steps = shipped(&setup, &nvme);
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, SPDK)
+            .expect("premise: the first attach");
+        drop(stop(disk, registration, PATIENT.patience).expect("premise: the proven stop"));
+        assert!(
+            !scripted_attached(bdf),
+            "premise: the first driver detached"
+        );
+        Scripted::unconnected(keeps);
+        let (parking, at_park) = (ending.clone(), claimed.clone());
+        HELD.set(Some(Box::new(move |why: &str| {
+            let parked = Second::Parked {
+                why: why.to_owned(),
+                attached: scripted_attached(bdf),
+                claimed: at_park(),
+            };
+            parking.send(parked).unwrap();
+        })));
+        let mut registration = registration_tests::ready(&env, &arena);
+        let refused = steps
+            .attach(&mut registration, spdk_for(&selected(131_072)))
+            .map(drop);
+        let (attached, leases, held) = (scripted_attached(bdf), registration.devices(), claimed());
+        drop(steps);
+        let returned = Second::Returned {
+            refused,
+            attached,
+            leases,
+            claimed: held,
+            released: !claimed(),
+        };
+        ending.send(returned).unwrap();
+    });
+    ended
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the second attach parks or returns")
+}
+
+#[test]
+fn the_second_shipped_attach_parks_behind_a_null_connect_only_where_the_library_kept_its_controller()
+ {
+    crate::storage::device::isolated(
+        "soak::bound_tests::the_second_shipped_attach_parks_behind_a_null_connect_only_where_the_library_kept_its_controller",
+        || {
+            let refusal = SpdkAttachError::Connect;
+            assert_eq!(
+                second_shipped_attach("0000:5e:15.0", false),
+                Second::Returned {
+                    refused: Err(format!("attach: {refusal}")),
+                    attached: false,
+                    leases: 0,
+                    claimed: true,
+                    released: true,
+                }
+            );
+            assert_eq!(
+                second_shipped_attach("0000:5e:15.1", true),
+                Second::Parked {
+                    why: format!(
+                        "attach: {refusal}\nkestrike: the refused attach kept the controller attached with its stop unproven"
+                    ),
+                    attached: true,
+                    claimed: true,
+                }
+            );
+        },
+    );
 }
 
 #[test]

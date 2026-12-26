@@ -1257,19 +1257,24 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
-/// directory, as a file of the store directory, which a reset empties, by a path that continues past its
+/// directory, the supervisor's record and the open file among them, as a file of the store directory, which a
+/// reset empties, by a path that continues past its
 /// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
 /// last component is a link, which no start follows, or by a name whose staging name its directory cannot
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, prints nothing here and is left to the binary's entry, which
-/// answers `run` through that word's own module and refuses every other.
+/// answers `run`, `supervise` and `status` through their own modules and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    // A key file under the name of one of the supervisor's two record files, which the owner's list of its
+    // state directory's names reserves.
+    let record: &dyn Fn(&Path) -> PathBuf = &|state| state.join("supervisor");
+    let opened: &dyn Fn(&Path) -> PathBuf = &|state| state.join("open");
     let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
         let store = state.join(kestrike::soak::STORE_DIR);
         let mut private = std::fs::DirBuilder::new();
@@ -1304,7 +1309,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     // A key path whose last component is a link to a file under a directory another user can write: the
     // admission judged the link's own directory, and the loader follows no final link.
     let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
-        let open = state.join("open");
+        let open = state.join("exposed");
         std::fs::create_dir(&open).expect("a directory");
         let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
         std::fs::set_permissions(&open, wide).expect("the directory's mode");
@@ -1322,6 +1327,16 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         (
             "entry",
             Some(entry),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "record",
+            Some(record),
+            "an entry of the owner's state directory",
+        ),
+        (
+            "opened",
+            Some(opened),
             "an entry of the owner's state directory",
         ),
         ("stored", Some(stored), "at or below the store directory"),

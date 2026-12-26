@@ -591,7 +591,15 @@ impl Scope<'_> {
         format!("cell-gated.{}", self.ordinal)
     }
 
-    fn start(&self, named: bool, seeded: &[String], first: Value) -> Result<(), String> {
+    /// Writes the start's record. `first` is what the start read of its first Publish: `None` ahead of it, and
+    /// behind it the turn that read it committed, where a turn read it. The object that states it takes its cause
+    /// word from `named`, which `checkpoint_named` states, so one record's two members cannot disagree.
+    fn start(
+        &self,
+        named: bool,
+        seeded: &[String],
+        first: Option<Option<u64>>,
+    ) -> Result<(), String> {
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -602,7 +610,7 @@ impl Scope<'_> {
             "checkpoint_named": named,
             "seeded": seeded,
             "played": PLAYED,
-            "first_publish": first,
+            "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
         });
@@ -949,6 +957,19 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
 /// generation and session it serves at.
 type Accepted = (Opened, bool, (u64, u64));
 
+/// What a start's record states of its tenure's first Publish: a cause word and the turn that read it committed.
+/// The word classes the start by `named`, whether its store named a checkpoint as the start began, and observes
+/// no trigger. `cold-open` stands for a start whose store named none: its tenure opens cold, and the duties set
+/// its first publication due at that open, whatever the capture policy's time ceiling (`Duties::settle`).
+/// `time-ceiling` stands for a start that loaded a named checkpoint, whose open sets none due by that rule.
+fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
+    let cause = match named {
+        true => "time-ceiling",
+        false => "cold-open",
+    };
+    json!({"cause": cause, "turn_us": turn_us})
+}
+
 /// The reason code of an accepted open: warm, or cold behind a restart, or fresh behind a first acquisition.
 fn open_code(open: Opened, fresh: bool) -> String {
     let reason = match (open, fresh) {
@@ -1120,7 +1141,7 @@ fn prepared(
     let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
         .ok_or_else(|| Ending::named("bounds")("the limits disagree with the bounds".to_owned()))?;
     let started = |seeded: &[String], named: bool| {
-        (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
+        (scope.start(named, seeded, None)).map_err(Ending::named("record"))
     };
     let carried = |layout| {
         sizing::storage(gated.shape, gated.pattern, layout)
@@ -1856,10 +1877,9 @@ where
             let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
                 return;
             };
-            let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
-                (scope.start(named, seeded_here, first))
+                (scope.start(named, seeded_here, Some(Some(turn_us))))
                     .and_then(|()| scope.succeeded(succeeded.as_deref()))
                     .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
@@ -2124,8 +2144,7 @@ where
         let record = match named_at_end {
             Ok(true) => {
                 let turn_us = observed.or_else(|| turns.read());
-                let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
-                scope.start(named, &seeded, first).err()
+                scope.start(named, &seeded, Some(turn_us)).err()
             }
             Ok(false) => None,
             Err(why) => Some(why),

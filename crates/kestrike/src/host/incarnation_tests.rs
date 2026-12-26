@@ -1016,7 +1016,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let turned = Cell::new(0_u32);
         // The last serving turn sets `over`; the next clock read consumes it to invoke `closing` once.
         let over = Cell::new(false);
-        let hook = as_hook(|owner, duties, now| {
+        let mut hook = as_hook(|owner, duties, now| {
             note("turn");
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
@@ -1046,6 +1046,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 stop.store(true, Ordering::Release);
             }
             exit.clone()
+        });
+        let hook = as_hook(move |owner, duties, now| {
+            let _held = &held;
+            hook(owner, duties, now)
         });
         let mut ticks = turns(&control);
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
@@ -6282,15 +6286,27 @@ enum Uncalled {
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
     Periods,
+    /// A retired role behind another shard's name on the record of the volume that a restart-shaped shard
+    /// record still names this host owner of, as its active one. Its end parks, on a parked status.
+    NamedRestart,
+    /// The same name under a fresh-shaped shard record.
+    NamedFresh,
 }
 
 impl Uncalled {
-    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+    const ALL: [Self; 6] = [
+        Self::Retired,
+        Self::Waits,
+        Self::Reach,
+        Self::Periods,
+        Self::NamedRestart,
+        Self::NamedFresh,
+    ];
 
     fn cause(self) -> Cause {
         use crate::failover::single_reach::SingleReachCheck;
         match self {
-            Self::Retired => Cause::Exit(Exit::Retired),
+            Self::Retired | Self::NamedRestart | Self::NamedFresh => Cause::Exit(Exit::Retired),
             Self::Waits => Cause::Exit(Exit::Stopped),
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
@@ -6317,12 +6333,18 @@ struct Dropped {
     commands: usize,
 }
 
-/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`. On the two
+/// paths behind another shard's name, the shard record names this host owner of the holder's volume as its
+/// active one, past `E = 0` over the warm volume and at `E = 0` over the fresh one, and the volume's record
+/// names another shard.
 fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     use crate::failover::single_reach::tests::single;
     let world = match path {
         Uncalled::Retired => World::retired(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+        Uncalled::NamedFresh => World::fresh(),
+        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
+            World::warm(false)
+        }
     };
     match path {
         Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
@@ -6331,6 +6353,17 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             ..record
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::NamedRestart | Uncalled::NamedFresh => {
+            let (shard, holder) = (inputs().shard(), *inputs().holder());
+            let owned = shard_now(&world.store);
+            assert_eq!(
+                (owned.owner, owned.active, owned.attempts > 0),
+                (holder.host, holder.volume, path == Uncalled::NamedRestart),
+                "{path:?}: premise"
+            );
+            let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+            name_lands(&world.store, holder.volume, another);
+        }
         Uncalled::Retired | Uncalled::Periods => {}
     }
     let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -6348,7 +6381,11 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
             },
             ..drive
         },
-        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+        Uncalled::Retired
+        | Uncalled::Waits
+        | Uncalled::Reach
+        | Uncalled::NamedRestart
+        | Uncalled::NamedFresh => drive,
     };
     let ran = incarnation(&world, &Link::default(), drive);
     Dropped {
@@ -8775,6 +8812,81 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         );
         assert!(ending.client.is_some(), "{path:?}: the client returns");
         assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// Where a called vetting step unwinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unwinds {
+    /// In its body.
+    Body,
+    /// In the drop of its capture, behind a body that admitted the records.
+    Capture,
+}
+
+/// Through the driver, a vetting step that a restart role or a fresh role calls and that unwinds, in its body
+/// or in the drop of its capture as the call consumes it, ends the incarnation `Rerun(Unwound)` inside the
+/// boundary of that call: no unwind leaves through `incarnate`. The step was called once, with the role of the
+/// role read, and its capture dropped once. The caller is told of the refused open once, with the exit as its
+/// cause; no custody was taken and the exit does not park, so no stop runs and the transport returns; the store
+/// client returns; the store took reads alone, so the sequence wrote nothing; and no device command was issued.
+#[test]
+fn a_called_vetting_step_that_unwinds_ends_the_incarnation_unwound_with_no_write_and_no_device_command()
+ {
+    let mut left = Vec::new();
+    for row in [
+        (Role::Restart, Unwinds::Body),
+        (Role::Restart, Unwinds::Capture),
+        (Role::Fresh, Unwinds::Body),
+        (Role::Fresh, Unwinds::Capture),
+    ] {
+        let (role, unwinds) = row;
+        let world = match role {
+            Role::Restart => World::warm(false),
+            _ => World::fresh(),
+        };
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (called, roles) = (Rc::clone(&calls), Rc::new(RefCell::new(Vec::new())));
+        let captured = Captured {
+            drops: Rc::clone(&drops),
+            bursts: unwinds == Unwinds::Capture,
+        };
+        let seen = Rc::clone(&roles);
+        let vet: Vet = Box::new(move |_, read, _, _| {
+            let _held = &captured;
+            called.set(called.get() + 1);
+            seen.borrow_mut().push(read);
+            if unwinds == Unwinds::Body {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Ok(())
+        });
+        let drive = Drive {
+            vet,
+            ..Drive::plain()
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &Link::default(), drive));
+        let Ok(ran) = std::panic::catch_unwind(run) else {
+            left.push(row);
+            continue;
+        };
+        let commands = commands(&world.registry).len();
+        assert_eq!(ended_unwound(&ran, commands), Ok(()), "{row:?}");
+        assert_eq!(ran.events, ["told"], "{row:?}: one report alone");
+        assert_eq!(
+            (calls.get(), drops.get(), roles.take()),
+            (1, 1, vec![role]),
+            "{row:?}: one call, with the role of the role read, and one drop"
+        );
+        let requests = ran.recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{row:?}: {requests:?}");
     }
     assert!(
         left.is_empty(),
