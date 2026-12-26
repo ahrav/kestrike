@@ -243,6 +243,20 @@ pub(crate) fn suffix_only(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// [`suffix_only`] of `record` with that one suffix ending at `LSN_LIMIT + 2`, one past the bound of
+/// `ShardRecord::within_limit`: a record past the limit that names no checkpoint.
+pub(crate) fn suffix_only_past_the_limit(record: ShardRecord) -> ShardRecord {
+    let only = suffix_only(record);
+    let suffix = crate::failover::records::Suffix {
+        end: crate::storage::LSN_LIMIT + 2,
+        ..only.ancestry.as_slice()[0]
+    };
+    ShardRecord {
+        ancestry: crate::failover::records::Ancestry::new(&[suffix]).unwrap(),
+        ..only
+    }
+}
+
 /// `record`, which names a checkpoint, with that checkpoint named again under the next capture in its own slot,
 /// the cut at `LSN_LIMIT - 7` and one suffix of the record's own tenure's session from that cut to
 /// `LSN_LIMIT + 2`, one past the bound of `ShardRecord::within_limit`: a record past the limit in a form
@@ -264,6 +278,103 @@ pub(crate) fn past_the_limit(record: ShardRecord) -> ShardRecord {
         ..named_later_at(record, named.slot)
     }
 }
+
+/// `record`, which names a checkpoint, with one suffix of its own tenure's session appended: the suffix starts
+/// where `record`'s last suffix ends, or at the cut where `record` names none, and ends two LSNs later, far below
+/// the bound of `ShardRecord::within_limit`. `Record::succeeds` admits it after `record`, as it admits the first
+/// suffix a serving tenure records.
+pub(crate) fn own_suffix(record: ShardRecord) -> ShardRecord {
+    assert!(record.checkpoint.is_some());
+    let mut chain = record.ancestry.as_slice().to_vec();
+    let start = chain.last().map_or(record.cut, |last| last.end);
+    chain.push(crate::failover::records::Suffix {
+        session: own_session(&record),
+        start,
+        certified: start + 2,
+        end: start + 2,
+    });
+    ShardRecord {
+        ancestry: crate::failover::records::Ancestry::new(&chain).unwrap(),
+        ..record
+    }
+}
+
+/// A replacement of the stored shard record by a writer outside the host: the record that takes the place of the
+/// one it is given.
+pub(crate) type Replace = fn(ShardRecord) -> ShardRecord;
+
+/// A record that no writer of the tree leaves at a sequence's own tenure behind its first write: one row of the
+/// cases that hold a takeover's and a lineage restart's last shard read to the record that write committed.
+pub(crate) struct Replaced {
+    /// The record that takes the place of the one the sequence's own write committed.
+    pub(crate) replace: Replace,
+    /// Whether the sequence's first record names a checkpoint. The replacement that names suffixes and no
+    /// checkpoint starts from a first record that names none: the store client admits it only where the
+    /// sequence's own write named none.
+    pub(crate) named: bool,
+    /// Whether `Record::succeeds` alone admits the replacement after the committed record.
+    pub(crate) admitted: bool,
+    /// The check by which step 1 of the restart that follows the refusal refuses the record, for the `E` the
+    /// sequence's own write committed, or `None` where that step passes the record.
+    pub(crate) rerun: Option<fn(u32) -> Check>,
+}
+
+/// The rows both sequences run, each over its own first records and with its own refusals: a page count lowered
+/// by one, the single-reach form, a suffix-only record, a record past the journal's bound, and an in-bounds
+/// suffix of the sequence's own session behind a named checkpoint. The last two rows hold several defects, for
+/// the order of the last read's checks: a suffix-only record past the bound whose page cap lies below the empty
+/// page, and a suffix-only record inside the bound with that page cap. A case joins the rows to an array of its
+/// expectations of this length.
+pub(crate) const REPLACED: [Replaced; 7] = [
+    Replaced {
+        replace: one_page_fewer,
+        named: true,
+        admitted: false,
+        rerun: None,
+    },
+    Replaced {
+        replace: crate::storage::store_tests::instance_reach,
+        named: true,
+        admitted: false,
+        rerun: Some(|_| Check::Reach(Reach::Instance)),
+    },
+    Replaced {
+        replace: suffix_only,
+        named: false,
+        admitted: true,
+        rerun: Some(|_| Check::SuffixOnly),
+    },
+    Replaced {
+        replace: past_the_limit,
+        named: true,
+        admitted: true,
+        rerun: Some(|attempts| Check::PastLimit(past_limit(attempts))),
+    },
+    Replaced {
+        replace: own_suffix,
+        named: true,
+        admitted: true,
+        rerun: None,
+    },
+    Replaced {
+        replace: |record| ShardRecord {
+            page_cap: below_the_empty_page(),
+            ..suffix_only_past_the_limit(record)
+        },
+        named: false,
+        admitted: false,
+        rerun: Some(|attempts| Check::PastLimit(past_limit(attempts))),
+    },
+    Replaced {
+        replace: |record| ShardRecord {
+            page_cap: below_the_empty_page(),
+            ..suffix_only(record)
+        },
+        named: false,
+        admitted: false,
+        rerun: Some(|_| Check::SuffixOnly),
+    },
+];
 
 /// The fence of each of the fixture shard's two coverage pages, each read by its own index from the store's
 /// committed state. [`fences`] takes its page count from the stored shard record, so it reads no page past a count
