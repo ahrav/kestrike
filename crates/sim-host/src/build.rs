@@ -191,6 +191,22 @@ fn archive_mode(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn binary_mode(dir: &Path) -> Result<(), String> {
+    let binary = dir.join("campaign");
+    let mode = fs::symlink_metadata(&binary)
+        .map_err(|error| format!("{}: {error}", binary.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if mode & 0o100 == 0 {
+        return Err(format!(
+            "{} has mode {mode:o}, which gives its owner no execute permission",
+            binary.display()
+        ));
+    }
+    Ok(())
+}
+
 const HELD_CURE: &str = "chmod go-w cures a directory of this user; a link or another user's \
                                     directory gives way to one";
 
@@ -643,7 +659,10 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
     // A tree whose archive build record and binary match the commit record
     // needs only its own record; replacing that file alone keeps the
     // archive and binary that a running sweep or confirm uses.
-    if check(&final_path, build, &commit.campaign).is_ok() && archive_mode(&final_path).is_ok() {
+    if check(&final_path, build, &commit.campaign).is_ok()
+        && archive_mode(&final_path).is_ok()
+        && binary_mode(&final_path).is_ok()
+    {
         let bytes = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         let path = record(state, build);
         return file::replace(&path, &bytes)
@@ -707,7 +726,8 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
 pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
     match verify_recorded(state, &commit.build) {
         Ok(recorded) if recorded.campaign == commit.campaign => {
-            archive_mode(&dir(state, &commit.build)).err()
+            let dir = dir(state, &commit.build);
+            archive_mode(&dir).and_then(|()| binary_mode(&dir)).err()
         }
         Ok(_) => Some(format!(
             "builds/{}/record.json names another campaign binary",
@@ -921,7 +941,7 @@ mod tests {
         let archive = super::archive(state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"record").expect("the build record");
-        crate::file::replace(&super::campaign(state, &build), b"binary").expect("the binary");
+        crate::file::binary(&super::campaign(state, &build), b"binary");
         let commit = super::Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -1093,6 +1113,44 @@ mod tests {
     }
 
     #[test]
+    fn a_binary_its_owner_cannot_execute_counts_as_absent_and_gets_no_record_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("binary-mode");
+        let (build, commit) = build_on_disk(&state);
+        let program = super::campaign(&state, &build);
+        let record = super::record(&state, &build);
+        let kept = fs::read(&record).expect("the commit record");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        for mode in [0o600, 0o644, 0o611] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).expect("the mode");
+            assert_eq!(
+                super::absent(&state, &commit),
+                Some(format!(
+                    "{} has mode {mode:o}, which gives its owner no execute permission",
+                    program.display()
+                )),
+                "a binary that no sweep can start counts as installed, so no fetch replaces it"
+            );
+            fs::remove_file(&record).expect("the record leaves");
+            assert!(
+                super::fetch(&halted, &state, &commit, 0).is_err(),
+                "mode {mode:o}: a halted store supplies no build"
+            );
+            assert!(
+                !record.exists(),
+                "mode {mode:o}: the tree got a record and no binary that a sweep can start"
+            );
+            crate::file::replace(&record, &kept).expect("the commit record");
+        }
+        for mode in [0o700, 0o755, 0o500] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).expect("the mode");
+            assert_eq!(super::absent(&state, &commit), None, "mode {mode:o}");
+        }
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
     fn a_build_file_that_its_group_or_other_users_can_write_is_refused_by_its_path() {
         use std::os::unix::fs::PermissionsExt as _;
         let state = scratch("build-writers");
@@ -1101,7 +1159,7 @@ mod tests {
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"record").expect("the build record");
         let program = super::campaign(&state, &build);
-        crate::file::replace(&program, b"binary").expect("the binary");
+        crate::file::binary(&program, b"binary");
         let commit = super::Commit {
             format: 1,
             commit: "a".repeat(40),

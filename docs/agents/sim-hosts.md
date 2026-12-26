@@ -861,10 +861,16 @@ directory with. Any other mode reads as a build that is not on disk,
 with
 `<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone; chmod 700 cures a directory of this user`:
 the fetch of the build `current.json` names replaces the tree, and a
-fetch gives such a tree no `record.json` alone. `retire`, a `confirm`
+fetch gives such a tree no `record.json` alone. For that build the
+binary's mode also gives its owner execute permission, as a fetch
+leaves it. A binary without it reads as a build that is not on disk in
+the same way, with
+`<path> has mode <mode>, which gives its owner no execute permission`.
+`retire`, a `confirm`
 and the snapshots of a root hold the archive directory to the
 private-directory check alone and to no exact mode: `campaign confirm`
-names an archive directory it does not take as its own failure.
+names an archive directory it does not take as its own failure, and a
+binary that its owner cannot execute fails their start.
 The same check refuses a
 `record.json`, an `archive/build` or a
 `campaign` that another user can change, for the runner and for

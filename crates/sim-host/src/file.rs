@@ -609,6 +609,13 @@ pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     dir
 }
 
+#[cfg(test)]
+pub(crate) fn binary(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt as _;
+    replace(path, bytes).expect("the binary is written");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("the binary's mode");
+}
+
 /// A shell opens `path` for writing, so only its process tree holds the
 /// writable descriptor. If a child forked by another thread of this
 /// process inherited that descriptor, an exec of `path` while the child

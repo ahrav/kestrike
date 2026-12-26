@@ -2118,7 +2118,7 @@ mod tests {
         let archive = build::archive(&state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"b").expect("the build record");
-        crate::file::replace(&build::campaign(&state, &build), b"c").expect("the binary");
+        crate::file::binary(&build::campaign(&state, &build), b"c");
         let commit = Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -3049,7 +3049,7 @@ mod tests {
         let archive = build::archive(state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), content.as_bytes()).expect("the build record");
-        crate::file::replace(&build::campaign(state, &build), b"c").expect("the binary");
+        crate::file::binary(&build::campaign(state, &build), b"c");
         let commit = Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -4249,7 +4249,7 @@ mod tests {
             campaign: crate::file::sha256(b"dd"),
             ..commit.clone()
         };
-        crate::file::replace(&build::campaign(&dir, &commit.build), b"dd").expect("another binary");
+        crate::file::binary(&build::campaign(&dir, &commit.build), b"dd");
         let record = serde_json::to_vec(&replaced).expect("the commit record");
         crate::file::replace(&build::record(&dir, &commit.build), &record)
             .expect("the commit record");
