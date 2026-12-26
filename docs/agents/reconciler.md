@@ -2740,7 +2740,8 @@ another zone or could not be read stands there as well, behind the tick's
 number and ahead of the tick's status line: the run holds it from the
 reread that opens the tick to the tick's publish. A tick that a failed
 read of the clock ends publishes
-nothing and names its failed sources ahead of the run's exit. Every other
+nothing and names its failed sources, and behind them a refusal by
+succession, ahead of the run's exit. Every other
 line whose fact the run holds ahead of the tick's
 survey, or that names no read of the survey, is written where the run finds
 the fact, ahead of that publish. There are three: the line of the times in

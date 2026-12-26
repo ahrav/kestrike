@@ -66,8 +66,8 @@ use serde_json::{Value, json};
 /// Names the scratch directory of the case that runs this binary as its child.
 const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
-/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished` or
-/// `relisted-clock`.
+/// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped`, `relisted`, `relisted-unpublished`,
+/// `relisted-clock` or `late`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 /// The volume listing the `verdicts::child` case injects: `complete`, `failed`, `between` or `one-form`.
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
@@ -2083,7 +2083,7 @@ mod runs {
                 table.once.push("shard#1".to_owned());
                 None
             }
-            "directory" | "stamped" | "clock" => None,
+            "directory" | "stamped" | "clock" | "late" => None,
             "absent" => {
                 table.items.clear();
                 Some(2)
@@ -2201,7 +2201,8 @@ mod runs {
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
         // record, so the first failed read ends the second tick. `relisted-clock` counts the wall clock's stamps,
         // one per tick, because a succession refusal skips the store read. The `directory` scenario saves a copy of
-        // each published document at each clock read.
+        // each published document at each clock read. The `late` scenario moves the clock one hour on inside the second
+        // tick, so the third starts past the gap.
         let stamps = std::cell::Cell::new(0);
         let clock = || {
             if matches!(scenario.as_str(), "directory" | "stamped") {
@@ -2218,7 +2219,8 @@ mod runs {
             if scenario.ends_with("clock") && ticks >= 2 {
                 return Err(std::io::Error::other("no clock reading"));
             }
-            signal::boot_us()
+            let late_us = u64::from(scenario == "late" && stamps.get() >= 2) * 3_600_000_000;
+            signal::boot_us().map(|now_us| now_us + late_us)
         };
         let wall = || {
             let stamp = run::wall_us();
@@ -2875,13 +2877,12 @@ mod runs {
 
     /// The shared file preserves the relative order of status lines and diagnostics for `ahead_of`.
     #[test]
-    fn a_failed_check_prints_ahead_of_its_tick_s_status_line_and_a_refusal_by_succession_behind_it()
-    {
+    fn a_late_start_and_a_failed_check_print_ahead_of_the_status_line_and_a_refusal_behind_it() {
         let scratch = Scratch::new("one-sink");
         let config = configure(&scratch);
         let init = command("init", &config);
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-        let mut command = child_command(&scratch, "directory", Stdio::null());
+        let mut command = child_command(&scratch, "late", Stdio::null());
         let sink = fs::File::create(scratch.path().join("stdout")).unwrap();
         command.stdout(sink.try_clone().unwrap()).stderr(sink);
         let mut child = ServiceChild(command.spawn().unwrap());
@@ -2922,6 +2923,12 @@ mod runs {
                 .iter()
                 .any(|printed| printed.starts_with(&line))
         };
+        let mut ahead_of_third = lines[statuses[1]..statuses[2]].iter();
+        let gap = "kestrike-reconciler: tick started ";
+        assert!(
+            ahead_of_third.any(|line| line.starts_with(gap)),
+            "{printed}"
+        );
         let check = "missing field `format` at line 1 column 2";
         assert!(ahead_of(broken, broken, check), "{printed}");
         assert!(ahead_of(broken + 1, broken + 1, check), "{printed}");

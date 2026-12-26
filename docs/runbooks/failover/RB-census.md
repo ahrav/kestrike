@@ -332,12 +332,13 @@
   ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
   the rename, the restart and each restore of the previous file. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
-  differ, rename nothing and stop. Take the lock the same way ahead of each later start of this step and keep
-  it through that start. The lock excludes its holders alone: the service manager's automatic restart takes
-  none. Where the lock is not taken, rename nothing over `{config}`, restart nothing and start nothing. Where a
-  hold stands by that rule, restore the previous file under the lock where one is owed,
-  restart nothing and start nothing, and escalate a unit whose file cannot be read to `{escalation_owner}`.
-  Ahead of the rename none is owed, and `{config}` stays as it was.
+  differ, rename nothing, remove the proposed file and stop. Take the lock the same way ahead of each later
+  start of this step and keep it through that start. The lock excludes its holders alone: the service
+  manager's automatic restart takes none. Where the lock is not taken, rename nothing over `{config}`,
+  restart nothing and start nothing, and ahead of the rename remove the proposed file. Where a hold stands
+  by that rule, restore the previous file under the lock where one is owed, restart nothing and start
+  nothing, and escalate a unit whose file cannot be read to `{escalation_owner}`.
+  Ahead of the rename none is owed: remove the proposed file, and `{config}` stays as it was.
   No restart is made there, so no first document follows one: behind the restore of the previous file, or at
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both

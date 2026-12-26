@@ -1065,9 +1065,10 @@ shell-quoted word:
 # 1. The names and the lock. Go on only where this prints "reset" and then "locked".
 unset -n kept new && unset -v kept new && [ -z "${kept+set}${new+set}" ] && echo reset
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
-# 2. The file's zone and version, then the reading: the reply, the document, the reply. Go on only where the target proof holds.
+# 2. The file's zone and version, then the reading: the reply, the match on a status line, the document, the reply. Go on only where the target proof holds.
 sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" and . < 9007199254740992 then . else "no number this edit takes" end' -- {directory_file}
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
   sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
@@ -1088,6 +1089,7 @@ echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
+  journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone=' &&
   sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
 # 6. The release, behind the edit's end or a stop.
@@ -1118,11 +1120,12 @@ second run pass.
 
 ### The reading, its baseline and its deadline
 
-The last command of parts 2 and 5 is one reading: the unit's reply, the document and the reply again. Make it only
-behind the proof that the invocation of the reply has published, by the match on its status line that
-[reading the reconciler status](#reading-the-reconciler-status) gives. Take every value from one reading, since a
-second can meet a later tick's document. A document **counts** where both replies read
-`ActiveState=active` and print one `InvocationID`, its `run.invocation` equals that ID
+The last command of parts 2 and 5 is one reading: the unit's reply, the match on the invocation's status line, the
+document and the reply again. The match is the one that
+[reading the reconciler status](#reading-the-reconciler-status) gives. It lets `dd` read the document only behind the
+proof that the invocation of the reply has published: where it prints no line, the command ends ahead of `dd`. Take
+every value from one reading, since a second can meet a later tick's document. A document **counts** where both replies
+read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals that ID
 ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its `run.directory`
 reads `{directory_file}`, character for character. Each tick rereads the path that `run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own
@@ -1166,8 +1169,9 @@ Go on from part 4 only behind exit 0 and a first line that holds both of these:
 
 - It names `{directory_file}` as the file last admitted, behind the words `a loop that last admitted directory file`.
   `check` takes that path from `{config}` as it stands at the read, and the lock covers no change of `{config}`.
-  Phrases over another file say nothing of the one that `install` replaces, and a line that opens
-  `no directory file stands at` is no line of this case: stop, and escalate. `--prior` is a word of the repair alone.
+  Phrases over another file say nothing of the one that `install` replaces, and a line that reads, behind
+  `candidate <path>: `, `no directory file stands at` is no line of this case: stop, and escalate. `--prior` is a word
+  of the repair alone.
 - Its phrases are the `version` raised by one and this step's edit alone, ahead of the count of listed hosts. Hold each
   value to the approved one: a layout by its values, and a key by the SHA-256 of its 32 bytes, which the holder of the
   approved key reads with `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands over alone, so the
@@ -1269,7 +1273,7 @@ journal's error and the file as found stands in the place of the target proof, f
 The parts change so:
 
 - Parts 2 and 5 leave the reading out.
-- Part 4 first ends at exit 2 with a `candidate` count of 1 and a line
+- Part 4 first ends at exit 2 with a `candidate` count of 1 and a line that reads, behind `candidate <path>: `,
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`. Only where that line
   names `{directory_file}` and the error that the journal names, run part 4 again and then part 5, each with
   `--uncompared` and with `--retire <host>` for each host that the candidate lists `retired`. Go on from part 4 behind
@@ -1279,10 +1283,10 @@ The parts change so:
 ### The zone's first file
 
 Run part 1, and leave out part 2 and the reading of part 5. Part 3 writes the approved file whole into `$new`, in the
-place of what `jq` prints. Go on from part 4 only where its first line opens with `no directory file stands at`, names
-`{directory_file}` and lists the candidate whole. Hold every value to the approved file, since no later version sets
-right a host's instance or a host listed `retired`. Parts 4 and 5 take `--retire <host>` for each host that the file
-lists `retired`.
+place of what `jq` prints. Go on from part 4 only where its first line reads, behind `candidate <path>: `,
+`no directory file stands at`, names `{directory_file}` and lists the candidate whole. Hold every value to the approved
+file, since no later version sets right a host's instance or a host listed `retired`. Parts 4 and 5 take
+`--retire <host>` for each host that the file lists `retired`.
 
 The edit ends at the `installed` line, exit 0, and a `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
 that prints the digest of that line. Then remove `$new` and run part 6. The first admission is a reading of its own,
