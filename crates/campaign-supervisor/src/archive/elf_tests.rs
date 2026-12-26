@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -655,7 +655,6 @@ fn refusals_with_a_stand_in(
     steps: fn(&[Step]) -> std::ops::Range<usize>,
     stand_in: fn(&Path, &Path),
 ) -> usize {
-    use std::os::unix::fs::MetadataExt;
     let (mut index, mut refusals) = (0, 0);
     loop {
         let case = Case::new();
@@ -668,17 +667,7 @@ fn refusals_with_a_stand_in(
         let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
         first.expect("it verifies");
         let steps: Vec<usize> = steps(&reached).collect();
-        // A small XFS directory stores the inode numbers of `..` and of its entries in 4 bytes each,
-        // or in 8 where one is past 32 bits, and its size, which its identity holds, follows. So
-        // the entry moves aside below a parent of the archive's width, and a stand-in of the
-        // entry's width takes its name: each new directory gets its number elsewhere on the disk.
-        let wide = |at: &Path| fs::metadata(at).expect("it exists").ino() > u64::from(u32::MAX);
-        let mut parents = (0..256).map(|number| case.root.join(format!("beside-{number}")));
-        let beside = parents.find(|at| {
-            fs::create_dir(at).expect("a parent is made");
-            wide(at) == wide(&output)
-        });
-        let beside = beside.expect("a parent of the archive's width");
+        let beside = directory_as_wide(&output, &case.root);
         let (archived, aside) = (output.join(entry), beside.join("aside"));
         let stood = beside.join("stood");
         let inode = fs::metadata(output.join("worker"))
@@ -698,14 +687,6 @@ fn refusals_with_a_stand_in(
                 if step == at {
                     fs::rename(&archived, &aside).expect("the entry moves aside");
                     stand_in(&aside, &archived);
-                    for spare in 0..256 {
-                        if wide(&archived) == wide(&aside) {
-                            break;
-                        }
-                        let spare = beside.join(format!("spare-{spare}"));
-                        fs::rename(&archived, spare).expect("a stand-in moves away");
-                        stand_in(&aside, &archived);
-                    }
                 } else if step == at + 1 {
                     fs::rename(&archived, &stood).expect("the stand-in moves away");
                     fs::rename(&aside, &archived).expect("the entry moves back");
@@ -736,6 +717,21 @@ fn refusals_with_a_stand_in(
         }
     }
     refusals
+}
+
+/// Makes directories in `parent` until the inode number of one fits in 32 bits exactly where the
+/// number of `like` does. A small XFS directory stores the numbers of `..` and of its entries in 4
+/// bytes each, or in 8 where one is past 32 bits, and its size, which its identity holds, follows.
+/// A move that puts a number of the other width into a directory would therefore change it. XFS
+/// spreads new directories over the disk, so their numbers differ in width where the disk has both.
+fn directory_as_wide(like: &Path, parent: &Path) -> PathBuf {
+    let wide = |at: &Path| fs::metadata(at).expect("it exists").ino() > u64::from(u32::MAX);
+    let mut made = (0..256).map(|number| parent.join(format!("made-{number}")));
+    made.find(|at| {
+        fs::create_dir(at).expect("a directory is made");
+        wide(at) == wide(like)
+    })
+    .expect("one of 256 new directories has the width")
 }
 
 fn copied(aside: &Path, name: &Path) {
@@ -780,8 +776,9 @@ fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_o
         |reached| 0..reached.len() - 1,
         |aside, name| {
             let mode = fs::metadata(aside).expect("it exists").permissions();
-            fs::create_dir(name).expect("an empty directory takes the name");
-            fs::set_permissions(name, mode).expect("it is chmodded");
+            let made = directory_as_wide(aside, aside.parent().expect("it has a parent"));
+            fs::set_permissions(&made, mode).expect("it is chmodded");
+            fs::rename(&made, name).expect("an empty directory takes the name");
         },
     );
     let opens = "each reading's lookup and open of the name, and the check's open";
