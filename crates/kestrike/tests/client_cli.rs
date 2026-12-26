@@ -1186,6 +1186,18 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         assert!(!said.contains("End {"), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
+    // The held record with a reading between its second and its third count: the line holds the pair as the record holds it.
+    end_record(&planted, ("serve", A), good, "PortStop", false);
+    let unread = fs::read_to_string(&planted).unwrap();
+    let second = format!("second={six}\n");
+    let read = unread.replacen(&second, &format!("{second}view={nine}\n"), 1);
+    assert_ne!(read, unread, "the record holds its second count");
+    fs::write(&planted, read).unwrap();
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a held record with a reading");
+    let pair = format!(" second={six} view={nine} third={ten} ");
+    assert!(said.contains(&pair), "{said}");
+    fs::remove_file(&end).unwrap();
     let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
     let many = [ten, six, ten].map(|count| format!("{sizes}{count}"));
     let many = [many[0].as_str(), many[1].as_str(), many[2].as_str()];

@@ -189,6 +189,8 @@ pub(super) enum Plant {
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The caller's place ahead of the arena's release unwinds.
+    PlaceUnwinds,
     /// The arena's release is recorded where the view drops, ahead of the view's drop, and not again at the arena's own stage: the place between the view's drop and the arena's release then stands behind the recorded unmap.
     EarlyArena,
 }
@@ -1208,6 +1210,9 @@ impl CallerStage<TestPlatform> for Caller {
         };
         assert!(place, "the call behind the finish, told {view}: {log:?}");
         self.script.arena_next.borrow_mut().push(view);
+        if self.script.plants(Plant::PlaceUnwinds) {
+            panic!("the call ahead of the arena's release unwinds");
+        }
     }
 }
 
@@ -3107,6 +3112,44 @@ fn a_hook_that_unwinds_behind_the_arena_keeps_the_arena_mapped_and_the_process_l
     let log = process.script.log.take();
     assert_eq!(ups(&log), [Stage::Arena]);
     assert_eq!(downs(&log), []);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
+    assert!(process.latched(), "the unwound start keeps its reservation");
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::Second));
+    assert_eq!(ended.release.map(|report| report.stages), Ok(Vec::new()));
+    assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
+}
+
+/// A caller's place ahead of the arena's release that unwinds leaves the
+/// arena mapped and keeps the start's reservation, as the hook behind the
+/// arena's stage does: every release stage but the arena's ran, the arena
+/// makes no unmap call, the process stays latched, and its next start
+/// returns `Second` and reaches no stage.
+///
+/// The case rejects a start that catches the unwind and goes on to the
+/// arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_call_ahead_of_the_arena_s_release_that_unwinds_keeps_the_arena_mapped_and_the_process_latched()
+{
+    let mut process = Process::new();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::PlaceUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the call's panic leaves the start");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the call ahead of the arena's release unwinds"));
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), UP);
+    let ahead = DOWN.map(|(stage, _)| stage);
+    let ahead = &ahead[..ahead.len() - 1];
+    assert_eq!(downs(&log), ahead, "every release stage but the arena's");
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
     assert!(process.latched(), "the unwound start keeps its reservation");

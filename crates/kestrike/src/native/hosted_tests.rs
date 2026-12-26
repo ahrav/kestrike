@@ -981,9 +981,8 @@ fn negative_control_a_reading_behind_the_recorded_unmap_fails_the_reading_s_plac
 }
 
 /// A start whose release holds at the environment's finish, or ahead of
-/// it, publishes no reading: it reads the counts the case scripts, each at
-/// its standing place, and none between them and the third, and its end
-/// record holds `view` as `unasked` and no `noview`.
+/// it, publishes no reading: it reads the counts the case scripts and no
+/// other, and its end record holds `view` as `unasked` and no `noview`.
 ///
 /// The case rejects a start that reads the count wherever its release
 /// ended, behind a hold among them.
@@ -1100,31 +1099,40 @@ fn a_start_that_made_no_view_records_its_reading_as_noview() {
     assert_eq!(facts, ["Arena", "unasked"]);
 }
 
-/// A reading the host did not give changes no verdict: a `serve` whose
-/// count between its view's drop and its arena's release is unreadable
-/// ends by its rule for 0, its end record holds `view` as `unread`, and
-/// `check` reads that record as it reads one that holds a count.
+/// A reading changes no verdict, whatever it holds. A `serve` whose count
+/// between its view's drop and its arena's release is unreadable ends by
+/// its rule for 0, its end record holds `view` as `unread`, and `check`
+/// reads that record as it reads one that holds a count. So does a `serve`
+/// whose reading stands above the count behind its arena's stage, which
+/// the rule refuses of the second count: its record holds the reading as
+/// it was read.
 ///
 /// The case rejects a rule that counts the reading among the counts a
-/// start must have read, and a reader that refuses an unread reading.
+/// start must have read, a reader that refuses an unread reading, and a
+/// rule that holds the reading to a bound.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_reading_the_host_did_not_give_changes_no_verdict() {
-    let state = scratch("view-unread");
-    let counts = [free(10), free(9), free(9), free(6), None, free(10)];
-    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
-    let end = record(&state, "end");
-    let judged = check(Ok((&held(&state), trusted())), &mut || free(10)).0;
-    let _ = std::fs::remove_dir_all(&state);
-    assert!(shown.ok && shown.reported, "{:?}", shown.said);
-    assert_eq!(
-        ["view", "ok"].map(|key| value(&end, key)),
-        ["unread", "true"]
-    );
-    assert!(judged.contains("\"ok\": true"), "{judged}");
+    let rows = [
+        (None, "unread"),
+        // One page above the count behind the arena's stage, and as high as the first.
+        (free(10), "2048kB:10,1048576kB:0"),
+    ];
+    for (reading, view) in rows {
+        let state = scratch("view-unread");
+        let counts = [free(10), free(9), free(9), free(6), reading, free(10)];
+        let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+        let end = record(&state, "end");
+        let judged = check(Ok((&held(&state), trusted())), &mut || free(10)).0;
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(shown.ok && shown.reported, "{view}: {:?}", shown.said);
+        let facts = ["arena", "view", "ok"].map(|key| value(&end, key));
+        assert_eq!(facts, ["2048kB:9,1048576kB:0", view, "true"]);
+        assert!(judged.contains("\"ok\": true"), "{view}: {judged}");
+    }
 }
 
 /// A reader takes the reading only as the writer writes it: the end record
@@ -5837,9 +5845,14 @@ fn published_records() -> [(&'static str, Vec<u8>); 2] {
 #[test]
 fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records() {
     let [(_, ready), (_, end)] = published_records();
+    // The published end record without its reading's line, as a program that makes no such reading writes it: a whole record all the same.
+    let keyless = String::from_utf8(end.clone()).unwrap();
+    let keyless = keyless.replacen("view=2048kB:9,1048576kB:0\n", "", 1);
+    assert_ne!(keyless.as_bytes(), end, "the published record's reading");
     for (name, staged) in [
         ("ready.tmp", &ready[..]),
         ("end.tmp", &end[..]),
+        ("end.tmp", keyless.as_bytes()),
         ("ready.tmp", &b""[..]),
         ("end.tmp", &b""[..]),
     ] {
