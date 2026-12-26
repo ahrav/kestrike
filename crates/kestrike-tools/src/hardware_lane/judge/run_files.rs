@@ -1,7 +1,7 @@
 //! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
 //! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
-//! of the receipt's episode and, for a case that ends as a release, its two observations of the
-//! released record in that log.
+//! of the receipt's episode and, for a case that ends as a release, its start event and its two
+//! observations of the released record in that log.
 //!
 //! The lane makes a role's run directory under its artifacts directory, directly under it where the
 //! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
@@ -33,22 +33,29 @@
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
 //!
-//! They hold two more events to the log for one kind of case: a case whose null `mappings_after`
+//! They hold three more events to the log for one kind of case: a case whose null `mappings_after`
 //! the pass takes as a release, by [`released`]. A release is the one place where events of a
 //! receipt turn a file the lane did not find into credit, and the pass reads those events from the
 //! receipt's own copy. So the log must hold, among its events of kind `observed` for the receipt's
 //! episode, profile and role and for the case, exactly one of each name of [`RELEASED_RECORDS`],
-//! with the recorded `mappings.sha256` as its `detail`, the selection ahead of the release and both
-//! ahead of the exit event the case records under `end`. The order is the order of the log's
-//! lines: the lane's observer appends each event behind the log's last byte under an exclusive
-//! lock, so an event stands ahead of every event appended after it. The reads compare the log's
-//! own values and do not compare the two events with the receipt's copies of them. A role started
-//! twice under one episode leaves both runs' observations in the log: where one of the two names
-//! then stands there twice for the case, neither run's receipt keeps the credit of its release.
+//! with the recorded `mappings.sha256` as its `detail`, and the two must stand within the case's
+//! own execution: behind the start event the case records under `start`, which the log must hold
+//! among its events of kind `start` for the case, the selection ahead of the release, and both
+//! ahead of the exit event the case records under `end`. The lane appends a case's start event
+//! ahead of the case and its exit event behind it, so the observations of another run of the role
+//! under the same episode stand outside the two and earn this run's receipt no credit. The order
+//! is the order of the log's lines: the lane's observer appends each event behind the log's last
+//! byte under an exclusive lock, so an event stands ahead of every event appended after it. The
+//! reads compare the log's own values and do not compare the two observations with the receipt's
+//! copies of them. A role started twice under one episode leaves both runs' observations in the
+//! log: where one of the two names then stands there twice for the case, neither run's receipt
+//! keeps the credit of its release. Two runs of a role that append to one log at the same time
+//! are not told apart: the reads hold the observations to the lines between a run's start and its
+//! exit and do not show which run wrote them.
 //!
-//! The other events a receipt copies from the log, its start, its readiness, an acknowledgement, a
-//! kill and every other observation, are judged from the receipt's own values by the pass and are
-//! not held to the log.
+//! The other events a receipt copies from the log, the start of a case that is no release, its
+//! readiness, an acknowledgement, a kill and every other observation, are judged from the
+//! receipt's own values by the pass and are not held to the log.
 //!
 //! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
@@ -95,11 +102,13 @@ const OBSERVER: &str = "observer";
 pub(super) type Claims = BTreeSet<((u64, u64), String)>;
 
 /// The events of one role in the observer's log of its episode that a receipt is held to, those of
-/// kind `exit` and those of kind `observed`: each is the object its line holds, beside the place of
-/// that line among the log's nonblank lines. `log` is the log's path as a reason writes it.
+/// kind `exit`, of kind `start` and of kind `observed`: each is the object its line holds, beside
+/// the place of that line among the log's nonblank lines. `log` is the log's path as a reason
+/// writes it.
 struct Events {
     log: String,
     exits: Vec<(usize, Value)>,
+    starts: Vec<(usize, Value)>,
     observed: Vec<(usize, Value)>,
 }
 
@@ -144,13 +153,17 @@ struct Events {
 ///    be an object, and one of those events of the log must equal it in every member. The log then
 ///    holds the exit event of the receipt's own run, where an event of another run of the role
 ///    under the same episode, of the same status, does not stand for it.
-/// 7. For a case that [`released`] reads as a release, the log's events of kind `observed` that
-///    carry the section's `episode`, `profile` and `role` and the case's `id`. For each name of
-///    [`RELEASED_RECORDS`], in their order, exactly one must carry that `name`, its `detail` must
-///    equal the recorded `mappings.sha256`, and its line must stand behind the line of the name
-///    ahead of it and ahead of the first line that holds the case's `end`. The defect names the
-///    first name whose event does not stand so, and the log. A fault of [`released`], which the
-///    pass returns ahead of these reads, is a defect here.
+/// 7. For a case that [`released`] reads as a release, the case's `start`, the start event the
+///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
+///    carry the section's `episode`, `profile` and `role` and the case's `id`. One of the log's
+///    events of kind `start` for that episode, profile, role and case must equal the case's `start`
+///    in every member, and the defect of one that does not names the start event and the log. For
+///    each name of [`RELEASED_RECORDS`], in their order, exactly one observation must carry that
+///    `name`, its `detail` must equal the recorded `mappings.sha256`, and its line must stand
+///    behind the first line that holds the case's `start`, behind the line of the name ahead of it
+///    and ahead of the first line that holds the case's `end`. The defect names the first name
+///    whose event does not stand so, and the log. A fault of [`released`], which the pass returns
+///    ahead of these reads, is a defect here.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -344,14 +357,27 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
             return Some(text!(name, " has a release that cannot be judged: ", fault));
         }
     };
+    let start = keyed(Some(entry), "start");
+    let starts = events.starts.iter();
+    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
+    let Some((started, _)) = starts.find(|(_, event)| equal(event, start)) else {
+        return Some(text!(
+            name,
+            " ",
+            ENDED,
+            ": the observer's log ",
+            log,
+            " does not hold the start event the case records"
+        ));
+    };
     let observed = events.observed.iter();
     let observed: Vec<&(usize, Value)> = observed
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
-    let mut behind = None;
+    let mut behind = *started;
     for record in RELEASED_RECORDS {
         let at = placed(&observed, record, digest);
-        let Some(at) = at.filter(|at| behind < Some(*at) && at < ended) else {
+        let Some(at) = at.filter(|at| behind < *at && at < ended) else {
             let record = Text::from(record).repr();
             return Some(text!(
                 name,
@@ -361,11 +387,11 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
                 log,
                 " does not hold one observation ",
                 record,
-                " of the case with the recorded digest, the selection ahead of the release and \
-                 both ahead of the case's exit"
+                " of the case with the recorded digest, the selection behind the case's start \
+                 and ahead of the release, and both ahead of the case's exit"
             ));
         };
-        behind = Some(at);
+        behind = at;
     }
     None
 }
@@ -483,9 +509,9 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 }
 
 /// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
-/// and keeps its events of kind `exit` and of kind `observed` for the section's `episode`, `profile`
-/// and `role`, each with the place of its line among the log's nonblank lines. A line that is a
-/// JSON document other than an object is no event.
+/// and keeps its events of kind `exit`, of kind `start` and of kind `observed` for the section's
+/// `episode`, `profile` and `role`, each with the place of its line among the log's nonblank lines.
+/// A line that is a JSON document other than an object is no event.
 ///
 /// # Errors
 ///
@@ -514,13 +540,14 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let read = file.read_to_end(&mut bytes);
     read.map_err(|error| unread(error.to_string()))?;
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
-    let [exit, observation] = ["exit", "observed"].map(|kind| Value::String(Text::from(kind)));
+    let [exit, start, observation] =
+        ["exit", "start", "observed"].map(|kind| Value::String(Text::from(kind)));
     let wanted = [
         ("episode", episode),
         ("profile", named("profile")),
         ("role", named("role")),
     ];
-    let (mut exits, mut observed) = (Vec::new(), Vec::new());
+    let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
     let lines = newlines(lines);
     let lines = lines.split('\n');
     let lines = lines.filter(|line| !strip_str(line).is_empty());
@@ -534,15 +561,21 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
             continue;
         }
         let kind = keyed(Some(members), "kind");
-        match (equal(kind, &exit), equal(kind, &observation)) {
-            (true, _) => exits.push((at, event)),
-            (_, true) => observed.push((at, event)),
-            _ => {}
-        }
+        let kept = if equal(kind, &exit) {
+            &mut exits
+        } else if equal(kind, &start) {
+            &mut starts
+        } else if equal(kind, &observation) {
+            &mut observed
+        } else {
+            continue;
+        };
+        kept.push((at, event));
     }
     Ok(Events {
         log,
         exits,
+        starts,
         observed,
     })
 }

@@ -89,7 +89,8 @@ fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
 /// [`mappings_identity`], its `mappings_after` is null and [`released_record`] finds the two
 /// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
 /// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry,
-/// and the judge's reads of a run's files hold each such entry's two events to the observer's log.
+/// and the judge's reads of a run's files hold each such entry's start event and its two
+/// observations to the observer's log.
 ///
 /// # Errors
 ///
@@ -182,9 +183,10 @@ pub(super) fn released<'e>(
 /// entry's `observed` is the receipt's own copy of what the lane appended to the observer's log,
 /// so a receipt written or edited outside a run can hold two such objects with no release behind
 /// them. [`released`] states the rule once, and the lane's command `judge`, which reads the files
-/// of a run, holds each entry the rule passes to the observer's log of the receipt's episode: one
-/// observation of each name for the case with the recorded digest, the selection ahead of the
-/// release and both ahead of the case's exit event. A caller of the pass alone, as
+/// of a run, holds each entry the rule passes to the observer's log of the receipt's episode: the
+/// start event the case records, and one observation of each name for the case with the recorded
+/// digest, the selection behind that start event and ahead of the release and both ahead of the
+/// case's exit event. A caller of the pass alone, as
 /// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
 /// release.
 ///

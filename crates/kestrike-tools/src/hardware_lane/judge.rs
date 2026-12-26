@@ -261,9 +261,10 @@ const OPTIONS: [Opt; 5] = [
 /// directory that cannot be read, holds no exit event of the case, holds one whose `status` is not
 /// the recorded case's `exit`, or does not hold the exit event the case records under `end`, which
 /// is null in a receipt of a role that ran with no observer directory; and, for a case whose null
-/// `mappings_after` the pass takes as a release, a log that does not hold the case's two
-/// observations of the released record, one of each name with the recorded digest, the selection
-/// ahead of the release and both ahead of that exit event. A profile that the receipts'
+/// `mappings_after` the pass takes as a release, a log that does not hold the start event the case
+/// records under `start`, or the case's two observations of the released record, one of each name
+/// with the recorded digest, the selection behind that start event and ahead of the release and
+/// both ahead of that exit event. A profile that the receipts'
 /// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
