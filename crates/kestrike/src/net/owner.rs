@@ -1416,7 +1416,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
