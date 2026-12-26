@@ -602,21 +602,27 @@ struct Ceilings {
     starts: Vec<u64>,
     /// `changed` measures microseconds from the first `Opened` turn to the turn that invalidated object 4.
     changed: Option<u64>,
+    /// `looked` records `duties.views` at the end of the first post-removal turn that starts with the pass idle
+    /// and `duties.capture_due(now) == Some(true)`.
+    looked: Option<u64>,
+    /// `viewed` records the count of completed views at the end of the turn that started the last pass.
+    viewed: Option<u64>,
     published: u64,
     refused: Option<u64>,
     roll_due: bool,
 }
 
 /// Serves a warm tenure under a time ceiling of [`CEILING_US`] until `ceilings * CEILING_US` microseconds have
-/// elapsed since the first `Opened` turn. When `change_behind` is `Some(behind)`, the tenure invalidates object 4 on
-/// the first turn when `idle(&duties)` holds and at least `behind * CEILING_US` microseconds have elapsed since the
+/// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
+/// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
 /// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
-fn ceilings_of_a_warm_tenure(ceilings: u64, change_behind: Option<u64>) -> Ceilings {
+fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
     let mut left = None;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
         let storage = stage.storage;
         let (mut opened, mut changed) = (None, None);
+        let (mut looked, mut viewed) = (None, None);
         let (mut starts, mut running) = (Vec::new(), false);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -626,17 +632,25 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_behind: Option<u64>) -> Ceili
                 }
             },
             |owner, now| {
+                let looking = changed.is_some()
+                    && looked.is_none()
+                    && idle(&duties)
+                    && duties.capture_due(now) == Some(true);
                 let exit = duties.turn(owner, now);
                 if duties.open != Open::Opened {
                     return exit;
+                }
+                if looking {
+                    looked = Some(duties.views);
                 }
                 let since = now - *opened.get_or_insert(now);
                 tick_fills(storage, now);
                 if !idle(&duties) && !running {
                     starts.push(since);
+                    viewed = Some(duties.views - u64::from(duties.viewing.is_some()));
                 }
                 running = !idle(&duties);
-                let due = change_behind.is_some_and(|behind| since >= behind * CEILING_US);
+                let due = change_after.is_some_and(|after| since >= after * CEILING_US);
                 if due && changed.is_none() && !running {
                     let mut budget = WorkBudget::new(1 << 20);
                     let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
@@ -652,6 +666,8 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_behind: Option<u64>) -> Ceili
         left = Some(Ceilings {
             starts,
             changed,
+            looked,
+            viewed,
             published: published(&duties),
             refused: duties.captures().refused,
             roll_due: duties.roll_due(),
@@ -694,6 +710,15 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
         left.starts[1] >= left.starts[0] + 5 * CEILING_US,
         "the change waits for the fifth ceiling behind the first pass's start: {:?}",
         left.starts
+    );
+    let (looked, viewed) = (
+        left.looked.expect("a due turn"),
+        left.viewed.expect("a start"),
+    );
+    assert!(
+        viewed > looked,
+        "a view submitted behind the due turn completed ahead of the start: {viewed} views completed at the \
+         start, {looked} submitted at the due turn"
     );
     assert_eq!(left.published, 2);
     assert_eq!(left.refused, Some(0));

@@ -19,9 +19,8 @@
 //!   owner stages in the slot of the successor's named checkpoint refuses the next load `Unloadable(StaleWrite)`.
 //! - A moving clock withdraws the readmitted owner at its first Report, and its serving duties exit `Deposed` at
 //!   their first record view. Where those duties have run since the owner's start and the platform clock moves, the
-//!   volume's tick writes the owner's open block ahead of that view. In a row with `owing: false`, the duties of an
-//!   owner that published once start a pass ahead of that view and stage it in the slot of the successor's first
-//!   checkpoint.
+//!   volume's tick writes the owner's open block ahead of that view. With `owing: false`, an owner that publishes
+//!   once and idles through a time ceiling waits for the record view before its next pass.
 //!
 //! The ownership monitor fails each history in which a command of the readmitted owner succeeded, under the rule
 //! [`DEPOSED`]: that verdict states the history's premise. The history rows' verdict is read apart from it
@@ -1369,29 +1368,30 @@ fn idle_owner() -> Row {
 }
 
 #[test]
-fn an_idle_readmitted_owners_pass_stages_over_its_successors_checkpoint_and_the_next_load_refuses()
-{
+fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writes_no_slot_unit() {
     let (name, shown) = seen(idle_owner());
-    let refused = (
-        "Unloadable(StaleWrite)".to_string(),
-        "Some(Saved)".to_string(),
-        2,
-        0,
-    );
     assert_eq!(
         (shown.known, shown.named.map(|named| named.0)),
         (Some(1), Some(0)),
         "premise: C published once into slot 1, and D into slot 0, the lowest slot C's set holds free: {name}"
     );
     assert_eq!(
-        (shown.changed, loads(&shown), &shown.history),
         (
-            (2, 1, 1),
-            vec![refused.clone(), refused],
-            &Err(LOST.to_string())
+            shown.acts[1].as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
         ),
-        "{UNDETACHED}: the pass C's time ceiling starts ahead of its record view writes both units of its stage \
-         over D's checkpoint, and each recovery refuses its load: {name}"
+        (
+            "clocked: 118 turns, exit Some(Deposed)",
+            (0, 1, 1),
+            (Vec::new(), Vec::new()),
+            &vec![9],
+            &Ok(4)
+        ),
+        "the start C's time ceiling asks waits for a record view, that view ends C, and the recovery loads D's \
+checkpoint and serves what D served: {name}"
     );
 }
 

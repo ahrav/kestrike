@@ -97,6 +97,11 @@ pub(super) struct Capture {
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
+    /// `CeilingNeedsChange` sets `idled` when it defers a start; a Publish acknowledgment clears `idled`.
+    idled: bool,
+    /// When present, `looked` counts the views already submitted at the first call of `viewed_behind_look` that
+    /// found `idled` set since `looked` was last empty.
+    looked: Option<u64>,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
     /// The unit buffers of the last stage and the kept buffers it did not take, which the next encode writes before
@@ -310,6 +315,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             landed: false,
             publish_due: false,
             serving_due: false,
+            idled: false,
+            looked: None,
             spare: Cut::new(),
             kept: Vec::new(),
             yielding: false,
@@ -461,10 +468,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if ready && due && !planned && !serving_due {
             match self.checkpoint_current(owner) {
                 Ok(true) => {
-                    self.counts().policy.unchanged(nanos(now));
+                    let capture = self.counts();
+                    capture.policy.unchanged(nanos(now));
+                    capture.idled = true;
                     return Pass::Idle;
                 }
                 Err(CaptureError::Unavailable) => return Pass::Idle,
+                Ok(false) if !self.viewed_behind_look() => return Pass::Idle,
                 // The start path handles `Poisoned` and `Closed`.
                 Ok(false) | Err(_) => {}
             }
@@ -549,6 +559,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             None => Ok(false),
         }
+    }
+
+    /// `viewed_behind_look` returns `true` when `idled` is clear. With `idled` set, it stores the count of
+    /// submitted views in an empty `looked`, returns `true` once a view submitted after that count has completed,
+    /// and clears `looked` before returning `true` (`IdleStartBehindView`).
+    fn viewed_behind_look(&mut self) -> bool {
+        let (submitted, outstanding) = (self.views, u64::from(self.viewing.is_some()));
+        let capture = self.counts();
+        if !capture.idled {
+            return true;
+        }
+        let behind = submitted - outstanding > *capture.looked.get_or_insert(submitted);
+        if behind {
+            capture.looked = None;
+        }
+        behind
     }
 
     /// Reports a refused start or stage to the roll. `bound`, a start with no free checkpoint slot or a stage refused
@@ -917,6 +943,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
+                let capture = self.counts();
+                (capture.idled, capture.looked) = (false, None);
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
