@@ -532,7 +532,7 @@ fn later_failures() -> Failures {
         assert_eq!(admitted_pairs(&retried), [(1, 1)]);
     }
 
-    let (mut world, gate, action) = restored(Kind::Log);
+    let (mut world, mut gate, action) = restored(Kind::Log);
     let withheld = gate.deliverable(action.id, &world.observation());
     judge(&mut failures, RESTORED, withheld, Err(Reason::Digest));
 
@@ -611,7 +611,7 @@ fn a_handoff_admitted_between_two_builds_is_withheld_by_a_successor_rebuilt_from
  {
     let ids = |gate: &Gate| -> Vec<ExitOperation> { gate.unreleased().map(|row| row.id).collect() };
     for kind in [Kind::Live, Kind::Record] {
-        let (mut world, gate, action) = restored(kind);
+        let (mut world, mut gate, action) = restored(kind);
         assert_eq!(
             gate.deliverable(action.id, &world.observation()),
             Ok(()),
@@ -625,7 +625,7 @@ fn a_handoff_admitted_between_two_builds_is_withheld_by_a_successor_rebuilt_from
         Err(Reason::Digest),
         "a gate rebuilt from the action log alone holds no format set for either build"
     );
-    let (mut alike, same) = (world.clone(), gate.clone());
+    let (mut alike, mut same) = (world.clone(), gate.clone());
     built(&mut alike, 3, Some(READER));
     assert_eq!(
         same.deliverable(action.id, &alike.observation()),

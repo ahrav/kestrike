@@ -8272,9 +8272,9 @@
         {
           "test": "failover::rollout::tests::ends::control_ends_uncompared_delivers_retries_and_admits_past_the_two_ends",
           "violation": "a request was delivered, a retry admitted or a handoff admitted past the comparison of its two ends"
-            },
-            {
-              "test": "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
+        },
+        {
+          "test": "failover::rollout::tests::own_build::control_own_build_unread_fails_the_own_build_scenario",
           "violation": "an action was admitted toward a build whose reports the gate's own build cannot read"
         }
       ],
