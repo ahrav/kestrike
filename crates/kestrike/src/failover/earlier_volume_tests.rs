@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::failover::records::{ERA, EventKind, Record, RecordedPair, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, shard_now, volume_id};
 use crate::failover::takeover::tests::{
-    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, marked,
+    Card, b_host, b_pair, c_host, c_pair, holder_of, holds_registered, lineage, marked, marked_for,
     shard_record, stored_c, takeover_of,
 };
 use crate::storage::store::sim::{MemLog, Shared};
@@ -53,10 +53,15 @@ fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table
         true => ((b_host(), b_pair()), (c_host(), c_pair())),
         false => ((c_host(), c_pair()), (b_host(), b_pair())),
     };
+    let fence_b = |volume: VolumeRecord, holds_b: bool| match fenced && holds_b {
+        true => marked_for(volume, b_host()),
+        false => volume,
+    };
     let first = match fenced {
         true => marked(lineage(&[earlier])),
         false => lineage(&[earlier]),
     };
+    let first = fence_b(first, own_last);
     let mut both = first.clone();
     let attach = both.push(EventKind::Attach, later.0, ERA).unwrap();
     both.pairs.push(RecordedPair {
@@ -69,7 +74,10 @@ fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table
     let before = store.0.borrow().current(&key).cloned().unwrap();
     let mut writer = crate::storage::store_tests::client(&store);
     let read = writer.read::<VolumeRecord>(key).unwrap();
-    writer.replace(&read, both.clone()).unwrap();
+    let read = writer.replace(&read, both.clone()).unwrap();
+    if fenced && !own_last {
+        writer.replace(&read, fence_b(both.clone(), true)).unwrap();
+    }
     assert_eq!(
         VolumeRecord::decode(&before.value).map(|record| record.pairs.len() + 1),
         Ok(both.pairs.len())
