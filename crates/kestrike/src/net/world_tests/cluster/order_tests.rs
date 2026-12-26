@@ -669,7 +669,9 @@ fn a_report_step_fails_when_it_collects_no_publication_report() {
 /// A report of the first upload that is no publication is no P. The
 /// links lose every datagram from some step of the upload until client
 /// 0's session reports its outcome, and client 1's session accepts a GET
-/// just before the loss. At the first such step where that report is no
+/// during the loss, 40 steps of the drive behind its start and ahead of
+/// that report, so the GET's deadline lies behind the upload's. At the
+/// first such step where that report is no
 /// publication and the GET, sent once the links heal, is neither a miss
 /// nor a refusal, the owner bound version 0 and its reply was lost: the
 /// depth 1 plant leaves that complete read unchanged. From the same step
@@ -680,7 +682,15 @@ fn a_report_step_fails_when_it_collects_no_publication_report() {
 fn a_report_that_is_no_publication_is_no_p() {
     use Step::{Advance, Heal, Issue, Lose, Outcome, Read, Upload};
     let lost = |cut, after: &[Step]| {
-        let reply = [Upload(0), Advance(cut), Issue(1), Lose, Outcome, Heal];
+        let reply = [
+            Upload(0),
+            Advance(cut),
+            Lose,
+            Advance(40),
+            Issue(1),
+            Outcome,
+            Heal,
+        ];
         partition(Plant::Depth1, &[&reply[..], after].concat())
     };
     let cut = (0..64).find(|&cut| {
