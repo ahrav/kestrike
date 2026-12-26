@@ -1065,7 +1065,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 32] = [
+    let cases: [Edit<'_>; 33] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -1100,6 +1100,12 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason owns, a command's decision",
             &[(gate + 1, code(Reason::Owns))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason overtaken, a command's decision",
+            &[(gate + 1, code(Reason::Overtaken))],
             0,
             ReportError::Field,
         ),
@@ -1519,6 +1525,9 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Held), Some(Reason::Owns)),
         (Some(State::Halted), Some(Reason::Owns)),
         (Some(State::Verifying), Some(Reason::Owns)),
+        (Some(State::Held), Some(Reason::Overtaken)),
+        (Some(State::Halted), Some(Reason::Overtaken)),
+        (Some(State::Verifying), Some(Reason::Overtaken)),
         (Some(State::Halted), Some(Reason::Inventory)),
         (Some(State::Verifying), Some(Reason::Inventory)),
         (Some(State::Admitting), Some(Reason::Inventory)),

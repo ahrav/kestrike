@@ -36,6 +36,7 @@ mod landed;
 mod moved;
 mod moves;
 mod operator_hold;
+mod order;
 mod presumed;
 mod refused;
 mod release;
@@ -86,6 +87,36 @@ pub(crate) enum Plant {
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    static ORDERS: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) const RUN_S: u32 = 1_000;
+
+pub(crate) fn mint() -> Order {
+    ORDERS.with(|minted| {
+        minted.set(minted.get() + 1);
+        Order::of(RUN_S, minted.get())
+    })
+}
+
+pub(crate) fn resumption() -> Command {
+    Command::Resume { order: mint() }
+}
+
+pub(crate) fn anew(command: Command) -> Command {
+    at(mint(), command)
+}
+
+pub(crate) const EARLY: Order = Order::of(RUN_S - 1, 1);
+
+pub(crate) fn at(to: Order, mut command: Command) -> Command {
+    if let Command::Start { order, .. }
+    | Command::Rollback { order, .. }
+    | Command::Resume { order } = &mut command
+    {
+        *order = to;
+    }
+    command
 }
 
 pub(super) fn planted(plant: Plant) -> bool {
@@ -484,6 +515,7 @@ pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
 
 pub(crate) fn start(color: Color, release: Release) -> Command {
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: release.target,
@@ -495,6 +527,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn renewal(color: Color, release: Release, by: u64) -> Command {
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: release.target,

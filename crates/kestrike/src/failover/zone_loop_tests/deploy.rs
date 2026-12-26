@@ -51,6 +51,7 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
+use crate::failover::rollout::tests::{mint, resumption};
 use crate::failover::rollout::{
     Bounds, Command, Decision, Detail, MoveId, Reason, State, cancel_identity,
 };
@@ -1245,24 +1246,24 @@ fn a_tick_with_an_unread_zone_view_publishes_a_hold_and_keeps_its_commands() {
 #[test]
 fn the_command_queue_refuses_past_its_bound_and_a_closed_phase_refuses_every_command() {
     let mut zone = Zone::new();
-    let refused = zone.fixture.zone.command(Command::Resume);
+    let refused = zone.fixture.zone.command(resumption());
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::CommandRefusal::Closed)
     );
     zone.open(100);
     for _ in 0..crate::failover::zone_loop::deploy::COMMANDS_MAX {
-        zone.fixture.zone.command(Command::Resume).unwrap();
+        zone.fixture.zone.command(resumption()).unwrap();
     }
     assert_eq!(
-        zone.fixture.zone.command(Command::Resume),
+        zone.fixture.zone.command(resumption()),
         Err(crate::failover::zone_loop::deploy::CommandRefusal::Full)
     );
     zone.rebuild(Vec::new());
     zone.step();
     let drained = zone.fixture.zone.deployed().unwrap().decisions.len();
     assert_eq!(drained, crate::failover::zone_loop::deploy::COMMANDS_MAX);
-    assert_eq!(zone.fixture.zone.command(Command::Resume), Ok(()));
+    assert_eq!(zone.fixture.zone.command(resumption()), Ok(()));
     zone.step();
     let next = zone.fixture.zone.deployed().unwrap();
     assert_eq!(next.decisions, [Decision::Accepted]);
@@ -1511,7 +1512,9 @@ fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_lif
             Command::Start {
                 release,
                 authorization,
+                ..
             } => Command::Start {
+                order: mint(),
                 release,
                 authorization: crate::failover::rollout::Authorization {
                     until_us,
@@ -1932,6 +1935,7 @@ fn a_release_past_its_table_bounds_is_refused_before_it_queues() {
         formats: vec![([1; 32], crate::failover::rollout::FormatSet::current()); formats],
     };
     let start = |release: Release| Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: crate::failover::standbys::Zone(1),
@@ -2116,7 +2120,7 @@ fn a_reopen_over_a_latched_halt_keeps_the_halt_on_the_new_gate_until_a_resume() 
         (cancel.attempts, cancel.deadline_us),
         (record.attempts, NonZeroU32::MIN)
     );
-    zone.fixture.zone.command(Command::Resume).unwrap();
+    zone.fixture.zone.command(resumption()).unwrap();
     zone.step();
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!(outcome.decisions, [Decision::Accepted]);
@@ -2178,7 +2182,7 @@ fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_
         .zone
         .command(Command::Abandon { id: row.id })
         .unwrap();
-    zone.fixture.zone.command(Command::Resume).unwrap();
+    zone.fixture.zone.command(resumption()).unwrap();
     zone.step();
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!(outcome.decisions, [Decision::Accepted, Decision::Accepted]);
@@ -2515,6 +2519,7 @@ fn start_of(color: Color) -> Command {
     use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
     let current = FormatSet::current();
     Command::Start {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: NEW,
@@ -5304,10 +5309,10 @@ fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_halts_unti
     assert_eq!(zone.decided(Vec::new()), halted(vec![]), "70 s unsent");
     zone.hold(false);
     assert_eq!(zone.decided(Vec::new()), halted(vec![]), "the hold clear");
-    let resumed = zone.decided(vec![Command::Resume]);
+    let resumed = zone.decided(vec![resumption()]);
     assert_eq!(resumed, halted(vec![Decision::Accepted]), "a resume alone");
     let id = ExitOperation::new([7; 16]).unwrap();
-    let freed = zone.decided(vec![Command::Abandon { id }, Command::Resume]);
+    let freed = zone.decided(vec![Command::Abandon { id }, resumption()]);
     let accepted = vec![Decision::Accepted; 2];
     assert_eq!(freed, (1, accepted, State::Idle, Some(Reason::NoWave)));
     assert_eq!(zone.unreleased(), 0);
@@ -6375,6 +6380,7 @@ fn rollback_of(color: Color) -> Command {
     use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
     let current = FormatSet::current();
     Command::Rollback {
+        order: mint(),
         authorization: Authorization {
             wave: Wave { zone: ZONE, color },
             target: RETAINED,
@@ -6824,7 +6830,7 @@ fn a_survey_publishes_the_halt_ahead_of_the_phase_that_decides_a_resume_and_the_
     zone.open(100);
     zone.rebuild(Vec::new());
     let halted = zone.latch_and_abandon();
-    let decided = decided_over_a_halt(&mut zone, Command::Resume, halted);
+    let decided = decided_over_a_halt(&mut zone, resumption(), halted);
     assert_eq!(
         (decided.state, decided.reason),
         (State::Idle, Some(Reason::NoWave))
@@ -6970,7 +6976,7 @@ fn a_row_restored_over_a_latched_halt_or_a_reopen_s_carried_halt_is_sent_only_be
                 "{at}: the halted gate holds the restored row and sends no request of it"
             );
         }
-        zone.fixture.zone.command(Command::Resume).unwrap();
+        zone.fixture.zone.command(resumption()).unwrap();
         zone.step();
         let outcome = zone.fixture.zone.deployed().unwrap();
         assert_eq!(outcome.decisions, [Decision::Accepted]);
@@ -7005,7 +7011,7 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
     use crate::failover::zone_loop::deploy::COMMANDS_MAX;
     use crate::failover::zone_loop::directory::MAX_HOSTS;
     let mut closed = Zone::new();
-    for command in [Command::Resume, rollback_of(closed.owner_color())] {
+    for command in [resumption(), rollback_of(closed.owner_color())] {
         assert_eq!(
             closed.fixture.zone.command(command),
             Err(CommandRefusal::Closed)
@@ -7043,7 +7049,7 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         zone.fixture.zone.command(unknown.clone()).unwrap();
     }
     assert_eq!(
-        zone.fixture.zone.command(Command::Resume),
+        zone.fixture.zone.command(resumption()),
         Err(CommandRefusal::Full)
     );
     zone.step();
@@ -7980,7 +7986,7 @@ fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::st
         later.iter().all(|sent| cancels.contains(sent)),
         "each request behind the rebuild ends an action that the rebuild abandoned: {later:?}"
     );
-    cell.zone.command(Command::Resume).unwrap();
+    cell.zone.command(resumption()).unwrap();
     acted(&mut cell, next);
     let resumed = cell.zone.deployed().unwrap();
     assert_eq!(resumed.decisions, [Decision::Accepted]);
@@ -8110,7 +8116,7 @@ fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
         assert_eq!(cell.zone.unreleased().unwrap(), log, "tick {tick}");
         assert_eq!(cell.fixture.world.requests.len(), sent, "tick {tick}");
     }
-    cell.zone.command(Command::Resume).unwrap();
+    cell.zone.command(resumption()).unwrap();
     for _ in 0..3 {
         turn_over(&mut cell, None);
         assert_ne!(deployed_state(&cell).0, State::Halted);
@@ -8131,7 +8137,7 @@ fn a_resume_queued_ahead_of_the_first_rebuild_is_refused_by_the_first_phase_behi
     let handed = cell.zone.handover();
     let sent = cell.fixture.world.requests.len();
     successor_of(&mut cell, Predecessor::Unread);
-    cell.zone.command(Command::Resume).unwrap();
+    cell.zone.command(resumption()).unwrap();
     let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     turn_over(&mut cell, None);
@@ -8140,7 +8146,7 @@ fn a_resume_queued_ahead_of_the_first_rebuild_is_refused_by_the_first_phase_behi
     assert_eq!(deployed_state(&cell), (State::Halted, Some(Reason::Halted)));
     assert_eq!(cell.zone.unreleased().unwrap(), log);
     assert_eq!(cell.fixture.world.requests.len(), sent);
-    cell.zone.command(Command::Resume).unwrap();
+    cell.zone.command(resumption()).unwrap();
     turn_over(&mut cell, None);
     assert_eq!(
         cell.zone.deployed().unwrap().decisions,
@@ -8175,7 +8181,7 @@ fn a_resume_of_a_presumed_halt_under_the_operator_s_hold_sends_no_copy_until_the
     for tick in 0..3 {
         assert_eq!(read(&mut cell), (halted, 0), "tick {tick}");
     }
-    cell.zone.command(Command::Resume).unwrap();
+    cell.zone.command(resumption()).unwrap();
     let held = (State::Held, Some(Reason::OperatorHold));
     for tick in 0..5 {
         assert_eq!(read(&mut cell), (held, 0), "tick {tick}");
@@ -8228,4 +8234,60 @@ fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens
         assert_eq!(rebuilt, Some(Ok(())));
         assert_eq!(cell.zone.gate().unwrap().halt(), halt, "{predecessor:?}");
     }
+}
+
+fn resume_at(started_s: u32, counter: u32) -> Command {
+    let order = crate::failover::rollout::Order::of(started_s, counter);
+    Command::Resume { order }
+}
+
+fn resume_decided(cell: &mut Actuated, started_s: u32, counter: u32) -> Vec<Decision> {
+    cell.zone.command(resume_at(started_s, counter)).unwrap();
+    turn_over(cell, None);
+    cell.zone.deployed().unwrap().decisions.clone()
+}
+
+#[test]
+fn an_open_that_names_its_predecessor_unread_refuses_each_command_at_or_below_its_started_s() {
+    let overtaken = [Decision::Refused(Reason::Overtaken)];
+    let halted = (State::Halted, Some(Reason::Halted));
+    let mut cell = shared_candidate();
+    let handed = cell.zone.handover();
+    successor_of(&mut cell, Predecessor::Unread);
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    turn_over(&mut cell, None);
+    assert_eq!(deployed_state(&cell), halted);
+    for (started_s, counter) in [(199, u32::MAX), (200, 0)] {
+        let old = resume_decided(&mut cell, started_s, counter);
+        assert_eq!(old, overtaken, "{started_s} {counter}");
+        assert_eq!(deployed_state(&cell), halted, "{started_s} {counter}");
+    }
+    assert_eq!(resume_decided(&mut cell, 200, 1), [Decision::Accepted]);
+    assert_ne!(deployed_state(&cell).0, State::Halted);
+}
+
+#[test]
+fn a_reopen_and_an_open_that_names_its_predecessor_read_take_the_highest_order_and_set_no_floor() {
+    let overtaken = [Decision::Refused(Reason::Overtaken)];
+    let accepted = [Decision::Accepted];
+    let mut cell = shared_candidate();
+    assert_eq!(resume_decided(&mut cell, 1, 1), accepted);
+    assert_eq!(resume_decided(&mut cell, 1, 2), accepted);
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let reopened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Unread);
+    assert_eq!(reopened, Ok(()));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    assert_eq!(resume_decided(&mut cell, 1, 1), overtaken);
+    assert_eq!(resume_decided(&mut cell, 1, 2), accepted);
+    assert_eq!(resume_decided(&mut cell, 1, 3), accepted);
+    let handed = cell.zone.handover();
+    successor_of(&mut cell, Predecessor::Read);
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    assert_eq!(resume_decided(&mut cell, 1, 2), overtaken);
+    assert_eq!(resume_decided(&mut cell, 1, 3), accepted);
+    assert_eq!(resume_decided(&mut cell, 1, 4), accepted);
 }

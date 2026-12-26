@@ -123,7 +123,8 @@ use crate::failover::report::{HostReport, VolumeEntry};
 use crate::failover::rollout::grade::{admitted_entries, in_progress, target, transfer_entries};
 use crate::failover::rollout::{
     Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
-    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome, cancel_identity,
+    Observation as View, Order, Reason, RebuildError, ShardFact, State, TickOutcome,
+    cancel_identity,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -358,7 +359,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => (Gate::new(bounds), Vec::new()),
         };
         if first && predecessor == Predecessor::Unread {
-            gate.presume();
+            gate.presume(Order::of(started_s, 0));
         }
         self.deploy = Some(Deploy {
             gate,

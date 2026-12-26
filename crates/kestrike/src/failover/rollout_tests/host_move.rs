@@ -1705,10 +1705,12 @@ fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_
             let release = wave.clone();
             match rollback {
                 true => Command::Rollback {
+                    order: mint(),
                     release,
                     authorization,
                 },
                 false => Command::Start {
+                    order: mint(),
                     release,
                     authorization,
                 },
@@ -1791,10 +1793,12 @@ fn a_later_color_of_the_installed_release_waits_for_the_published_done_of_a_colo
             let release = wave.clone();
             match rollback {
                 true => Command::Rollback {
+                    order: mint(),
                     release,
                     authorization,
                 },
                 false => Command::Start {
+                    order: mint(),
                     release,
                     authorization,
                 },

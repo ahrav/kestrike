@@ -300,6 +300,7 @@ fn a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_beh
     let action = first.admitted[0];
     world.later(20);
     let rollback = Command::Rollback {
+        order: mint(),
         authorization: Authorization {
             wave: Wave {
                 zone: ZONE,

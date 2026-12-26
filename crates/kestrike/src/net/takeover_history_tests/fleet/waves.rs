@@ -28,7 +28,7 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+    Action, Authorization, Bounds, Command, FormatSet, Order, Release, State, Wave,
 };
 use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
@@ -788,6 +788,7 @@ impl<'c> Fleet<'c> {
         let started = zone_loop.command(Command::Start {
             release: release(),
             authorization,
+            order: Order::of(STARTED_S, u32::try_from(next + 1).expect("a color's place")),
         });
         started.expect("the deploy phase queues the start");
         controller.started = Some(next);
