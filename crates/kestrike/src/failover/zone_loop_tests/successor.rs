@@ -884,6 +884,38 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
 }
 
 #[test]
+fn a_waiting_successor_whose_instance_the_listing_omits_yields_its_slot_at_the_attach_bound() {
+    use super::world::AttachFault;
+    let (mut cell, silent, first) = succeeding(9);
+    cell.run_until(4, |cell| cell.volume(1).enrolled(first).is_some());
+    let bound = crate::failover::sim::instance(first.get());
+    let active = cell.shard(1).active;
+    cell.fixture.world.detach(active, bound);
+    let refusals = [AttachFault::Refuse; 16];
+    cell.fixture.world.faults.attach.extend(refusals);
+    let ticks = (cell.bounds.config().attach_stuck_us / (10 * super::observe::S)) as usize;
+    let mut yielded = None;
+    for at in 0..ticks + 10 {
+        let (survey, named, _) = tick(&mut cell);
+        let steps = kinds(&survey);
+        assert_eq!(named, Some(silent), "tick {at}");
+        assert!(
+            !steps.contains(&("designate", first)),
+            "tick {at}: {steps:?}"
+        );
+        if !steps.contains(&("attach", first)) {
+            yielded = Some(at);
+            break;
+        }
+    }
+    assert_eq!(yielded, Some(ticks + 1));
+    cell.fixture.world.faults.attach.clear();
+    let succeeded = |cell: &Cell| cell.shard(1).standby.is_some_and(|host| host != silent);
+    cell.run_until(30, succeeded);
+    assert_ne!(cell.shard(1).standby, Some(first));
+}
+
+#[test]
 fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
 {
     let (mut cell, silent, successor) = succeeding(6);
@@ -995,7 +1027,7 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
         crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &crate::failover::standbys::tests::roomy(rival),
         |_| None,
-        |_, host| host == silent,
+        |_, _, host| host == silent,
     );
     reserved.unwrap();
     let outcomes = cell.actuate(&survey);
