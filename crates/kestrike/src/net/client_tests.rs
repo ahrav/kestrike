@@ -9,7 +9,8 @@ use crate::storage::{CacheVersion, Crc32c, EngineBudget};
 
 use super::auth::{KeyEntry, KeyRing};
 use super::client::{
-    AdmissionRefusals, Client, ClientConfig, ClientMemory, GetRefused, SessionState,
+    AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRefusal, GetRefused,
+    SessionState,
 };
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
@@ -1738,7 +1739,10 @@ fn a_failing_transport_ends_the_opening() {
         1,
         &mut EngineBudget::new(1 << 24),
     );
-    assert!(matches!(refused, Err(super::client::ClientError::Batch)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Batch)
+    );
 }
 
 /// A transport that counts each drop of itself in the cell it borrows, and sends and receives nothing.
@@ -1771,7 +1775,7 @@ impl Datagrams<'_> for Counting<'_> {
     }
 }
 
-/// A refused initialization keeps the transport it was given: while the refusal of a zero batch lives, the transport has not dropped.
+/// A refused initialization returns the transport it was given: the refusal of a zero batch names `Batch` and holds that transport, which has not dropped while the refusal lives and drops once, where the caller drops it.
 #[test]
 fn a_refused_initialization_returns_the_transport_it_was_given() {
     let pool = receive_pool();
@@ -1798,6 +1802,18 @@ fn a_refused_initialization_returns_the_transport_it_was_given() {
         drops.get(),
         0,
         "the refusal holds the transport it was given"
+    );
+    let ClientRefusal { error, transport } = refused.err().expect("the refusal read above");
+    assert_eq!(error, ClientError::Batch);
+    assert!(
+        std::ptr::eq(transport.0, &drops),
+        "the transport that came back is the one given"
+    );
+    drop(transport);
+    assert_eq!(
+        drops.get(),
+        1,
+        "the caller's drop is the transport's one drop"
     );
 }
 
@@ -2020,8 +2036,9 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Pool)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Pool),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
@@ -2056,7 +2073,10 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2100,7 +2120,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2396,8 +2419,9 @@ fn invalid_caps_are_refused_at_initialization() {
             1,
             &mut budget,
         );
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Caps)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Caps),
             "{caps:?}"
         );
         assert_eq!(budget.used(), 0);
@@ -2418,7 +2442,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert!(matches!(refused, Err(super::client::ClientError::Pool)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Pool)
+    );
     assert_eq!(budget.used(), 0);
 }
 

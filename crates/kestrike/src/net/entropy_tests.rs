@@ -8,17 +8,18 @@ use std::cell::Cell;
 
 use crate::index::{KeyHasher, KeyRoute};
 use crate::storage::owner_fixture::{Device, SimDisk, TestPlatform, arena, storage};
-use crate::storage::{BufferArena, EngineBudget, Storage};
+use crate::storage::{BufferArena, EngineBudget, EngineBudgetExceeded, Storage};
 
-use super::auth::{EntropyError, KeyEntry, KeyError};
+use super::auth::{EntropyError, KeyEntry, KeyError, KeyRing};
 use super::client::{Client, ClientConfig, ClientError, ClientMemory};
-use super::fetch::Releases;
+use super::client_tests::Counting;
+use super::fetch::{FetchCoreError, Releases};
 use super::link::{Faults, LinkEnd, network};
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, pool};
 use super::packet::PacketPool;
 use super::requests::RequestTable;
-use super::session::{Caps, RekeyError};
+use super::session::{Caps, RekeyError, Sessions};
 
 const NONCE: [u8; 16] = *b"supplied nonce 1";
 const FRESH: [u8; 16] = *b"supplied nonce 2";
@@ -325,23 +326,32 @@ fn client_end<'m>() -> LinkEnd<'m> {
 }
 
 /// Every shape refusal leaves the supplier uncalled; a zero or unavailable
-/// nonce and a refused key set after the draw each leave the budget
-/// unchanged; an initialized client charges what the public initialize
-/// charges and carries the supplied nonce.
+/// nonce, a refused key set, a budget that holds the key ring alone and a
+/// release board below the request table's slots, each after the draw,
+/// leave the budget unchanged; every refusal returns the transport it was
+/// given, undropped while the refusal lives; an initialized client charges
+/// what the public initialize charges and carries the supplied nonce.
 #[test]
 fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     let receive = pool();
     let short = super::packet::test_pool(20, 8).unwrap();
     let releases = releases();
+    // One slot below the four of the request table that `memory` builds.
+    let small = Releases::new(3, &mut EngineBudget::new(1 << 20)).unwrap();
     let config = client_config(0);
     let own = [entries()[0]];
     let other = [entries()[1]];
-    let cases: [(ClientConfig, _, &[KeyEntry<'_>], _, _, _); 6] = [
+    let room = 1 << 24;
+    // The key ring's charge alone, so the session table's charge, the next one, is refused.
+    let ring = KeyRing::charge(1);
+    let cases: [(ClientConfig, _, &Releases, &[KeyEntry<'_>], _, usize, _, _); 8] = [
         (
             ClientConfig { batch: 0, ..config },
             &receive,
+            &releases,
             &own,
             Ok(NONCE),
+            room,
             ClientError::Batch,
             0,
         ),
@@ -354,54 +364,104 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
                 ..config
             },
             &receive,
+            &releases,
             &own,
             Ok(NONCE),
+            room,
             ClientError::Caps,
             0,
         ),
-        (config, &short, &own, Ok(NONCE), ClientError::Pool, 0),
+        (
+            config,
+            &short,
+            &releases,
+            &own,
+            Ok(NONCE),
+            room,
+            ClientError::Pool,
+            0,
+        ),
         (
             config,
             &receive,
+            &releases,
             &own,
             Ok([0; 16]),
+            room,
             ClientError::Entropy(EntropyError::Zero),
             1,
         ),
         (
             config,
             &receive,
+            &releases,
             &own,
             Err(UNAVAILABLE),
+            room,
             ClientError::Entropy(UNAVAILABLE),
             1,
         ),
         (
             config,
             &receive,
+            &releases,
             &other,
             Ok(NONCE),
+            room,
             ClientError::Keys(KeyError::Unknown {
                 principal: PRINCIPALS[1],
             }),
             1,
         ),
+        (
+            config,
+            &receive,
+            &releases,
+            &own,
+            Ok(NONCE),
+            ring,
+            ClientError::Budget(EngineBudgetExceeded {
+                limit: ring,
+                used: ring,
+                requested: Sessions::charge(1, config.caps.window),
+            }),
+            1,
+        ),
+        (
+            config,
+            &receive,
+            &small,
+            &own,
+            Ok(NONCE),
+            room,
+            ClientError::Fetch(FetchCoreError::Board { slots: 4, board: 3 }),
+            1,
+        ),
     ];
-    for (config, pool, keys, outcome, error, draws) in cases {
-        let calls = Cell::new(0);
-        let mut budget = EngineBudget::new(1 << 24);
+    for (config, pool, releases, keys, outcome, limit, error, draws) in cases {
+        let (calls, drops) = (Cell::new(0), Cell::new(0));
+        let mut budget = EngineBudget::new(limit);
         let refused = Client::initialize_with_nonce(
             config,
-            memory(pool, &releases),
-            client_end(),
+            memory(pool, releases),
+            Counting(&drops),
             keys,
             1,
             &mut budget,
             supplier(outcome, &calls),
-        );
-        assert_eq!(refused.err(), Some(error));
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{error:?} is refused"));
+        assert_eq!(refused.error, error);
         assert_eq!(calls.get(), draws, "{error:?}");
         assert_eq!(budget.used(), 0, "{error:?}");
+        assert!(
+            std::ptr::eq(refused.transport.0, &drops),
+            "{error:?} returns the transport it was given"
+        );
+        assert_eq!(drops.get(), 0, "{error:?} holds its transport undropped");
+        drop(refused);
+        assert_eq!(drops.get(), 1, "{error:?}");
     }
     let calls = Cell::new(0);
     let mut budget = EngineBudget::new(1 << 24);
