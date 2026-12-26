@@ -428,7 +428,6 @@ unset COPY_PID
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # The handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
 # fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
-# Where `exit.txt` is a FIFO, the handler runs the same `rm -f` first, because `>` waits on a FIFO that no process reads.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -1929,12 +1928,12 @@ qemu() {
     exit 1
   fi
   (trap - ERR; set +h; command -p rm -f -- "${earlier[@]}")
+  started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
     || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
-  started=$STARTING STARTING=''
-  [ "$started" != stopped ] || on_signal
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"

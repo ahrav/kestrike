@@ -1843,12 +1843,13 @@ when the step's test selection or the nightly pin changes.
   start: each file it writes there by a fixed name, `envelope.txt`,
   `build.txt` and `guest-initrd.img` among them, so a write of the lane
   reaches no file that a link at such a name leads to, and that attempt's
-  `receipt.json` and `credit.json`. Behind them it removes that attempt's
-  directory `guest` with `rm --one-file-system --preserve-root=all`, and
-  ends where `guest` is a mount point or keeps an entry. The script's own
+  `receipt.json` and `credit.json`. The script's own
   start unlinks none of them for this lane, and a stop that arrives ahead
-  of the two removals is held until both are made; a start that the lane
-  refuses ends with its refusal. Ahead of both removals the word
+  of the lane's unlink is held until it; a start that the lane
+  refuses ends with its refusal. Behind the unlink the lane takes a stop
+  it held; where none arrived, it removes that attempt's directory `guest`
+  with `rm --one-file-system --preserve-root=all`, and ends where `guest`
+  is a mount point or keeps an entry. Ahead of both removals the word
   `provisioned-apart` of the tool `lane-read` judges the five provisioned
   paths: the inputs file, the reference, the guest's kernel, its initrd
   and its emulator, a bare emulator name as `PATH` resolves it. A path

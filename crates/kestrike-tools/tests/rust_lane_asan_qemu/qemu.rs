@@ -1260,7 +1260,6 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
     let fx = Fixture::new();
     let (env, _, _) = setup(&fx, Case::Pass);
     fx.write("evidence/report.json", CREDITED);
-    fx.write("evidence/guest/earlier", "an earlier attempt\n");
     let mut fifo = fx.lane.command("mkfifo");
     fifo.arg(fx.lane.path("evidence/exit.txt"));
     success(&fx.lane.run(fifo));
@@ -1292,10 +1291,6 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
     assert!(
         !fx.lane.path("evidence/report.json").try_exists().unwrap(),
         "the earlier attempt's report stands behind the stop"
-    );
-    assert!(
-        !fx.lane.path("evidence/guest").try_exists().unwrap(),
-        "the earlier attempt's guest output stands behind the stop"
     );
     let exit = fx.lane.path("evidence/exit.txt");
     let record = std::fs::symlink_metadata(&exit).expect("the exit record stands");
@@ -1378,6 +1373,7 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
         ("artifact-rows", "archives_sha256 of the artifact reference"),
         ("provisioned-apart", "name of the lane's inputs"),
     ] {
+        fx.write("evidence/guest/earlier", "an earlier attempt\n");
         for code in [126, 127] {
             let refusal = format!(
                 "[ \"$1 ${{2-}}\" != 'lane-read {word}' ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
@@ -1394,6 +1390,11 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
             assert!(
                 !fx.lane.path("evidence/run.txt").try_exists().unwrap(),
                 "{word} {code}: run.txt of an earlier attempt stands"
+            );
+            assert_eq!(
+                fx.lane.path("evidence/guest/earlier").try_exists().unwrap(),
+                word == "provisioned-apart",
+                "{word} {code}: the earlier guest output"
             );
             assert!(
                 !fx.lane.path("evidence/list.txt").try_exists().unwrap(),

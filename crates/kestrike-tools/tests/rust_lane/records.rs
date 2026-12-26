@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::{executable, shell_word};
 
@@ -330,6 +331,26 @@ fn a_qemu_attempt_ends_at_an_old_guest_output_that_mountpoint_answers_for() {
         ),
         "{step:?}"
     );
+    assert_eq!(lane.read("evidence/guest/earlier"), EARLIER, "{step:?}");
+}
+
+#[test]
+fn a_stop_at_the_old_guest_output_ends_the_qemu_lane_with_143_ahead_of_the_removal() {
+    let lane = Lane::new();
+    seeded(&lane, "evidence/report.json");
+    seeded(&lane, "evidence/guest/earlier");
+    executable(
+        &lane.bin().join("mountpoint"),
+        "#!/usr/bin/env bash\nkill -TERM \"$PPID\"\nexit 1\n",
+    );
+    let mut command = qemu(&lane, "bash", &[SCRIPT, "qemu"]);
+    provisioned(&lane, &mut command);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(143), "{step:?}");
+    assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{step:?}");
+    let report = lane.path("evidence/report.json");
+    assert!(!report.try_exists().expect("the report's name is looked up"));
     assert_eq!(lane.read("evidence/guest/earlier"), EARLIER, "{step:?}");
 }
 
