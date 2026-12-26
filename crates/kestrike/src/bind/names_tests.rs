@@ -186,8 +186,9 @@ fn refusal_beside(files: &[(&str, &str)]) -> Option<(String, usize, &'static str
 /// line with no number and name; the check refuses each. A vertical tab, a form feed and a carriage return end
 /// a name to C, and the first is no white space to Rust's ASCII set, so a name split at that set would hide
 /// `tic` inside it. The last line needs no line feed, an entry may stand behind spaces and tabs, and a drop-in
-/// file is judged as its kind's own file is. Each name the stock files give a protocol or a scope is built
-/// into `ip`, but for `openr`, and is refused at another value.
+/// file is judged as its kind's own file is. Each name the stock files give a protocol, a scope or a table is
+/// built into `ip`, but for `openr` and for the table `unspec`, and is refused at another value; a table named
+/// `local` at 7 would have the binder read a route of table 7 as the kernel's own entry of an address.
 #[test]
 fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() {
     let number = "a number outside the form or its range";
@@ -217,6 +218,7 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         ("rt_scopes", "51\t-253\n", 1, name),
         ("rt_realms", "7\t+0x10\n", 1, name),
         ("rt_protos", "4\tstatic\n3\tstatic\n", 2, built_in),
+        ("rt_tables", "7\tlocal\n", 1, built_in),
         ("rt_realms", "1\ta\n# b\n2\ta\n", 3, "a name at two values"),
         ("rt_tables", "7\tall\n", 1, "a table named all"),
         ("rt_tables", "7\tall", 1, "a table named all"),
@@ -231,9 +233,11 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         let beside = refusal_beside(&[(&format!("etc/iproute2/{file}"), text)]);
         assert_eq!(beside, refused, "{:?}", &text[..text.len().min(40)]);
     }
-    for (file, text) in &STOCK[..2] {
-        let entries = text.lines().filter_map(|entry| entry.split_once('\t'));
-        for (value, built) in entries.filter(|(_, built)| *built != "openr") {
+    for (stock, other) in [(0, "openr"), (1, ""), (4, "unspec")] {
+        let (file, text) = STOCK[stock];
+        let entries = (text.lines().filter(|entry| !entry.starts_with('#')))
+            .filter_map(|entry| entry.split_once('\t'));
+        for (value, built) in entries.filter(|(_, built)| *built != other) {
             let moved = format!("{}\t{built}\n", 255 - value.parse::<u32>().unwrap());
             let refused = Some((format!("/etc/iproute2/{file}"), 1, built_in));
             let beside = refusal_beside(&[(&format!("etc/iproute2/{file}"), &moved)]);
