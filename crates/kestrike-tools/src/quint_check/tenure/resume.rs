@@ -28,12 +28,15 @@ pub const RESUME_IGNORES_PAGE_FENCE: Replacement = (
     "val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))",
     "val unfenced = true",
 );
-/// Disabling `sole` as a guard admits the resume while the listing shows a foreign attachment that wrote the
-/// volume.
-pub const RESUME_IGNORES_LISTING: Replacement = (
-    "val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)",
-    "val sole = true",
-);
+pub const RESUME_SOLE: &str =
+    "val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)";
+/// Disabling `sole` as a guard admits the resume while the listing and the volume record show a foreign
+/// attachment that wrote the volume.
+pub const RESUME_IGNORES_ATTACHMENTS: Replacement = (RESUME_SOLE, "val sole = true");
+/// Checking only `events` admits the resume when `listed` includes `UNRECORDED` and `events` contains only
+/// `q.host`.
+pub const RESUME_IGNORES_LISTING: Replacement =
+    (RESUME_SOLE, "val sole = events.get(q.vol) == Set(q.host)");
 /// Disabling `reread` as a guard lets the resume reach its FB on an attach entry that the takeover fence ended.
 pub const RESUME_SKIPS_REREAD: Replacement = ("val reread = liveKey(q.key)", "val reread = true");
 /// Disabling `acquires` as a guard lets the resume's Acquire take a reservation that another key holds.
@@ -58,12 +61,24 @@ pub static RESUME_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 /// The model records a stale foreign attachment's event at attach time, so the restart sees the attachment in
-/// both `listed` and `events`.
+/// both `listed` and `events`. An unrecorded one enters `listed` alone.
+pub fn resume_attached(stale: bool) -> Vec<String> {
+    let attach = format!(r#"foreignAttach("v1", {stale})"#);
+    #[rustfmt::skip]
+    let recipe = [
+        r#"start("h1")"#, "decideAny", "timeout(1)", attach.as_str(), r#"foreignWrite("v1")"#,
+        r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+    ];
+    acts(&recipe)
+}
+
+/// Process 2's Acquire fails after its Register took effect, so the Report #1 of process 3 lists the registration
+/// of `h1`.
 #[rustfmt::skip]
-pub static RESUME_ATTACHED: LazyLock<Vec<String>> = LazyLock::new(|| acts(&[
-    r#"start("h1")"#, "decideAny", "timeout(1)", r#"foreignAttach("v1", true)"#, r#"foreignWrite("v1")"#,
-    r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
-]));
+pub const RESUME_RERUN: [&str; 8] = [
+    "resumeFail(2)", r#"restartRecords("h1")"#, "restartReady(3)", "restartReport1(3)", "restartBump(3)",
+    "decideAny", "reply(3)", "restartRegister(3)",
+];
 
 pub const RESUME_FB: &str = concat!(
     "witnessResumeFb and fb.keys().contains(2) and procs.get(2).resume and not(procs.get(2).registered) ",
@@ -71,9 +86,15 @@ pub const RESUME_FB: &str = concat!(
     "and preempts == Set() and writes == Set((2, 12)) and freshChecks == Set((\"v1\", true))",
 );
 pub const RESUME_RERUN_FB: &str = concat!(
-    "procs.get(2).phase == \"refusedDevice\" and not(fb.keys().contains(2)) and procs.get(3).resume ",
+    "procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) and procs.get(3).resume ",
     "and procs.get(3).registered and fb.keys().contains(3) and activations.contains((1, 2, 3)) ",
     "and rec.e == 3 and holder == \"h1\" and rc.regs == Set(\"h1\") and preempts == Set()",
+);
+/// `fencing` holds each process that issued a Register, a preempt or an Acquire. Process 2 issued its Register
+/// and its failed Acquire, so `fencing` is `Set(2)` when the Register step of process 3 ends.
+pub const RESUME_RERUN_REGISTERED: &str = concat!(
+    "procs.get(3).phase == \"registered\" and procs.get(3).resume and procs.get(3).registered ",
+    "and fencing == Set(2) and rc.regs == Set(\"h1\") and rec.e == 3",
 );
 pub const RESUME_REREAD_REFUSED: &str = concat!(
     "procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) and holding and holder == \"h1\" ",
@@ -82,6 +103,11 @@ pub const RESUME_REREAD_REFUSED: &str = concat!(
 pub const RESUME_ATTACHED_REFUSED: &str = concat!(
     "witnessResumeRefusedAttached and foreignWritten == Set(\"v1\") and freshChecks == Set((\"v1\", true)) ",
     "and not(retired.contains(\"v1\"))",
+);
+pub const RESUME_UNRECORDED_REFUSED: &str = concat!(
+    "procs.get(2).phase == \"refusedUnheld\" and not(procs.get(2).resume) and not(holding) ",
+    "and listed.get(\"v1\") == Set(\"h1\", UNRECORDED) and events.get(\"v1\") == Set(\"h1\") ",
+    "and foreignWritten == Set(\"v1\") and freshChecks == Set((\"v1\", true)) and not(retired.contains(\"v1\"))",
 );
 pub const RESUME_HOLDER_REFUSED: &str = concat!(
     "witnessResumeRefusedHolder and holder == \"x\" and rc.regs == Set(\"h1\", \"x\") ",
@@ -93,17 +119,17 @@ pub const RESUME_HOLDER_REFUSED: &str = concat!(
 pub type ResumeRun = (&'static str, Vec<String>, &'static str, &'static str);
 
 #[rustfmt::skip]
-pub static RESUME_RUNS: LazyLock<[ResumeRun; 5]> = LazyLock::new(|| {
+pub static RESUME_RUNS: LazyLock<[ResumeRun; 7]> = LazyLock::new(|| {
     let then = |actions: &[&str]| [&RESUME_REGISTERED[..], &acts(actions)].concat();
     [
         ("resumeReachesFb", then(&["resumeReport(2)", "freshWrite(2)"]), RESUME_FB, ""),
-        ("resumeRerunIssuesNoRegister", then(&[
-            "restartDeviceFail(2)", r#"restartRecords("h1")"#, "restartReady(3)", "restartReport1(3)",
-            "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "resumeReport(3)",
-        ]), RESUME_RERUN_FB, ""),
+        ("resumeRerunIssuesNoRegister", then(&[&RESUME_RERUN[..], &["resumeReport(3)"]].concat()),
+         RESUME_RERUN_FB, ""),
+        ("resumeRerunRegisterIssuesNothing", then(&RESUME_RERUN), RESUME_RERUN_REGISTERED, ""),
         ("resumeRereadRefusesBehindFence", then(&[r#"fenceEnd("h1")"#, "resumeReport(2)"]),
          RESUME_REREAD_REFUSED, " and EndedGrantsNothing"),
-        ("resumeRefusesBehindSecondAttach", RESUME_ATTACHED.clone(), RESUME_ATTACHED_REFUSED, ""),
+        ("resumeRefusesBehindSecondAttach", resume_attached(true), RESUME_ATTACHED_REFUSED, ""),
+        ("resumeRefusesBehindUnrecordedAttach", resume_attached(false), RESUME_UNRECORDED_REFUSED, ""),
         ("resumeAcquireRefusesBehindHolder", then(&[
             r#"foreignAttach("v1", false)"#, "foreignAcquire", "resumeReport(2)",
         ]), RESUME_HOLDER_REFUSED, ""),
@@ -115,7 +141,7 @@ pub static RESUME_RUNS: LazyLock<[ResumeRun; 5]> = LazyLock::new(|| {
 /// invariant's name.
 pub type ResumeControl = (&'static str, &'static str, &'static str, Replacement, bool);
 
-pub const RESUME_CONTROLS: [ResumeControl; 3] = [
+pub const RESUME_CONTROLS: [ResumeControl; 5] = [
     (
         "skips-reread",
         "resumeRereadRefusesBehindFence",
@@ -124,11 +150,25 @@ pub const RESUME_CONTROLS: [ResumeControl; 3] = [
         false,
     ),
     (
-        "ignores-listing",
+        "ignores-attachments",
         "resumeRefusesBehindSecondAttach",
+        "FreshIsEmpty",
+        RESUME_IGNORES_ATTACHMENTS,
+        false,
+    ),
+    (
+        "ignores-listing",
+        "resumeRefusesBehindUnrecordedAttach",
         "FreshIsEmpty",
         RESUME_IGNORES_LISTING,
         false,
+    ),
+    (
+        "registers",
+        "resumeRerunRegisterIssuesNothing",
+        "registerEnd",
+        REGISTERS_ALWAYS,
+        true,
     ),
     (
         "acquires",
@@ -150,10 +190,7 @@ pub(super) fn resume_cases(
             Some(RESTART_STEP),
         )
     };
-    let mut cases = vec![Case::try_from(restart(
-        "tenure-restart-FreshIsEmpty".into(),
-        "FreshIsEmpty",
-    ))?];
+    let mut cases = Vec::new();
     for witness in RESUME_WITNESSES {
         let reach = forms::reach("tenure", witness)?.fields().clone();
         cases.push(Case::try_from(scheduled(reach, Some(RESTART_STEP)))?);

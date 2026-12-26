@@ -12,9 +12,7 @@ use crate::quint_check::{Case, DISPATCH};
 
 /// Each row gives a case, the action its command steps under, and the SHA-256 of its `case.qnt`.
 #[rustfmt::skip]
-const CASES: [(&str, &str, &str); 13] = [
-    ("tenure-restart-FreshIsEmpty", "restartStep",
-     "94f27cbaba7227e18c7028e61117bd4feac81ad43a6be8a8f38e2e06dc535263"),
+const CASES: [(&str, &str, &str); 16] = [
     ("tenure-reach-witnessResumeFb", "restartStep",
      "2cc2677ef3211cf94b22495d941521d06cbf6418a82e2da9ad1513bf063cbf5a"),
     ("tenure-reach-witnessResumeWrite", "restartStep",
@@ -26,17 +24,25 @@ const CASES: [(&str, &str, &str); 13] = [
     ("tenure-run-resumeReachesFb", "recipe",
      "6c611efb681da8bf8bc5bd139333e10a6fd32493e620fa2bf74e2ba50df44212"),
     ("tenure-run-resumeRerunIssuesNoRegister", "recipe",
-     "d897276f23a00a3650e40f2379d5037bbb3baa333f715d04cb1974dd07d9cf18"),
+     "bf38fcfd9e1b97b9a08387ba9bb092423709d168ac363b87f5464817388054bb"),
+    ("tenure-run-resumeRerunRegisterIssuesNothing", "recipe",
+     "2736f3332402c83b608baeaf56f4d56ba11b3cad0c0097a00ad03eea5b1207d6"),
     ("tenure-run-resumeRereadRefusesBehindFence", "recipe",
      "c505c63b01fc3169cd0a47bef4880f8e0f79c72ddf95c8737bcd748963ae9fed"),
     ("tenure-run-resumeRefusesBehindSecondAttach", "recipe",
      "433f892f3fac9b0f3653ac80eb9c55e11479c9deb5cc7a091b5bc3479811db09"),
+    ("tenure-run-resumeRefusesBehindUnrecordedAttach", "recipe",
+     "7cf9f17e9de637c9221afb344cf052e1fb756de1ee20d4a09714580d27f5f970"),
     ("tenure-run-resumeAcquireRefusesBehindHolder", "recipe",
      "2c50326ea5d9679a926079ee3747915685a84e4964ba26123edbc23c2fbded64"),
     ("tenure-run-resumeRereadRefusesBehindFence-skips-reread", "recipe",
      "189114686bcbf41aa30895059cbcfc6df656e128a3075aa10a88961db3bd6f49"),
-    ("tenure-run-resumeRefusesBehindSecondAttach-ignores-listing", "recipe",
+    ("tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments", "recipe",
      "d23b22043cc9c86c043613c2fae4c9b0a65ca4b59441e1b57ed2a15ce529f1e1"),
+    ("tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "recipe",
+     "776ca3034645e23c649fc0afda15012ebbadb6c613964eff5425c3678999d1a7"),
+    ("tenure-run-resumeRerunRegisterIssuesNothing-registers", "recipe",
+     "3d5a381aafd8e8ec043bcb49035703a79b68394fd89cc0352c63f87c73932bc6"),
     ("tenure-run-resumeAcquireRefusesBehindHolder-acquires", "recipe",
      "9ff75d2c788232115e2dc79fd46ce6c66f2f31a0eda52147a86e6b44d354dd6a"),
 ];
@@ -64,7 +70,7 @@ fn the_family_lists_the_resume_s_cases_last_as_the_added_rows_place_them() {
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(names, added);
     let after: Vec<&str> = rows.iter().map(|row| row.after.as_str()).collect();
-    assert_eq!(after, [&["tenure-replay"][..], &names[..12]].concat());
+    assert_eq!(after, [&["tenure-replay"][..], &names[..15]].concat());
     let family = family_cases().unwrap();
     assert_eq!(family[499].fields().name, "tenure-replay");
     assert_eq!(family[500..], built);
@@ -99,7 +105,7 @@ fn each_edit_of_the_resume_replaces_one_val_of_the_model_its_case_reads() {
     let named = |name: &str| built.iter().find(|c| c.fields().name == name).unwrap();
     let pairs = [
         (
-            "tenure-restart-FreshIsEmpty",
+            "tenure-reach-witnessResumeFb",
             "tenure-mutant-resume-ignores-page-fence",
             RESUME_IGNORES_PAGE_FENCE,
         ),
@@ -110,8 +116,18 @@ fn each_edit_of_the_resume_replaces_one_val_of_the_model_its_case_reads() {
         ),
         (
             "tenure-run-resumeRefusesBehindSecondAttach",
-            "tenure-run-resumeRefusesBehindSecondAttach-ignores-listing",
+            "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments",
+            RESUME_IGNORES_ATTACHMENTS,
+        ),
+        (
+            "tenure-run-resumeRefusesBehindUnrecordedAttach",
+            "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
             RESUME_IGNORES_LISTING,
+        ),
+        (
+            "tenure-run-resumeRerunRegisterIssuesNothing",
+            "tenure-run-resumeRerunRegisterIssuesNothing-registers",
+            REGISTERS_ALWAYS,
         ),
         (
             "tenure-run-resumeAcquireRefusesBehindHolder",
