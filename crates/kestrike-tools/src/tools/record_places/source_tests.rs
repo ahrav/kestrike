@@ -222,6 +222,7 @@ fn the_size_git_states_decides_whether_a_blob_is_read() {
     let unstated = "src/a.rs: git cat-file -s states no size of the file".to_owned();
     for size in [
         "",
+        "\\n",
         "5",
         "+5\\n",
         " 5\\n",

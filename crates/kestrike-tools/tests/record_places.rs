@@ -952,6 +952,7 @@ fn each_line_that_names_a_linux_only_library_module_stands_behind_a_linux_gate()
         .filter(|name| name.ends_with(".rs") && !name.ends_with("_tests.rs"))
         .collect();
     files.sort();
+    files.push("../../kani/top.rs".to_owned());
     assert!(files.contains(&"command.rs".to_owned()), "{files:?}");
     let planted = "use std::path::Path;\n\nuse crate::{\n    kani::top::CEILING,\n    paths,\n};\n\
                    #[cfg(target_os = \"linux\")]\nuse crate::{\n    paths,\n    \

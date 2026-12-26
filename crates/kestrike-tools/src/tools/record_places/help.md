@@ -111,7 +111,8 @@ nonprintable character of a line is written as its escape.
 Exit 0 where no line states a fault. Exit 1 with the report on standard output and one line on
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
-record that names no commit, a second one or a span that is no full commit id, a top level
+record with no code span behind the words `read at commit`, with a second one or with a sole
+one that is no full commit id, a top level
 that Git does not name as the top level of its repository or whose `.git` entry names no
 repository, a commit that
 Git's object store lacks, a commit whose tree names a path twice or out of Git's order, holds

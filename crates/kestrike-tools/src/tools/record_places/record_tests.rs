@@ -155,6 +155,7 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("sys_read at commit `{ID}`\n"),
         format!("a _read at commit `{ID}`\n"),
         format!("unread at commit `{ID}`\n"),
+        format!("2read at commit `{ID}`\n"),
         format!("e\u{301}read at commit `{ID}`\n"),
         format!("\u{e9}read at commit `{ID}`\n"),
         format!("\u{200d}read at commit `{ID}`\n"),
@@ -193,6 +194,7 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at commit **",
         "read at commit: **",
         "read at commit (**",
+        "read at commit **:**",
         "read at\ncommit:\n*",
     ] {
         let declared = format!("{words} `{ID}`\n");
