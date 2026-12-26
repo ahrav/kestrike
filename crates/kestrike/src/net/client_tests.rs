@@ -1745,7 +1745,7 @@ fn a_failing_transport_ends_the_opening() {
     );
 }
 
-/// A transport that counts each drop of itself in the cell it borrows, and sends and receives nothing.
+/// A transport that counts each drop of itself in the cell it borrows. A refused initialization reads its receive ring's size and nothing else, so a call of its receive, reclaim or send fails the case.
 pub(super) struct Counting<'c>(pub(super) &'c Cell<u32>);
 
 impl Drop for Counting<'_> {
@@ -1761,17 +1761,19 @@ impl Datagrams<'_> for Counting<'_> {
         _: &mut [Option<PacketLease<'p>>],
         _: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        Ok(0)
+        unreachable!("a refused initialization reads the receive ring's size alone")
     }
 
     fn rx_ring(&self) -> u32 {
         0
     }
 
-    fn reclaim(&mut self) {}
+    fn reclaim(&mut self) {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
 
     fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
-        Ok(0)
+        unreachable!("a refused initialization reads the receive ring's size alone")
     }
 }
 
@@ -1805,10 +1807,6 @@ fn a_refused_initialization_returns_the_transport_it_was_given() {
     );
     let ClientRefusal { error, transport } = refused.err().expect("the refusal read above");
     assert_eq!(error, ClientError::Batch);
-    assert!(
-        std::ptr::eq(transport.0, &drops),
-        "the transport that came back is the one given"
-    );
     drop(transport);
     assert_eq!(
         drops.get(),

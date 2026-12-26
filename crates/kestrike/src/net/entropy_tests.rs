@@ -331,114 +331,119 @@ fn client_end<'m>() -> LinkEnd<'m> {
 /// leave the budget unchanged; every refusal returns the transport it was
 /// given, undropped while the refusal lives; an initialized client charges
 /// what the public initialize charges and carries the supplied nonce.
+///
+/// The rows of `Batch` and `Caps` also hold the faults of the shape checks
+/// behind their own, and the row of `Budget` the short release board, so
+/// each shows the earlier check answering: `Batch` ahead of `Caps` ahead of
+/// `Pool`, and the session table's charge ahead of the release board.
 #[test]
 fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
+    /// One row: a build's inputs, the cause that refuses it and the nonce draws it makes.
+    struct Case<'a> {
+        config: ClientConfig,
+        pool: &'a PacketPool<'static>,
+        releases: &'a Releases,
+        keys: &'a [KeyEntry<'static>],
+        nonce: Result<[u8; 16], EntropyError>,
+        limit: usize,
+        error: ClientError,
+        draws: u32,
+    }
     let receive = pool();
     let short = super::packet::test_pool(20, 8).unwrap();
     let releases = releases();
     // One slot below the four of the request table that `memory` builds.
     let small = Releases::new(3, &mut EngineBudget::new(1 << 20)).unwrap();
     let config = client_config(0);
+    let no_slots = Caps {
+        slots: 0,
+        window: 4,
+    };
     let own = [entries()[0]];
     let other = [entries()[1]];
-    let room = 1 << 24;
     // The key ring's charge alone, so the session table's charge, the next one, is refused.
     let ring = KeyRing::charge(1);
-    let cases: [(ClientConfig, _, &Releases, &[KeyEntry<'_>], _, usize, _, _); 8] = [
-        (
-            ClientConfig { batch: 0, ..config },
-            &receive,
-            &releases,
-            &own,
-            Ok(NONCE),
-            room,
-            ClientError::Batch,
-            0,
-        ),
-        (
-            ClientConfig {
-                caps: Caps {
-                    slots: 0,
-                    window: 4,
-                },
+    // The inputs every check accepts; a row names what it changes.
+    let case = |error, draws| Case {
+        config,
+        pool: &receive,
+        releases: &releases,
+        keys: &own,
+        nonce: Ok(NONCE),
+        limit: 1 << 24,
+        error,
+        draws,
+    };
+    let cases = [
+        Case {
+            config: ClientConfig {
+                batch: 0,
+                caps: no_slots,
                 ..config
             },
-            &receive,
-            &releases,
-            &own,
-            Ok(NONCE),
-            room,
-            ClientError::Caps,
-            0,
-        ),
-        (
-            config,
-            &short,
-            &releases,
-            &own,
-            Ok(NONCE),
-            room,
-            ClientError::Pool,
-            0,
-        ),
-        (
-            config,
-            &receive,
-            &releases,
-            &own,
-            Ok([0; 16]),
-            room,
-            ClientError::Entropy(EntropyError::Zero),
-            1,
-        ),
-        (
-            config,
-            &receive,
-            &releases,
-            &own,
-            Err(UNAVAILABLE),
-            room,
-            ClientError::Entropy(UNAVAILABLE),
-            1,
-        ),
-        (
-            config,
-            &receive,
-            &releases,
-            &other,
-            Ok(NONCE),
-            room,
-            ClientError::Keys(KeyError::Unknown {
-                principal: PRINCIPALS[1],
-            }),
-            1,
-        ),
-        (
-            config,
-            &receive,
-            &releases,
-            &own,
-            Ok(NONCE),
-            ring,
-            ClientError::Budget(EngineBudgetExceeded {
-                limit: ring,
-                used: ring,
-                requested: Sessions::charge(1, config.caps.window),
-            }),
-            1,
-        ),
-        (
-            config,
-            &receive,
-            &small,
-            &own,
-            Ok(NONCE),
-            room,
-            ClientError::Fetch(FetchCoreError::Board { slots: 4, board: 3 }),
-            1,
-        ),
+            pool: &short,
+            ..case(ClientError::Batch, 0)
+        },
+        Case {
+            config: ClientConfig {
+                caps: no_slots,
+                ..config
+            },
+            pool: &short,
+            ..case(ClientError::Caps, 0)
+        },
+        Case {
+            pool: &short,
+            ..case(ClientError::Pool, 0)
+        },
+        Case {
+            nonce: Ok([0; 16]),
+            ..case(ClientError::Entropy(EntropyError::Zero), 1)
+        },
+        Case {
+            nonce: Err(UNAVAILABLE),
+            ..case(ClientError::Entropy(UNAVAILABLE), 1)
+        },
+        Case {
+            keys: &other,
+            ..case(
+                ClientError::Keys(KeyError::Unknown {
+                    principal: PRINCIPALS[1],
+                }),
+                1,
+            )
+        },
+        Case {
+            limit: ring,
+            releases: &small,
+            ..case(
+                ClientError::Budget(EngineBudgetExceeded {
+                    limit: ring,
+                    used: ring,
+                    requested: Sessions::charge(1, config.caps.window),
+                }),
+                1,
+            )
+        },
+        Case {
+            releases: &small,
+            ..case(
+                ClientError::Fetch(FetchCoreError::Board { slots: 4, board: 3 }),
+                1,
+            )
+        },
     ];
-    for (config, pool, releases, keys, outcome, limit, error, draws) in cases {
+    for Case {
+        config,
+        pool,
+        releases,
+        keys,
+        nonce,
+        limit,
+        error,
+        draws,
+    } in cases
+    {
         let (calls, drops) = (Cell::new(0), Cell::new(0));
         let mut budget = EngineBudget::new(limit);
         let refused = Client::initialize_with_nonce(
@@ -448,7 +453,7 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             keys,
             1,
             &mut budget,
-            supplier(outcome, &calls),
+            supplier(nonce, &calls),
         )
         .err()
         .unwrap_or_else(|| panic!("{error:?} is refused"));
