@@ -118,6 +118,7 @@ enum Planted {
     Stopped,
     Blocked,
     Unwound,
+    Turn,
 }
 
 thread_local! {
@@ -198,7 +199,8 @@ fn damage(left: &Left) {
             | Planted::Unheld
             | Planted::Stopped
             | Planted::Blocked
-            | Planted::Unwound,
+            | Planted::Unwound
+            | Planted::Turn,
         )
         | None => {}
     }
@@ -978,11 +980,21 @@ fn read_keys_then<'w, D: crate::storage::Disk>(
             {
                 done.set(after(owner, now));
             }
+            assert!(
+                PLANTED.get() != Some(Planted::Turn) || answered.get() < keys.len(),
+                "a serving turn that unwinds"
+            );
             ending
                 .filter(|gets| answered.get() >= *gets)
                 .map(|_| Exit::Deposed)
         },
     );
+    if ended.exit == Exit::Rerun(Rerun::Unwound) {
+        return Opened::Panicked(format!(
+            "the restart's tenure unwound in a serving turn behind {} answered GETs",
+            answered.get()
+        ));
+    }
     for n in keys {
         let unanswered = || Got::Other(format!("unanswered: the tenure ended {:?}", ended.exit));
         served.entry(n).or_insert_with(unanswered);
@@ -3259,6 +3271,17 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         for n in KEYS {
             assert_eq!(row.gets(n), [UNANSWERED], "object {n} of {row:?}");
         }
+    }
+}
+
+#[test]
+fn control_a_probe_whose_last_serving_turn_unwinds_fails_the_warm_sweep_at_every_cut() {
+    let unwound = under(Planted::Turn, PLAIN);
+    let failure = failure_of("warm", &unwound);
+    let turn = "the restart's tenure unwound in a serving turn behind 12 answered GETs";
+    assert!(failure.contains(turn), "{failure}");
+    for row in &unwound.rows {
+        assert_eq!(row.marks, ["PANIC: the restart panicked"], "{row:?}");
     }
 }
 
