@@ -1290,7 +1290,7 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
     let other = || (mapped(attached()), false);
     let own = |refuses| (mapped(one), refuses);
     type World = fn() -> (Shared, Locals);
-    let rows: [(World, _, _, _, _); 9] = [
+    let rows: [(World, _, _, _, _); 13] = [
         (
             || fresh_at(instance()),
             other(),
@@ -1300,10 +1300,38 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
         ),
         (
             || restart_at(instance()),
-            (elsewhere, false),
-            refused(binding),
+            (elsewhere.clone(), false),
+            refused(binding.clone()),
             driver(Restart),
             "another volume",
+        ),
+        (
+            || restart_at(instance()),
+            (elsewhere.clone(), true),
+            refused(binding),
+            driver(Restart),
+            "another volume ahead of the vetting step",
+        ),
+        (
+            || restart_at(attached()),
+            (elsewhere.clone(), false),
+            refused(C::Reach(attached())),
+            Some((Restart, RecoveryCheck::Records)),
+            "another reach and another volume",
+        ),
+        (
+            retired,
+            (elsewhere.clone(), false),
+            ended(Exit::Retired),
+            None,
+            "retired beside another volume",
+        ),
+        (
+            || named(instance(), false),
+            (elsewhere, false),
+            ended(alone.clone()),
+            None,
+            "unnamed beside another volume",
         ),
         (
             || fresh_at(instance()),
@@ -1385,15 +1413,7 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
                 *part,
                 "{arm}"
             );
-            let parked = Status {
-                ended: None,
-                ..parked
-            };
-            let unheld = ran.unheld.map(|status| Status {
-                ended: None,
-                ..status
-            });
-            assert_eq!(unheld, quietly.then_some(parked), "{arm}");
+            assert_eq!(ran.unheld, quietly.then_some(parked), "{arm}");
         }
     }
 }
@@ -1408,6 +1428,7 @@ fn refused_periods_end_an_incarnation_unwound_where_the_admission_s_drop_unwinds
     let refused = Exit::Fault(super::UNWINDOWED.to_owned());
     assert_eq!(ran.open, Opening::Refused(Cause::Exit(refused)));
     assert_eq!((ran.connects, ran.admits), (0, 0));
+    assert_eq!(ran.recovery, RecoveryStatus::NO_ATTEMPT);
     assert!(ran.requests.is_empty(), "{:?}", ran.requests);
     assert_eq!((shard_now(&store), local.persists), (before, 0));
 }
@@ -1485,6 +1506,7 @@ fn standby_alone<C: Connect<SimDisk>>(
         &mut status,
         waiting,
     );
+    assert_eq!(status, RecoveryStatus::NO_ATTEMPT);
     let ended: Box<crate::host::recover::Ended<'_, SimDisk>> = match stood {
         Err(ended) => ended,
         Ok(_) => panic!("a refused branch takes no tenure"),
