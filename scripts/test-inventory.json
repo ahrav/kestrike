@@ -5737,6 +5737,7 @@
             "storage::device::custody_witness_tests::negative_control_a_held_command_naming_no_buffer_start_fails_the_check",
             "storage::device::custody_witness_tests::negative_control_two_commands_over_one_buffer_fail_the_check",
             "storage::device::custody_witness_tests::the_check_judges_a_buffer_at_offset_zero_in_an_arena_without_every_pool_kind",
+            "storage::device::device_answer_bytes_tests::every_report_answer_parses_as_its_bytes_read_or_refuses_in_order",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_read_at_its_queue_depth_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_read_past_its_capacity_fails_the_disk_contract",
             "storage::device::disk_contract_control_tests::a_device_that_accepts_a_submit_after_its_stop_fails_the_disk_contract",
