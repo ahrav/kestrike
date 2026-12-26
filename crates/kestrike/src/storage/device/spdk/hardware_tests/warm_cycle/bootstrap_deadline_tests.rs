@@ -373,7 +373,7 @@ fn a_lost_or_stalled_device_reaches_the_driver_s_stop_and_keeps_its_buffers_unti
             true => control.set_gone(),
             false => control.set_halted(true),
         }
-        let asked = (1..)
+        let asked = (1..=1 << 13)
             .find(|_| disk.quiesce() == QuiesceStatus::Stopped)
             .unwrap();
         assert_eq!(asked == 1, lost, "asked {asked} times");
@@ -843,4 +843,36 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let (first, second) = (polled(), polled());
     assert_eq!((first.delivered, first.drained), (1, false));
     assert_eq!((second.delivered, second.drained), (1, true));
+}
+
+#[test]
+fn the_timing_driver_defines_each_method_of_the_disk_trait() {
+    let methods = |file: &str, head: &str| -> std::collections::BTreeSet<String> {
+        let sources = crate::oracle::guard_tests::workspace();
+        let (_, text) = sources
+            .iter()
+            .find(|(path, _)| path.ends_with(file))
+            .unwrap();
+        let body = text
+            .split(head)
+            .nth(1)
+            .unwrap()
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        let heads = body
+            .lines()
+            .map(|line| line.trim_start().trim_start_matches("unsafe "));
+        let names = heads.filter_map(|line| line.strip_prefix("fn ")?.split('(').next());
+        names.map(str::to_owned).collect()
+    };
+    let stated = methods("storage/device/disk.rs", "pub unsafe trait Disk {");
+    let own = "unsafe impl<D: Disk> Disk for Timing<'_, D> {";
+    let mut defined = methods("warm_cycle/bootstrap_deadline.rs", own);
+    let shared = "macro_rules! forward_single_reach {";
+    defined.append(&mut methods("cell/binding.rs", shared));
+    assert!(
+        stated.len() > 10 && defined == stated,
+        "{stated:?} {defined:?}"
+    );
 }

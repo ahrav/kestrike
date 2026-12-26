@@ -756,8 +756,8 @@ fn fill<'a, R: CellRig<'a>>(
 }
 
 fn heads() -> impl Iterator<Item = (u64, Vec<u8>)> {
-    [2, 3, 4].into_iter().map(|block| {
-        let unit = block * IO_UNIT as u32;
+    HEADS.into_iter().map(|blocks| {
+        let unit = blocks as u32 * IO_UNIT as u32;
         let mut whole = crate::storage::wide_root(unit, false, Slot::B);
         whole.truncate(IO_UNIT);
         whole[IO_UNIT - 1] ^= 1;
@@ -821,14 +821,26 @@ fn measured<'a, R: Start<'a>>(
     owner::stop(rig, tenure)
 }
 
+const PROBES: u64 = 2;
+const RESETS: u64 = 2;
+const RETRIES: u64 = 1;
+const HEADS: [u64; 3] = [2, 3, 4];
+
 fn counts(kind: DeviceKind, (write, unit): (BlockWrite, u64)) -> Result<(u64, u64), String> {
     match (kind, write) {
         (DeviceKind::Nvme, BlockWrite::Atomic) => Err(format!("an atomic area of {unit} bytes")),
-        (_, BlockWrite::Sealed) => Ok((8, 13)),
-        (DeviceKind::Ebs, BlockWrite::Atomic) => Ok((5, 4)),
-        (DeviceKind::Hdd, BlockWrite::Atomic) => {
-            let roots = (2 * MAX_ROOT_UNIT).div_ceil(unit);
-            Ok((roots + 3, roots + 2))
+        (_, BlockWrite::Sealed) => {
+            let (blank, planted) = (HEADS.len() as u64, HEADS.iter().sum::<u64>());
+            Ok((PROBES + blank + RESETS + RETRIES, PROBES + planted + RESETS))
+        }
+        (_, BlockWrite::Atomic) => {
+            let area = (2 * MAX_ROOT_UNIT).div_ceil(unit);
+            let roots = if kind == DeviceKind::Ebs {
+                PROBES
+            } else {
+                area
+            };
+            Ok((roots + RESETS + RETRIES, roots + RESETS))
         }
     }
 }
