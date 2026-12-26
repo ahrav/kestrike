@@ -226,7 +226,10 @@ fn same_entry(first: &Path, second: &Path) -> bool {
     }
 }
 
-fn nested(root: &Path) -> io::Result<Option<PathBuf>> {
+fn found(
+    root: &Path,
+    hit: &dyn Fn(&fs::DirEntry) -> io::Result<bool>,
+) -> io::Result<Option<PathBuf>> {
     let mut pending = vec![fs::read_dir(root)?];
     while let Some(entries) = pending.last_mut() {
         let Some(entry) = entries.next() else {
@@ -234,7 +237,7 @@ fn nested(root: &Path) -> io::Result<Option<PathBuf>> {
             continue;
         };
         let entry = entry?;
-        if entry.file_name() == ".git" {
+        if hit(&entry)? {
             return Ok(Some(entry.path()));
         }
         if entry.file_type()?.is_dir() {
@@ -242,6 +245,19 @@ fn nested(root: &Path) -> io::Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+fn nested(root: &Path) -> io::Result<Option<PathBuf>> {
+    found(root, &|entry| Ok(entry.file_name() == ".git"))
+}
+
+fn shape_under(tree: &Path) -> io::Result<Option<PathBuf>> {
+    if shaped(tree) {
+        return Ok(Some(tree.to_path_buf()));
+    }
+    found(tree, &|entry| {
+        Ok(entry.file_type()?.is_dir() && shaped(&entry.path()))
+    })
 }
 
 impl Reader<'_> {
@@ -491,15 +507,90 @@ impl Reader<'_> {
             .map(|name| refused(format!("{lead}, and {named}/{name} is a directory")))
     }
 
+    fn unsearched(&mut self, entry: &str, kind: Kind, error: &io::Error) -> String {
+        self.said
+            .extend_from_slice(format!("lane-read: {entry}: {error}\n").as_bytes());
+        format!("{entry} could not be searched, {}", kind.whose())
+    }
+
+    fn entries(
+        &mut self,
+        kind: Kind,
+        named: &str,
+        resolved: &Path,
+        names: &[&str],
+    ) -> Option<String> {
+        let lead = kind.lead();
+        for name in names {
+            let entry = format!("{named}/{name}");
+            let status = match fs::symlink_metadata(resolved.join(name)) {
+                Ok(status) => status,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Some(self.unsearched(&entry, kind, &error)),
+            };
+            if status.file_type().is_symlink() {
+                return Some(format!("{lead}, and {entry} is a symbolic link"));
+            }
+            if !status.is_dir() {
+                continue;
+            }
+            match shape_under(&resolved.join(name)) {
+                Ok(None) => {}
+                Ok(Some(held)) => {
+                    return Some(format!(
+                        "{lead}, and {entry} holds the Git directory {}",
+                        shown(&held)
+                    ));
+                }
+                Err(error) => return Some(self.unsearched(&entry, kind, &error)),
+            }
+        }
+        None
+    }
+
+    fn shards(&mut self, named: &str, evidence: &Path) -> Option<String> {
+        let lead = format!("the Quint join reads each shard's evidence under {named}/shards");
+        let shards = evidence.join("shards");
+        let status = fs::symlink_metadata(&shards).ok()?;
+        if status.file_type().is_symlink() {
+            return Some(format!("{lead}, and {named}/shards is a symbolic link"));
+        }
+        if !status.is_dir() {
+            return None;
+        }
+        let holds_directory = |entry: io::Result<fs::DirEntry>| {
+            entry
+                .and_then(|entry| entry.file_type())
+                .map(|kind| kind.is_dir())
+        };
+        let listed = fs::read_dir(&shards).and_then(|entries| {
+            entries
+                .map(holds_directory)
+                .collect::<io::Result<Vec<bool>>>()
+        });
+        match listed {
+            Ok(kinds) if kinds.contains(&true) => None,
+            Ok(_) => Some(format!("{lead}, and {named}/shards holds no directory")),
+            Err(error) => Some(self.unsearched(&format!("{named}/shards"), Kind::Join, &error)),
+        }
+    }
+
     pub(super) fn judged(
         &mut self,
         kind: Kind,
         evidence: &Path,
         shard: Option<&str>,
+        names: &[&str],
     ) -> Option<Refusal> {
         let named = shown(evidence);
-        if kind != Kind::Lane {
-            return self.quint(kind, evidence, &named, shard);
+        let lead = kind.lead();
+        if kind == Kind::Lane && holds(bytes(evidence), b"/../") {
+            return Some(refused(format!("{lead}, and {named} holds a .. step")));
+        }
+        if kind != Kind::Lane
+            && let Some(refusal) = self.quint(kind, evidence, &named, shard)
+        {
+            return Some(refusal);
         }
         let Some(resolved) = physical(evidence) else {
             return Some(refused(format!(
@@ -507,14 +598,25 @@ impl Reader<'_> {
                 kind.whose()
             )));
         };
-        self.git_directory(kind, &named, &resolved).map(refused)
+        if kind == Kind::Lane
+            && let Some(sentence) = self.git_directory(kind, &named, &resolved)
+        {
+            return Some(refused(sentence));
+        }
+        if kind == Kind::Join
+            && let Some(sentence) = self.shards(&named, evidence)
+        {
+            return Some(refused(sentence));
+        }
+        let mut all = names.to_vec();
+        if kind == Kind::Run {
+            all.push("quint");
+        }
+        self.entries(kind, &named, &resolved, &all).map(refused)
     }
 }
 
-pub(super) fn evidence(kind: &OsStr, path: &OsStr, shard: Option<&OsStr>) -> Result<String, Stop> {
-    let shard = shard
-        .and_then(OsStr::to_str)
-        .filter(|shard| !shard.is_empty() && *shard != "join");
+pub(super) fn evidence(kind: &OsStr, path: &OsStr, rest: &[OsString]) -> Result<String, Stop> {
     let Some(kind) = Kind::of(kind) else {
         return Err(Stop::refused(format!(
             "{} is no use of EVIDENCE the word judges",
@@ -527,6 +629,22 @@ pub(super) fn evidence(kind: &OsStr, path: &OsStr, shard: Option<&OsStr>) -> Res
             Path::new(path).display()
         )));
     }
+    let rest: Option<Vec<&str>> = rest.iter().map(|word| word.to_str()).collect();
+    let Some(rest) = rest else {
+        return Err(Stop::refused("an operand behind PATH is no UTF-8 text"));
+    };
+    let (shard, names) = match (kind, rest.split_first()) {
+        (Kind::Lane, _) | (_, None) => (None, &rest[..]),
+        (_, Some((shard, names))) => (Some(*shard).filter(|shard| !shard.is_empty()), names),
+    };
+    if let Some(name) = names
+        .iter()
+        .find(|name| name.is_empty() || name.contains('/') || [".", ".."].contains(*name))
+    {
+        return Err(Stop::refused(format!(
+            "{name:?} names no entry of EVIDENCE"
+        )));
+    }
     let environ = own(&caller_environ());
     let top = std::env::current_dir().unwrap_or_default();
     let mut reader = Reader {
@@ -535,7 +653,7 @@ pub(super) fn evidence(kind: &OsStr, path: &OsStr, shard: Option<&OsStr>) -> Res
         limit: GIT_LIMIT,
         said: Vec::new(),
     };
-    match reader.judged(kind, Path::new(path), shard) {
+    match reader.judged(kind, Path::new(path), shard, names) {
         None => Ok(String::new()),
         Some(refusal) => Err(Stop {
             code: if refusal.recorded { RECORDED } else { REFUSED },

@@ -1499,10 +1499,14 @@ fn step_program(body: &str) -> String {
 }
 
 fn unshown(row: &str, body: &str, line: &str) {
+    kept_behind(row, &step_program(body), &[line, FAILURE]);
+}
+
+fn kept_behind(row: &str, program: &str, shown: &[&str]) {
     let lane = Lane::new();
     let kept = lane.path("kept.txt");
     fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
-    let mut command = bash(&lane, &step_program(body));
+    let mut command = bash(&lane, program);
     command.env("KEPT", &kept);
     let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
     assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
@@ -1513,7 +1517,12 @@ fn unshown(row: &str, body: &str, line: &str) {
         ran.stderr
     );
     let lines = lines_of(&ran.stdout);
-    assert_eq!(lines[1..], [line, FAILURE], "{row}: {}", ran.stdout);
+    assert_eq!(
+        lines[lines.len() - shown.len()..],
+        *shown,
+        "{row}: {}",
+        ran.stdout
+    );
     let target = fs::read_to_string(&kept).expect("the link's target reads");
     assert_eq!(
         target,
@@ -1536,6 +1545,10 @@ fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() 
             "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n".to_owned(),
         ),
         (
+            "a symbolic link",
+            "ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"\nstep list false\n".to_owned(),
+        ),
+        (
             "a link the command makes under noclobber",
             format!("set -o noclobber\nstep list bash -c '{made}'\n"),
         ),
@@ -1554,6 +1567,46 @@ fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() 
     assert_eq!(ran.code, Some(1), "{}", ran.stderr);
     let lines = lines_of(&ran.stdout);
     assert_eq!(lines[1..], ["printed", FAILURE], "{}", ran.stdout);
+}
+
+#[test]
+fn a_step_and_a_judged_read_write_through_no_link_left_at_their_record_s_name() {
+    let body = "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nstep list bash -c 'echo printed; exit 3'\n";
+    kept_behind("a hard link", &step_program(body), &["printed", FAILURE]);
+    let functions = cut(&lane_script(), &["fail", "judged"]);
+    let judged =
+        |body: &str| format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{body}");
+    let link = "ln -s \"$KEPT\" \"$EVIDENCE/judged.txt\"\njudged read printf 'read\\n'\n";
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let mut command = bash(&lane, &judged(link));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the read's shell");
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let refused = "::error::printf read\\n refused: ";
+    assert!(ran.stdout.starts_with(refused), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("cannot overwrite existing file"),
+        "{}",
+        ran.stdout
+    );
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(target, format!("{TOKEN}\n"), "the read wrote the target");
+    let earlier = "rm -f \"$EVIDENCE/judged.txt\"\nprintf 'earlier\\n' > \"$EVIDENCE/judged.txt\"\n\
+                   judged read printf 'read\\n'\nprintf '%s\\n' \"${read[@]}\"\n";
+    let ran = waited(
+        bash(&lane, &judged(earlier)),
+        Streams::Piped,
+        PAUSED,
+        "the read's shell",
+    );
+    assert_eq!(
+        (ran.code, ran.stdout.as_str()),
+        (Some(0), "read\n"),
+        "{}",
+        ran.stderr
+    );
 }
 
 #[test]

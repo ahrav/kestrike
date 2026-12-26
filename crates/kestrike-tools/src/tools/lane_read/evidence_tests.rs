@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder, Permissions};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -38,7 +38,7 @@ fn judged(bin: &Path, evidence: &Path, limit: Duration) -> (Option<String>, Stri
         limit,
         said: Vec::new(),
     };
-    let refusal = reader.judged(Kind::Lane, evidence, None);
+    let refusal = reader.judged(Kind::Lane, evidence, None, &[]);
     let said = String::from_utf8_lossy(&reader.said).into_owned();
     let sentence = refusal.map(|Refusal { sentence, recorded }| {
         assert!(!recorded, "{sentence}");
@@ -159,4 +159,104 @@ fn a_lane_s_evidence_under_the_directory_git_names_at_a_work_tree_is_refused() {
     let (refusal, said) = judged(&bin, &held, Duration::from_millis(200));
     assert_eq!(refusal, Some(unnamed("--git-dir")));
     assert_eq!(said, "lane-read: git did not end within 0.2 seconds\n");
+}
+
+fn named(kind: Kind, evidence: &Path, names: &[&str]) -> Option<String> {
+    let environ = environ(Path::new("/nonexistent"));
+    let mut reader = Reader {
+        environ: &environ,
+        top: Path::new("/"),
+        limit: LIMIT,
+        said: Vec::new(),
+    };
+    let refusal = reader.judged(kind, evidence, None, names);
+    refusal.map(|refusal| refusal.sentence)
+}
+
+#[test]
+fn a_lane_s_evidence_that_holds_a_parent_step_is_refused_and_a_link_to_a_plain_directory_passes() {
+    let scratch = Scratch::new("evidence-link");
+    let held = made(&scratch.0.join("held"));
+    let linked = scratch.0.join("linked");
+    symlink(&held, &linked).expect("the link is made");
+    assert_eq!(named(Kind::Lane, &linked, &[]), None);
+    assert_eq!(named(Kind::Lane, &linked.join("below"), &[]), None);
+    let stepped = scratch.0.join("held/../held");
+    let sentence = format!("{LEAD}, and {} holds a .. step", stepped.display());
+    assert_eq!(named(Kind::Lane, &stepped, &[]), Some(sentence));
+}
+
+#[test]
+fn a_git_directory_reached_through_a_link_on_the_path_is_refused() {
+    let scratch = Scratch::new("evidence-alias");
+    let tree = scratch.0.join("tree");
+    repository(&tree, false);
+    let alias = scratch.0.join("alias");
+    symlink(tree.join(".git"), &alias).expect("the link is made");
+    let held = alias.join("refs/heads");
+    let sentence = format!(
+        "{LEAD}, and {} stands in a directory named .git",
+        held.display()
+    );
+    assert_eq!(named(Kind::Lane, &held, &[]), Some(sentence));
+}
+
+#[test]
+fn a_named_entry_that_is_a_link_or_holds_a_git_directory_is_refused() {
+    let scratch = Scratch::new("evidence-named-entry");
+    let held = made(&scratch.0.join("held"));
+    let outside = scratch.0.join("outside.md");
+    fs::write(&outside, "kept\n").expect("the file is written");
+    made(&held.join("tlc/states"));
+    assert_eq!(named(Kind::Lane, &held, &["summary.md", "tlc"]), None);
+    symlink(&outside, held.join("summary.md")).expect("the link is made");
+    let sentence = format!(
+        "{LEAD}, and {}/summary.md is a symbolic link",
+        held.display()
+    );
+    assert_eq!(
+        named(Kind::Lane, &held, &["summary.md", "tlc"]),
+        Some(sentence)
+    );
+    assert_eq!(named(Kind::Lane, &held, &["tlc"]), None);
+    let planted = held.join("tlc/states/planted");
+    repository(&planted, true);
+    let sentence = format!(
+        "{LEAD}, and {}/tlc holds the Git directory {}",
+        held.display(),
+        planted.display()
+    );
+    assert_eq!(named(Kind::Lane, &held, &["tlc"]), Some(sentence));
+    let run = made(&scratch.0.join("run"));
+    repository(&run.join("quint/planted"), true);
+    let sentence = format!(
+        "a Quint run removes the earlier records under EVIDENCE, and {}/quint holds the Git \
+         directory {}",
+        run.display(),
+        run.join("quint/planted").display()
+    );
+    assert_eq!(named(Kind::Run, &run, &[]), Some(sentence));
+}
+
+#[test]
+fn a_join_s_shards_entry_that_is_a_link_or_holds_no_directory_is_refused() {
+    let scratch = Scratch::new("evidence-shards");
+    let held = made(&scratch.0.join("held"));
+    let lead = format!(
+        "the Quint join reads each shard's evidence under {}/shards",
+        held.display()
+    );
+    assert_eq!(named(Kind::Join, &held, &[]), None);
+    let elsewhere = made(&scratch.0.join("elsewhere/quint-shard-0-1-1"));
+    let shards = held.join("shards");
+    symlink(elsewhere.parent().expect("a parent"), &shards).expect("the link is made");
+    let sentence = format!("{lead}, and {} is a symbolic link", shards.display());
+    assert_eq!(named(Kind::Join, &held, &[]), Some(sentence));
+    fs::remove_file(&shards).expect("the link is removed");
+    made(&shards);
+    fs::write(shards.join("note.txt"), "").expect("the file is written");
+    let sentence = format!("{lead}, and {} holds no directory", shards.display());
+    assert_eq!(named(Kind::Join, &held, &[]), Some(sentence));
+    made(&shards.join("quint-shard-0-1-1"));
+    assert_eq!(named(Kind::Join, &held, &[]), None);
 }

@@ -180,6 +180,16 @@ case ${1:-} in
     ;;
 esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
+# When GITHUB_STEP_SUMMARY equals $EVIDENCE/summary.md, NAMED identifies the lane's summary append target to
+# `lane-read evidence`.
+NAMED=()
+[ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || NAMED+=(summary.md)
+case ${1:-} in
+  tlc) NAMED+=(tlc) ;;
+  tsan) NAMED+=(tsan-run tsan-control) ;;
+  qemu) NAMED+=(guest) ;;
+  fuzz | fuzz-smoke) NAMED+=(campaign-control {campaign,record,wire}-{seeds,artifacts}) ;;
+esac
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
 # lane and the usage line read STABLE.
@@ -339,7 +349,7 @@ else
   case ${1:-} in
     toolchains | herdtools | summary) ;;
     *)
-      CHECKED=$( (bash scripts/tool.sh lane-read evidence lane "$EVIDENCE") && printf 0 || printf '%s' "$?")
+      CHECKED=$( (bash scripts/tool.sh lane-read evidence lane "$EVIDENCE" "${NAMED[@]}") && printf 0 || printf '%s' "$?")
       case $CHECKED in
         0) ;;
         *$'\n'1)
@@ -579,7 +589,9 @@ judged() {
   local -n lines=$1
   local reason
   shift
-  reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
+  [[ $- == *C* ]] || [ -L "$EVIDENCE/judged.txt" ] || [ ! -f "$EVIDENCE/judged.txt" ] \
+    || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt") 2> /dev/null || :
+  reason=$(set -C; "$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt")
@@ -665,16 +677,24 @@ target_dir() {
 # runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
 # fails states its seconds ahead of the last lines of its file.
 step() {
-  local name=$1 code=0 began=$SECONDS limit= log=
+  local name=$1 code=0 began=$SECONDS limit= log= clobber=-C
   shift
   if [ "$1" = deadline ]; then
     limit=$2
     [ "$limit" != --drain ] || limit=$3
   fi
-  if { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null; then
+  # Unlinking the old log preserves its contents at any other hard links. `noclobber` protects any regular file
+  # that appears at the log path before the open.
+  [[ $- == *C* ]] || clobber=+C
+  [ "$clobber" = -C ] || [ -L "$EVIDENCE/$name.txt" ] || [ ! -f "$EVIDENCE/$name.txt" ] \
+    || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/$name.txt") 2> /dev/null || :
+  set -C
+  { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null || log=
+  set "$clobber"
+  if [ -n "$log" ]; then
     "$@" >&"$log" 2>&1 {log}>&- || code=$?
   else
-    log='' code=1
+    code=1
   fi
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
@@ -2756,7 +2776,7 @@ quint() {
   [ "$shard" != join ] || kind=join
   # `lane-read evidence` prints the refusal reason. On status 1, the lane preserves EVIDENCE. On status 3,
   # `fail` writes the refusal reason to `failure.txt`.
-  refusal=$( (bash scripts/tool.sh lane-read evidence "$kind" "$EVIDENCE" "$shard") && printf 0 || printf '%s' "$?")
+  refusal=$( (bash scripts/tool.sh lane-read evidence "$kind" "$EVIDENCE" "$shard" "${NAMED[@]}") && printf 0 || printf '%s' "$?")
   case $refusal in
     0) ;;
     *$'\n'1)

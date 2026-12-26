@@ -688,7 +688,7 @@ fn a_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_run_its_sum
             made(&evidence);
             written(&evidence.join(record), text);
             if words.contains(&"join") {
-                made(&evidence.join("shards"));
+                made(&evidence.join("shards/one"));
             }
             let credited = format!("### {title}: {verdict}\n");
             let earlier = summarized(&lane, summary);

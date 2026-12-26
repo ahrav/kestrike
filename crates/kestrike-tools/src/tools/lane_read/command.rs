@@ -29,7 +29,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read other-features WHOLE PART
        lane-read unheld FILE | unheld-kept FILE SHA256
        lane-read killed NAME FILE
-       lane-read evidence lane|run|join PATH [SHARD]
+       lane-read evidence lane PATH [NAME ...]
+       lane-read evidence run|join PATH SHARD [NAME ...]
        lane-read artifact-rows ARTIFACT ROWS SHA256";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
@@ -77,8 +78,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("unheld", [file]) => unheld(OsStr::new(LANE_SCRIPT), file),
         ("unheld-kept", [file, digest]) => kept(file, digest),
         ("killed", [name, file]) => Ok(killed(name, file)),
-        ("evidence", [kind, path]) => evidence(kind, path, None),
-        ("evidence", [kind, path, shard]) => evidence(kind, path, Some(shard)),
+        ("evidence", [kind, path, rest @ ..]) => evidence(kind, path, rest),
         ("artifact-rows", [artifact, rows, measured]) => artifact_rows(artifact, rows, measured),
         _ => Err(Stop::exit(2, USAGE)),
     }

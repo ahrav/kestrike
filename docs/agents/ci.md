@@ -6584,8 +6584,11 @@ pull request that cites a mutation report, follow
   ([the lane's reads](tools.md#the-lanes-reads)) ahead of its first write,
   removal or open under `EVIDENCE`, and ends with exit 2 and one line,
   `<lane>: <sentence>`, at an `EVIDENCE` whose physical path stands at or
-  under a repository's Git directory or common directory; `rust-lane.sh quint`
-  ends there with exit 1 and its own line. A lane whose start of the word
+  under a repository's Git directory or common directory, at a step summary
+  of the evidence directory's own that is a symbolic link, and at a tree it
+  removes that holds a Git directory; `rust-lane.sh quint`
+  ends there with exit 1 and its own line. A step ends at a symbolic link
+  left at its log's name, in the place of a write through the link. A lane whose start of the word
   ends with no sentence, as where the launcher cannot build the tools, ends
   with that status and leaves `EVIDENCE` as it stands. `toolchains` and
   `herdtools` start no launcher: a job runs each ahead of the install of
