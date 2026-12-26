@@ -1683,12 +1683,14 @@ fn a_multi_extent_prepare_places_over_turns_within_the_reservation_work() {
 /// placing, and the progress turn in the same poll then refuses the PUT with
 /// `Contended`; that refusal counts in `reserve_refused` and in no part. The
 /// PUT ERROR is the one frame that poll sends, and the later polls send the
-/// peer nothing and refuse nothing more.
+/// peer nothing and refuse nothing more. The owner runs with joins off,
+/// under which start admits a reservation work this low.
 #[test]
 fn a_progress_turn_short_of_a_placement_step_counts_in_the_total_alone() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps - 1,
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
@@ -1732,12 +1734,14 @@ fn a_progress_turn_short_of_a_placement_step_counts_in_the_total_alone() {
 
 /// With exactly one placement's steps of reservation work, one step above
 /// the refusal, the same BEGIN and PREPARE place over the progress turns and
-/// reach READY, and no poll refuses the PUT.
+/// reach READY, and no poll refuses the PUT. The owner runs with joins off,
+/// as the refused one does.
 #[test]
 fn a_progress_turn_funded_for_one_placement_places_the_put_to_ready() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps,
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {

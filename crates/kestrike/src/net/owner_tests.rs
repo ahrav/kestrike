@@ -4006,7 +4006,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the configured peer cap is refused by a refusal whose debug rendering names both values: at a ring of one entry against a peer cap of two, at one entry below a peer cap of nine, which the follower cap of four keeps a peer from reaching, and at a ring of one entry against a peer cap of three under a follower cap of one; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's; `incoherent_bundles_and_spans_are_refused_with_the_bundle_returned` holds it ahead of the geometry's. With joins on, a lookup work below the least that funds a join over the storage's largest fill table is refused by a refusal that carries that least work: over a table of 256 records at an index depth of one, 260 and 299 against 300, where 300 starts and so does 260 with joins off. That refusal stands behind the follower caps' and ahead of the reply ring's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4240,6 +4240,43 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             printed.as_deref(),
             refusal,
             "a ring of {replies} under {follow:?}"
+        );
+    }
+    // The lookup work against the fill table, each row a start over a stack of its own whose one shard keeps 256 fill records under an index of depth one: the least work start admits with joins on is 256 + 14 + 15 * 2 = 300, the least miss and the least join over that table. A work of 260 is refused with that least work, and so is 299; 300 starts. With joins off start compares neither value. The refusal stands behind the follower caps' and ahead of the reply ring's.
+    let (table, least) = (256, 300);
+    let refused = Some(OwnerError::LookupWork { minimum: least });
+    let rows = [
+        (260, OWNER.follow, OWNER.serve, refused),
+        (least - 1, OWNER.follow, OWNER.serve, refused),
+        (least, OWNER.follow, OWNER.serve, None),
+        (260, FollowConfig::OFF, OWNER.serve, None),
+        (
+            260,
+            FollowConfig {
+                wake: 0,
+                ..OWNER.follow
+            },
+            OWNER.serve,
+            Some(OwnerError::Followers),
+        ),
+        (260, OWNER.follow, ONE_REPLY_RING.serve, refused),
+    ];
+    for (lookup_work, follow, serve, refusal) in rows {
+        let config = OwnerConfig {
+            lookup_work,
+            follow,
+            serve,
+            ..OWNER
+        };
+        let storage = crate::storage::owner_fixture::storage_filling(4, table);
+        // The volume's attach asks one receive-write buffer more than the fill records.
+        let buffers = crate::storage::volume_fixture::arena_with(8, 257);
+        let started = charged_over(&storage, &buffers, config, 1 << 26);
+        assert_eq!(
+            started.err().map(|(error, _)| error),
+            refusal,
+            "a lookup work of {lookup_work} over {table} fill records under {follow:?} and a ring of {}",
+            serve.replies
         );
     }
 }
@@ -7142,6 +7179,17 @@ fn charged(
     batch_max: usize,
     budget: usize,
 ) -> Result<(usize, usize), (OwnerError, Option<usize>)> {
+    let storage = crate::storage::owner_fixture::storage_windowed(batch_max, 4);
+    charged_over(&storage, &arena(8), config, budget)
+}
+
+/// [`charged`] over `storage`, whose volume attaches over `buffers`.
+fn charged_over(
+    storage: &Storage<TestPlatform>,
+    buffers: &BufferArena<TestPlatform>,
+    config: OwnerConfig,
+    budget: usize,
+) -> Result<(usize, usize), (OwnerError, Option<usize>)> {
     let receive = pool();
     let keys = Keys {
         principals: &PRINCIPALS,
@@ -7149,9 +7197,7 @@ fn charged(
         epoch: 1,
         put: &[],
     };
-    let storage = crate::storage::owner_fixture::storage_windowed(batch_max, 4);
-    let buffers = arena(8);
-    let Device { volume, .. } = Device::new(&storage, &buffers);
+    let Device { volume, .. } = Device::new(storage, buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
@@ -7198,11 +7244,17 @@ fn charged(
 /// owner; one byte short refuses it with the budget unchanged and returns
 /// the bundle and the transport, over which a second start charges the same
 /// bytes, for each capacity. An allowance of exactly `AHEAD` charges what
-/// the fixture's larger one does.
+/// the fixture's larger one does. Each owner starts with joins off: the
+/// window's charge reads no follower cap, and start admits an allowance
+/// this low only where no join spends it.
 #[test]
 fn start_charges_the_receive_window_from_its_capacity() {
     use crate::storage::AHEAD;
-    const { assert!(OWNER.lookup_work > AHEAD) };
+    const OFF: OwnerConfig = OwnerConfig {
+        follow: FollowConfig::OFF,
+        ..OWNER
+    };
+    const { assert!(OFF.lookup_work > AHEAD) };
     let scalar = |config: OwnerConfig| OwnerConfig {
         lookup_work: AHEAD - 1,
         ..config
@@ -7220,21 +7272,21 @@ fn start_charges_the_receive_window_from_its_capacity() {
         );
     };
     let cases = [
-        (OWNER, 8, 8),
-        (OWNER, 4, 4),
-        (OWNER, 2, 2),
-        (OWNER, 1, 0),
-        (OWNER, 0, 0),
-        (OwnerConfig { batch: 4, ..OWNER }, 8, 4),
-        (OwnerConfig { batch: 2, ..OWNER }, 8, 2),
-        (OwnerConfig { batch: 2, ..OWNER }, 2, 2),
-        (OwnerConfig { batch: 2, ..OWNER }, 1, 0),
-        (OwnerConfig { batch: 2, ..OWNER }, 0, 0),
-        (scalar(OWNER), 8, 0),
+        (OFF, 8, 8),
+        (OFF, 4, 4),
+        (OFF, 2, 2),
+        (OFF, 1, 0),
+        (OFF, 0, 0),
+        (OwnerConfig { batch: 4, ..OFF }, 8, 4),
+        (OwnerConfig { batch: 2, ..OFF }, 8, 2),
+        (OwnerConfig { batch: 2, ..OFF }, 2, 2),
+        (OwnerConfig { batch: 2, ..OFF }, 1, 0),
+        (OwnerConfig { batch: 2, ..OFF }, 0, 0),
+        (scalar(OFF), 8, 0),
         (
             OwnerConfig {
                 lookup_work: AHEAD,
-                ..OWNER
+                ..OFF
             },
             8,
             8,
