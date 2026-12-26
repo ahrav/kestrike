@@ -19,6 +19,7 @@ use std::time::Duration;
 use super::contract::profile_cases;
 use super::derive::derive;
 use super::identity::identity;
+use super::installed::installed;
 use super::pins::pins;
 use super::registry::{model_digests, model_files, registry};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
@@ -36,7 +37,8 @@ use crate::tla_check;
 
 const TOOL: &str = "judge-tlc";
 const STREAM_FAILED: u8 = 120;
-const WORDS: [&str; 6] = [
+const WORDS: [&str; 7] = [
+    "installed",
     "identity",
     "judge",
     "pins",
@@ -49,12 +51,13 @@ const WORDS: [&str; 6] = [
 pub const GIT_REVISION_SECONDS: u64 = 60;
 
 const HELP: &str = concat!(
-    "usage: judge-tlc [-h] [--profile {pr,scheduled}] [--java JAVA] [--jar JAR]\n",
-    "                 [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                 {identity,judge,pins,derive,profile-cases,model-files}\n\n",
+    "usage: judge-tlc [-h] [--profile {pr,scheduled}] [--jdk JDK] [--java JAVA]\n",
+    "                 [--jar JAR] [--evidence EVIDENCE] [--revision REVISION]\n",
+    "                 {installed,identity,judge,pins,derive,profile-cases,model-files}\n\n",
     "Pin the TLC installation and judge a profile of TLA+ cases.\n\n",
     "positional arguments:\n",
-    "  {identity,judge,pins,derive,profile-cases,model-files}\n",
+    "  {installed,identity,judge,pins,derive,profile-cases,model-files}\n",
+    "    installed          hold the JDK tree and the jar to the registry, starting neither\n",
     "    identity           record java -version, the JDK tree, the jar and the models\n",
     "    judge              judge a run's evidence; write report.json and receipt.json\n",
     "    pins               print the registry entry of each case of a credited run\n",
@@ -64,6 +67,7 @@ const HELP: &str = concat!(
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --profile {pr,scheduled}\n",
+    "  --jdk JDK\n",
     "  --java JAVA\n",
     "  --jar JAR\n",
     "  --evidence EVIDENCE\n",
@@ -73,7 +77,7 @@ const HELP: &str = concat!(
     "3 incomplete, 120 a failed write of a standard stream.\n",
 );
 
-const OPTIONS: [Opt; 7] = [
+const OPTIONS: [Opt; 8] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -89,6 +93,7 @@ const OPTIONS: [Opt; 7] = [
             check: profile_choice,
         },
     },
+    value(&["--jdk"]),
     value(&["--java"]),
     value(&["--jar"]),
     value(&["--evidence"]),
@@ -154,6 +159,10 @@ pub(crate) fn command(
     let path = |name: &str| PathBuf::from(OsStr::from_bytes(&pure_os(option(name).as_bytes())));
     let profile = Text::from_os(option("--profile")).to_string();
     match option("command").as_bytes() {
+        b"installed" => {
+            let done = installed(top, Path::new(option("--jdk")), Path::new(option("--jar")));
+            done.map_or_else(|error| refused(err, 2, &error.to_string()), |()| 0)
+        }
         b"identity" => {
             let done = identity(
                 top,
@@ -271,6 +280,7 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed {
     }
     let has = |name: &str| given(values.get(name));
     let needs = match word.as_bytes() {
+        b"installed" => has("--jdk") && has("--jar"),
         b"identity" => has("--evidence") && has("--java") && has("--jar"),
         b"judge" => has("--evidence") && has("--profile"),
         b"pins" => has("--evidence"),
@@ -324,14 +334,12 @@ fn choice(word: &OsStr) -> String {
     )
 }
 
-/// `revision` is the stripped standard output of `git -C <top> rev-parse HEAD`, whatever Git's exit,
-/// or `None` where that output is empty.
 fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Text>, Error> {
     refuse_ignored_sigchld().map_err(tool_failure)?;
     let child = git_spawned(environ, |git| {
         git.arg("-C")
             .arg(top)
-            .args(["rev-parse", "HEAD"])
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -361,7 +369,7 @@ fn revision(top: &Path, environ: &Environ, limit: Duration) -> Result<Option<Tex
         Error::Runtime("git rev-parse wrote standard error that is not UTF-8".to_owned())
     })?;
     let stripped = Text::from(crate::text::newlines(printed)).strip();
-    Ok((!stripped.is_empty()).then_some(stripped))
+    Ok((output.status.success() && !stripped.is_empty()).then_some(stripped))
 }
 
 #[allow(clippy::too_many_arguments)]
