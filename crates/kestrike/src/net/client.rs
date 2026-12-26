@@ -92,6 +92,32 @@ pub struct ClientConfig {
     pub batch: u32,
 }
 
+impl ClientConfig {
+    /// Holds the fetch and the upload retry interval to at least one microsecond each, the fetch interval first. Each core sets a request's next retry a multiple of its interval behind the time at which it sets it, so an interval of zero removes the wait and each poll finds the retry due again with no time passed: an unanswered GET, or an upload whose control sends are taken and unanswered, can then exhaust its retries in consecutive polls ahead of its deadline, the GET ending as one whose owner does not answer and the upload `Unknown`. The check sets no upper end and reads no other field, `bootstrap_retry_us` among them: the request driver's session policy holds that interval above zero, and a client built without the driver takes it as given. [`Client::initialize`] runs it ahead of every other check.
+    ///
+    /// # Errors
+    ///
+    /// The field of the interval that is zero.
+    pub const fn check_retry_intervals(&self) -> Result<(), ClientConfigField> {
+        if self.fetch.retry_us == 0 {
+            return Err(ClientConfigField::FetchRetryUs);
+        }
+        if self.upload.retry_us == 0 {
+            return Err(ClientConfigField::UploadRetryUs);
+        }
+        Ok(())
+    }
+}
+
+/// The field of [`ClientConfig`] that [`ClientConfig::check_retry_intervals`] refuses, which [`ClientError::Config`] carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientConfigField {
+    /// `fetch.retry_us`.
+    FetchRetryUs,
+    /// `upload.retry_us`.
+    UploadRetryUs,
+}
+
 /// The memory a client borrows or takes: the receive pool and release board outlive it, and the request table moves into it.
 pub struct ClientMemory<'m> {
     pub receive: &'m PacketPool<'m>,
@@ -109,6 +135,8 @@ pub enum ClientError {
     Keys(KeyError),
     Fetch(FetchCoreError),
     Budget(EngineBudgetExceeded),
+    /// A retry interval is under its minimum of one microsecond, as [`ClientConfig::check_retry_intervals`] judges it; the field names the interval.
+    Config(ClientConfigField),
     /// The batch is zero.
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
@@ -281,7 +309,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
+    /// `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
     pub fn initialize(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -297,8 +325,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// [`initialize`](Self::initialize) with the boot nonce filled by
     /// `nonce` where `initialize` reads the operating system's entropy:
-    /// `nonce` runs only after the `Batch`, `Caps` and `Pool` checks pass
-    /// and before the keys load.
+    /// `nonce` runs only after the `Config`, `Batch`, `Caps` and `Pool` checks
+    /// pass and before the keys load.
     ///
     /// # Errors
     ///
@@ -312,6 +340,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         budget: &mut EngineBudget,
         nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<Self, ClientError> {
+        config
+            .check_retry_intervals()
+            .map_err(ClientError::Config)?;
         if config.batch == 0 {
             return Err(ClientError::Batch);
         }
