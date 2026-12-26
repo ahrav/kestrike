@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of each install of a reconciler executable at the path its unit starts, step 11's status reader entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path, or is taken out of it again by a put-back that is read back; behind a put-back that fails or is cut, the file at that path is recorded as unconfirmed. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others, and a change that ships or wires such a part ahead of its gate enters with the change that opens that gate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. Behind step 13's signature it applies also to a change of an input that the record of one of steps 1 to 11 names, which no other clause of this row admits: such a change takes that step and step 13 again. A directory version, a reported digest and a stored record that change by a step of another runbook are no such change. The ungated pairing writes are the six that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::provision_first`, `Reconciler::provision`, `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to each install of a reconciler executable at the path its unit starts, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, which on an open gate also makes the comparisons of the staged executable's declared set, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -232,14 +232,14 @@ blocked for a host that lacks one of the three conditions of its Pass.
 | Step 12's clock contract | Step 12 | 1638 | the read of the contract's record across the lineage (check 12.5) |
 | Step 12's clock contract | Step 12 | 1639 | the read of that record for the writers' time namespaces (check 12.5) |
 | Step 12's clock contract | Step 12 | 1660 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1673 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1687 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's clock contract | Step 12 | 1677 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1695 | the read of a source for a host's suspends (check 12.9) |
 | Step 12's preflight reads | Step 12 | 1588 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1699 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1716 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1774 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1784 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1707 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1724 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1782 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1792 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1662,7 +1662,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
     reading's bounds lie to either side of the reader's realtime sample by the error bound the daemon's segment
     declares at the snapshot's `as_of` instant, grown to the reader's monotonic sample by the drift rate the
     segment declares, and the reader takes both values as the daemon wrote them; it rounds the growth up, stops
-    the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be represented. The
+    the lower bound at zero, and refuses a reading whose grown bound or upper bound cannot be represented. Where
+    a recovering host's clock reads behind true time while its daemon declares it right, the load's check of a
+    backward step compares the reading's latest bound with the earliest bound that each pair was written from,
+    so it refuses an error larger than the age of the youngest pair the load keeps, with the widths of the two
+    readings added, and under an error at or below that sum the load opens and each recovered entry lives longer by the error. The
     same decision governs it: where no source shows that the error bound and the drift rate a host's daemon
     declares hold that host's realtime error, on each host that wrote the retained state, for as long across
     that state's lineage as a carried pair can survive, and on each recovering host, the step passes only beside
@@ -1674,7 +1678,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   - 12.9 The suspend premise takes the same form: the reader detects a suspend only where it lasts longer than
     twice the suspend-bracket limit the owner passes to `SegmentV2::open`, and behind a shorter one it can keep
     trusting a snapshot whose bound did not grow across the suspend (the module doc of
-    `storage/portable/segment_v2.rs`). Where no source shows that a host does not suspend or that each of its
+    `storage/portable/segment_v2.rs`). A suspend that the owner's serving clock detects ends the serving tenure
+    at the deadline pass that meets it (`Volume::authority_deadlines`), and the next incarnation's load converts
+    each stored pair from its own reader's reading; that clock detects each suspend longer than 1 microsecond
+    plus the gap between its two reads, and a resident is served late by the length of a suspend below that.
+    Where no source shows that a host does not suspend or that each of its
     suspends lasts longer than twice that limit, on each host that wrote the retained state, across that state's
     lineage, and on each recovering host, the step passes only beside that recorded decision, and without it the
     line reads blocked. For checks 12.7 to 12.9, a bound's two reads stand for each other, and the suspend

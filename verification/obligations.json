@@ -8779,6 +8779,32 @@
       "reference": "four committed incident, gray and conflict-order ITF fixtures, covering a retracked-generation decline and a nomination admitted after the retrack, delayed predecessor frames, a retirement below the held epoch, a later epoch of a retired generation and a retirement of a later generation"
     },
     {
+      "id": "detected-suspend-withdraws-the-serving-tenure",
+      "property": "P-N-359",
+      "transition": "Volume::authority_deadlines of storage/volume/authority.rs, the deadline pass of an owner turn, on a serving clock that reports a suspend (ServingClock::suspended). The volume rows run on the reserving gate fixture of the ebs arm (gate_fixture::attach_reserving) under the production BootClock, read through BootClock::read over a scripted kernel of one monotonic time and one boot offset, with the engine's sample on the same monotonic time and one object published at Live with 60 s to live; a suspend raises the boot offset and leaves the monotonic time, as the kernel does at a resume. The host rows run a warm restart of the host serve tests over a volume whose checkpoint holds four objects, under a scripted serving clock that reports the suspend until it is acknowledged: one through serve::turn behind a bring-up at Live, one through serve::bring_up with the suspend behind the load's first read past the root area.",
+      "invariant": "A suspend that the owner's serving clock detects behind the fencing boundary, in Recovering or Serving, withdraws the serving authority with the cause Suspend at the deadline pass that meets it, behind the pass's close of the window and ahead of the acknowledgement; the withdrawal requests no flip and names no successor, no Report renews the window, and every GET admission behind the pass refuses. The owner's close effects move the readiness word to Withheld on the turn that observes the withdrawal, so no lookup grants a recovered entry behind it. That serving turn ends the tenure Rerun(Withdrawn); a bring-up whose warm load the suspend falls in ends short of Live, held at its tenure, with the checkpoint named and the cold fallback holding. A machine before the fencing boundary records the clock fault and keeps its state. A failed clock read closes the window, withdraws nothing, and the next Report opens the window again. Time that both clocks count ends nothing, and the object reads expired at its deadline. Every detected suspend ends the tenure, one of a quarter second as one of an hour. A suspend under the clock's detection, 1 us plus the gap of its two reads, is not detected and is served late by its length.",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::authority::suspend_tests::a_detected_suspend_withdraws_the_tenure_and_every_get_after_it_is_refused",
+        "storage::volume::authority::suspend_tests::a_detected_suspend_of_a_quarter_second_ends_the_tenure_as_an_hour_does",
+        "storage::volume::authority::suspend_tests::control_time_that_both_clocks_count_ends_no_tenure_and_the_object_expires_at_its_deadline",
+        "storage::volume::authority::suspend_tests::control_a_failed_clock_read_closes_the_window_and_the_next_report_opens_it",
+        "storage::volume::authority::suspend_tests::a_machine_before_the_fencing_boundary_keeps_its_state_through_a_detected_suspend",
+        "storage::volume::authority::suspend_tests::a_suspend_that_an_admission_reads_first_refuses_it_and_the_next_pass_withdraws_the_tenure",
+        "storage::volume::authority::suspend_tests::the_boot_clock_reports_a_suspend_from_the_reading_that_detects_it_until_clear_suspend",
+        "host::serve::suspend_tests::a_suspend_ends_the_serving_tenure_as_a_rerun_and_no_recovered_entry_is_granted_after_it",
+        "host::serve::suspend_tests::control_time_the_serving_clock_counts_ends_no_tenure_and_every_recovered_entry_stays_granted",
+        "host::serve::suspend_tests::a_suspend_inside_a_warm_load_ends_the_bring_up_held_with_the_checkpoint_named"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::authority::suspend_tests::negative_control_a_pass_that_keeps_the_tenure_through_a_suspend_serves_the_resident_late",
+          "violation": "GETs served at or past the deadline"
+        }
+      ],
+      "reference": "the scenario's own arithmetic and no value of the code under test: an object with 60 s to live that was read at 5 s and 10 s has 50 s of monotonic time left, so behind a suspend of X a GET at monotonic age t stands at t + X of physical time and lies at or past the deadline once t + X reaches 60 s; the suspends are 30 s, 90 s, 3,600 s and a quarter second, with one GET each second from 11 s to 62 s; the control's planted arm keeps the machine's state at the suspend, and the same case then counts the GETs served at or past the deadline, 30 of them behind a suspend of 30 s; the kernel is scripted as the two clocks move at a resume and no host was suspended; the host rows read a granted lookup and the owner's exit and send no GET over the wire; a pass establishes nothing about a suspend the clock does not detect, about the next incarnation's conversion, which recovered-expiry-shortens-and-withholds-untrusted-time holds, or about the owner program's turn clock"
+    },
+    {
       "id": "detector-windows-and-disruption-admission",
       "property": "P-N-323; P-N-324; T3; T21",
       "transition": "heartbeat windows, quorum, gray corroboration and clock trust",

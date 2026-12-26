@@ -475,6 +475,7 @@ fn withdrawal_label(cause: Withdrawal) -> &'static str {
         Withdrawal::Regression => "regression",
         Withdrawal::Unverified => "unverified",
         Withdrawal::HolderVolume => "holder-volume",
+        Withdrawal::Suspend => "suspend",
     }
 }
 
@@ -875,7 +876,9 @@ fn assert_labels_match(contract: &Value) {
                 bytes[ENTRY + 196] = 24;
             }
             if field == "withdrawal"
-                && listed.is_some_and(|label| ["unverified", "holder-volume"].contains(&label))
+                && listed.is_some_and(|label| {
+                    ["unverified", "holder-volume", "suspend"].contains(&label)
+                })
             {
                 // An unverified withdrawal stands under a withdrawn serving state with no flip request.
                 bytes[label_offset("serving")] = code_of("serving", "withdrawn");
@@ -1543,7 +1546,7 @@ fn fields_and_fixtures() {
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
             // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified => VolumeEntry {
+            Withdrawal::Unverified | Withdrawal::Suspend => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
@@ -1650,6 +1653,7 @@ fn fields_and_fixtures() {
         (Cause::LaterTenure, "later-tenure"),
         (Cause::Regression, "regression"),
         (Cause::HolderVolume, "holder-volume"),
+        (Cause::Suspend, "suspend"),
     ];
     let refusals = [
         (
@@ -4086,7 +4090,13 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
     );
     assert_eq!(
         admitted.map(|at| &WITHDRAWALS[at + 1..]),
-        Some(&[Withdrawal::Unverified, Withdrawal::HolderVolume][..]),
+        Some(
+            &[
+                Withdrawal::Unverified,
+                Withdrawal::HolderVolume,
+                Withdrawal::Suspend
+            ][..]
+        ),
         "the labels after it take no flip request"
     );
     let bytes = writer(u64::MAX - 1)

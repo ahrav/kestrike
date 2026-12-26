@@ -2,7 +2,7 @@
 //!
 //! - BOUNDARY-FIRST: a machine starts in `PreBoundary`, which admits no read, fill, reply or metadata submission. Only `Machine::cross_boundary` enters `Recovering`, and it takes the attach gate's [`Fenced`] value, which the gate's reservation arm mints from a passing Report of a gate sequence and its single-reach arm from the attached driver's live statement of single reach, so no admission precedes the fencing boundary (`NoWriteBeforeFB`).
 //! - OWN-SESSION-TOKEN: Each machine holds one token identifying its shard and session `(g, a)`. Admission permits sends and writes only when the whole token matches. [`Machine::gated`] issues the token at construction for the pair registered by the attach's Register, Acquire and Report gate. [`Machine::new`] issues the token at the fencing boundary for the pair named by its [`Fenced`] value.
-//! - WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`, and on a [`Basis::Record`] machine a naming shard-record read's holds on `[sent_at, sent_at + delta)` (RECORD-WINDOW); outside that window `Recovering` and `Serving` admit nothing and keep their state and custody, and a Report timeout, an unreadable Report or a clock fault closes the window without moving the state. A Report whose registrant set or parse refusal shows retirement evidence withdraws instead.
+//! - WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`, and on a [`Basis::Record`] machine a naming shard-record read's holds on `[sent_at, sent_at + delta)` (RECORD-WINDOW); outside that window `Recovering` and `Serving` admit nothing and keep their state and custody, and a Report timeout, an unreadable Report or a clock fault closes the window without moving the state. A Report whose registrant set or parse refusal shows retirement evidence withdraws instead, and the volume withdraws a `Recovering` or `Serving` machine with [`Cause::Suspend`] behind a clock fault that is a detected suspend.
 //! - WITHDRAWN-EXITS-ONLY-TO-CLOSED: every [`Cause`] moves each state except `Closed` to `Withdrawn`. `Withdrawn` refuses every admission and medium command, retains the registration and command custody, and moves only to `Closed`. Deposition observations, a deposing command status and a recorded holder's Report included, a Report with nobody holding beside recorded registrants and a Report that would defer or hold but for a lapsed deferral ([`Cause::Unverified`]) produce the withdrawal alone (`DetectedLossWithdraws`). While [`Machine::flip_open`] holds, a retirement trigger records its cause, emits [`Effect::RequestFlip`] naming the own `(g, owner, E)` and closes [`Machine::flip_open`], whether the trigger withdraws the machine or follows a withdrawal alone. A withdrawal by a planned exit ([`Cause::Planned`]) closes [`Machine::flip_open`] and keeps the volume for the shard's next tenure (`TransferRetainsVolume`); a planned exit stepped on a machine another cause already withdrew keeps that withdrawal's cause and flip state. A cause that observed a later tenure ([`Cause::shows_successor`]), whether it withdrew the machine or came later, marks the tenure's `(g, owner, E)` stale and closes [`Machine::flip_open`], so the withdrawal keeps its cause from then on (`SupersededRequestsNoFlip`). A flip request emitted before that observation stays recorded, and `Retirement::admit` refuses the request once the record has left the `(g, owner, E)` the request names.
 //! - WITHHOLD-IS-AVAILABILITY: [`Event::Refresh`], [`Event::ReadFailed`] and [`Event::Peer`] update the [`Withhold`] in every state and move no state; a store timeout or an unavailable read is such an input. The withhold refuses [`Operation::Get`] at the owner's serving gate, which the owner answers as a miss, and a parked GET at its wake visit; device reads already admitted run to completion.
 //! - RECORD-WINDOW: A [`Basis::Record`] machine starts with an empty window at the crossing. In `Recovering` and `Serving`, when `at` follows the last close, [`Event::Refresh`] takes the later of the existing and refresh-derived starts and the later of their ends. [`Event::ReadFailed`] closes the window at `sent_at` when `sent_at` follows the window start. The machine keeps its state on either read event and rejects own-holder Reports in both states. A [`Basis::Report`] machine preserves both window bounds across either read event. A volume and its owner step a record-basis [`Event::Refresh`] into the machine only from `authority_renewal`, whose `Naming` carries the serving sample of the shard-record read it came from and whether that read's record is of single reach; `authority_renewal` rejects a `Naming` of a shared-reach record, and their public `authority_event` turns a bare refresh into a withhold input.
@@ -139,6 +139,8 @@ pub enum Cause {
     Regression,
     /// The holder names a volume other than the one the bump committed.
     HolderVolume,
+    /// The serving clock detected a host suspend.
+    Suspend,
 }
 
 impl Cause {
@@ -167,7 +169,7 @@ impl Cause {
             | Self::Exhausted => true,
             Self::Planned => false,
             Self::Flipped | Self::NewerFence { .. } | Self::LaterTenure | Self::Regression => false,
-            Self::HolderVolume => false,
+            Self::HolderVolume | Self::Suspend => false,
         }
     }
 
@@ -191,7 +193,8 @@ impl Cause {
             | Self::Exhausted
             | Self::Planned
             | Self::Regression
-            | Self::HolderVolume => false,
+            | Self::HolderVolume
+            | Self::Suspend => false,
         }
     }
 
