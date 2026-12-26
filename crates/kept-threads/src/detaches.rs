@@ -61,8 +61,6 @@ mod counted {
     /// executable, where the C library's definition is the first.
     const NEXT: *mut c_void = usize::MAX as *mut c_void;
 
-    // Gives `pthread_detach` hidden visibility in the object that holds the
-    // definition below.
     core::arch::global_asm!(".hidden pthread_detach");
 
     /// Counts the call for the calling thread and for the process, then

@@ -65,8 +65,6 @@ unsafe extern "C" {
 /// executable, where the C library's definition is the first.
 const NEXT: *mut c_void = usize::MAX as *mut c_void;
 
-// Gives `pthread_create` hidden visibility in the object that holds the
-// definition below.
 core::arch::global_asm!(".hidden pthread_create");
 
 /// Runs what the calling thread armed to run first, refuses the start the
@@ -227,15 +225,13 @@ fn the_names_defined_for_the_c_library_s_calls_are_local_to_this_executable() {
     let failure = String::from_utf8_lossy(&listed.stderr);
     assert!(listed.status.success(), "nm ended with {failure}");
     let symbols = String::from_utf8(listed.stdout).expect("nm prints UTF-8");
-    for defined in ["pthread_create", "pthread_detach"] {
-        let kinds: Vec<&str> = symbols
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                let (_, kind, name) = (words.next()?, words.next()?, words.next()?);
-                (name == defined).then_some(kind)
-            })
-            .collect();
-        assert_eq!(kinds, ["t"], "the symbols named {defined}");
-    }
+    let kinds = ["pthread_create", "pthread_detach"].map(|defined| {
+        let named = symbols.lines().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (_, kind, name) = (words.next()?, words.next()?, words.next()?);
+            (name == defined).then_some(kind)
+        });
+        named.collect::<Vec<&str>>()
+    });
+    assert_eq!(kinds, [["t"], ["t"]]);
 }
