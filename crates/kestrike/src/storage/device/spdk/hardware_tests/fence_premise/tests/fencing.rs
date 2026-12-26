@@ -1459,6 +1459,46 @@ fn a_last_image_that_changed_in_its_file_is_a_closing_failure_and_no_landing() {
     assert!(!rig.said().contains("LANDING"), "{}", rig.said());
 }
 
+/// A last image reads back only from a regular file at its own name. The image's file is moved to another name
+/// beside it and a symbolic link to it is put at the image's name, so a read by that name follows the link to
+/// the image's own bytes, whose SHA-256 is its scan's. The closing scan takes no baseline through the link: the
+/// trial's closing line holds that failure, no scan and no landing, and the trial turns to `failure`.
+#[test]
+fn a_symbolic_link_at_the_last_images_name_is_no_baseline_though_it_leads_to_the_images_bytes() {
+    let (rig, doubles) = Rig::new();
+    let (_holding, mut issuing, _table, mut disk, mut trial) = counted(&rig, doubles);
+    let scans = trial.scans.take().unwrap();
+    let file = last_image(&scans);
+    let moved = file.with_extension("moved");
+    std::fs::rename(&file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    let (last, _) = scans.last.as_ref().expect("the window's last scan");
+    let followed = std::fs::read(&file).expect("a read by name follows the link");
+    assert!(
+        Sha256::digest(&followed)[..] == last.digest,
+        "the premise: the link leads to the image's bytes"
+    );
+    closed(&rig, &mut issuing, &mut disk, (0, scans));
+    assert!(!issuing.end(), "a closing failure ends the side unclean");
+    let (text, lines) = rig.record("issuer");
+    let [_, _, closing, end] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {text}");
+    };
+    // The bounded reader of regular files answers a link at the name as the kernel answers an open that
+    // follows none.
+    let link = std::io::Error::from_raw_os_error(libc::ELOOP).kind();
+    let read = format!("the trial's last image does not read back: {link:?}");
+    let found = &closing["scans"];
+    assert_eq!(
+        (&closing["word"], &found["failure"], &found["landing"]),
+        (&json!("failure"), &json!(read), &json!(null))
+    );
+    assert_eq!(
+        (&found["rows"], &end["end"]["closing_scans"]),
+        (&json!([]), &json!(0))
+    );
+}
+
 /// A trial whose last image does not read back has its closing line with that failure and no scan, and the trial
 /// behind it still has its closing scan, since no read is outstanding at the driver: trial 0 turns to `failure`,
 /// trial 1 stays `counted`, and the end line counts the one closing scan taken.
