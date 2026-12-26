@@ -155,8 +155,7 @@ fn after_an_abort_whose_stop_request_may_have_left_an_older_launch_dates_no_rest
     assert!(case.plane.borrow().held.is_some());
 }
 
-/// When the held stop takes effect and the target starts again, the launch follows the request
-/// by more than `SKEW`. If both checks still read `initializing` after 15 s, `restore` exits 1
+/// If both checks still read `initializing` after 15 s, `restore` exits 1
 /// with the status read followed by the open-stop sentence. Once both checks read `ok`, `restore`
 /// dates the restoration.
 #[test]
