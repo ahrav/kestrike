@@ -29,6 +29,7 @@ pub struct Evidence {
     files: BTreeMap<Text, Value>,
     seal_sha256: String,
     anchors: BTreeMap<Text, Option<usize>>,
+    marks: BTreeMap<Text, Vec<u8>>,
 }
 
 impl Evidence {
@@ -57,6 +58,10 @@ impl Evidence {
     /// Each shard's anchor indexes a line in its record file; `None` means no line is the anchor.
     pub fn anchors(&self) -> &BTreeMap<Text, Option<usize>> {
         &self.anchors
+    }
+
+    pub fn mark(&self, rel: &str) -> Option<&[u8]> {
+        self.marks.get(&Text::from(rel)).map(Vec::as_slice)
     }
 }
 
@@ -202,12 +207,18 @@ pub fn load_evidence(
         .get(&Text::from("injection/collected.json"))
         .expect("the layout requires the seal");
     let anchors = check_order(&p, &values)?;
+    let marks = MARKS
+        .iter()
+        .map(|mark| Text::from(*mark))
+        .filter_map(|rel| files.get(&rel).map(|data| (rel, data.clone())))
+        .collect();
     Ok(Evidence {
         package_sha256: hexdigest(package),
         seal_sha256: hexdigest(seal),
         package: p,
         files: values,
         anchors,
+        marks,
     })
 }
 

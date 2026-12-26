@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -29,7 +29,8 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink,
+    Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::{Shard, session_of};
@@ -247,10 +248,12 @@ impl Store for HostStore {
 pub(super) struct Calls<'a> {
     world: &'a mut World,
     faults: &'a Faults,
+    taken: Taken,
 }
 
 impl ControlPlane for Calls<'_> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(Unlisted);
         }
@@ -260,6 +263,7 @@ impl ControlPlane for Calls<'_> {
 
 impl Provider for Calls<'_> {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(CreateError::Unknown);
         }
@@ -282,6 +286,7 @@ impl Provider for Calls<'_> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(SettleError::Unread);
         }
@@ -301,6 +306,7 @@ impl Provider for Calls<'_> {
 
 impl RequestSink for Calls<'_> {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        self.taken.call();
         RequestSink::deliver(self.world, host, request)
     }
 }
@@ -313,6 +319,7 @@ impl LoopClock for Calls<'_> {
 
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return AttachReply::Unknown;
         }
@@ -331,6 +338,7 @@ impl Attacher for Calls<'_> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return DetachReply::Unknown;
         }
@@ -350,6 +358,53 @@ impl Attacher for Calls<'_> {
 }
 
 pub(super) type Loop = ZoneLoop<Probe, MemLog>;
+
+#[derive(Clone, Default)]
+pub(super) struct Taken {
+    call_us: u64,
+    spent: Rc<std::cell::Cell<u64>>,
+}
+
+impl Taken {
+    fn call(&self) {
+        self.spent
+            .set(self.spent.get().saturating_add(self.call_us));
+    }
+}
+
+/// The actuation clock reads `entry` first, then consumes `script` in order and uses `later` once the script
+/// runs out. Each reading after `entry` adds the call time `taken` holds.
+pub(super) struct Stalled {
+    entry: Option<u64>,
+    script: VecDeque<Option<u64>>,
+    later: Option<u64>,
+    taken: Taken,
+}
+
+impl Stalled {
+    /// The clock reads `entry` once and `later` from then on.
+    pub(super) fn new(entry: u64, later: Option<u64>) -> Self {
+        Self {
+            entry: Some(entry),
+            script: VecDeque::new(),
+            later,
+            taken: Taken::default(),
+        }
+    }
+}
+
+impl Elapsed for Stalled {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        if let Some(entry) = self.entry.take() {
+            return Some(entry);
+        }
+        let read = match self.script.pop_front() {
+            Some(read) => read,
+            None => self.later,
+        };
+        read.map(|read| read.saturating_add(self.taken.spent.get()))
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
@@ -378,6 +433,13 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
+    /// `Some(stall_us)` sets the base reading after `script` to the entry reading plus `stall_us`; the clock adds
+    /// accumulated call time. `None` makes each fallback read fail.
+    pub(super) stall_us: Option<u64>,
+    pub(super) lag_us: u64,
+    /// After `entry`, the clock consumes one `script` element per read. A `None` element yields a failed read.
+    pub(super) script: Vec<Option<u64>>,
+    pub(super) call_us: u64,
 }
 
 impl Cell {
@@ -423,6 +485,10 @@ impl Cell {
             ends: true,
             withholds: true,
             slot_host: true,
+            stall_us: Some(0),
+            lag_us: 0,
+            script: Vec::new(),
+            call_us: 0,
         }
     }
 
@@ -457,6 +523,7 @@ impl Cell {
         Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: Taken::default(),
         }
     }
 
@@ -523,11 +590,25 @@ impl Cell {
         }
         let survey = &stripped;
         super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
+        let taken = Taken {
+            call_us: self.call_us,
+            spent: Rc::default(),
+        };
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: taken.clone(),
         };
-        let outcomes = self.zone.actuate(&gate, survey, self.now_us, &mut calls);
+        let entry = self.now_us.saturating_add(self.lag_us);
+        let script = std::mem::take(&mut self.script);
+        let at = |past_us: u64| entry.saturating_add(past_us);
+        let clock = Stalled {
+            entry: Some(entry),
+            script: script.into_iter().map(|read| read.map(at)).collect(),
+            later: self.stall_us.map(at),
+            taken,
+        };
+        let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
@@ -680,7 +761,7 @@ impl Cell {
         panic!("no survey within 60 ticks plans the step");
     }
 
-    fn move_slot(&self, from: Host) -> Host {
+    pub(super) fn move_slot(&self, from: Host) -> Host {
         let gate = StandbyGate::qualified();
         let mut other = Reconciler::new(reconciler_client(self.store()));
         let next = if from == host(1) { host(3) } else { host(1) };
@@ -1039,6 +1120,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     let release = crate::failover::reconcile::OperatorRelease::diagnosed();
     let record = cell.shard(2);
     let request = crate::failover::retire::Retirement::new(
+        shard(2),
         record.active,
         crate::failover::retire::Role::Active,
         Target::of(&record),

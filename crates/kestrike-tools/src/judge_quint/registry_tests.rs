@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 10] = [
+const CITED: [(&str, &str, &str); 16] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -603,6 +603,36 @@ const CITED: [(&str, &str, &str); 10] = [
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt",
+        "violation waitEnd",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-landing-ignores-issuer",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-takeover-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-arm-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
     ),
     (
         "detect-declared-finite-models",
@@ -703,8 +733,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let kept = CITED.iter().filter(|cited| cited.1 != CITED[5].1);
-    let fewer = sorted(kept.copied().collect());
+    let fewer = sorted([&CITED[..5], &CITED[6..]].concat());
     assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);

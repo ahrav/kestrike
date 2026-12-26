@@ -1280,9 +1280,10 @@ fn refuses_every_row(
             );
         }
         if let Some(target) = refused.flip {
-            let admitted = Retirement::new(volume_id(), Role::Active, target, Trigger::Events)
-                .unwrap()
-                .admit(&after);
+            let admitted =
+                Retirement::new(shard(), volume_id(), Role::Active, target, Trigger::Events)
+                    .unwrap()
+                    .admit(&after);
             let expected = if row.moved {
                 Err(Stale::Target)
             } else {

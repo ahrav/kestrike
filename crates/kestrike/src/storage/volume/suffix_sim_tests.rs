@@ -12,9 +12,9 @@
 //! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
 //! entry's own published bytes, also where a fill of another key took its unit.
 
+use super::super::super::checkpoint::tests::{open_suffix, suffix_step};
 use super::super::super::checkpoint::{
-    PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
-    suffix_step,
+    LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
@@ -2807,8 +2807,9 @@ fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
 /// The storage's suffix backlog reads the tenure's log under one try of the capture mutex. A log that never opened
 /// reads none; an open idle log reads its queue bound and an age of 0 with no clock sample; an open block ages from
 /// its first record to a sample taken under the guard, which a try of the mutex inside that sample finds held; a
-/// held mutex reads none with no clock sample and a poisoned one reads none; closing the storage's admission leaves
-/// an open log reporting, and closing the log's own admission reads none.
+/// held mutex reads none with no clock sample and raises nothing of the pool's count of lost tries, and a poisoned
+/// one reads none; closing the storage's admission leaves an open log reporting, and closing the log's own
+/// admission reads none.
 #[test]
 fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex() {
     use std::cell::Cell;
@@ -2869,6 +2870,11 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     let guard = storage.pool().capture_lock().unwrap();
     assert_eq!(storage.suffix_backlog(), None, "a held mutex");
     drop(guard);
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the read is the host report's own: its lost try raises nothing of the pool's count"
+    );
     assert_eq!(
         storage.platform.samples_taken(),
         taken,
@@ -3436,6 +3442,49 @@ fn a_delta_terminal_parked_behind_a_held_capture_mutex_is_applied_once_the_mutex
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(storage.with_suffix(|log| log.durable()), Ok(lsn + 1));
     assert_eq!(prefix(), lsn + 1);
+}
+
+/// A stage of the delta writer that finds the capture mutex held raises the pool's count by one. With a block's
+/// terminal parked behind a held mutex, one tick's stage is one lost try, and the stages behind the mutex's release
+/// add nothing.
+#[test]
+fn a_delta_stage_on_a_held_capture_mutex_raises_the_pool_s_count_by_one() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let lsn = storage.with_suffix(|log| log.head()).unwrap();
+    storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    let staged = |dev: &Device<'_, '_>| {
+        (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
+    };
+    for _ in 0..8 {
+        if staged(&dev) == Some(Target::Delta(lsn)) {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(staged(&dev), Some(Target::Delta(lsn)));
+    let lost = || storage.pool_report().expect("a live pool").capture_lost;
+    let held = storage.pool().capture_lock().unwrap();
+    for _ in 0..4 {
+        if dev.volume.metadata.delta.is_some() {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    let parked = (dev.volume.metadata.delta, lost());
+    tick(&mut dev.volume, &dev.control);
+    let behind = lost();
+    drop(held);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        parked.0,
+        Some((lsn, true)),
+        "premise: the terminal is parked"
+    );
+    assert_eq!(behind, parked.1 + 1, "the stage's one try");
+    assert_eq!(lost(), behind, "a stage over a free mutex adds nothing");
 }
 
 /// What a delta terminal lands on once its block is outstanding.
@@ -4939,8 +4988,8 @@ fn a_store_step_refused_for_its_pair_leaves_an_unused_logs_packer_as_it_found_it
 }
 
 /// A store step that finds the capture mutex held samples nothing: it returns its read with no store write and no
-/// signal, where the next step over the same log samples it and returns the due handoff. A log that never opened is
-/// sampled, and its step returns the clear signal.
+/// signal and counts the one lost sample, where the next step over the same log samples it and returns the due
+/// handoff. A log that never opened is sampled, and its step returns the clear signal.
 #[test]
 fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let storage = atomic(storage(1));
@@ -4987,11 +5036,29 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let commits = || records.0.borrow().commit_count(&record);
     let (version, before) = (read.version(), commits());
     let held = storage.pool().capture_lock().unwrap();
-    let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+    let mut lost = LostTries::default();
+    let (stepped, due) = super::super::super::checkpoint::suffix_step(
+        &mut host,
+        &mut possible,
+        (read, own),
+        &storage,
+        bounds,
+        &mut lost,
+    );
     drop(held);
     let read = stepped.expect("a step that samples nothing refuses nothing");
     assert_eq!((read.version(), commits()), (version, before));
     assert_eq!(due, None, "a step that sampled nothing returns no signal");
+    let sample = LostTries {
+        sample: 1,
+        ..LostTries::default()
+    };
+    assert_eq!(lost, sample, "the step counts its lost sample alone");
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the lane's lost sample raises nothing of the pool's count"
+    );
     let (_, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
     assert_eq!(
         due,
@@ -5675,3 +5742,6 @@ mod entry_cap;
 
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
+
+#[path = "suffix_lost_try_tests.rs"]
+mod lost_tries;

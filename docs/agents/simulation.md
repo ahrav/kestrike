@@ -763,8 +763,8 @@ over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
 owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
-cell in `Fleet::plain`, and a case that needs an owner with neither names
-its cell there. A
+cell in `Fleet::plain` for the cells `Intact` and `Damaged`, and a case that
+needs an owner with neither names its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -1019,7 +1019,17 @@ kept the input as a failure and its claim file is missing, and
    dirty checkout does not name its source; report it as such. A record
    without `revision`, `dirty` and `untracked` is a failure that another
    build's run left: read the three from the `build` file of the archive
-   with the recorded digest.
+   with the recorded digest. `input_sha256`, in a record of a failure
+   that kept an input, is the SHA-256 of `failures/ID/input`. Reduce or
+   edit a copy of the input outside the root: while the stored bytes
+   differ from that digest, each repeat of the key keeps its files and
+   leaves the key's count in `fuzz.json` as it is, as
+   [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
+   states. Before step 2's rerun, copy the input out of the root,
+   compare `sha256sum` of the copy with `input_sha256` and rerun the
+   copy: a rerun of an input with another digest gives no result about
+   the finding, and the digest says nothing of the bundle or the claim.
+   A record without the member leaves its input unverified.
 2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
    in `record.json`, into a new empty artifact directory, since the
    worker keeps the first failure of a directory. The block runs the

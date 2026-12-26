@@ -126,7 +126,6 @@ pub enum Kind {
     Invalidate = 27,
     /// Owner to client: the INVALIDATE of the same request, key and interval is acknowledged.
     Invalidated = 28,
-    /// Owner to client: the owner holds the GET of the same request and key parked behind a fill of that key.
     Parked = 29,
 }
 

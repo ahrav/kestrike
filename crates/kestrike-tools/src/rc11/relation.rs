@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::Set;
-use super::reader::{Fence, Form, Program, dropped, fence_lines, program};
+use super::reader::{Fence, Form, Program, compact, dropped, fence_lines, program};
 use crate::genmc::read_text;
 use crate::json::{Object, Value};
 use crate::text::Text;
@@ -127,6 +127,7 @@ impl<'d> Declared<'d> {
 /// base, each base and its variants in sorted order, a `joint` or `redundant` on a test that is no
 /// `Never` variant, and a test without `drops_from` whose program is another test's with fence lines
 /// removed. Sorted order is the order of the names' code points.
+/// [`relation_defects`] reports one line per litmus condition mismatch.
 pub fn relation_defects(
     expected: &Value,
     form: Form,
@@ -194,11 +195,17 @@ impl<'t, 'd> Relations<'t, 'd> {
         read: &mut dyn FnMut(&str) -> Result<String, String>,
     ) -> Vec<String> {
         let mut programs: BTreeMap<&str, Program> = BTreeMap::new();
-        for (name, _) in self.order {
+        for (name, declared) in self.order {
             let read =
                 read(name).and_then(|text| program(&text, form).map_err(|error| error.to_string()));
             match read {
                 Ok(read) => {
+                    let wanted = declared.condition.to_str().map(compact);
+                    if wanted.as_deref() != Some(read.condition.as_str()) {
+                        self.defects.push(format!(
+                            "{name} declares another condition than its litmus file states"
+                        ));
+                    }
                     programs.insert(name, read);
                 }
                 Err(error) => self

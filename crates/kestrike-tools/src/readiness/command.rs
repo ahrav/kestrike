@@ -18,13 +18,13 @@ use std::path::{Path, PathBuf};
 use super::{
     Adapters, CONFIRMS, Caller, Committed, DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, OwningJudges,
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
-    modified_files, pinned, pinned_files,
+    modified_files, pinned, pinned_files, stored_bytes,
 };
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::environ::Environ;
 use crate::hardware_lane::{profile_lane, registry_rows};
-use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal};
+use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal, Watch};
 use crate::hook::LAUNCHER;
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -360,15 +360,13 @@ fn digests(owning: &Object) -> Digests {
     }
 }
 
-/// `judged` runs `judge` in eight steps: the owning map, the record, the committed context, the
-/// inputs file with the judges, the checkout's revision, [`rd::judge`], the receipt's text and exit,
-/// and the write to `--output` where that path is neither empty nor `--`.
 fn judged(
     values: &Values,
     record: &Path,
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
+    let watch = Watch::over(root);
     let owning = owning_map();
     let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
     let committed = committed(root, sources)?;
@@ -430,7 +428,12 @@ fn judged(
         },
         &registry,
     );
-    revised(&inputs, root, &environ)?;
+    let revision = revised(&inputs, root, &environ)?;
+    let held = |watch: &Watch| match &revision {
+        Some(revision) => stored_bytes(root, &environ, revision, &watch.seen()),
+        None => Ok(()),
+    };
+    held(&watch)?;
     let judge_sha256 = own_digest(TOOL);
     let mut again = || Ok(owning_map());
     let mut caller = Caller {
@@ -454,6 +457,8 @@ fn judged(
     let receipt = Value::Object(
         receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
     );
+    held(&watch)?;
+    drop(watch);
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -529,18 +534,18 @@ fn published(
     hit_gate::write_receipt(Path::new(output), text)
 }
 
-/// `revised` holds the checkout at `root` to the inputs' `revision` where that member is a text
-/// that [`COMMIT`] matches whole, and returns `Ok(())` for any other inputs.
-fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal> {
+/// An input `revision` string matching [`COMMIT`] enables the checkout check in `revised` and the
+/// stored-entry check in `judged`.
+fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<Option<String>, Refusal> {
     let named = match inputs {
         Value::Object(inputs) => inputs.get("revision"),
         _ => None,
     };
     let Some(Value::String(named)) = named else {
-        return Ok(());
+        return Ok(None);
     };
     if !COMMIT.fullmatch(named) {
-        return Ok(());
+        return Ok(None);
     }
     let head = checkout_commit(root, environ)?;
     if *named != head.as_str() {
@@ -563,7 +568,7 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<(), Refusal
             ": judge reads the revision's own bytes"
         )));
     }
-    Ok(())
+    Ok(Some(head))
 }
 
 /// `rendered` is the layout of `json.dumps(receipt, indent=1, sort_keys=True, allow_nan=False)`

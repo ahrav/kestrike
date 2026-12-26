@@ -21,6 +21,13 @@
 //!   to read `Bound` before submitting the open record.
 //! - FALLBACK: The gated tenure runs through [`incarnate`], which settles a bring-up that ended short of `Live`
 //!   with one call of the cold fallback.
+//! - LINE-BEHIND-CHANNEL: Where the start's words arm the endings record, a serving turn appends and syncs the
+//!   line of each fill and invalidation it settled at its end, behind the channel's turn; a turn that returns
+//!   the operations' fault writes the line of an end its poll had decided, with no reply. Each such line holds
+//!   the owner's turn for its append and its sync, and the tenure's first for the file's creation with its
+//!   directory's sync: the state directory's file system sets their length and nothing bounds it, so an armed
+//!   tenure's statuses and times are taken under that load. A record that latched changes no reply and no
+//!   turn; its cause is told once, behind the serving.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -37,7 +44,7 @@ use super::super::super::disk::SpdkDisk;
 use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
-use super::super::cell::commands::{self, Put};
+use super::super::cell::commands::{self, Put, told};
 use super::super::cell::device::Spdk;
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
@@ -45,6 +52,7 @@ use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
+use super::endings;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
@@ -261,11 +269,9 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
-/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
-/// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
-/// both threads hold it through their shared descriptor table.
+/// A `Publisher` writes a named record in the supplied directory using the given `Put` form. The gated tenure
+/// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
+/// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -301,6 +307,9 @@ pub(crate) struct Gated<'g> {
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
+    /// The creator of the file of the tenure's endings record, where the start's words arm that record.
+    /// `None` leaves it off: the serving turn then builds no line and creates no file.
+    pub(crate) endings: Option<&'g endings::Create<'g>>,
 }
 
 impl Gated<'_> {
@@ -605,25 +614,33 @@ impl Scope<'_> {
         let name = self.name();
         let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let removal = match self.offered.get() {
-            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
-                let spared = self.spared.load(Ordering::Acquire);
-                let own = |bytes: &[u8]| {
-                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
-                };
-                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
-                removed
-                    .err()
-                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
-            }
-            _ => None,
-        };
+        let reclaimed = (self.offered.get()).filter(|_| !self.foreign.load(Ordering::Acquire));
+        let removal = reclaimed.and_then(|(accepted, spare)| {
+            let spared = self.spared.load(Ordering::Acquire);
+            let own = |bytes: &[u8]| {
+                bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+            };
+            let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+            removed
+                .err()
+                .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
+        });
         match state::lodged(&self.dir, &name, line.as_bytes()) {
             Ok(true) => {
                 let (record, note) = self.stands(&line);
                 (record, joined(removal, note))
             }
-            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Ok(false) => {
+                // With a line offered, `Ok(false)` establishes only that the link found an existing entry. The
+                // entry's publisher remains unknown.
+                let found = match self.offered.get() {
+                    Some(_) => {
+                        format!("{name} holds an entry of no confirmed publication, which stays")
+                    }
+                    None => stays,
+                };
+                (Recorded::Unresolved, Some(removal.unwrap_or(found)))
+            }
             Err(error) if state::replaced(&error) => {
                 (Recorded::Unresolved, joined(removal, Some(stays)))
             }
@@ -1615,6 +1632,10 @@ where
         // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
         let serving = serving.borrow_mut().take();
         let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
+        // The serving has ended: a latched endings record tells its cause here, once.
+        if let Some(why) = serving.and_then(|serving| serving.endings.as_ref()?.latched()) {
+            told(format_args!("{why}"));
+        }
         let read = serving.is_some_and(Serving::reads_the_close);
         let closed = read
             .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
@@ -1719,6 +1740,7 @@ where
                 drain: None,
                 drained: false,
                 cut: None,
+                endings: None,
             }));
             // `read` was taken at the top of this closure, ahead of the writer, the wire and the lane's start:
             // a reading that fails there leaves no started lane to end ahead of the driver's stop. The
@@ -1763,17 +1785,21 @@ where
                         return Some(Exit::Fault(why));
                     }
                     let stopped = || gated.stopped() || crate::host::serve::ended(owner).is_some();
-                    super::instants::turned(|| super::instants::Turn {
-                        now_us: now,
-                        acts: serving.wire.counts(),
-                        report: owner.volume_report(),
-                        table_commands: u64::from(owner.report().retained.commands),
-                        storage,
-                        session: session.1,
-                        ending: duty_ended.get() || serving.drain.is_some(),
-                        stopped: &stopped,
-                        dir: &scope.dir,
-                        publish: &published,
+                    super::instants::turned(|| {
+                        let reported = owner.report();
+                        super::instants::Turn {
+                            now_us: now,
+                            acts: serving.wire.counts(),
+                            report: owner.volume_report(),
+                            table_commands: u64::from(reported.retained.commands),
+                            capture_lost: (reported.lane_lost, reported.capture_lost),
+                            storage,
+                            session: session.1,
+                            ending: duty_ended.get() || serving.drain.is_some(),
+                            stopped: &stopped,
+                            dir: &scope.dir,
+                            publish: &published,
+                        }
                     });
                     match *write {
                         Write::Idle => {
@@ -1797,7 +1823,7 @@ where
                                 if let Some(why) = faulted {
                                     return Some(Exit::Fault(why));
                                 }
-                                match serving.listen(scope, session.1) {
+                                match serving.listen(&gated, scope, session.1) {
                                     Err(why) => return Some(Exit::Fault(why)),
                                     Ok(true) => (gated.opened)(),
                                     Ok(false) => {}
@@ -1965,7 +1991,8 @@ enum Write {
 
 /// `Serving` turns the operations behind `Duties::turn` and answers the channel once [`Serving::listen`] bound it.
 /// A stop request closes the channel's intake; the drain then waits for the operation in flight and an idle suffix
-/// inside its window, and raises the serving loop's stop.
+/// inside its window, and raises the serving loop's stop. Under a start whose words arm the endings record, a
+/// turn writes the line of each fill and invalidation it settled at its end, behind the channel's own turn.
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
     /// `Server` stores the socket's path under `Scope::dir` and, on drop, retires the entry at that path where it
@@ -1976,20 +2003,49 @@ struct Serving<'m, 'c> {
     drain: Option<Drain>,
     drained: bool,
     cut: Option<String>,
+    /// The tenure's endings record, from the bind of the channel on, where `Gated::endings` arms it.
+    endings: Option<endings::Record>,
 }
 
 impl Serving<'_, '_> {
-    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<bool, String> {
+    fn listen(
+        &mut self,
+        gated: &Gated<'_>,
+        scope: &Scope<'_>,
+        session: u64,
+    ) -> Result<bool, String> {
         if self.drain.is_some() {
             return Ok(false);
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
         let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
+        self.endings = gated.endings.map(|_| {
+            let of = (scope.run.as_str(), scope.cycle);
+            endings::Record::new(&scope.dir, of, scope.ordinal, session)
+        });
         Ok(true)
     }
 
+    /// One serving turn, and behind it the lines of the ends it settled, and of an end its poll decided where
+    /// it returns the operations' fault: each is appended and synced at the turn's end, whatever the turn
+    /// returns. A turn that ran the channel has given the stream a settled act's reply, as much of it as the
+    /// stream took, ahead of that act's line; a turn whose drain stood ahead of the channel queues a reply that
+    /// the drain's end drops, and a turn that returns the fault queues none.
     fn turn(
+        &mut self,
+        gated: &Gated<'_>,
+        storage: &Storage<TestPlatform>,
+        now: u64,
+    ) -> Result<(), String> {
+        let turned = self.settled(gated, storage, now);
+        if let (Some(record), Some(create)) = (self.endings.as_mut(), gated.endings) {
+            record.written(create);
+        }
+        turned
+    }
+
+    fn settled(
         &mut self,
         gated: &Gated<'_>,
         storage: &Storage<TestPlatform>,
@@ -2007,6 +2063,12 @@ impl Serving<'_, '_> {
             self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
         }
         if let Some(failure) = self.wire.failed() {
+            // The poll that failed may have ended an act ahead of its failure: that end has its line.
+            if let Some(record) = self.endings.as_mut()
+                && let Some(ended) = self.wire.take_ending()
+            {
+                record.ended(ended, (gated.clock_us)());
+            }
             return Err(format!("operations {failure}"));
         }
         let at_us = (gated.clock_us)();
@@ -2019,6 +2081,11 @@ impl Serving<'_, '_> {
             });
             if let Some(server) = self.server.as_mut() {
                 server.ended(outcome, verified, stamp);
+            }
+            if let Some(record) = self.endings.as_mut()
+                && let Some(ended) = self.wire.take_ending()
+            {
+                record.ended(ended, at_us);
             }
         }
         if self.drain.is_none() {

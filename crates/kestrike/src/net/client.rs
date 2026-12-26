@@ -164,6 +164,8 @@ pub enum PutRefused {
     Interval,
     /// As [`GetRefused::Unrouted`].
     Unrouted,
+    /// An earlier [`Client::invalidate`] call took the last request field, `u64::MAX`, whether or not the transport took its frame. Each later invalidate that has a session, a route and an ordered interval is refused so, ahead of the session's send sequence and with no frame sent, and no later session restores the field. [`Client::put`] never returns it.
+    RequestNumbersSpent,
 }
 
 /// What one poll did.
@@ -236,7 +238,7 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
-    /// The request field of the last INVALIDATE sent.
+    /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
     invalidated: VecDeque<Invalidated>,
@@ -412,6 +414,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.bootstrap_sent = sent;
     }
 
+    /// Sets the last request field that an invalidate call took to `request`, so a test reaches the field's last value without that many calls.
+    #[cfg(test)]
+    pub(super) fn seed_invalidate_request(&mut self, request: u64) {
+        self.invalidate_request = request;
+    }
+
     /// This client's boot nonce, which every session it opens carries.
     #[cfg(test)]
     pub(super) fn boot_nonce(&self) -> [u8; 16] {
@@ -555,11 +563,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             .map_err(|_| PutRefused::RequestPressure)
     }
 
-    /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link, dropped at the owner's full reply ring, or dropped at this client's full inbox, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request.
+    /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link or dropped at this client's full inbox, and an owner that retires this client's session, whose authority ends or whose device is lost drops each INVALIDATED it has not sent, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request. An owner's full reply ring loses no INVALIDATED of a session that is still this client's active one at the owner: the owner keeps the answer and offers it to the ring again once the ring has room.
     ///
     /// # Errors
     ///
-    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame.
+    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, `RequestNumbersSpent` once a call has taken the last request field, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame. A call takes its request field once the session has given it a send sequence, whether or not the transport then takes the frame, so refused and failed frames count toward the last field.
     pub fn invalidate(&mut self, key: [u8; 32], low: u64, high: u64) -> Result<u64, PutRefused> {
         let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
         if !self.routable() {
@@ -579,6 +587,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let (owner_nonce, client_nonce) = sessions.nonces(OWNER).ok_or(PutRefused::NoSession)?;
         if low > high {
             return Err(PutRefused::Interval);
+        }
+        // The last request field is used once. The refusal stands ahead of the send sequence, so it takes nothing of the session.
+        if self.invalidate_request == u64::MAX {
+            return Err(PutRefused::RequestNumbersSpent);
         }
         // A spent send sequence ends the session, so its requests end with it.
         let Ok(sequence) = sessions.next_sequence(OWNER) else {

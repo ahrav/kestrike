@@ -90,39 +90,74 @@ extern "C" fn write_own() {
     };
     let (bytes, first) = line(peak);
     let digits = &bytes[first..];
-    // SAFETY: `place` is `arrange`'s NUL-terminated copy. `write` reads
-    // `digits.len()` bytes of `digits`. `close` takes the descriptor `open`
-    // returned. `sigemptyset` initializes `limit` before `sigaddset` uses it.
-    // `held` provides storage for the previous signal mask.
+    // SAFETY: `place` is `arrange`'s NUL-terminated copy.
+    shielded(|| unsafe { sent(place, digits) });
+}
+
+/// `sent` attempts one `write` of `digits` if `place` opens, `fstat` identifies a regular file
+/// and the soft `RLIMIT_FSIZE` admits `digits.len()` bytes. It returns true only if that
+/// `write` fails with `EFBIG`.
+///
+/// # Safety
+///
+/// `place` points to a NUL-terminated path.
+pub(crate) unsafe fn sent(place: *const libc::c_char, digits: &[u8]) -> bool {
+    let flags =
+        libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+    // SAFETY: `place` is NUL-terminated. `fstat` writes one `stat` through a pointer to
+    // `status` and `getrlimit` one `rlimit` through a pointer to `limit`. `write` reads
+    // `digits.len()` bytes of `digits`. `close` takes the descriptor `open` returned.
     unsafe {
-        let mut limit = MaybeUninit::<libc::sigset_t>::zeroed();
-        let mut held = MaybeUninit::<libc::sigset_t>::zeroed();
+        let file = libc::open(place, flags);
+        if file < 0 {
+            return false;
+        }
+        let mut status = MaybeUninit::<libc::stat>::zeroed();
+        let regular = libc::fstat(file, status.as_mut_ptr()) == 0
+            && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG;
+        let mut limit = MaybeUninit::<libc::rlimit>::zeroed();
+        let admitted = libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()) == 0
+            && limit.assume_init().rlim_cur >= digits.len() as libc::rlim_t;
+        let raised = regular
+            && admitted
+            && libc::write(file, digits.as_ptr().cast(), digits.len()) < 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::EFBIG);
+        libc::close(file);
+        raised
+    }
+}
+
+/// `shielded` blocks `SIGXFSZ` in the calling thread and runs `write`. If the signal was
+/// unblocked at entry, `shielded` polls once for `SIGXFSZ` when `write` returns true, then
+/// unblocks `SIGXFSZ` alone. A poll that fails with an error other than `EAGAIN` leaves the
+/// signal blocked.
+pub(crate) fn shielded(write: impl FnOnce() -> bool) {
+    let mut limit = MaybeUninit::<libc::sigset_t>::zeroed();
+    let mut held = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `sigemptyset` initializes `limit` before `sigaddset` uses it. `pthread_sigmask`
+    // fills `held` with the previous signal mask before `sigismember` reads it.
+    unsafe {
         if libc::sigemptyset(limit.as_mut_ptr()) != 0
             || libc::sigaddset(limit.as_mut_ptr(), libc::SIGXFSZ) != 0
             || libc::pthread_sigmask(libc::SIG_BLOCK, limit.as_ptr(), held.as_mut_ptr()) != 0
         {
             return;
         }
-        let flags = libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = libc::open(place, flags);
-        if file >= 0 {
-            let mut status = MaybeUninit::<libc::stat>::zeroed();
-            let regular = libc::fstat(file, status.as_mut_ptr()) == 0
-                && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG;
-            if regular {
-                // A short `write` leaves the record incomplete because the line
-                // feed is its final byte.
-                let _ = libc::write(file, digits.as_ptr().cast(), digits.len());
-            }
-            libc::close(file);
-        }
+        let raised = write();
         if libc::sigismember(held.as_ptr(), libc::SIGXFSZ) == 0 {
-            let none = libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            libc::sigtimedwait(limit.as_ptr(), std::ptr::null_mut(), &raw const none);
-            libc::pthread_sigmask(libc::SIG_SETMASK, held.as_ptr(), std::ptr::null_mut());
+            if raised {
+                let none = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                let polled =
+                    libc::sigtimedwait(limit.as_ptr(), std::ptr::null_mut(), &raw const none);
+                let failed = std::io::Error::last_os_error().raw_os_error();
+                if polled < 0 && failed != Some(libc::EAGAIN) {
+                    return;
+                }
+            }
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, limit.as_ptr(), std::ptr::null_mut());
         }
     }
 }

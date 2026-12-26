@@ -43,9 +43,9 @@
     "the deploy gate's command path for `Abandon` with its authentication, and the controller's dispatch stop, which the abort uses (O-12): TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids and of each command's decision (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
     "the cooperative transfer of D19 and the restart arm of D20 in the staging build: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the handoff request's deadline `{handoff_deadline}`, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-handoff"],
@@ -199,7 +199,7 @@
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the instance start path and the return batch size of RB-zone-return step 3, named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
@@ -233,7 +233,7 @@
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a method that places each phase's fault between one restart's volume-record reread and its attempt bump and from then on blocks every read and write of every host of the target zone on the store path, and that submits one INVALIDATE under the outage, with its log of the restart it drove and of the submission: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the read of a principal's denied calls, which RB-blocker step S1 uses for a refused write: TBD - BLOCKS EXECUTION",
     "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
@@ -318,7 +318,7 @@
     "a fault-injection episode that pauses a Multi-Attach volume with the owner and its standby attached, and several volumes in one episode, which the fis-multi-attach gate waits on (multi-attach-fault-injection); the fis-pause profile admits a single-attachment target only, so the run waits on a pause profile that admits a Multi-Attach target, which this package then names: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
     "the restart arm of D20 and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-hold-device"],
@@ -352,7 +352,7 @@
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging zone whose census cap is fixed for the run, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-census"],
    "items": ["census-full-staging"],
@@ -387,7 +387,7 @@
     "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the attachment-end steps of milestone M4 in the staging build: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-attach-slots"],
@@ -415,7 +415,7 @@
    "prerequisites": [
     "the tabletop script with its ground truth, held outside the repository: TBD - BLOCKS EXECUTION",
     "the unknown-write runbook of failover-rehearsals, RB-unknown-write, in the runbook index, which the package's runbooks name",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-unknown-write"],
@@ -452,8 +452,8 @@
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids and of each command's decision (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
     "a method that makes one host's restart fail in staging, with its readback: TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-wave"],
@@ -488,12 +488,12 @@
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging artifact with an incompatible format set: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
-    "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
+    "the operator's read tools its runbooks' steps use, as the runbook README names them (the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the command that prints a build's declared format set, which RB-rollback step 1 compares: TBD - BLOCKS EXECUTION",
     "the readback that shows a host's report fresh in the gate's view of the zone at a tick, with the digest it names, which the reach's showing ahead of the first submission reads at every tick that can take the command: TBD - BLOCKS EXECUTION",
     "the readback of a gate command's decision, which holds the refusal RB-rollback step 2 reads: TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids, which the abort's `Abandon` names (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
-    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
+    "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` and `{wave_authorization_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": ["RB-rollback", "RB-wave"],

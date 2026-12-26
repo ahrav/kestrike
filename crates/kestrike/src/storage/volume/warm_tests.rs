@@ -2967,7 +2967,8 @@ fn a_warm_loaded_volume_captures_the_entries_it_restored() {
 
 /// A pool gate another holder keeps at the hold, an install or the commit, and a capture lock another holder keeps at
 /// an install, leave the stage, the lane cursors and the tables as they were for the tick; once released the load
-/// opens. A poisoned capture lock ends the install `MetadataFailed` with no slot installed.
+/// opens. The install's try of a held capture lock raises the pool's count of lost tries by one, and a held pool gate
+/// raises none. A poisoned capture lock ends the install `MetadataFailed` with no slot installed and no count raised.
 #[test]
 fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_it() {
     let (store, entries, writer) = written(3);
@@ -2982,6 +2983,7 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
             let pool = storage.live_pool().unwrap();
             let before = (units(storage), resident(storage));
             let cursors = progress(volume);
+            let lost = storage.capture_lost();
             if capture {
                 let held = pool.capture_lock().unwrap();
                 volume.warm_step();
@@ -2992,6 +2994,11 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
                 held.release();
             }
             assert_eq!(stage(volume), Some(at), "{at:?} {capture}");
+            assert_eq!(
+                storage.capture_lost() - lost,
+                usize::from(capture),
+                "{at:?} {capture}: the tries of the capture lock that the step lost"
+            );
             assert_eq!(
                 (units(storage), resident(storage)),
                 before,
@@ -3016,9 +3023,15 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
         }));
         assert!(poisoned.is_err());
         let before = units(storage);
+        let lost = storage.capture_lost();
         volume.warm_step();
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_eq!((units(storage), resident(storage)), (before, 0));
+        assert_eq!(
+            storage.capture_lost(),
+            lost,
+            "a poisoned lock is no lost try"
+        );
     });
 }
 

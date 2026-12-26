@@ -53,7 +53,7 @@ fn the_bound_is_the_restart_grace_the_staleness_bound_and_the_fresh_window() {
 #[test]
 fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_and_protected_once_the_entry_returns() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=9 {
         let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -77,7 +77,7 @@ fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_and_protected_once_t
 #[test]
 fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     for at in 0..=20 {
         let waiting = tick(&mut fixture, &[], NAMED + at * 10 * S);
         assert_eq!(read(&waiting, 1), (PROTECTED, 0, false), "{at}0 s");
@@ -99,7 +99,7 @@ fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
 #[test]
 fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     assert_eq!(read(&tick(&mut fixture, &[], NAMED), 1).0, PROTECTED);
@@ -119,7 +119,7 @@ fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the
 #[test]
 fn a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=9 {
         let aged = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -148,8 +148,8 @@ fn a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host() {
 #[test]
 fn a_host_with_two_standby_roles_reads_silent_for_the_one_whose_entry_is_absent() {
     let mut fixture = zone(2);
-    designate_attached(&fixture, 1, host(5));
-    designate_attached(&fixture, 2, host(5));
+    designate_attached(&mut fixture, 1, host(5));
+    designate_attached(&mut fixture, 2, host(5));
     fixture.stopped.insert((5, 1));
     for at in 0..=9 {
         let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -166,7 +166,7 @@ fn the_loop_s_parts_give_the_standby_silent_row_its_control_pair() {
     use crate::failover::report::alarm_tests::fired_on_parts;
     let parts = |stopped: bool| {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         if stopped {
             fixture.stopped.insert((3, 1));
         }
@@ -191,7 +191,7 @@ fn the_loop_s_parts_give_the_standby_silent_row_its_control_pair() {
 fn a_standby_beside_an_owner_that_does_not_read_live_is_not_read_silent() {
     for stops_at in [5, 15] {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
         for at in 0..stops_at {
             tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -218,7 +218,7 @@ fn a_standby_beside_an_owner_that_does_not_read_live_is_not_read_silent() {
 fn the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_silent() {
     use crate::failover::zone_loop::silent::OWNER_UNREAD;
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     OWNER_UNREAD.set(true);
     let mut planted = tick(&mut fixture, &[2], NAMED);
@@ -238,7 +238,7 @@ fn the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_sile
 #[test]
 fn a_standby_whose_entry_stops_reads_silent_past_the_bound_behind_its_last_accepted_entry() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     for at in 0..=20 {
         let waiting = tick(&mut fixture, &[], NAMED + at * 10 * S);
         assert_eq!(read(&waiting, 1), (PROTECTED, 0, false), "{at}0 s");
@@ -279,7 +279,7 @@ fn the_wait_entry_is_read_by_its_phase_its_role_its_naming_and_its_volume() {
     ];
     for (row, change, expected) in rows {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         let mut entry = fixture.waits(3).remove(0);
         let sealed = (entry.phase, entry.role, entry.named);
         let waiting = (
@@ -306,7 +306,7 @@ fn the_wait_entry_is_read_by_its_phase_its_role_its_naming_and_its_volume() {
 #[test]
 fn the_bound_is_crossed_by_an_accepted_report_of_the_standby_s_host() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=9 {
         let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -325,7 +325,7 @@ fn the_bound_is_crossed_by_an_accepted_report_of_the_standby_s_host() {
 #[test]
 fn a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     let unlisted = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     for at in 0..=11 {
@@ -350,7 +350,7 @@ fn a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run()
     const ROTATED: [u8; 32] = [0x91; 32];
     for rekeyed in [2, 3] {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
         let rotated = |fixture: &mut Fixture, now_us: u64| {
             for number in 1..=fixture.hosts {
@@ -389,7 +389,7 @@ fn a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run()
 fn a_run_ends_where_its_evidence_stands_on_no_survey_for_longer_than_the_fresh_window() {
     for (resumed, silent_at) in [(7, 10), (8, 18)] {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
         for at in (0..=4).chain(resumed..=20) {
             let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
@@ -405,7 +405,7 @@ fn a_run_ends_where_its_evidence_stands_on_no_survey_for_longer_than_the_fresh_w
 #[test]
 fn an_owner_that_reads_unknown_on_one_survey_ends_the_run() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=20 {
         let quiet: &[u64] = if (6..=9).contains(&at) { &[2] } else { &[] };
@@ -425,7 +425,7 @@ fn a_report_key_that_changes_on_a_survey_that_leaves_the_shard_unread_ends_the_r
     use crate::storage::store::sim::Arm;
     const ROTATED: [u8; 32] = [0x91; 32];
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     for at in 0..=12 {
         let waiting = tick(&mut fixture, &[], NAMED + at * 10 * S);
         assert_eq!(read(&waiting, 1), (PROTECTED, 0, false), "{at}0 s");
@@ -467,7 +467,7 @@ fn a_failed_read_of_the_shard_keeps_the_run_of_two_hosts_that_read_live() {
     const ROTATED: [u8; 32] = [0x91; 32];
     for (rekeyed, silent_at) in [(None, 10), (Some(2), 20), (Some(3), 20)] {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
         let survey = |fixture: &mut Fixture, rotated: Option<u64>, now_us: u64| {
             let Some(number) = rotated else {
@@ -514,7 +514,7 @@ fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
     use crate::storage::store::Key;
     for changed in ["both", "the attach alone", "the pair alone"] {
         let mut fixture = zone(1);
-        designate_all(&fixture);
+        designate_all(&mut fixture);
         fixture.stopped.insert((3, 1));
         for at in 0..=8 {
             let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -582,7 +582,7 @@ fn a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound() {
 #[test]
 fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=17 {
         match at {
@@ -607,7 +607,7 @@ fn a_record_that_names_another_owner_starts_a_new_bound() {
     use crate::failover::records::ShardRecord;
     use crate::storage::store::{Key, Outcome as Written, Store, Tracked, Write};
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=15 {
         if at == 5 {
@@ -636,7 +636,7 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
     use crate::failover::zone_loop::directory::{DerivedKey, Directory};
     const ROTATED: [u8; 32] = [0x91; 32];
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     let rotated = |fixture: &mut Fixture| {
         for number in 1..=fixture.hosts {
@@ -679,7 +679,7 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
 #[test]
 fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     for at in 0..=20 {
         if at == 10 {
             fixture.stopped.insert((3, 1));
@@ -698,7 +698,7 @@ fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
 fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s()
  {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     fixture.stopped.insert((3, 1));
     for at in 0..=30 {
         if at > 0 && at % 10 == 0 {
@@ -716,7 +716,7 @@ fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agen
 #[test]
 fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
     let mut fixture = zone(1);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let sealed = fixture.waits(3).remove(0);
     assert_eq!(sealed.named, Some(true));
     for number in 1..=fixture.hosts {

@@ -404,6 +404,7 @@ fn waiting(
     let mut waits = Vec::new();
     for host in hosts.filter(|&host| record.standby != Some(host)) {
         let Some((seq, entry)) = volume.latest_entry(host) else {
+            waits.push((Step::ReleaseAttach { shard, host }, host, u32::MAX));
             continue;
         };
         let behind = host != owner && volume.deposed(owner).is_some();

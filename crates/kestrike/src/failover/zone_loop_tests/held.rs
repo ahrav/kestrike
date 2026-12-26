@@ -62,7 +62,7 @@ fn fixture() -> Fixture {
     let mut fixture = Fixture::new(6, 1);
     fixture.waiting = true;
     warm(&mut fixture, 12);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let record = record(&fixture);
     assert_eq!(
         (record.owner, record.standby),

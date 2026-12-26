@@ -60,5 +60,5 @@ pub use client::{Call, Client, Fault, Stage};
 pub use clock::{Clock, SystemClock};
 pub use config::{Config, DYNAMODB, EC2, MAX_DEADLINE, Service};
 pub use credentials::{REFRESH_MARGIN, REFRESH_SPACING, REFRESH_WAIT, Role};
-pub use dynamo::{OpenError, Table};
+pub use dynamo::{CallFaults, Faults, OpenError, Table};
 pub use wire::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire};

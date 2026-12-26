@@ -16,7 +16,7 @@
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
-//! - A PARKED answer is a reply-ring entry that names its GET frame's wire request, key and session and no record. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. The core starts none on a timer. It stages as every reply does, under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake or at the session's retirement changes no request.
+//! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
@@ -29,7 +29,8 @@ use crate::storage::{
 };
 
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, MAX_PAYLOAD_SLICES, Payload, PeerId};
-use super::frame::{DATA_DIGEST_LEN, Header, Kind, Status, retry_wait};
+use super::fetch::FetchConfig;
+use super::frame::{DATA_DIGEST_LEN, Header, Kind, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::pace::{Pacer, Shaper};
@@ -50,7 +51,18 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 /// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
 pub const DATA_BURST: usize = 8;
 
+const ANSWERED: u8 = 1;
+const OWED: u8 = 2;
+
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
+
+/// The owner queues at most one PARKED answer for a waiting read in each `READ_ANSWER_US` microseconds.
+pub const READ_ANSWER_US: u64 = 100_000;
+
+pub(super) const READ_ROUNDS: u32 = {
+    let rounds = READ_ANSWER_US / (FetchConfig::DEFAULT_RETRY_US << RETRY_DOUBLINGS);
+    if rounds == 0 { 1 } else { rounds as u32 }
+};
 
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,8 +80,9 @@ pub struct ServeConfig {
     /// Client request slots tracked per peer: the negotiated slot cap.
     pub slots: u32,
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
-    /// INVALIDATED acknowledgments the owner queues between polls, which occupy the ring when a receive step starts.
-    /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
+    /// INVALIDATED acknowledgments the owner queues between polls and behind a poll's send, which occupy the ring when a
+    /// receive step starts. A full ring drops the reply and counts it, an INVALIDATED excepted: a full ring refuses it
+    /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. The kept answers take the slots a send frees ahead of the next receive step's replies: a ring's room for a peer's other replies in a step is `replies` less the answers kept for that peer, and where none is left the ring drops and counts them, the peer's PUT replies among them. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
@@ -79,6 +92,12 @@ pub struct ServeConfig {
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
+}
+
+impl ServeConfig {
+    pub(super) const fn read_answers(gets: u32) -> u32 {
+        gets.div_ceil(READ_ROUNDS)
+    }
 }
 
 /// An object's verified manifest: its allocation and both lengths.
@@ -149,8 +168,8 @@ enum Terminal {
     Put(PutReply),
     /// INVALIDATED for the inclusive interval `(low, high)`.
     Invalidated(u64, u64),
-    /// PARKED: the owner holds the reply's request parked behind a fill. A ring entry alone carries it; no request's retained row does.
     Parked,
+    Reading,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +350,8 @@ pub struct Serve<C> {
     complete_due: bool,
     error_due: Option<Status>,
     progress_us: u64,
+    /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
+    answered_us: u64,
     attempts: u32,
     ended: bool,
     /// The request is outside any wait on receipt and its due time bounds only its deadline, so the next wait it starts arms its retry.
@@ -415,6 +436,22 @@ impl<C: Chunk> Serve<C> {
             released
         }
     }
+
+    fn awaits_read(&self) -> bool {
+        if self.ended || self.read_complete || self.awaits_receipt() {
+            return false;
+        }
+        let Some(manifest) = self.manifest else {
+            return true;
+        };
+        match candidate_frame(self) {
+            Some(Next::Data { offset, len, .. }) => {
+                cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
+            }
+            Some(Next::Error(_) | Next::Start | Next::Complete) => false,
+            None => self.next >= manifest.count(),
+        }
+    }
 }
 
 impl<C> Serve<C> {
@@ -431,10 +468,13 @@ impl<C> Serve<C> {
 
     /// When a request waiting on receipt, for START or for a sent fragment, retries without progress; `None` while it waits on nothing.
     fn retry_at(&self, retry_us: u64) -> Option<u64> {
+        self.awaits_receipt()
+            .then(|| self.retry_from_progress(retry_us))
+    }
+
+    fn awaits_receipt(&self) -> bool {
         let count = self.manifest.map_or(0, |manifest| manifest.count());
-        let waiting =
-            self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count));
-        waiting.then(|| self.retry_from_progress(retry_us))
+        self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count))
     }
 
     /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -461,7 +501,7 @@ pub struct ServeReport {
     pub hole_resends: u64,
     /// The egress shaper's rate at the report, in bytes per second.
     pub shaped_bytes_per_s: u64,
-    /// Replies dropped because the reply queue was full.
+    /// Replies dropped because the reply queue was full. An INVALIDATED that a full ring refuses is not among them, whether the owner keeps it or drops it with its asker's ended session.
     pub dropped_replies: u64,
     /// The most replies one peer's ring held at once over the core's life, out of `reply_capacity`.
     pub reply_high_water: u32,
@@ -560,6 +600,7 @@ pub struct ServeCore {
     put_results: u32,
     /// One bit per peer, set exactly while the peer's ring queues an entry, so a reply round visits only those peers.
     reply_busy: Box<[u64]>,
+    turns: Box<[u8]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
     /// The first request slot the next data round visits.
@@ -632,6 +673,7 @@ impl ServeCore {
                     .checked_mul(size_of::<Option<Reply>>())?,
             )?
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
+            .checked_add(usize::from(peers) * size_of::<u8>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
@@ -730,6 +772,7 @@ impl ServeCore {
             queued: 0,
             put_results: 0,
             reply_busy: vec![0; Self::ready_words(u32::from(peers))].into_boxed_slice(),
+            turns: vec![0; usize::from(peers)].into_boxed_slice(),
             reply_cursor: 0,
             cursor: 0,
             open_burst: None,
@@ -911,6 +954,12 @@ impl ServeCore {
         if !pacer.ready(now_us) {
             return Step::Paced;
         }
+        let reading = matches!(reply.terminal, Terminal::Reading);
+        let turn = &mut self.turns[usize::from(peer)];
+        if reading && *turn == OWED {
+            *turn = 0;
+            return Step::Paced;
+        }
         // A terminal reply carries no body. While requests stage first, replies leave `egress_need` bytes in the bucket, so the waiting request's credit accumulates across polls.
         let bytes = wire_bytes(0);
         let reserved = if self.replies_first {
@@ -922,6 +971,7 @@ impl ServeCore {
             return Step::Throttled;
         }
         pacer.spend();
+        *turn = if reading { ANSWERED } else { 0 };
         let taken = self.shaper.take(now_us, bytes);
         debug_assert!(taken, "the shaper admits the bytes it reported ready");
         self.pass_reply(peer);
@@ -1011,6 +1061,7 @@ impl ServeCore {
                 complete_due: false,
                 error_due: None,
                 progress_us: now_us,
+                answered_us: 0,
                 attempts: 0,
                 ended: false,
                 disarmed: false,
@@ -1187,6 +1238,16 @@ impl ServeCore {
         request: u64,
         key: [u8; 32],
     ) -> Answer {
+        self.queue_answer(peer, epoch, (request, key), Terminal::Parked)
+    }
+
+    fn queue_answer(
+        &mut self,
+        peer: PeerId,
+        epoch: u64,
+        (request, key): (u64, [u8; 32]),
+        terminal: Terminal,
+    ) -> Answer {
         let shared = self.parked_at(peer, epoch, request, &key).is_some();
         #[cfg(test)]
         let shared = shared && !super::parked::planted(super::parked::Plant::AnswerEach);
@@ -1199,7 +1260,7 @@ impl ServeCore {
             epoch,
             request,
             key,
-            terminal: Terminal::Parked,
+            terminal,
             first: false,
         });
         if queued {
@@ -1218,7 +1279,7 @@ impl ServeCore {
             .map(|at| ring + if at >= width { at - width } else { at })
             .find(|&at| {
                 self.replies[at].is_some_and(|reply| {
-                    matches!(reply.terminal, Terminal::Parked)
+                    matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
                         && reply.epoch == epoch
                         && reply.request == request
                         && reply.key == *key
@@ -1233,8 +1294,17 @@ impl ServeCore {
         }
     }
 
-    /// Queues INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`.
-    pub(super) fn queue_invalidated(&mut self, asker: Asker, (key, interval): CoverageEntry) {
+    /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop: the caller decides whether it keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
+    #[must_use = "a full ring took nothing, and the caller decides whether it keeps the answer"]
+    pub(super) fn queue_invalidated(
+        &mut self,
+        asker: Asker,
+        (key, interval): CoverageEntry,
+    ) -> bool {
+        let heads = self.reply_heads.get(usize::from(asker.peer.0));
+        if heads.is_some_and(|&(_, len)| len == self.config.replies) {
+            return false;
+        }
         self.queue_reply(Reply {
             table: None,
             peer: asker.peer,
@@ -1243,7 +1313,7 @@ impl ServeCore {
             key,
             terminal: Terminal::Invalidated(interval.low().0, interval.high().0),
             first: false,
-        });
+        })
     }
 
     /// Queues an ERROR of `status` answering `ask`, which holds no request.
@@ -1402,6 +1472,9 @@ impl ServeCore {
                 "a read holds at most a slot's rows of backing buffers"
             ),
         }
+        if serve.answered_us != 0 && !serve.awaits_read() {
+            self.end_read_wait(serve, now_us);
+        }
         self.mark(id);
         true
     }
@@ -1468,6 +1541,7 @@ impl ServeCore {
         match end {
             ReadEnd::Complete(_) => {
                 serve.read_complete = true;
+                self.end_read_wait(serve, now_us);
                 serve.complete_due |= serve
                     .manifest
                     .is_some_and(|m| serve.base == m.count() && serve.start_acked);
@@ -1502,12 +1576,12 @@ impl ServeCore {
         session: Admitted,
         header: &Header,
         now_us: u64,
-    ) {
+    ) -> Option<RequestId> {
         let id = RequestId::from_wire(header.request);
         let Route::Same { active, cached } = requests.route(session.peer, id, Operation::Get)
         else {
             self.report.stale_acks += 1;
-            return;
+            return None;
         };
         let live = active.and_then(|table| {
             requests
@@ -1536,13 +1610,13 @@ impl ServeCore {
             } else {
                 self.report.stale_acks += 1;
             }
-            return;
+            return None;
         };
         let report = &mut self.report;
         let window = session.caps.window;
         let Some(manifest) = serve.manifest else {
             report.stale_acks += 1;
-            return;
+            return None;
         };
         // One past the highest fragment the mask shows held; the base itself when the mask is empty.
         let reported = if header.offset == 0 {
@@ -1559,7 +1633,7 @@ impl ServeCore {
             && u64::from(header.grant) <= u64::from(header.index) + u64::from(window);
         if !accepted {
             report.stale_acks += 1;
-            return;
+            return None;
         }
         let progressed =
             header.index > serve.base || !serve.start_acked || header.grant > serve.granted;
@@ -1595,6 +1669,46 @@ impl ServeCore {
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
         }
+        (!progressed).then_some(table)
+    }
+
+    pub(super) fn answer_read<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        id: RequestId,
+        now_us: u64,
+    ) -> Option<Answer> {
+        let serve = requests.serve_mut(id)?;
+        let due = (serve.progress_us.max(serve.answered_us)).saturating_add(READ_ANSWER_US);
+        #[cfg(test)]
+        let due = if super::parked::planted(super::parked::Plant::AnswerUnspaced) {
+            0
+        } else {
+            due
+        };
+        if now_us < due || now_us >= serve.deadline_us || !serve.awaits_read() {
+            return None;
+        }
+        let (peer, epoch) = (serve.peer, serve.epoch);
+        let (request, key) = (serve.request, serve.fingerprint.key);
+        let answer = self.queue_answer(peer, epoch, (request, key), Terminal::Reading);
+        if answer == Answer::Queued {
+            serve.answered_us = now_us;
+        }
+        Some(answer)
+    }
+
+    #[inline]
+    fn end_read_wait<C>(&mut self, serve: &mut Serve<C>, now_us: u64) {
+        if serve.answered_us == 0 {
+            return;
+        }
+        let key = serve.fingerprint.key;
+        self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+        if serve.answered_us >= serve.progress_us {
+            serve.progress_us = now_us;
+        }
+        serve.answered_us = 0;
     }
 
     /// Sets or clears table slot `slot`'s holding bit.
@@ -1651,6 +1765,7 @@ impl ServeCore {
     }
 
     /// A CANCEL with a matching key ends the session's live request, caches the CANCEL's status, and drops the request's pending ERROR.
+    /// A matching CANCEL frees the wire slot for another GET while the cancelled request's record drains.
     /// The CANCEL also clears the queued replies of its session on the peer's ring for its wire ID and key. A CANCEL with a different key leaves the live request running.
     /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped. On a wire slot another request still binds, that GET is refused while the binding lasts and dropped once it frees.
     pub fn cancel<C: Chunk, F>(
@@ -1676,6 +1791,7 @@ impl ServeCore {
         {
             let status = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
             self.end_silently(requests, table, Terminal::Error(status), now_us);
+            unbind_sent(requests, table);
         }
         self.clear_replies(session.peer, session.epoch, header.request, &header.key);
     }
@@ -1890,6 +2006,7 @@ impl ServeCore {
     }
 
     /// Ends `peer`'s GETs and clears their pending ERRORs and queued replies.
+    /// Each ended GET frees its wire slot while its record drains.
     pub(super) fn retire_peer<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
@@ -1906,6 +2023,7 @@ impl ServeCore {
                     Terminal::Error(Status::SessionMismatch),
                     now_us,
                 );
+                unbind_sent(requests, id);
             }
         }
         if let Some(ring) = Self::of_peer(&mut self.replies, peer, self.config.replies) {
@@ -1915,6 +2033,7 @@ impl ServeCore {
             let (_, len) = self.reply_heads[usize::from(peer.0)];
             self.queued -= len;
             self.reply_heads[usize::from(peer.0)] = (0, 0);
+            self.turns[usize::from(peer.0)] = 0;
             self.reply_busy[usize::from(peer.0) / 64] &= !(1 << (peer.0 % 64));
         }
     }
@@ -2276,7 +2395,11 @@ impl ServeCore {
             Next::Data { len, .. } => u64::from(len),
             Next::Error(_) | Next::Start | Next::Complete => 0,
         });
+        let turn = &mut self.turns[usize::from(serve.peer.0)];
         if !pacer.ready(now_us) {
+            if *turn == ANSWERED {
+                *turn = OWED;
+            }
             return Step::Paced;
         }
         if !self.shaper.take(now_us, bytes) {
@@ -2285,6 +2408,7 @@ impl ServeCore {
         }
         let (peer, epoch) = (serve.peer, serve.epoch);
         pacer.spend();
+        *turn = 0;
         // The hand-over builds the header and borrows the payload from the retained chunks.
         let source = match next {
             Next::Error(status) => {
@@ -2420,6 +2544,7 @@ impl Clone for ServeCore {
             queued,
             put_results,
             reply_busy,
+            turns,
             reply_cursor,
             cursor,
             open_burst,
@@ -2459,6 +2584,7 @@ impl Clone for ServeCore {
             queued: *queued,
             put_results: *put_results,
             reply_busy: reply_busy.clone(),
+            turns: turns.clone(),
             reply_cursor: *reply_cursor,
             cursor: *cursor,
             open_burst: *open_burst,
@@ -2502,6 +2628,7 @@ impl std::fmt::Debug for ServeCore {
             queued,
             put_results,
             reply_busy,
+            turns,
             reply_cursor,
             cursor,
             open_burst,
@@ -2538,6 +2665,7 @@ impl std::fmt::Debug for ServeCore {
             .field("queued", queued)
             .field("put_results", put_results)
             .field("reply_busy", reply_busy)
+            .field("turns", turns)
             .field("reply_cursor", reply_cursor)
             .field("cursor", cursor)
             .field("open_burst", open_burst)
@@ -2713,7 +2841,7 @@ impl ServeCore {
     }
 }
 
-/// What became of the PARKED answer to one GET frame of a parked request.
+/// `Answer` records the outcome of a single frame's PARKED reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Answer {
     /// The peer's ring took a new answer.
@@ -2796,7 +2924,9 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     offset: high,
                     ..header(Kind::Invalidated, reply.request, reply.key)
                 },
-                Terminal::Parked => header(Kind::Parked, reply.request, reply.key),
+                Terminal::Parked | Terminal::Reading => {
+                    header(Kind::Parked, reply.request, reply.key)
+                }
             };
             (header, empty, 0, None)
         }
@@ -2965,7 +3095,7 @@ enum Next {
 
 fn unbind_sent<C, F>(requests: &mut Requests<C, F>, id: RequestId) {
     if let Some(serve) = requests.serve(id) {
-        debug_assert!(serve.ended, "a sent terminal belongs to an ended request");
+        debug_assert!(serve.ended, "a request frees its binding once it ended");
         if serve.ended {
             let (peer, wire) = (serve.peer, RequestId::from_wire(serve.request));
             requests.unbind(peer, wire.slot(), id);

@@ -776,7 +776,9 @@
     ],
     "aarch64-sha2-lone": [
       "isa: sha2-lone ran 82 times; aarch64 sha2=true sha3=true",
-      "isa: hmac-lone ran 8 times; aarch64 sha2=true sha3=true",
+      "isa: sha2-lone-tail ran 16 times; aarch64 sha2=true sha3=true",
+      "isa: hmac-lone-tail ran 2 times; aarch64 sha2=true sha3=true",
+      "isa: hmac-lone ran 2 times; aarch64 sha2=true sha3=true",
       "isa: group-lone ran 4 times; aarch64 sha2=true sha3=true"
     ],
     "aarch64-crc-lanes": [

@@ -537,6 +537,9 @@ fn commit_patches() -> String {
             Err(error) => unread(&file, &error),
         };
         read.unwrap_or_else(|error| unread(&file, &error));
+        if !name.contains('\n') {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
         let digest = sha256::hex(&patch);
         let _ = match name.contains(['\\', '\n']) {
             true => {

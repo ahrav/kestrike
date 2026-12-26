@@ -410,6 +410,11 @@ fn a_fault_line_names_its_step_between_the_stage_and_the_kind() {
         (Step::Connect, "connect"),
         (Step::Handshake, "handshake"),
         (Step::UnknownIssuer, "unknown-issuer"),
+        (Step::Expired, "expired"),
+        (Step::NotValidYet, "not-valid-yet"),
+        (Step::NotValidForName, "not-valid-for-name"),
+        (Step::BadCertificate, "bad-certificate"),
+        (Step::Alert(40), "alert-40"),
     ] {
         assert_eq!(
             format!("{:?}", fault(Stage::Connect, Some(step))),

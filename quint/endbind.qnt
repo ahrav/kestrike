@@ -238,9 +238,17 @@ module endbind {
   }
   /// The end of the last step holds a refusal, and the record stands as it was.
   val refusedThere = st.procs.get(st.ev.proc).res != "" and st.entries == st.was
-  /// An end that holds a refusal reaches no write: its shard read ends it.
-  val RefusedWritesNothing = PROCS.forall(p =>
-    (st.procs.get(p).op == "end" and st.procs.get(p).res != "") implies st.procs.get(p).pc == 1)
+  /// An end that holds a refusal reaches no write: its shard read ends it. An end writes the volume record for an
+  /// attach it ends with a named instance, and the shard record behind an entry that reads ended or gone.
+  val RefusedWritesNothing = PROCS.forall(p => {
+    val proc = st.procs.get(p)
+    val last = latest(st.entries, proc.h)
+    proc.op == "end" implies and {
+      proc.res != "" implies proc.pc == 1,
+      proc.pc == 2 implies (proc.kind == "ended" and proc.inst != 0),
+      proc.pc == 3 implies (last >= 0 and Set("ended", "gone").contains(st.entries[last].kind))
+    }
+  })
   /// With no row for the host, the end of an entry that binds none refuses and writes nothing.
   val NoRowRefuses = (unboundRead and st.ev.lookup == 0) implies refusedThere
   /// Where an attach or ended entry binds the instance the directory lists, the end of an entry that binds none

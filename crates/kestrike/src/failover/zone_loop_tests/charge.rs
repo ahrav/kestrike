@@ -139,7 +139,7 @@ fn a_census_reread_after_another_reconciler_acted_credits_only_the_surveyed_acti
     for (listed, raised, admitted) in cases {
         let case = format!("{listed:?} raised {raised}");
         let mut fixture = fixture();
-        designate_attached(&fixture, 1, host(1));
+        designate_attached(&mut fixture, 1, host(1));
         let survey = warmed(&mut fixture, &[standby(1, listed)]);
         assert_eq!(reserves(&survey), [2], "{case}");
         let entry = entry_of(&fixture, 1, raised);
@@ -167,7 +167,7 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_on_one_tick() {
     for (listed, unread, admitted) in cases {
         let case = format!("{listed:?} unread {unread}");
         let mut fixture = fixture();
-        designate_attached(&fixture, 1, host(1));
+        designate_attached(&mut fixture, 1, host(1));
         written_by_another(&fixture, 1, entry_of(&fixture, 1, 0));
         let listed = [standby(1, listed)];
         for tick in 0..12 {
@@ -198,7 +198,7 @@ fn the_planner_and_reserve_credit_the_same_standby_entries_on_one_tick() {
 #[test]
 fn the_planner_and_reserve_credit_the_same_standby_entries_under_any_shard_order() {
     let mut fixture = fixture();
-    designate_attached(&fixture, 2, host(1));
+    designate_attached(&mut fixture, 2, host(1));
     written_by_another(&fixture, 2, entry_of(&fixture, 2, 0));
     let mut survey = warmed(&mut fixture, &[standby(2, volume(2))]);
     assert_eq!(reserves(&survey), [1]);

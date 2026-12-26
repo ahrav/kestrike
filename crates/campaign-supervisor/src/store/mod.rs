@@ -114,7 +114,7 @@ mod mount_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
-mod publish_tests;
+pub(crate) mod publish_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

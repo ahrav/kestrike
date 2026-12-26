@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+          "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
         ],
         [
           "case.qnt",
@@ -458,7 +458,7 @@
     },
     "endbind.qnt": {
       "properties": [],
-      "sha256": "9ab8a988be460b02875c6804ba3d26305cd854979ddae3f443f54d10f93afa4f"
+      "sha256": "105db07d140b1697fd2a3a1885f9829157e72cdc283e8a33ee2671eacfa0c8a0"
     },
     "episode.qnt": {
       "properties": [
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+      "sha256": "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
     },
     "visit.qnt": {
       "properties": [
@@ -895,11 +895,11 @@
     "again": [
       {
         "blobs": {
-          "quint/tenure.qnt": "22364a6381e77180f0a5bac23c86220d9b411ae3"
+          "quint/tenure.qnt": "156bbca6eff8d7cedf521074eda7944e7e3c55e9"
         },
         "changed": [],
-        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it",
-        "commit": "1fb2a94f27125c41d79a75892418531df90b9741",
+        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it Taken again over commit, where the model also holds a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741.",
+        "commit": "9671f133a47067208f6a1879ca34694a5e5331bc",
         "paths": [
           "crates/kestrike/src/failover/tenure_replay_fixtures",
           "quint/tenure.qnt"
