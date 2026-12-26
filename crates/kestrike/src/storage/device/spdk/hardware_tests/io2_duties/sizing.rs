@@ -187,9 +187,10 @@ impl Plan {
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
-    /// `planner`, and its `arena`, whose pools hold every buffer free at this reading. The volume's attach and the
-    /// owner's start refuse a rig short of these as well, but behind the store's first records and the driver. The rig
-    /// runs at the depth and the buffer lengths that the shape's record states, so a run's record names what it ran at.
+    /// `planner`, and its `arena`, whose response buffers are all free at this reading, as the owner's start asks. The
+    /// volume's attach and that start refuse a rig short of these as well, but behind the store's first records and the
+    /// driver. The rig runs at the depth and the buffer lengths that the shape's record states, so a run's record names
+    /// what it ran at.
     ///
     /// # Errors
     ///
@@ -238,22 +239,22 @@ impl Plan {
                 "arena: {reserving} commands and a Report of {report} bytes, and the rig holds {held:?}"
             ));
         }
-        for kind in PoolKind::STORAGE.into_iter().chain([PoolKind::Reservation]) {
-            let pool = arena.report(kind);
-            if pool.free != pool.count {
-                let (free, count) = (pool.free, pool.count);
-                return Err(format!(
-                    "arena: {free} of {count} {kind:?} buffers are free"
-                ));
-            }
+        let responses = arena.report(PoolKind::ReadResponse);
+        if responses.free != responses.count {
+            let (free, count) = (responses.free, responses.count);
+            return Err(format!(
+                "arena: {free} of {count} response buffers are free"
+            ));
         }
         Ok(())
     }
 
     /// Runs the volume's attach dry over `storage`, the rig's `arena` and `planner` and a stand-in driver of `limits`,
     /// and holds its charge to the planner's budget. It holds every rule of the attach that rests on these alone: the
-    /// read commands and the read-ahead, the tick's fields, and the buffers' lengths against the record's chunk. What
-    /// rests on the driver's own reports, and the charge of the owner's start, stay with the attach and that start.
+    /// read commands and the read-ahead, the tick's fields, the buffers' lengths against the record's chunk, the free
+    /// maintenance and reservation buffers against their commands, and the receive buffers that are not retired against
+    /// the fills. What rests on the driver's own reports, and the charge of the owner's start, stay with the attach and
+    /// that start.
     ///
     /// # Errors
     ///
@@ -380,7 +381,8 @@ impl Plan {
     /// # Errors
     ///
     /// `read_ops` with the counts, where the lesser of the reads that the shape and the arena back and of the request
-    /// table's bound leaves no slot beside the PUTs.
+    /// table's bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes
+    /// the bytes that the endpoint submits in a turn, which the owner's start refuses.
     pub(super) fn endpoint(&self, buffers: u32) -> Result<OwnerConfig, String> {
         let (values, puts) = (self.shape.values(), self.shape.concurrency);
         let held = BUFFERS_PER_READ + u32::from(values.read_ahead);
@@ -392,6 +394,13 @@ impl Plan {
             ));
         }
         let mut config = crate::net::owner_tests::OWNER;
+        let turn = config.put.command_bytes;
+        if values.buffer_bytes as usize > turn {
+            return Err(format!(
+                "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
+                values.buffer_bytes
+            ));
+        }
         (config.request_slots, config.peer_requests) = (slots, slots);
         (config.get_reserve, config.peer_get_reserve) = (slots - puts, slots - puts);
         (config.caps.slots, config.serve.slots) = (slots, slots);

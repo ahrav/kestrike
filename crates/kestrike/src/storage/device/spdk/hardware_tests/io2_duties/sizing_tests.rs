@@ -247,6 +247,7 @@ fn restated(name: &str, value: u32) -> String {
 ///   three buffers, so 36 back 12 slots, 4 of them for GETs beside 8 PUTs, and the layout holds the least three slots.
 /// - A record of 70,000 reads over as many buffers as its plan asks for backs more slots than the request table and the
 ///   wire take. The endpoint holds the table's 65,536 in each of its slot counts and 65,528 of them for GETs.
+/// - A record of 2 MiB buffers would write twice the 1 MiB that the endpoint submits in a turn, and is refused.
 #[test]
 fn a_plan_takes_its_record_s_members_and_holds_its_endpoint_to_the_request_table() {
     let mut record: serde_json::Value = serde_json::from_str(RECORD).unwrap();
@@ -272,15 +273,24 @@ fn a_plan_takes_its_record_s_members_and_holds_its_endpoint_to_the_request_table
     assert_eq!(slots, [65_536; 4]);
     let reserves = (config.get_reserve, config.peer_get_reserve);
     assert_eq!(reserves, (65_528, 65_528));
+
+    let shape = small(24, &[(48, 241_011)], &restated("buffer_bytes", 2 << 20)).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let why = plan.endpoint(20).expect_err("a write past a turn's bytes");
+    let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
+    assert_eq!(why, named);
 }
 
 /// A rig is held to the plan in each figure by itself, ahead of any store or driver. The plan's 4 reads, 1 metadata
 /// command and 2 reservation commands leave a write one slot of a table of 8, whose burst is 8, so a record of that depth
 /// is carried by a rig of it, and `RECORD`, which states 16, is not. A Report of 63 registrants takes 64 bytes and 64 for
-/// each, 4,160, past the reservation buffer's 4,096. The arena of `RECORD` holds one maintenance buffer. A buffer that
-/// another holder has of any pool the tenure draws from refuses the rig until it is back.
+/// each, 4,160, past the reservation buffer's 4,096. The arena of `RECORD` holds one maintenance buffer.
+///
+/// A buffer that another holder has refuses the rig where a step of the open needs it: a response buffer at the plan's
+/// own check, since the owner's start asks for every one, and a maintenance or a reservation buffer at the dry attach,
+/// which asks for one free buffer a command. A lent receive buffer comes back to its pool and refuses nothing.
 #[test]
-fn a_rig_is_carried_at_its_record_s_figures_with_every_buffer_free() {
+fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs() {
     let planned = |record: &str| {
         let shape = small(24, &[(48, 241_011)], record).unwrap();
         (Plan::new(&shape, &[24], 24, 8).unwrap(), shape)
@@ -324,15 +334,24 @@ fn a_rig_is_carried_at_its_record_s_figures_with_every_buffer_free() {
         let why = refused.expect_err(named);
         assert!(why.contains(named), "{why}");
     }
-    for kind in PoolKind::STORAGE.into_iter().chain([PoolKind::Reservation]) {
+    let storage = plan.storage().unwrap();
+    let taken = || {
+        carried(&plan, &planner, &arena, limits())?;
+        plan.attachable(&storage, &arena, (&planner, limits()))
+    };
+    for (kind, named) in [
+        (PoolKind::ReadResponse, Some("arena: 19 of 20 response ")),
+        (PoolKind::Maintenance, Some("attach: ")),
+        (PoolKind::Reservation, Some("attach: ")),
+        (PoolKind::ReceiveWrite, None),
+    ] {
         let held = arena.pools().acquire(kind).unwrap();
-        let why = carried(&plan, &planner, &arena, limits()).expect_err("a held buffer");
-        assert!(
-            why.ends_with(&format!("{kind:?} buffers are free")),
-            "{why}"
-        );
+        match (taken(), named) {
+            (Err(why), Some(named)) => assert!(why.starts_with(named), "{kind:?}: {why}"),
+            (taken, named) => assert_eq!((taken, named), (Ok(()), None), "{kind:?}"),
+        }
         drop(held);
-        assert_eq!(carried(&plan, &planner, &arena, limits()), Ok(()));
+        assert_eq!(taken(), Ok(()), "{kind:?} back");
     }
 }
 
