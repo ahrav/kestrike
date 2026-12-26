@@ -3052,7 +3052,9 @@ fn standby_s_move(record: &ShardRecord, report: &HostReport) -> Decision {
 /// that entry serving. The agent seals it with the phase `Parked`. The rollout gate, handed the report as its
 /// reader decodes it, refuses a move of the standby's host with the owner not serving: the parked owner has
 /// stopped its devices, and the move would take the shard's standby down beside it. The same status ahead of the
-/// park, with the phase `Serving`, is the control: on its report the gate accepts the move.
+/// park, with the phase `Serving`, is the control: on its report the gate accepts the move. Each decoded entry is
+/// the owner's entry ahead of the park whole, with the status's phase and end label alone laid over it, so the
+/// refused entry holds the role and the tenure the gate finds it by, and the refusal is of its service.
 #[test]
 fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
     let records = [record(1, OWN, Some(11))];
@@ -3064,6 +3066,9 @@ fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
         }),
         ..last
     };
+    let kept = serving
+        .entry
+        .expect("the serving status holds the owner's entry");
     let parked = serving.parked(&Exit::Retired);
     let decisions = [serving, parked].map(|status| {
         let mut agent = synced(&records, &[status]);
@@ -3071,10 +3076,12 @@ fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
         let report = Reader::default()
             .accept(out.report.as_ref().unwrap(), reader_key)
             .unwrap();
-        let sealed: Vec<_> = (report.entries.iter())
-            .map(|e| (e.phase, e.serving))
-            .collect();
-        assert_eq!(sealed, [(Some(status.phase), Some(State::Serving))]);
+        let sealed = VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..kept
+        };
+        assert_eq!(report.entries, [sealed]);
         standby_s_move(&records[0], &report)
     });
     assert_eq!(

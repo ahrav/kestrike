@@ -12,14 +12,15 @@ use super::rules::{gate_with, handoff, taken_over_by_target};
 use super::*;
 
 /// The wave restart of host 1's shard 1, admitted and completed: the record one attempt up on host 1, whose later
-/// report holds the owner entry at that tenure, serving, on the release's build, with a standby enrolled and the
-/// window passed. `phase` is the phase that entry reports.
+/// report holds the owner entry at that tenure, serving after a completed recovery of kind `restart`, on the
+/// release's build, with a standby enrolled and the window passed. `phase` is the phase that entry reports.
 fn restarted_under(phase: Option<Phase>) -> (World, Action) {
     let mut world = solo();
     let mut gate = gate();
     let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
     world.later(20);
     world.complete(&action);
+    world.entry(1).recovery.kind = Some(RecoveryKind::Restart);
     world.entry(1).phase = phase;
     (world, action)
 }
