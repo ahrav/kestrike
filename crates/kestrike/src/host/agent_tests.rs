@@ -7996,3 +7996,6 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
     assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
     assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }
+
+#[path = "agent_hold_series_tests.rs"]
+mod hold_series_tests;
