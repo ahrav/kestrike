@@ -55,8 +55,7 @@ fn plain(value: &mut Value) {
     }
 }
 
-fn states(case: &str, text: &str) -> Vec<Value> {
-    let mut trace: Value = serde_json::from_str(text).unwrap();
+fn states(case: &str, mut trace: Value) -> Vec<Value> {
     let meta = trace["#meta"]["replay"].clone();
     assert_eq!(meta["case"], case);
     for (member, model) in MODELS {
@@ -102,26 +101,44 @@ struct Side {
     kept: Option<Displacement>,
     base: (u64, u64),
     flips: usize,
+    fault: Option<String>,
 }
 
 impl Side {
-    fn agrees(&self, state: &Value) {
+    fn agrees(&mut self, state: &Value) {
         let at = &state["ex"]["note"];
         let (ex, record) = (&state["ex"], &state["unfenced::L::st"]["shards"]["1"]);
         let page = page_now(&self.store);
         let number = |value: &Value| value.as_u64().unwrap();
-        assert_eq!(page.fence, fence_of(number(&ex["page"]["fence"])), "{at}");
-        let entries = decode_entries(&page.entries).unwrap().len();
-        let held = ex["page"]["entries"].as_array().unwrap().len();
-        assert_eq!(entries, held, "{at}");
-        let moved = versions(&self.store)[1] - self.base.0;
-        assert_eq!(moved, number(&ex["page"]["ver"]) - self.base.1, "{at}");
         let now = shard_now(&self.store);
-        assert_eq!(now.generation.get(), number(&record["g"]) + 1, "{at}");
         let own = number(&ex["ten"]["g"]) == number(&record["g"]);
         let attempts = if own { number(&ex["ten"]["e"]) } else { 0 };
-        assert_eq!(u64::from(now.attempts), attempts, "{at}");
-        assert_eq!(self.flips, ex["exits"].as_array().unwrap().len(), "{at}");
+        let compared = [
+            ("fence", page.fence, fence_of(number(&ex["page"]["fence"]))),
+            (
+                "entries",
+                decode_entries(&page.entries).unwrap().len() as u64,
+                ex["page"]["entries"].as_array().unwrap().len() as u64,
+            ),
+            (
+                "page version",
+                versions(&self.store)[1] - self.base.0,
+                number(&ex["page"]["ver"]) - self.base.1,
+            ),
+            ("generation", now.generation.get(), number(&record["g"]) + 1),
+            ("attempts", u64::from(now.attempts), attempts),
+            (
+                "flips",
+                self.flips as u64,
+                ex["exits"].as_array().unwrap().len() as u64,
+            ),
+        ];
+        for (name, stored, modeled) in compared {
+            if stored != modeled {
+                let fault = format!("{name} stored {stored}, modeled {modeled} at {at}");
+                self.fault.get_or_insert(fault);
+            }
+        }
     }
 
     fn step(&mut self, state: &Value) {
@@ -172,8 +189,8 @@ fn played(states: &[Value], side: &Rc<RefCell<Side>>) -> Box<dyn FnOnce()> {
     })
 }
 
-fn replay(case: &str, text: &str) {
-    let states = states(case, text);
+fn replay(case: &str, trace: Value) -> Result<(), String> {
+    let states = states(case, trace);
     let (store, _raised) = replaced();
     let mut seed = client(&store);
     let page = seed.read::<CoveragePage>(page_key()).unwrap();
@@ -192,12 +209,16 @@ fn replay(case: &str, text: &str) {
         kept: None,
         base,
         flips: 0,
+        fault: None,
     }));
     let mut host = Host::new();
     let mut successor = None;
     let of = |state: &Value, who: u64| note(state).who == ("owner", who);
     let mut at = 0;
     while at < states.len() {
+        if let Some(fault) = side.borrow_mut().fault.take() {
+            return Err(fault);
+        }
         let state = &states[at];
         if of(state, 2) {
             let rests = |state: &Value| {
@@ -229,7 +250,7 @@ fn replay(case: &str, text: &str) {
                 }
                 other => panic!("the replay has no end {other:?} of an attempt"),
             }
-            side.borrow().agrees(&states[end]);
+            side.borrow_mut().agrees(&states[end]);
             at = end + 1;
         } else if of(state, 3) && successor.is_none() {
             let serves = |state: &Value| state["ex"]["owners"]["3"]["pc"] == "serve";
@@ -238,13 +259,13 @@ fn replay(case: &str, text: &str) {
                 .position(serves)
                 .expect("a serving successor");
             successor = Some(succeed(&store));
-            side.borrow().agrees(&states[at]);
+            side.borrow_mut().agrees(&states[at]);
             at += 1;
         } else if of(state, 3) {
             if note(state).pc == "cover" {
                 let (owner, _) = successor.as_mut().unwrap();
                 assert_eq!(invalidate(&store, owner, LATER), Ok(Progress::Done));
-                side.borrow().agrees(state);
+                side.borrow_mut().agrees(state);
             }
             at += 1;
         } else {
@@ -255,11 +276,34 @@ fn replay(case: &str, text: &str) {
     let last = &states[states.len() - 1]["unfenced::L::st"]["shards"]["1"];
     assert_eq!(last["g"], 3, "{case}: the run ends behind the exit's flip");
     assert_eq!(side.borrow().flips, 1);
+    match side.borrow_mut().fault.take() {
+        Some(fault) => Err(fault),
+        None => Ok(()),
+    }
 }
 
 #[test]
 fn the_model_s_two_directed_runs_replay_against_the_seal_and_the_flip() {
     for (case, text) in TRACES {
-        replay(case, text);
+        let trace = serde_json::from_str(text).unwrap();
+        assert_eq!(replay(case, trace), Ok(()), "{case}");
     }
+}
+
+#[test]
+fn negative_control_a_trace_whose_seal_is_the_generation_s_own_value_fails_the_replay_at_the_seal()
+{
+    let (case, text) = TRACES[0];
+    let mut trace: Value = serde_json::from_str(text).unwrap();
+    let states = trace["states"].as_array_mut().unwrap();
+    let sealed = |state: &&mut Value| {
+        let note = &state["ex"]["note"];
+        note["pc"] == "seal" && note["res"] == "ok"
+    };
+    let state = states.iter_mut().find(sealed).unwrap();
+    assert_eq!(state["ex"]["page"]["fence"]["#bigint"], "24");
+    state["ex"]["page"]["fence"]["#bigint"] = "16".into();
+    let fault = replay(case, trace).unwrap_err();
+    let wanted = "fence stored 17179869184, modeled 12884901888 at ";
+    assert!(fault.starts_with(wanted), "{fault}");
 }

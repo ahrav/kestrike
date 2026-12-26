@@ -3910,7 +3910,9 @@
             "failover::zone_loop::tests::unfenced::a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_nothing",
             "failover::zone_loop::tests::unfenced::the_count_takes_the_target_the_attach_step_read_and_not_the_one_its_survey_planned",
             "failover::zone_loop::tests::unfenced::a_listing_gap_under_a_standing_loss_ends_no_firing_inside_the_row_s_count_of_clear_statuses",
-            "failover::report::status::build::tests::several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing"
+            "failover::report::status::build::tests::several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing",
+            "failover::unfenced_exit_tests::replay::the_model_s_two_directed_runs_replay_against_the_seal_and_the_flip",
+            "failover::unfenced_exit_tests::replay::negative_control_a_trace_whose_seal_is_the_generation_s_own_value_fails_the_replay_at_the_seal"
           ]
         },
         "inspect_cli": {

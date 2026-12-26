@@ -154,6 +154,23 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
 }
 
 #[test]
+fn the_service_s_configuration_holds_no_release_of_the_unfenced_exit_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("unfenced-exit");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().unfenced_exit, None);
+    for value in [json!(true), json!("released"), json!({})] {
+        let error = refusal(&scratch, |config| config["unfenced_exit"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            message.contains("unknown field `unfenced_exit`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn an_unknown_directory_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-directory");
     let path = scratch.config(|_| {});

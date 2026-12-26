@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 6] = [
+const CITED: [(&str, &str, &str); 15] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -598,6 +598,51 @@ const CITED: [(&str, &str, &str); 6] = [
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-leave-before-starting",
         "violation startingFirst",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-skips-seal",
+        "violation ServesOwnVolume",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-below-next-generation",
+        "violation ServesOwnVolume",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-ignores-version",
+        "violation ackedOnPage",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-seal-drops-entries",
+        "violation ackedOnPage",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-ignores-fence",
+        "violation exitNeedsUnfenced",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-admits-first-generation",
+        "violation HostLossCreatesNothing",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-ignores-living-owner",
+        "violation exitNeedsLoss",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-flip-ignores-version",
+        "violation exitReplacesRead",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
+        "violation exitNeedsUnfenced",
     ),
     (
         "mint-single-reach-tenure-model",
@@ -658,7 +703,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
             let named = |record: &Value| text(get(record, "id")) == id;
             records.iter().position(named).expect("a cited record")
         };
-        let (starting, mint) = (at(CITED[0].0), at(CITED[5].0));
+        let (starting, mint) = (at(CITED[0].0), at(CITED[14].0));
         edit(records, starting, mint);
         planted
     };
@@ -677,13 +722,13 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         };
         record.insert("controls", Value::Array(placed));
     };
-    let cites = |control: &Value| text(get(control, "test")) == CITED[5].1;
+    let cites = |control: &Value| text(get(control, "test")) == CITED[14].1;
     let lost = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted(CITED[..5].to_vec());
+    let fewer = sorted(CITED[..14].to_vec());
     assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
@@ -691,7 +736,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.extend(again);
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&repeated).len(), 7);
+    assert_eq!(unrecorded_citations(&repeated).len(), 16);
     let exchanged = edited(&|records, starting, mint| {
         let mut held = controls(&mut records[mint]);
         let at = held.iter().position(cites).expect("the mint's citation");
@@ -702,7 +747,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         placed(&mut records[starting], held);
     });
     let moved = sorted(unrecorded_citations(&exchanged));
-    assert_eq!(moved.len(), 6);
+    assert_eq!(moved.len(), 15);
     assert_ne!(moved, stated);
     let swapped = edited(&|records, starting, _| {
         let mut held = controls(&mut records[starting]);

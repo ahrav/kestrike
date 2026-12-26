@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-decision-and-receipt-successor-rule-verified-receipt-cause",
+  "kind": "contract-change",
+  "changed": "The transition and invariant of loss-decision-and-receipt-successor-rule-verified take the receipt's cause and the decision loss::unfenced into the proofs. A receipt states why it was started: Loss, or OwnerLostUnfenced with the owner the loop read lost, its attempt counter and the run of generations in a row that such a receipt replaced. Receipt::succeeds now keeps the cause within a generation and admits a receipt of a later generation with the second cause only over a receipt of the generation right below it that records a created volume, at a run one above that receipt's, a loss counting as run 0. The harness's receipts carry either cause with any owner, attempt counter and run, and the reference rule restated in failover/loss_kani.rs holds both clauses beside its earlier rules. A second harness, an_exit_follows_only_a_lost_owner_of_an_unserved_shared_record, compares loss::unfenced with a restated predicate over any shard record, the four values of the owner's evidence and either value of the hold. loss::decide and its proof are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-decision-and-receipt-successor-rule-verified",
+    "reason": "The invariant states the two clauses of the successor rule in \"and its cause\" and in \"a receipt of a later generation with the owner-lost cause follows only a receipt of the generation right below it\", and the decision in the sentence that begins \"unfenced returns Retain\". Both harnesses ran once on aarch64 under Kani 0.68.0 with the lane's CBMC argument: the receipt proof held 948 checks with four unreachable and satisfied 13 of 13 covers, two of them new, an admitted receipt of a later generation at run 2 and a refused receipt of a later generation; the decision proof held 708 checks with four unreachable and satisfied 5 of 5 covers. The kani-compare lane found both equal with and without the argument over 1,674 checks. verification/kani/expected.json takes the receipt proof's 13 covers and the new harness in singles, unreachable, compared and pr."
+  }
+}
