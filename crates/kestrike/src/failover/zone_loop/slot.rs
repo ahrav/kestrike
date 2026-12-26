@@ -28,6 +28,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
+use crate::failover::zone_loop::silent::owner_serves;
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -96,6 +97,12 @@ impl Slots {
             let settles = enrolling && verdict == Verdict::Wait(Settling);
             clock.waited |= settles || matches!(verdict, Verdict::Wait(Budget | Overrun));
             clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
+        }
+    }
+
+    pub(super) fn overran(&mut self) {
+        for clock in self.clocks.values_mut() {
+            clock.waited = true;
         }
     }
 
@@ -404,8 +411,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = now_us;
             }
             let short = clock.reached == Reached::Enrolled && record.standby.is_some();
-            let sick =
-                report(owner).and_then(|report| report.host.health) == Some(Health::Unhealthy);
+            let sick = report(owner).and_then(|report| report.host.health)
+                == Some(Health::Unhealthy)
+                && !owner_serves(records);
             let named = record.standby.and_then(report);
             let stands = match short {
                 true => sick && !waits_on(named, record.shard, record.active),

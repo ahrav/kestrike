@@ -1052,7 +1052,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
-        let (surveyed_us, started_us) = self.admits(survey, now_us)?;
+        let admitted = self.admits(survey, now_us);
+        if admitted == Err(Discard::Overrun) {
+            self.survey.slots.overran();
+        }
+        let (surveyed_us, started_us) = admitted?;
         self.actuated = survey.status().tick;
         self.page_zero.clear();
         let surveyed = (self.actuated, surveyed_us);
