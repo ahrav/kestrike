@@ -93,7 +93,7 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// Holds the fetch and the upload retry interval to at least one microsecond each, the fetch interval first. Each core sets a request's next retry a multiple of its interval behind the time at which it sets it, so under an interval of zero each poll finds the retry due again with no time passed: a GET whose START has not come would spend its resends in consecutive polls and end, ahead of its deadline, as one whose owner does not answer, and an upload whose reply has not come would spend its resends the same way and end `Unknown`. The check sets no upper end and reads no other field, `bootstrap_retry_us` among them: the request driver's session policy holds that interval above zero, and a client built without the driver takes it as given. [`Client::initialize`] runs it ahead of every other check.
+    /// Holds the fetch and the upload retry interval to at least one microsecond each, the fetch interval first. Each core sets a request's next retry a multiple of its interval behind the time at which it sets it, so an interval of zero removes the wait and each poll finds the retry due again with no time passed: an unanswered GET, or an upload whose control sends are taken and unanswered, can then exhaust its retries in consecutive polls ahead of its deadline, the GET ending as one whose owner does not answer and the upload `Unknown`. The check sets no upper end and reads no other field, `bootstrap_retry_us` among them: the request driver's session policy holds that interval above zero, and a client built without the driver takes it as given. [`Client::initialize`] runs it ahead of every other check.
     ///
     /// # Errors
     ///
