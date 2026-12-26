@@ -1167,6 +1167,7 @@ fn a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host() {
     let mut replayed = gate.clone();
     let added = replayed.rebuild([forgotten], [], None, world.now_us);
     assert_eq!(added, Ok(()));
+    assert!(replayed.unreleased().any(|row| row.id == forgotten.id));
     let retry = Action {
         id: retry_identity(returned.id, 1),
         retry: 1,

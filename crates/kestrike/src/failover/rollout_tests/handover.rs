@@ -1419,7 +1419,7 @@ fn a_row_that_a_later_rebuild_restores_waits_out_the_spacing_of_a_live_admission
 fn a_row_that_a_second_rebuild_restores_waits_out_the_spacing_of_a_row_of_the_first_at_its_clock_reading()
  {
     let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
-    for apart_us in [0, 1] {
+    for (apart_us, owing) in [(0, true), (1, true), (0, false), (1, false)] {
         let mut world = World::new();
         let first_us = world.now_us;
         let mut gate = Gate::new(spaced);
@@ -1428,21 +1428,26 @@ fn a_row_that_a_second_rebuild_restores_waits_out_the_spacing_of_a_row_of_the_fi
         world.now_us += apart_us;
         let second = logged_transfer(&world, 9, 5);
         assert_eq!(gate.rebuild([second], [], None, world.now_us), Ok(()));
-        resumed_in_place(&mut world, &first, first.id);
-        let abandon = Command::Abandon { id: first.id };
-        let ended = gate.tick(&world.observation(), vec![abandon]);
-        assert_eq!(ended.decisions, [Decision::Accepted]);
-        assert_eq!(ended.abandoned, []);
+        let (ended, read, from_us) = match owing {
+            true => (first, second, first_us),
+            false => (second, first, first_us + apart_us),
+        };
+        resumed_in_place(&mut world, &ended, ended.id);
+        let abandon = Command::Abandon { id: ended.id };
+        let decided = gate.tick(&world.observation(), vec![abandon]);
+        assert_eq!(decided.decisions, [Decision::Accepted]);
+        assert_eq!(decided.abandoned, []);
         for (behind_us, expected) in [
             (apart_us + 1, Err(Reason::Spacing)),
             (999, Err(Reason::Spacing)),
             (1_000, Ok(())),
         ] {
-            world.now_us = first_us + behind_us;
+            world.now_us = from_us + behind_us;
             assert_eq!(
-                gate.deliverable(second.id, &world.observation()),
+                gate.deliverable(read.id, &world.observation()),
                 expected,
-                "{behind_us} us behind the first rebuild, the second {apart_us} us behind it"
+                "{behind_us} us behind the other row, the second rebuild {apart_us} us behind the first, \
+                 the owing row read {owing}"
             );
         }
     }

@@ -2649,20 +2649,28 @@ fn a_start_that_renews_the_held_wave_behind_a_resume_leaves_the_noted_owner_chan
     assert_eq!(taken, Ok(()));
     let later = renewal(A, release(1, NEW), 1);
     let mut renewing = writer.clone();
+    let canary = installed.admitted[0].id;
     let gates = [
-        ("the gate that noted the change", &mut writer, &held),
+        (
+            "the gate that noted the change",
+            &mut writer,
+            &held,
+            1_000_000_000,
+        ),
         (
             "that gate under a renewal with a later end",
             &mut renewing,
             &later,
+            1_000_000_001,
         ),
         (
             "its successor, on which the wave lapsed",
             &mut successor,
             &held,
+            1_000_000_000,
         ),
     ];
-    for (name, gate, renewal) in gates {
+    for (name, gate, renewal, end) in gates {
         let mut world = world.clone();
         let decided = tick(gate, &mut world, vec![Command::Resume, renewal.clone()]);
         assert_eq!(
@@ -2670,6 +2678,13 @@ fn a_start_that_renews_the_held_wave_behind_a_resume_leaves_the_noted_owner_chan
             (TAKEOVER, vec![Decision::Accepted; 2], 0),
             "{name}"
         );
+        let installed = gate.installed().map(|(_, granted)| granted.until_us);
+        assert_eq!(installed, Some(end), "{name}");
+        world.later(1);
+        let resumed = tick(gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted], "{name}");
+        let delivery = gate.deliverable(canary, &world.observation());
+        assert_eq!(delivery, Ok(()), "{name}: the wave is current");
     }
 }
 
