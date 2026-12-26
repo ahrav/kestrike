@@ -5062,6 +5062,48 @@ fn a_release_installed_again_past_a_replaced_row_of_a_forgotten_retry_waits_on_i
     );
 }
 
+#[test]
+fn a_successor_keeps_a_replaced_row_whose_forgotten_retry_s_identity_a_verified_handoff_took() {
+    let mut world = World::new();
+    let mut gate = gate_with(2, 2);
+    let parent = tick(&mut gate, &mut world, vec![only_color_a(1)]).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(parent.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, parent.shard));
+    world.later(20);
+    world.complete(&retry);
+    run_to_done(&mut gate, &mut world, only_color_a(1));
+    run_to_done(&mut gate, &mut world, only_color_a(2));
+    world.later(20);
+    let record = world.records[&shard(3)];
+    let under_the_retry_s_id = Command::Handoff {
+        id: retry.id,
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    let moved = tick(&mut gate, &mut world, vec![under_the_retry_s_id]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(3, 3)],
+        "the gate forgot the retry, and its identity is free"
+    );
+    world.later(20);
+    world.complete(&moved[0]);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0, "the handoff verified");
+    assert_eq!(gate.handover().replaced(), [parent]);
+    let taken = super::handover::successor(&gate, &world);
+    assert_eq!(
+        taken.handover().replaced(),
+        [parent],
+        "the verified handoff is no retry of the replaced restart, so that row travels"
+    );
+}
+
 /// Among the wave's candidates the hosts that hold an action of the installed release come first. A replaced row
 /// whose retry the gate forgot is an action of no release: release 1 installed again admits host 1's shard first,
 /// in host order, though host 2 holds the replaced row of its earlier install.
@@ -6342,6 +6384,7 @@ fn second_restart_between_basic_and_full_evidence(spacing_us: u64) -> (World, Ga
     let mut gate =
         Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, spacing_us, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
+    world.later(spacing_us);
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20 + spacing_us);
     world.complete(&first.admitted[0]);
