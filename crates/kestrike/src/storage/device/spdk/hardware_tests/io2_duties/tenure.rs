@@ -120,8 +120,9 @@ thread_local! {
 }
 
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
-/// commands as, and its limits. It also answers for the rig ahead of the driver. The limits, and the rig's arena and
-/// planner, are one value for the life of each: the tenure reads them again behind its checks.
+/// commands as, and its limits. It also answers for the rig ahead of the driver. The pair and the limits, and the rig's
+/// arena and planner, are one value for the life of each: the tenure's checks rest on that, and it reads them again
+/// behind its checks.
 pub(super) trait Adapter<'a, R: CellRig<'a>> {
     type Disk: Disk;
 
