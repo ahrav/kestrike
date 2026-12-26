@@ -18,13 +18,15 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use kept_threads::{Kept, forget_payload};
 use sha2::{Digest, Sha256};
 
 use super::super::containment::{FRAME, read_frame};
 use super::{
-    Completion, Handle, HeldDirectory, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN,
-    Taken, Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
+    Completion, Handle, HeldDirectory, Outcome, Record, Refused, Submitted, TOLD, TURN, Taken,
+    Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
 };
+use crate::net::driver::Refusal;
 
 #[cfg(test)]
 thread_local! {
@@ -310,7 +312,7 @@ fn settled(
         };
         let unstarted = match &ended {
             Ok(completion) => completion.outcome() == Outcome::OwnerUnavailable,
-            Err(cause) => *cause == Refusal::Busy,
+            Err(cause) => *cause == crate::net::driver::Refusal::Busy,
         };
         let again_us = u64::try_from(AGAIN.as_micros()).unwrap_or(u64::MAX);
         if !unstarted || handle.now_us().saturating_add(again_us) >= deadline_us {
@@ -935,7 +937,10 @@ fn pinned(held: &HeldDirectory, trusted: Trusted) -> std::io::Result<File> {
     Ok(pinned)
 }
 
-/// A connection to the socket `pinned` holds, through that descriptor, made by `until`: the socket reached is the entry that was read, whatever stands at its name by then. A stream socket's connect has no bound of its own and waits where the listener's queue is full, so it runs on a thread of its own, which holds the pin for it, and this call waits for what is left of the bound. A connect that comes behind the bound is dropped with its thread.
+/// The handles of the connect threads of [`dialed`], each kept from its thread's start. A later dial joins a handle here once its thread has finished, which waits for that thread's exit alone, and no handle here is dropped: no connect thread is detached while it may be exiting, and none is joined while it stands inside its connect. A process that exits with the handle of an ended connect thread still here has detached nothing and joined nothing inside a connect: that is the state this list keeps, though a thread sanitizer names such a thread leaked.
+static CONNECTS: Kept<()> = Kept::new();
+
+/// A connection to the socket `pinned` holds, through that descriptor, made by `until`: the socket reached is the entry that was read, whatever stands at its name by then. A stream socket's connect has no bound of its own and waits where the listener's queue is full, so it runs on a thread of its own, which holds the pin for it, and this call waits for what is left of the bound. A connect that comes behind the bound is left to its thread, which drops the pin and what the connect gave where this call's end of the channel is gone. The thread's handle goes to [`CONNECTS`] at the thread's start and is never dropped: the thread is left running where it has not returned by the bound, and is not joined while it runs.
 ///
 /// # Errors
 ///
@@ -948,22 +953,27 @@ fn dialed(pinned: File, until: Instant) -> std::io::Result<UnixStream> {
         drop(pinned);
         let _ = made.send(connected);
     };
+    // The connect threads of earlier dials that have finished are joined: each join waits for its thread's exit alone.
+    CONNECTS.join_finished(forget_payload);
     // A thread the system refuses fails the word, with a line that names the thread.
     let unstarted = |error| std::io::Error::other(format!("the connect's thread: {error}"));
-    std::thread::Builder::new()
+    let connecting = std::thread::Builder::new()
         .spawn(connect)
         .map_err(unstarted)?;
+    // The handle is kept from the thread's start, whatever the thread has done by now.
+    CONNECTS.keep([connecting]);
     let left = until.saturating_duration_since(Instant::now());
     let timed_out = |_| Err(std::io::ErrorKind::TimedOut.into());
     awaited.recv_timeout(left).unwrap_or_else(timed_out)
 }
 
-/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The whole exchange has one bound, `wait` from this call: the connect, the request's line and the reply each take what is left of it, so a service that accepts nothing, takes no line or sends no whole reply ends the call as timed out. A connect that comes behind the bound is dropped with its thread and writes nothing to the entry.
+/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The whole exchange has one bound, `wait` from this call: the connect, the request's line and the reply each take what is left of it, so a service that accepts nothing, takes no line or sends no whole reply ends the call as timed out. A connect that comes behind the bound is dropped unused and writes nothing to the entry.
 ///
 /// # Errors
 ///
 /// Why no reply was read, as a line for the error stream: no service listens, the entry is none a served start binds, the request did not go out, or no whole frame came back in time.
 pub(crate) fn asked(
+    held: &HeldDirectory,
     state: &Path,
     trusted: Trusted,
     line: &str,
@@ -972,8 +982,7 @@ pub(crate) fn asked(
     let socket = state.join(SOCKET);
     let unreached = |error: std::io::Error| format!("{socket:?}: {error}");
     let until = Instant::now() + wait;
-    let held = HeldDirectory::open(state).map_err(|error| format!("{state:?}: {error}"))?;
-    let pinned = pinned(&held, trusted).map_err(unreached)?;
+    let pinned = pinned(held, trusted).map_err(unreached)?;
     let stream = dialed(pinned, until).map_err(unreached)?;
     let line = format!("{line}\n");
     let sent = Within(&stream, until).write_all(line.as_bytes());

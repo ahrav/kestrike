@@ -367,6 +367,8 @@ pub(crate) fn elsewhere(
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes. A block whose every byte is zero reads `Blank`.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
+    #[cfg(test)]
+    PROBES.set(PROBES.get() + 1);
     let sealed = area.block_write() == BlockWrite::Sealed;
     if wide
         && sealed
@@ -430,7 +432,7 @@ pub(crate) enum Decision {
         session: u64,
         first: Slot,
     },
-    /// Both slots decode `Invalid`: only an explicit format writes to them.
+    /// [`validate`] returned `Ok(None)`: each slot decodes `Invalid` or `Blank`.
     Unformatted,
     /// The bootstrap ends with this refusal and writes nothing.
     Refused(MetadataOutcome),
@@ -587,6 +589,7 @@ pub(crate) enum Plant {
 #[cfg(test)]
 thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+    pub(crate) static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -602,7 +605,7 @@ pub(crate) fn ordinal(root: Option<&Root>) -> Option<(u64, u64)> {
 /// A root pair that passed [`validate`]: the shared format ID and optional valid roots for slots A and B.
 pub(crate) type Validated<'p> = (FormatId, Option<&'p Root>, Option<&'p Root>);
 
-/// Validates the probes of slots A and B: returns the shared format ID with each slot's valid root, or `Ok(None)` when both slots decode `Invalid`; [`decide`] then refuses a valid root at or above the session.
+/// Validates the probes of slots A and B: returns the shared format ID with each slot's valid root, or `Ok(None)` when each slot decodes `Invalid` or `Blank`; [`decide`] then refuses a valid root at or above the session.
 ///
 /// # Errors
 ///
