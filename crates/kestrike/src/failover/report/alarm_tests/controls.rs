@@ -711,6 +711,14 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The first report uses the absent-pair count at index 0; each later report uses the count at index 1.
+pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -815,7 +823,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 80] = [
+    let rows: [(&'static str, Build); 81] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1301,6 +1309,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = metadata_unsupported().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("absent_pair", |row, f| {
+            let counts = absent_pair().pick(f);
+            entries(span(row), |at, e| {
+                e.absent_pairs = Some(counts[(at as usize).min(1)])
             })
         }),
     ];

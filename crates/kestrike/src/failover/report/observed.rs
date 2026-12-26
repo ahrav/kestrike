@@ -11,6 +11,7 @@ use super::{
 };
 use crate::failover::attachments::Mismatch;
 use crate::storage::checkpoint::UnitDamage;
+use crate::storage::portable::{Absent, AbsentCounts};
 use crate::storage::store::{Alarm, Tallied, Tally};
 use crate::storage::{
     HoldState, RecoveryPhase, RecoveryReport, RegistrantJudgment, SuffixBacklog, VolumeReport,
@@ -228,6 +229,35 @@ impl RecoveryTimes {
 /// key with an equal fingerprint, and such a collision counts as one.
 pub fn read_defects(reads: &VolumeReport) -> u64 {
     reads.header_mismatch.saturating_add(reads.chunk_mismatch)
+}
+
+const fn of_the_clock(cause: Absent) -> bool {
+    match cause {
+        Absent::Untrusted
+        | Absent::WidthExceeded
+        | Absent::EarliestZero
+        | Absent::MonotonicUnavailable
+        | Absent::Overflow => true,
+        Absent::LiveDeadlinePassed => false,
+    }
+}
+
+/// Every cause of an absent pair, in [`Absent`]'s order.
+const CAUSES: [Absent; Absent::Overflow as usize + 1] = [
+    Absent::Untrusted,
+    Absent::WidthExceeded,
+    Absent::EarliestZero,
+    Absent::MonotonicUnavailable,
+    Absent::LiveDeadlinePassed,
+    Absent::Overflow,
+];
+
+/// `absent_pairs` counts clock-related portable expiry pair omissions, saturating at `u64::MAX`.
+pub fn absent_pairs(absent: &AbsentCounts) -> u64 {
+    CAUSES
+        .into_iter()
+        .filter(|cause| of_the_clock(*cause))
+        .fold(0, |sum, cause| sum.saturating_add(absent.of(cause)))
 }
 
 #[cfg(test)]
