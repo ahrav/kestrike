@@ -2092,13 +2092,13 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
 
 const OTHER_FORMAT_REFUSAL: &str = "kestrike-soak: mappings: OtherVersion { record: 3, build: 4 }\n\
      kestrike-soak: remedy: the record holds mappings format 3 in its format= line, and this build \
-     reads and writes format 4 alone; this line clears no release and no bind: step 9 of RB-wave \
-     states when a host crosses and when it is withheld, a host on which a hosted client ran on this \
-     boot and a host whose record names a network interface among them; within that step the build \
-     that wrote the record releases it, as that build's kestrike-bind --release with the --state-dir \
-     and each --other-state-dir of its bind, and this build binds again behind that release; where \
-     what wrote the record cannot be confirmed, release nothing and escalate with this output to the \
-     owner of the host's bindings\n";
+     reads and writes format 4 alone; this line clears no release and no bind: run no reset and take no \
+     other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
+     withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
+     interface among them; within that step the build that wrote the record releases it, as that \
+     build's kestrike-bind --release with the --state-dir and each --other-state-dir of its bind, and \
+     this build binds again behind that release; where what wrote the record cannot be confirmed, \
+     release nothing and escalate with this output to the owner of the host's bindings\n";
 
 #[test]
 fn the_device_acceptance_mode_refuses_a_record_of_another_format_as_the_soak_run_does() {

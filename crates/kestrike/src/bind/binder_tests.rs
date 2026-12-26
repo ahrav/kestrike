@@ -7603,6 +7603,63 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
 
+#[test]
+fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_listings_and_moves_keep()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let digest = "ab".repeat(32);
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n".to_vec();
+    let cut = b"format=4\ninstance=cut".to_vec();
+    let kept: Vec<(String, Vec<u8>)> = vec![
+        ("mappings.tmp.legacy".to_owned(), earlier.clone()),
+        ("authority.tmp.legacy".to_owned(), earlier.clone()),
+        (
+            format!("authority-refused-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        (
+            format!("authority-unconfirmed-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        ("mappings.tmp".to_owned(), cut),
+    ];
+    for (name, bytes) in &kept {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let own = dir.join("authority.tmp");
+    fs::write(&own, b"").unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reported,
+        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+    );
+    assert!(
+        !mappings_path(&dir).exists(),
+        "the release removes its record"
+    );
+    assert!(
+        !own.exists(),
+        "the sweep removes the build's own empty staging file"
+    );
+    for (name, bytes) in &kept {
+        assert_eq!(&fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    let mut expected: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+    expected.sort();
+    assert_eq!(names, expected);
+}
+
 const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
 fn boot_id(fixture: &Fixture, boot: &str) {

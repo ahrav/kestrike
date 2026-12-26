@@ -1050,14 +1050,16 @@ fn format_slip(named: Option<(u32, u32)>, arguments: &Arguments) -> Option<Slip>
     let Some((format, _)) = named else {
         return Slip::of(
             cause,
-            "leave each record in place, make no release and no bind over it with any build, and \
-             escalate with this output to the owner of the host's bindings: a record that holds no \
-             one format= line naming a format names no build that can take it",
+            "leave each record in place, make no release and no bind over it with any build, run \
+             no reset and take no other state directory to get past it, and escalate with this \
+             output to the owner of the host's bindings: a record that holds no one format= line \
+             naming a format names no build that can take it",
         );
     };
     let made = format!(
-        "this line clears no release and no bind: {CROSSING} states when the host crosses and when \
-         it is withheld, as on a boot on which a hosted client ran; within that step the release is \
+        "this line clears no release and no bind: run no reset and take no other state directory \
+         to get past it; {CROSSING} states when the host crosses and when it is withheld, as on a \
+         boot on which a hosted client ran; within that step the release is \
          the act of the build that wrote the record: a binding that a kestrike-bind build of \
          mappings format {format} made"
     );
@@ -3213,7 +3215,7 @@ mod tests {
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
         let version = || BindError::Mappings(MappingsError::Version);
         let first = "kestrike-bind: Mappings(Version)";
-        let escalate = "make no release and no bind over it with any build, and escalate with this output to the owner of the host's bindings";
+        let escalate = "make no release and no bind over it with any build, run no reset and take no other state directory to get past it, and escalate with this output to the owner of the host's bindings";
         let unnamed = "a record that holds no one format= line naming a format names no build that can take it";
         let own = bind_lines(&version(), &release_request(&[]), None);
         assert_slip(
@@ -3256,7 +3258,7 @@ mod tests {
         };
         let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })";
         let formats = "holds mappings format 3 in its format= line, and this build reads and writes format 4 alone";
-        let act = "this line clears no release and no bind: step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
+        let act = "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
         let hold = "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings";
         assert_slip(
             &bind_lines(&step(), &release_request(&[]), None),
