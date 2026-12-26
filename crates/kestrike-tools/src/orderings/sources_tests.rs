@@ -10060,6 +10060,14 @@ fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_exclud
     let unit = "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> () {\n    program::main()\n}\n";
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", unit)], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "a `main` that returns `()`");
+    let bare =
+        "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() {\n    program::main()\n}\n";
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", bare)], &[]);
+    assert_eq!(
+        stopped(&root, LEAF),
+        excluded,
+        "a `main` with no return type"
+    );
     let texts = "const TEXT: &str = include_str!(\"notes.txt\");\nconst BYTES: &[u8] = include_bytes!(\"notes.txt\");\n";
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[(GRANDCHILD, texts)], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "a reached file's texts");
@@ -10603,7 +10611,11 @@ type Rooted = (
 /// A `main` whose body names the module's `main` ahead of an empty brace group holds a struct
 /// literal and no call: a reader that takes any group for the call's arguments lifts the stop.
 /// Between the parameters of `main` and its body the shape holds a return type behind `->` or
-/// nothing: a reader that passes any words there lifts the stop for a `where` clause.
+/// nothing: a reader that passes any words there lifts the stop for a `where` clause. The
+/// return type is `()` or `std::process::ExitCode` and nothing more, and `main` takes no
+/// parameter: a reader that passes any words behind `->`, any group there or any parameter
+/// lifts the stop for a `where` clause behind `()`, for a type whose inner group holds a brace
+/// group, where an item can stand, and for a parameter under a `cfg`.
 #[test]
 fn a_binary_root_of_another_shape_keeps_its_stop() {
     let declared = "#[path = \"../../program/mod.rs\"]\nmod program;\n";
@@ -10735,6 +10747,30 @@ fn a_binary_root_of_another_shape_keeps_its_stop() {
             "a `where` clause where a return type may stand",
             root(format!(
                 "{declared}\nfn main() where u8: Copy {{\n    program::main()\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a `where` clause behind the unit return type",
+            root(format!(
+                "{declared}\nfn main() -> () where u8: Copy {{\n    program::main()\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a return type with a brace group inside another group",
+            root(format!(
+                "{declared}\nfn main() -> [u8; {{ 0 }}] {{\n    program::main()\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a parameter behind a `cfg` attribute",
+            root(format!(
+                "{declared}\nfn main(#[cfg(any())] spare: u8) -> std::process::ExitCode {{\n    program::main()\n}}\n"
             )),
             "bin/tool.rs:1",
             super::BINARY,
