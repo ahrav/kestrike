@@ -748,6 +748,11 @@ impl<'m> Scene<'_, 'm> {
         self.turn * ROUND_US
     }
 
+    /// Moves the next round to the first one at or after `time_us`, and never back.
+    fn turn_at(&mut self, time_us: u64) {
+        self.turn = self.turn.max(time_us.div_ceil(ROUND_US));
+    }
+
     /// One round as one controller round: the link's advance, which queues the scene's stray datagrams toward the driver, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds; behind them, where an uploader stands, its link's advance and its client's poll. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
     fn round(&mut self) -> Option<u64> {
         let (turn, now) = (self.turn, self.now());
@@ -2177,7 +2182,7 @@ fn an_invalidated_admitted_under_a_successor_session_completes_no_invalidate_of_
     );
 }
 
-/// The stated limit of that match: an epoch names a session inside one owner boot. The owner is ended and another started in its place, whose first session bears the epoch the first owner's first session bore, under another owner boot nonce, which the engine's admission holds the frame to. The INVALIDATED sealed under that session names the pending invalidate's request field, key and interval and bears an equal epoch, so it completes the invalidate: `Acknowledged`, by the endpoint, with nothing counted late. The tie across owner boots rests on that admission and on the client's request fields, which never repeat.
+/// The stated limit of that match: an epoch names a session inside one owner boot. The owner is ended and another started in its place, whose first session bears the epoch the first owner's first session bore, under another owner boot nonce, which the engine's admission holds the frame to. The INVALIDATED sealed under that session names the pending invalidate's request field, key and interval and bears an equal epoch, so it completes the invalidate: `Acknowledged`, by the endpoint, with nothing counted late. The tie across owner boots rests on an owner that answers only the INVALIDATEs it took, on that admission and on the client's request fields, which never repeat.
 #[test]
 fn an_invalidated_under_a_restarted_owner_s_session_of_an_equal_epoch_completes_the_invalidate() {
     assert_eq!(
@@ -3014,7 +3019,7 @@ fn an_outcome_the_engine_decides_inside_the_offers_is_written_in_that_turn() {
     an_outcome_decided_inside_the_offers_is_written_in_that_turn(true);
 }
 
-/// The pass that reads every operation's engine outcome once more, behind an INVALIDATE that stayed unsent, leaves an operation the engine has not decided as it stands: it supplies no fragment. The owner lets the driver's principal run two PUTs at once, and the link loses every PUT ACK, so the put that started first keeps its fragments in all four source slots, and the one admitted behind it, which stands ahead of it in entry order, waits for a slot. The caller cancels the slot holder and submits an invalidate while the transport refuses every send and the owner takes no turn. That turn's step reads the waiting put first, which finds no slot, and then cancels the holder, which frees all four; the offer of the INVALIDATE stays unsent, so the second pass runs over two undecided puts. Behind that turn the four slots are free: the waiting put took none in the second pass. The turn returns a time at most one interval of the engine's client on, which bounds the wait of a put whose slot a later put's cancel freed behind its refusal. The next turn, whose poll receives nothing, supplies its two fragments in its step.
+/// The pass that reads every operation's engine outcome once more, behind an INVALIDATE that stayed unsent, leaves an operation the engine has not decided as it stands: it supplies no fragment. The owner lets the driver's principal run two PUTs at once, and the link loses every PUT ACK, so the put that started first keeps its fragments in all four source slots, and the one admitted behind it, which stands ahead of it in entry order, waits for a slot. The caller cancels the slot holder and submits an invalidate while the transport refuses every send and the owner takes no turn. That turn's step reads the waiting put first, which finds no slot, and then cancels the holder, which frees all four; the offer of the INVALIDATE stays unsent, so the second pass runs over two undecided puts. Behind that turn the four slots are free: the waiting put took none in the second pass. The turn returns a time at most one interval of the engine's client on, here by the engine's own time, since the cancel's frame is due, and by the interval as well; either bounds the wait of a put whose slot a later put's cancel freed behind its refusal. The next turn, whose poll receives nothing, supplies its two fragments in its step.
 #[test]
 fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalidate() {
     let fragment = FRAGMENT_LEN as usize;
@@ -3080,7 +3085,7 @@ fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalid
         );
         assert!(
             next.is_some_and(|at| at <= now + 3_000),
-            "the unsent INVALIDATE, and the put whose slot the cancel behind it freed, wait at most one interval of the engine's client: {next:?}"
+            "the put whose slot the cancel behind it freed, and the unsent INVALIDATE, wait past the engine's retry interval and the client's: {next:?}"
         );
         assert_eq!(
             (slots(&scene), scene.net.borrow().pending(0)),
@@ -3144,7 +3149,7 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
     });
 }
 
-/// A turn returns the next time it has work: nothing while the driver is idle; the turn's own time while a cancelled get's request waits behind a transport that refuses its frames to retire, and while an INVALIDATE waits for that transport; and the operation's deadline once the INVALIDATE was sent and only the deadline can end it. The INVALIDATED of an owner that answers after that deadline names no pending invalidate and is counted.
+/// A turn returns the next time it has work: nothing while the driver is idle; the turn's own time while a cancelled get's request waits behind a transport that refuses its frames to retire; the turn's time plus the interval of the engine's client while an INVALIDATE alone waits for that transport; and the operation's deadline once the INVALIDATE was sent and only the deadline can end it. The INVALIDATED of an owner that answers after that deadline names no pending invalidate and is counted.
 #[test]
 fn a_turn_returns_the_next_time_it_has_work() {
     scene(0xDEAD, |mut scene| {

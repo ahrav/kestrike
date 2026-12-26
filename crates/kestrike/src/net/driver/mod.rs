@@ -7,7 +7,7 @@
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
-//! - An invalidate ends `Acknowledged` only on an INVALIDATED that names the request field its own engine call returned, with the key and the interval it sent, and that the engine admitted under the session that sent its INVALIDATE. ACKNOWLEDGED UNDER ITS SESSION: the owner answers an INVALIDATE under the session that carried it and drops an answer whose session ended first, so an INVALIDATED the engine admits under another session answers no INVALIDATE of this one, whatever request field, key and interval it names. The engine hands each INVALIDATED on with the epoch of the session that admitted it, the driver keeps the epoch of the session that sent each INVALIDATE, and the two must agree: an INVALIDATED of another epoch acknowledges nothing and counts as a late result. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch a session of its earlier boot bore. Across owner boots the tie rests on the engine's admission, which holds each frame to both boot nonces of the active session, and on the engine's request fields, which never repeat over the client's life.
+//! - An invalidate ends `Acknowledged` only on an INVALIDATED that names the request field its own engine call returned, with the key and the interval it sent, and that the engine admitted under the session that sent its INVALIDATE. ACKNOWLEDGED UNDER ITS SESSION: the owner answers an INVALIDATE under the session that carried it and drops an answer whose session ended first, so an INVALIDATED the engine admits under another session answers no INVALIDATE of this one, whatever request field, key and interval it names. The engine hands each INVALIDATED on with the epoch of the session that admitted it, the driver keeps the epoch of the session that sent each INVALIDATE, and the two must agree: an INVALIDATED of another epoch acknowledges nothing and counts as a late result. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch a session of its earlier boot bore. Across owner boots the tie rests on three things: the owner, which answers only an INVALIDATE it took under a session of its own; the engine's admission, which holds each frame to both boot nonces of the active session, so it admits no frame of an earlier boot; and the engine's request fields, which never repeat over the client's life, so no INVALIDATE a later boot took bears the field of an earlier one.
 //! - CONFIRM UNCHALLENGED, a premise apart from what ties an acknowledgment to its session: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Under it the engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so the driver sees each activation the engine accepted as a turn that began in another engine state and ended `Active`. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: a READY with the CHALLENGE behind it, which leaves the state outside `Active` at both ends, or the CHALLENGE with, behind it, the READY that echoes the number the engine took for its next CONFIRM, which leaves the state `Active` at both ends. The driver then sees no activation in that turn: it counts no generation and leaves the invalidates sent before that READY pending, to end `Failed` in the turn of the next activation it sees, else by their deadline or a cancel. The session generation counts the activations the driver saw, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the epoch its record carries, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
 //! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
 //! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of `policy::decide`, whose record it keeps for each peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and, under CONFIRM UNCHALLENGED, the turn whose poll takes that READY ends `Failed` each invalidate sent before it that the turn's step and its acknowledgments left pending. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
@@ -400,8 +400,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
         let (mut sent, mut unsent) = (false, false);
-        // THE INTERVAL'S TURN: the earliest time one interval of an endpoint's client behind this turn, over the waits that arm it.
-        let mut paced: Option<u64> = None;
+        // THE INTERVAL'S TURN: the least interval of an endpoint's client that a wait of this turn armed.
+        let mut armed_us: Option<u64> = None;
         let mut walk = Walk::default();
         while let Some(at) = self.read(&mut walk) {
             let Some((_, operation)) = self.operations.slot_mut(at) else {
@@ -419,8 +419,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             // A put whose next fragment waits for a source slot arms the interval of its endpoint's client. AN INTERVAL OF ZERO ARMS NOTHING: the put then keeps its deadline.
             if operation.starved() {
                 let interval_us = self.clients[endpoint].capacity_interval_us();
-                let at = (interval_us > 0).then(|| now_us.saturating_add(interval_us));
-                paced = paced.into_iter().chain(at).min();
+                let arms = (interval_us > 0).then_some(interval_us);
+                armed_us = armed_us.into_iter().chain(arms).min();
             }
             sent |= operation.invalidation().is_some();
             if operation.invalidation().is_none() {
@@ -513,11 +513,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                         self.stops.set(endpoint, room);
                                         break true;
                                     }
-                                    // An INVALIDATE the engine left unsent arms the interval of its endpoint's client, whatever left it unsent. Under an interval of zero that is this turn's own time.
+                                    // AN INVALIDATE THE ENGINE LEFT UNSENT arms the interval of its endpoint's client, whatever left it unsent; an interval of zero names this turn's own time. It may have ended its session, and the requests the session held with it, so the stops are lifted and the turn reads every operation once more.
                                     Offered::Unsent => {
                                         let interval_us = clients[endpoint].capacity_interval_us();
-                                        let at = now_us.saturating_add(interval_us);
-                                        paced = paced.into_iter().chain([at]).min();
+                                        armed_us = armed_us.into_iter().chain([interval_us]).min();
+                                        unsent = true;
+                                        self.stops.lift();
                                         break true;
                                     }
                                     Offered::Refused(shown) => Some(shown),
@@ -540,11 +541,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                             place = earlier.unwrap_or(place.max(saved) + 1);
                         }
                     };
-                    // AN OFFERED INVALIDATE LIFTS EVERY STOP. One the transport took ran the caller's transport inside this pass, which may have dropped a lease that an earlier client of its release board handed out, and so returned receive boxes; one left unsent may have ended its session, and the requests the session held with it.
-                    let (left, taken) = (operation.unsent(), operation.invalidation().is_some());
-                    unsent |= left;
+                    // AN OFFERED INVALIDATE LIFTS EVERY STOP. One the transport took ran the caller's transport inside this pass, which may have dropped a lease that an earlier client of its release board handed out, and so returned receive boxes; one the engine left unsent lifted them at its offer.
+                    let taken = operation.invalidation().is_some();
                     sent |= taken;
-                    if left || taken {
+                    if taken {
                         self.stops.lift();
                     }
                     waits
@@ -583,7 +583,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         (self.clients.iter())
             .filter_map(Client::next_deadline_us)
             .chain(more)
-            .chain(paced)
+            .chain(armed_us.map(|interval_us| now_us.saturating_add(interval_us)))
             // The engine names no turn at once for a HELLO that waits behind a send its poll's transport refused; the turn that opened does.
             .chain(opened.then_some(now_us))
             .chain(self.router.wake_us())

@@ -34,7 +34,7 @@ pub enum Outcome {
     Missing = 2,
     /// A put the owner published.
     Published = 3,
-    /// An invalidate whose request, key and interval the owner's INVALIDATED named, admitted under the session that sent it.
+    /// An invalidate whose request, key and interval the owner's INVALIDATED named, admitted under the epoch of the session that sent it.
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
@@ -523,10 +523,11 @@ impl Operation {
         let Request::Invalidate { low, high } = self.request else {
             return false;
         };
-        let under =
-            matches!(self.engine, Engine::Invalidate { epoch, .. } if epoch == invalidated.epoch);
-        self.invalidation() == Some(invalidated.request)
-            && under
+        let Engine::Invalidate { request, epoch } = self.engine else {
+            return false;
+        };
+        self.pending()
+            && (request, epoch) == (invalidated.request, invalidated.epoch)
             && (self.key, low, high) == (invalidated.key, invalidated.low, invalidated.high)
     }
 

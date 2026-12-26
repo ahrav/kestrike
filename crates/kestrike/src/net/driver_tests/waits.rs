@@ -3,7 +3,7 @@
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, and asserts its premise ahead of its claim: that the transport took no frame, that a device reference holds every source slot, that no datagram stands toward the driver. The interval is the lesser of the client's fetch and upload retry intervals, which the fixtures set to 3,000 microseconds each and three cases set apart.
 
 use crate::net::driver::{OperationId, Outcome, Request, SessionPolicy, Taken};
-use crate::net::frame::Kind;
+use crate::net::frame::{Header, Kind};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::link::{Faults, TxRelease};
 use crate::net::owner_tests::{key, payload};
@@ -11,7 +11,7 @@ use crate::net::requests::RequestId;
 use crate::net::rules::Message;
 
 use super::sessions::put_of;
-use super::{POLICY, ROUND_US, SIZES, Scene, Sizes, scene, scene_sized, slot_zero};
+use super::{POLICY, SIZES, Scene, Sizes, scene, scene_sized, slot_zero};
 
 /// The interval of the fixtures' client: its fetch and its upload retry interval, 3,000 microseconds each.
 const INTERVAL_US: u64 = 3_000;
@@ -29,11 +29,10 @@ fn no_send(failing: bool) -> Faults {
     }
 }
 
-/// The request field of the INVALIDATE that stands newest on the link toward the owner.
-fn invalidate_toward_owner(scene: &Scene<'_, '_>) -> Option<u64> {
+/// The header of the datagram that stands newest on the link toward the owner.
+fn toward_owner(scene: &Scene<'_, '_>) -> Option<Header> {
     let newest = scene.net.borrow().peek(1)?;
-    let header = Message::decode(0, 1, 0, &newest).header?;
-    (header.kind == Kind::Invalidate).then_some(header.request)
+    Message::decode(0, 1, 0, &newest).header
 }
 
 /// An INVALIDATE the engine left unsent is offered again one interval of the engine's client on. The owner takes no turn, so no datagram reaches the driver, and every send call toward it takes nothing, once by blocking and once by failing. The turn that offers the INVALIDATE leaves it unsent and returns its own time plus the interval. The link then takes sends again, which no datagram tells the driver, and the turn at the returned time sends the INVALIDATE under the second request field: the refused offer spent the first. Two more invalidates then wait behind a link that takes nothing again: the turn returns the deadline of the one that is due inside the interval, and the turn at that deadline, which ends that one `Expired` and the other by its cancel, returns the deadline of the sent invalidate alone. A driver that asks for a turn at once behind each unsent INVALIDATE returns its own time in the first of these turns.
@@ -64,14 +63,12 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
             scene.net.borrow_mut().set_faults(1, Faults::default());
             let toward_driver = scene.net.borrow().pending(0);
             assert_eq!(toward_driver, 0, "premise: no datagram tells the driver");
-            scene.turn = hinted / ROUND_US;
+            scene.turn_at(hinted);
             scene.round();
+            let sent = toward_owner(&scene).map(|header| (header.kind, header.request));
             assert_eq!(
-                (
-                    scene.driver.admitted_us(id),
-                    invalidate_toward_owner(&scene)
-                ),
-                (Some(hinted), Some(2)),
+                (scene.driver.admitted_us(id), sent),
+                (Some(hinted), Some((Kind::Invalidate, 2))),
                 "the hinted turn sends the INVALIDATE, behind the request field the refused offer spent"
             );
             // AN EARLIER DEADLINE OR A CANCEL WINS.
@@ -84,7 +81,7 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
                 scene.cancel(cancelled),
                 "an unsent invalidate takes its cancel"
             );
-            scene.turn = due / ROUND_US;
+            scene.turn_at(due);
             let next = scene.round();
             let ended = [short, cancelled].map(|id| match scene.take(id) {
                 Taken::Done(terminal) => Some(terminal.outcome),
@@ -106,6 +103,30 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
     }
 }
 
+/// AN INTERVAL OF ZERO ARMS NOTHING for an unsent INVALIDATE either: the turn names its own time. The client's upload retry interval is zero, which makes its interval zero, and every send call toward the owner would block. A driver that names no time for an unsent INVALIDATE under an interval of zero returns the invalidate's deadline.
+#[test]
+fn under_an_interval_of_zero_an_unsent_invalidate_asks_for_the_next_turn_at_once() {
+    let sizes = Sizes {
+        retries: Some((3_000, 0)),
+        ..SIZES
+    };
+    scene_sized(0x1DB, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        scene.round();
+        scene.net.borrow_mut().set_faults(1, no_send(false));
+        let id = scene.submit(key(1), ASKED, &[], 40_000);
+        let now = scene.now();
+        let next = scene.round();
+        let unsent = scene.driver.admitted_us(id).is_none();
+        assert!(unsent, "premise: the INVALIDATE waits unsent");
+        assert_eq!(next, Some(now));
+        assert!(scene.cancel(id), "a pending invalidate takes its cancel");
+        assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+        scene.drain();
+    });
+}
+
 /// The source slots that hold a fragment, and those of them a device reference holds.
 fn held(scene: &Scene<'_, '_>) -> (usize, usize) {
     let sources = scene.driver.client().sources();
@@ -114,26 +135,34 @@ fn held(scene: &Scene<'_, '_>) -> (usize, usize) {
     (pieces.count(), lent.count())
 }
 
-/// A put of eight fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. Ahead of the owner's first answer the put stands ahead of its grant, and the turn then returns the engine's own time, which lies more than the client's interval out: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
+/// A put of five fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. On the way the owner answers the BEGIN and then takes no turn for one round: the engine holds the put's lengths and refuses its first fragment as not ready, ahead of the owner's grant, and that turn returns the engine's own time, which lies more than the client's interval out: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
 fn with_a_put_that_waits_for_a_source_slot(
     sizes: Sizes,
     wait_us: u64,
     body: impl FnOnce(&mut Scene<'_, '_>, u64),
 ) {
-    let (asked, bytes) = put_of(8 * FRAGMENT_LEN as usize, 7);
+    let (asked, bytes) = put_of(5 * FRAGMENT_LEN as usize, 7);
     scene_sized(0x1D8, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
-        scene.silent = true;
         let deadline_us = scene.now() + wait_us;
         let id = scene.submit(key(2), asked, &bytes, wait_us);
-        scene.round();
+        for _ in 0..3 {
+            scene.round();
+        }
+        scene.silent = true;
         let now = scene.now();
         let next = scene.round();
         let (own, interval) = {
             let client = scene.driver.client();
             (client.next_deadline_us(), client.capacity_interval_us())
         };
+        let prepared = toward_owner(&scene).map(|header| header.kind);
+        assert_eq!(
+            prepared,
+            Some(Kind::PutPrepare),
+            "premise: the engine took the put's lengths, and the owner has granted nothing"
+        );
         assert!(
             next == own && next.is_some_and(|at| at > now + interval),
             "a put ahead of its grant returned {next:?} at {now}, beside the engine's own {own:?}"
@@ -168,7 +197,7 @@ fn with_a_put_that_waits_for_a_source_slot(
     });
 }
 
-/// A put whose next fragment waits for a source slot is supplied within the lesser retry interval of its client. The client's fetch retry interval is 1,000 microseconds and its upload retry interval 3,000, so the engine's own upload timer names times up to 3,000 microseconds out. With every source slot under a device reference, each of 40 turns returns a time at most 1,000 microseconds behind its own. The link then returns one reference, with no datagram, behind a turn, and the turn at the time that turn returned supplies the put's next fragment into the returned slot. A driver that leaves such a put to the engine's timer and its deadline returns a later time in the first of the 40 turns that stands more than 1,000 microseconds ahead of the engine's next resend.
+/// A put whose next fragment waits for a source slot is supplied within the lesser retry interval of its client. The client's fetch retry interval is 1,000 microseconds and its upload retry interval 3,000, so the engine's own upload timer names times up to 3,000 microseconds out. With every source slot under a device reference, each of 40 turns returns the earlier of the engine's own time and its time plus 1,000 microseconds. The link then returns one reference, with no datagram, behind a turn, and the turn at the time that turn returned supplies the put's last fragment into the returned slot. The put then waits for no slot, and each turn that the engine's own time stands more than the interval behind returns that time. A driver that leaves such a put to the engine's timer and its deadline returns a later time in the first of the 40 turns, one that asks for each next turn at once an earlier time, and one that keeps the wait behind the supply an earlier time in the last turns.
 #[test]
 fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_its_client() {
     let sizes = Sizes {
@@ -176,23 +205,43 @@ fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_i
         ..SIZES
     };
     with_a_put_that_waits_for_a_source_slot(sizes, 400_000, |scene, _| {
+        // A turn's time, the time it returned and the engine's own time behind it.
+        let turn = |scene: &mut Scene<'_, '_>| {
+            let (now, next) = (scene.now(), scene.round());
+            (now, next, scene.driver.client().next_deadline_us())
+        };
+        let mut far = 0;
         for _ in 0..40 {
-            let now = scene.now();
-            let next = scene.round();
-            assert!(
-                next.is_some_and(|at| at <= now + 1_000),
-                "a put that waits for a source slot returned {next:?} at {now}"
-            );
+            let (now, next, own) = turn(scene);
+            let paced = own.into_iter().chain([now + 1_000]).min();
+            assert_eq!(next, paced, "a put that waits for a source slot, at {now}");
+            far += u32::from(paced != own);
         }
+        assert!(
+            far > 0,
+            "premise: a turn stood more than the interval ahead of the engine's own time"
+        );
         assert_eq!(held(scene), (4, 4), "premise: the put waited throughout");
         let hinted = scene.round().expect("a pending put names a turn");
         scene.net.borrow_mut().return_tx(0);
-        scene.turn = scene.turn.max(hinted.div_ceil(ROUND_US));
+        scene.turn_at(hinted);
         scene.round();
         assert_eq!(
             held(scene),
             (4, 3),
-            "the hinted turn supplied the next fragment into the slot whose reference returned"
+            "the hinted turn supplied the last fragment into the slot whose reference returned"
+        );
+        let mut alone = 0;
+        for _ in 0..40 {
+            let (now, next, own) = turn(scene);
+            if own.is_some_and(|at| at > now + 1_000) {
+                assert_eq!(next, own, "a put that waits for no slot, at {now}");
+                alone += 1;
+            }
+        }
+        assert!(
+            alone > 0,
+            "premise: the engine's own time stood more than the interval out"
         );
     });
 }
@@ -217,7 +266,7 @@ fn under_an_interval_of_zero_a_put_without_a_source_slot_keeps_its_deadline() {
     });
 }
 
-/// A GET GAINS NO WAKE: one refused for receive room changes no time a turn returns, and is admitted in the turn in which a request that reserved the boxes ends. The client's upload retry interval is 1,000 microseconds and its fetch retry interval 3,000, so its interval lies inside the time the gets' own retries name. Four gets of one stored key in flight hold the client's 16 receive boxes beside an owner that takes no turn. The turn behind a fifth get, which the engine refuses for receive room, returns the time the turn before it returned, more than the interval out. The owner then answers. THE PREMISE holds behind every turn from there on, each of which may copy fragments: the engine's reserved boxes are the initial grants, four boxes each, of the gets the engine holds, so no lease outlives the step that took it. The fifth get is admitted in the turn that ends the first of the four by the owner's reply. A driver that arms its interval for the waiting get returns a time 1,000 microseconds out in its turn; one that keeps a lease past its step, or offers ahead of its step, breaks the premise or admits the fifth a turn late.
+/// A GET GAINS NO WAKE: one refused for receive room changes no time a turn returns, and is admitted in the turn in which a request that reserved the boxes ends. The client's upload retry interval is 1,000 microseconds and its fetch retry interval 3,000, so its interval lies inside the time the gets' own retries name. Four gets of one stored key in flight hold the client's 16 receive boxes beside an owner that takes no turn. The turn behind a fifth get, which the engine refuses for receive room, returns the time the turn before it returned, more than the interval out. The owner then answers. THE PREMISE holds behind every turn from there on, each of which may copy fragments: the engine's reserved boxes are the initial grants, four boxes each, of the gets the engine holds, so no lease of an ended get stands behind a turn. The fifth get is admitted in the turn that ends the first of the four by the owner's reply. A driver that arms its interval for the waiting get returns a time 1,000 microseconds out in its turn; one that keeps a lease past its step, or offers ahead of its step, breaks the premise or admits the fifth a turn late.
 #[test]
 fn a_get_refused_for_receive_room_adds_no_wake_and_is_admitted_in_the_turn_that_ends_a_holder() {
     let stored = payload(30_000, 7);
@@ -330,7 +379,7 @@ fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines
             "the turn behind that offer returned {next:?} at {now}"
         );
         scene.net.borrow_mut().set_faults(1, Faults::default());
-        scene.turn = next.expect("a time").div_ceil(ROUND_US);
+        scene.turn_at(next.expect("a time"));
         scene.round();
         assert_eq!(
             taken(&scene) - before,
