@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, PoolKind, Rejected, Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, Rejected, Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
@@ -1015,8 +1015,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (ended, Target::Slot) => {
                 metadata.commands[cell] = None;
+                let unreadable = matches!(
+                    &ended,
+                    Terminal::Failed { failure: Failure::Device, status, .. }
+                        if status.unrecovered_read()
+                );
                 drop(ended);
-                self.slot_read(recorded.range, None);
+                match unreadable {
+                    true => self.slot_unreadable(recorded.range),
+                    false => self.slot_read(recorded.range, None),
+                }
             }
             (terminal @ Terminal::Written { .. }, _) => {
                 let persisted = Persisted::of(&terminal, &recorded, &metadata.area);

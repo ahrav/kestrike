@@ -263,7 +263,7 @@ impl Recorder {
         let warm = &mut self.report.warm;
         if let Some(damage) = &load.damage {
             warm.failed_units = damage.failed.len() as u32;
-            warm.unread_units = damage.unread.len() as u32;
+            warm.unread_units = (damage.unread.len() + load.lost.len()) as u32;
             warm.first_damage = Some(damage.first);
         }
         warm.suffix_damage = load.suffix.damage.len() as u32;

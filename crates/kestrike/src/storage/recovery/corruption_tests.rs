@@ -914,6 +914,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../volume/warm_read_tests.rs"),
     ),
     (
+        "volume::warm::read_tests::lost_unit_tests",
+        include_str!("../volume/warm_lost_unit_tests.rs"),
+    ),
+    (
         "volume::warm::tests",
         include_str!("../volume/warm_tests.rs"),
     ),

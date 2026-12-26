@@ -187,6 +187,22 @@ impl Word {
         self.0.load(Ordering::Relaxed) & 7 == state as u64
     }
 
+    #[inline(always)]
+    pub(crate) fn grants_recovered(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & (7 | REPLACING) == State::Live as u64
+    }
+
+    pub(crate) fn replacing(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & REPLACING != 0
+    }
+
+    pub(crate) fn replace(&self, replacing: bool) {
+        match replacing {
+            true => self.0.fetch_or(REPLACING, Ordering::SeqCst),
+            false => self.0.fetch_and(!REPLACING, Ordering::SeqCst),
+        };
+    }
+
     pub(crate) fn lineage(&self) -> u32 {
         (self.0.load(Ordering::Acquire) >> 32) as u32
     }
@@ -203,7 +219,7 @@ impl Word {
             } << 8);
         let mut current = self.0.load(Ordering::SeqCst);
         loop {
-            let moved = (current & 7) | bits;
+            let moved = (current & (7 | REPLACING)) | bits;
             if current == moved {
                 return;
             }
@@ -334,6 +350,8 @@ const RECOVERING: u64 = 4;
 
 /// The mask of the readiness bits 0..3 and the authority bits 8..12.
 const FIELDS: u64 = 0xF07;
+
+const REPLACING: u64 = 1 << 3;
 
 /// Whether `word` reads `Detached` with a nonzero authority field, which only an attach sets.
 const fn awaiting_gate(word: u64) -> bool {

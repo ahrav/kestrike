@@ -4890,6 +4890,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.readiness()
     }
 
+    pub(crate) fn replacing(&self) -> bool {
+        self.volume.replacing()
+    }
+
+    pub(crate) fn replaced(&mut self) {
+        self.volume.replaced();
+    }
+
     /// Begins replay once readiness reads `Loaded`, under a subscription to `feed` resuming after position `from`,
     /// as [`Volume::begin_replay`](crate::storage::Volume::begin_replay) does.
     ///

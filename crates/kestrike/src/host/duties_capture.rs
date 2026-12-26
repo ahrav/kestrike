@@ -408,6 +408,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         now: u64,
     ) -> Pass {
         let planned = self.roll_asks_start();
+        if owner.replacing() {
+            self.counts().publish_due = true;
+        }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
             let capture = self.counts();

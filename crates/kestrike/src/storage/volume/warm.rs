@@ -164,6 +164,7 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Coverage,
+    captures: bool,
 }
 
 impl WarmSource {
@@ -185,7 +186,12 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: coverage.clone(),
+            captures: false,
         })
+    }
+
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        self.captures = captures;
     }
 
     /// The records layout the source reads.
@@ -1170,6 +1176,7 @@ pub(super) struct Warm {
     installed: u64,
     /// The predecessor suffixes' certified ends the load established, taken once after the commit.
     certified: Vec<(u64, u64)>,
+    replacing: bool,
 }
 
 impl Warm {
@@ -1246,7 +1253,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
-        let holed = load.damage.as_ref().is_some_and(failed);
+        let replacing = !load.lost.is_empty();
+        let holed = load.damage.as_ref().is_some_and(failed) || replacing;
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1353,6 +1361,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turns: 0,
             installed: 0,
             certified,
+            replacing,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1417,6 +1426,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(reader) => reader,
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
+        };
+        let reader = match source.captures {
+            true => reader.reading_units(self.metadata.retries),
+            false => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1506,6 +1519,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         range: super::super::device::DeviceRange,
         bytes: Option<&[u8]>,
     ) {
+        self.slot_ended(range, bytes, false);
+    }
+
+    pub(super) fn slot_unreadable(&mut self, range: super::super::device::DeviceRange) {
+        self.slot_ended(range, None, true);
+    }
+
+    fn slot_ended(
+        &mut self,
+        range: super::super::device::DeviceRange,
+        bytes: Option<&[u8]>,
+        unreadable: bool,
+    ) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
@@ -1513,6 +1539,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let work = match bytes {
             Some(bytes) => reading.reader.completed_copy(range, bytes),
+            None if unreadable => reading.reader.unreadable(range),
             None => reading.reader.failed(range),
         };
         match work {
@@ -2028,6 +2055,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let _ = storage.try_withdraw();
         }
         pool.replaced();
+        storage.readiness.replace(warm.replacing);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();

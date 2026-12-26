@@ -580,6 +580,12 @@ impl ServingAuthority {
         self.warm.as_deref()
     }
 
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        if let Some(warm) = self.warm.as_deref_mut() {
+            warm.capturing(captures);
+        }
+    }
+
     fn crossed(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,

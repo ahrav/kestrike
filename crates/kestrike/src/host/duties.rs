@@ -890,7 +890,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 let ended = matches!(&published, Err(WriteRefused::Store(error))
                     if client_withdrawn(owner, [error], now));
+                let committed = published.is_ok();
                 self.published(possible, staged, published);
+                if committed {
+                    owner.replaced();
+                }
                 if ended {
                     self.open = Open::Stopped;
                     return Some(Exit::Rerun(Rerun::Withdrawn));

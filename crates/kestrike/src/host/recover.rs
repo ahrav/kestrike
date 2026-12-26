@@ -368,6 +368,10 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     pub(crate) fn warm(&self) -> Option<&crate::storage::WarmSource> {
         self.authority.warm()
     }
+
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        self.authority.capturing(captures);
+    }
 }
 
 /// An incarnation that returned no usable [`Tenure`], and the fencer's driver, table or

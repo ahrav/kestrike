@@ -59,6 +59,7 @@ fn class_of(unit: u64) -> Class {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bad {
     Failed,
+    Unreadable,
     Short,
     Lying,
     Other(u64),
@@ -68,6 +69,7 @@ impl Bad {
     fn fault(self) -> Fault {
         match self {
             Self::Failed => Fault::Status(DeviceStatus::Kernel(-5)),
+            Self::Unreadable => Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1))),
             Self::Short => Fault::Short { units: 0 },
             Self::Lying => Fault::CorruptSuccess,
             Self::Other(unit) => Fault::MisdirectedRead {
@@ -219,6 +221,13 @@ enum One {
     Remove,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gets {
+    Plain,
+    Settled,
+    Cut(Option<u8>),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     period_us: u64,
@@ -226,6 +235,7 @@ struct Plan {
     keys: u8,
     fill_to: u8,
     one: Option<One>,
+    gets: Gets,
 }
 
 impl Plan {
@@ -236,6 +246,7 @@ impl Plan {
             keys: *KEYS.end(),
             fill_to: 0,
             one: None,
+            gets: Gets::Plain,
         }
     }
 }
@@ -253,6 +264,8 @@ struct Ran {
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
     last: Option<u8>,
+    early: Vec<(u8, Got)>,
+    cut: Option<(bool, Option<bool>)>,
 }
 
 struct ShortEnd {
@@ -448,7 +461,9 @@ impl<'w> Mutations<'w> {
 
 type Asked = Option<(u8, RequestId, Vec<u8>)>;
 
-fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+type Got = Result<Option<Vec<u8>>, String>;
+
+fn got(outcome: Fetched, bytes: &mut Vec<u8>) -> Got {
     match outcome {
         Fetched::Complete => Ok(Some(std::mem::take(bytes))),
         Fetched::Missing if bytes.is_empty() => Ok(None),
@@ -465,17 +480,38 @@ fn live<'w>(
 ) -> Ran {
     let mut duties = duties_of(&stage, plan, identity, link);
     let storage = stage.storage;
+    let store = stage.store.clone();
     let keys: Vec<u8> = (1..=plan.keys).collect();
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let mut pending: Asked = None;
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
+    let waits = Cell::new(plan.gets == Gets::Settled);
+    let (mut early, mut asked): (Vec<_>, Asked) = (Vec::new(), None);
+    let cut = Cell::new(None);
     let mut mutations = Mutations::new(held);
     let (mut entries, mut warm, mut log_end) = (Vec::new(), None, None);
     let (mut turn, mut serial, mut closing) = (0_u64, 0_u64, None);
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == SessionState::Active;
-            if !checks_done.get() {
+            if waits.get() || asked.is_some() {
+                if waits.get() && active && asked.is_none() {
+                    let turn = early.len() % keys.len();
+                    let n = match turn % 2 {
+                        0 => keys[turn / 2],
+                        _ => keys[keys.len() - 1 - turn / 2],
+                    };
+                    asked = Some((n, rounds.get(n), Vec::new()));
+                }
+                if let Some((n, id, bytes)) = asked.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    if waits.get() {
+                        early.push((*n, got(outcome, bytes)));
+                    }
+                    asked = None;
+                }
+            } else if !checks_done.get() && !matches!(plan.gets, Gets::Cut(_)) {
                 if active && pending.is_none() && served.len() + odd.len() < keys.len() {
                     let n = keys[served.len() + odd.len()];
                     pending = Some((n, rounds.get(n), Vec::new()));
@@ -504,6 +540,29 @@ fn live<'w>(
             warm.get_or_insert_with(|| owner.recovery_report());
             let log = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
             log_end = log.as_ref().ok().map(|log| (log.0, log.1));
+            if plan.gets == Gets::Settled {
+                waits.set(owner.replacing());
+            }
+            if let Gets::Cut(invalidated) = plan.gets
+                && cut.get().is_none()
+                && owner.readiness() == crate::storage::Readiness::Live
+            {
+                let acknowledged = invalidated.map(|n| {
+                    let interval = crate::storage::page_coverage::Interval::new(
+                        crate::storage::CacheVersion(0),
+                        crate::storage::CacheVersion(5),
+                    )
+                    .expect("an ordered interval");
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let held = owner.invalidate_interval(&object_key(n), interval, 4, &mut budget);
+                    let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+                    let mut acknowledged = Vec::new();
+                    let written = owner.cover_pending(&mut client, &mut acknowledged, now);
+                    held.is_ok() && written.is_ok() && acknowledged.len() == 1
+                });
+                cut.set(Some((owner.replacing(), acknowledged)));
+                ended.set(true);
+            }
             if !checks_done.get() || ended.get() || exit.is_some() {
                 return exit;
             }
@@ -544,6 +603,8 @@ fn live<'w>(
         warm,
         log: log_end,
         last: mutations.last,
+        early,
+        cut: cut.get(),
     }
 }
 
