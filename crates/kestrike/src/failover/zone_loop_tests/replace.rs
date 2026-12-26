@@ -1195,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        judged: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3306,6 +3307,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3349,6 +3351,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -4962,6 +4965,42 @@ fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_kn
             replace_hosts(&later),
             free,
             "survey {round} behind the count"
+        );
+    }
+}
+
+/// The final entry of a hold on a collided or metadata-failed load lists its volume as every entry of that volume
+/// does: beside a known attachment gauge, the second report of one boot that holds such an entry of the debt's
+/// volume ends the debt, and the first leaves it.
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_holds_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        requested(&mut cell);
+        let generation = cell.shard(1).generation.get();
+        let held = held_unrefused(&entry(first.as_str(), 1, generation, 1), ending);
+        let listing = |cell: &mut Cell| {
+            cell.survey_of(|at| match crate::failover::sim::host(at) == owner {
+                true => vec![held],
+                false => Vec::new(),
+            })
+        };
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, None)],
+            "{ending:?}: the first report"
+        );
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, Some(owner))],
+            "{ending:?}: the boot's second report"
         );
     }
 }
@@ -7169,6 +7208,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
 
 #[test]
 fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for listed in [true, false] {
         let (mut cell, lost) = lost_zone();
         let first = lost.active;
@@ -8415,6 +8455,95 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
     replaced_once(&cell, &lost, false).unwrap();
     cell.clean();
+}
+
+fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
+    let key = Key::Replacement(shard(1));
+    let mut armed = false;
+    for _ in 0..FLIP_TICKS {
+        let open = receipt(cell, 1).is_some_and(|held| held.phase == Phase::Open);
+        if open && !armed {
+            fail_next_write_to(cell, key, Some(key));
+            armed = true;
+        }
+        cell.tick();
+        if receipt(cell, 1).is_some_and(|held| held.phase != Phase::Open) {
+            break;
+        }
+    }
+    let held = receipt(cell, 1).unwrap();
+    assert_eq!((held.phase, held.held), (Phase::Issued, false));
+    let made = made(cell);
+    assert_eq!(made.len(), 1);
+    let record = record_of(cell, made[0].1);
+    assert_eq!(
+        (record.shard, record.state),
+        (Some(shard(1)), VolumeState::Provisioning)
+    );
+    let row = condition(ListedVolumeState::Creating, VolumeStatus::Ok);
+    cell.fixture.world.volume(made[0].1, row);
+    made[0].1
+}
+
+#[test]
+fn a_create_stopped_between_its_volume_record_and_its_receipt_settles_on_the_retry_of_its_token() {
+    for restart in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let made = stop_between_the_create_s_writes(&mut cell);
+        if restart {
+            cell.restart();
+        }
+        let mut slow = 6;
+        for tick in 0..FLIP_TICKS {
+            cell.tick();
+            let held = receipt(&cell, 1);
+            assert!(
+                held.as_ref().is_none_or(|held| !held.held),
+                "restart {restart}, tick {tick}: {held:?}"
+            );
+            let created = held.is_some_and(|held| held.phase == Phase::Created(made));
+            slow -= usize::from(created && slow > 0);
+            if slow == 0 {
+                let row = condition(ListedVolumeState::Available, VolumeStatus::Ok);
+                cell.fixture.world.volume(made, row);
+            }
+            if flipped(&cell, &lost) {
+                break;
+            }
+        }
+        assert_eq!(cell.shard(1).active, made, "restart {restart}");
+        for _ in 0..4 {
+            cell.tick();
+        }
+        replaced_once(&cell, &lost, false).unwrap();
+    }
+}
+
+#[test]
+fn a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_impaired_volume() {
+    let (mut cell, lost) = lost_zone();
+    let made = stop_between_the_create_s_writes(&mut cell);
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(lost.other.active, impaired);
+    let calls = calls(&cell);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        replaced(&outcomes),
+        [Replaced::Latched],
+        "the step latches the hold"
+    );
+    for tick in 0..20 {
+        let held = receipt(&cell, 1).unwrap();
+        assert_eq!(
+            (held.phase, held.held),
+            (Phase::Issued, true),
+            "tick {tick}"
+        );
+        cell.tick();
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(self::calls(&cell), calls, "the held create sends no token");
+    assert_eq!(record_of(&cell, made).state, VolumeState::Provisioning);
 }
 
 #[path = "replace_attach_host.rs"]

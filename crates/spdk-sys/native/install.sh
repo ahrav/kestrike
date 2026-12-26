@@ -46,10 +46,9 @@
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs with `setup_cmd=true`: the install step of
 # the pinned SPDK's python/Makefile runs `$(setup_cmd)`.
-# `build` keeps the effective build inputs (the
-# configure options, make variables, compiler version, compiler environment
-# and, where PREFIX as spelled differs from its resolved path, both paths) as
-# PREFIX/share/spdk-sys/build-inputs.txt, writes
+# `build` records its build inputs in
+# PREFIX/share/spdk-sys/build-inputs.txt, whose lines "The tool native-install"
+# of docs/agents/tools.md lists, writes
 # PREFIX/share/spdk-sys/build.txt (the `Source` line of the checked-out
 # commits and the measurement `measure` takes of the fresh install), and runs
 # `record`.
@@ -133,6 +132,10 @@ unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can 
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
 # In Bash 5.3 and later, `GLOBSORT` controls glob ordering. The caller's `BASH_ENV` can set `GLOBSORT`.
 unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
+# The stop assigns and reads these names as plain text. A caller's startup file can give one an attribute or make it
+# a reference to another name: `unset -n` clears a reference itself, and `unset -v` a variable with its attributes.
+{ unset -n group stopped starting earlier tree work probes && unset -v group stopped starting earlier tree work probes; } \
+  || { echo "install.sh: a name of the stop does not unset, so the stop cannot hold its job's process group" >&2; exit 1; }
 # A relative TMPDIR, RUSTUP_HOME or CARGO_HOME resolves against the caller's working directory. The script
 # changes directory before it starts the launcher and `mktemp`.
 for variable in TMPDIR RUSTUP_HOME CARGO_HOME; do
@@ -150,6 +153,8 @@ NEOVERSE_V3="0x41 0xd84"
 NEOVERSE_V3_PLATFORM=-Dplatform=v2
 # LISTED holds the bytes of `LISTED` in crates/kestrike-tools/src/tools/native_install/prefix.rs.
 LISTED=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._+-
+# TREE_NAME gives the build tree's paths in an archive one name across builds.
+TREE_NAME=/spdk-sys-build
 # The most bytes of an install's build record that `record` reads, 1 MiB: `RECORD_BYTES_MAX` of native/select.rs,
 # under which the crate's build reads the same record.
 RECORD_BYTES_MAX=1048576
@@ -375,9 +380,51 @@ record() (
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 
+# `group` holds the job's process group ID while the job runs, and `tree` holds the scratch tree's path or is empty.
+# CONT lets stopped group members resume and handle TERM. `rm` inherits the ignored dispositions of HUP, INT and
+# TERM.
+stop_traps() {
+  work=$1
+  trap 'trap "" HUP INT TERM PIPE
+    [ "$starting" != 1 ] || [ "${!-}" = "$earlier" ] || group=${!-}
+    if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
+      kill -s TERM -- "-$group" 2>/dev/null || :
+      kill -s CONT -- "-$group" 2>/dev/null || :
+      probes=0
+      while kill -s 0 -- "-$group" 2>/dev/null; do
+        [ "$probes" -lt 50 ] || { kill -s KILL -- "-$group" 2>/dev/null || :; break; }
+        sleep 0.1 && probes=$((probes + 1)) || probes=50
+      done
+      ! kill -s 0 "$group" 2>/dev/null || wait "$group" 2>/dev/null || :
+    fi
+    [ -z "$tree" ] || rm -rf "$tree" || echo "install.sh: the scratch tree $tree stays, its removal failed" >&2 || :
+    [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops $work" >&2 || :' EXIT
+  trap 'trap "" HUP INT TERM; stopped=HUP; exit 129' HUP
+  trap 'trap "" HUP INT TERM; stopped=INT; exit 130' INT
+  trap 'trap "" HUP INT TERM; stopped=TERM; exit 143' TERM
+  # The job inherits the ignored TTOU, so its writes pass on a terminal under `stty tostop`, which stops a
+  # background job at a write.
+  trap "" TTOU
+}
+
+# With `set -m`, the background `record` leads its process group, so `$!` is the process group ID.
+record_job() {
+  local status=0
+  group= stopped= starting= tree=
+  stop_traps record
+  earlier=${!-} starting=1
+  set -m
+  record "$1" &
+  group=$! starting=
+  set +m
+  wait "$group" || status=$?
+  group=
+  exit "$status"
+}
+
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held machine program programs version status=0
+  local applied entry new compiler shared held machine program programs version status=0 physical map
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -427,26 +474,13 @@ build() {
   group= stopped= starting=
   tree=$(mktemp -d)
   # `group` identifies the process group shared by `configure`, `make` and `make install` while that job runs.
-  # The EXIT trap sends TERM and CONT to the group and sleeps for 0.1 seconds after each successful probe, up to
-  # 50 times. It then sends KILL to a group that still holds a process and waits for the job. `rm` inherits the
-  # ignored dispositions of HUP, INT and TERM.
-  trap 'trap "" HUP INT TERM PIPE
-    [ -z "$starting" ] || group=${!-}
-    if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
-      kill -s TERM -- "-$group" 2>/dev/null || :
-      kill -s CONT -- "-$group" 2>/dev/null || :
-      for _ in {1..50}; do
-        kill -s 0 -- "-$group" 2>/dev/null || break
-        sleep 0.1
-      done
-      ! kill -s 0 -- "-$group" 2>/dev/null || kill -s KILL -- "-$group" 2>/dev/null || :
-      wait "$group" 2>/dev/null || :
-    fi
-    rm -rf "$tree" || :
-    [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops the build" >&2 || :' EXIT
-  trap 'trap "" HUP INT TERM; stopped=HUP; exit 129' HUP
-  trap 'trap "" HUP INT TERM; stopped=INT; exit 130' INT
-  trap 'trap "" HUP INT TERM; stopped=TERM; exit 143' TERM
+  stop_traps "the build"
+  physical=$(cd -P -- "$tree" && pwd -P) || die "the build tree $tree does not resolve"
+  [[ $tree != *[!$LISTED]* && $physical != *[!$LISTED]* ]] \
+    || die "the build tree $tree, which resolves to $physical, holds a byte outside $LISTED, and the compilers' prefix map names it as one word; set TMPDIR to a directory of those bytes"
+  map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
+  [ "$physical" = "$tree" ] \
+    || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
@@ -459,10 +493,11 @@ build() {
   stage=$tree/stage$prefix
   mkdir -p "$stage"
   # With `set -m`, the background subshell leads its process group, so `$!` is the process group ID.
-  starting=1
+  earlier=${!-} starting=1
   set -m
-  (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
-    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
+  (cd "$tree/spdk" && export CC="${CC:-cc} $map" \
+    && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
+    && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" "CXX=c++ $map" \
     && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage" setup_cmd=true) &
   group=$! starting=
   set +m
@@ -472,6 +507,9 @@ build() {
   (
     # `cp`, `measure` and each other command of the copy inherit the ignored dispositions of HUP, INT and TERM.
     trap "" HUP INT TERM
+    # `setsid` starts each tool of the copy in a separate session. A signal sent to the script's process group
+    # reaches the members of that group alone.
+    TOOL=(command setsid --wait "${TOOL[@]:1}")
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
     # set the copy takes. `stage` and the directories above it, which `mkdir -p` made under that ACL, stay in
@@ -521,6 +559,7 @@ build() {
       printf 'make %s\n' "${variables[@]}"
       printf 'cc %s\n' "$compiler"
       printf 'env CC=%s CFLAGS=%s LDFLAGS=%s\n' "${CC:-}" "${CFLAGS:-}" "${LDFLAGS:-}"
+      printf 'map -ffile-prefix-map=TREE=%s -fdebug-prefix-map=TREE=%s\n' "$TREE_NAME" "$TREE_NAME"
       [ "$resolved" = "$spelled" ] || printf 'prefix %s resolves to %s\n' "$spelled" "$resolved"; } \
       > "$new"
     chmod 0644 -- "$new"
@@ -546,7 +585,7 @@ build() {
 
 case "${1:-}" in
   build) [ $# -ge 2 ] || die "usage: install.sh build PREFIX [CONFIGURE_OPTION...]"; shift; build "$@" ;;
-  record) [ $# -eq 2 ] || die "usage: install.sh record PREFIX"; absolute "$2"; record "$2" ;;
+  record) [ $# -eq 2 ] || die "usage: install.sh record PREFIX"; absolute "$2"; record_job "$2" ;;
   measure) [ $# -eq 4 ] || die "usage: install.sh measure LIBDIR INCLUDEDIR DIR"; absolute "$2" "$3" "$4"; measure "$2" "$3" "$4" ;;
   normalize) shift; for line; do normalize_include_root "$line"; echo; done ;;
   *) die "usage: install.sh build PREFIX [CONFIGURE_OPTION...] | record PREFIX | measure LIBDIR INCLUDEDIR DIR | normalize LINE..." ;;

@@ -28,7 +28,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{HeldDirectory, Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{
+    HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
+};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -97,11 +99,8 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     private_state_dir(above, user).map_err(FileError::Above)?;
     // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
     // link it holds the link itself.
-    let named = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|_| FileError::Open)?;
+    let named =
+        opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(|_| FileError::Open)?;
     read_named(&named, user)
 }
 

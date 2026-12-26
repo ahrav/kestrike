@@ -1287,6 +1287,8 @@ pub struct SlotLoad {
     /// The slot's whole entries the decode found on its intact units, before the suffix.
     pub slot_found: u64,
     pub disputed_units: u32,
+    /// `second_reads` counts rereads when the decoder returns them for issuance, saturating at `u32::MAX`.
+    pub second_reads: u32,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1307,6 +1309,7 @@ impl SlotLoad {
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
+            second_reads: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
     }
@@ -1381,6 +1384,9 @@ thread_local! {
     /// Counts the suffix replay passes that replay jobs ran on this thread.
     pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static KEEP_DISPUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When `KEEP_DISPUTED_UNITS` is true, window jobs on this thread keep second-read units even when the two reads
+    /// disagree.
+    pub(crate) static KEEP_DISPUTED_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -1684,8 +1690,9 @@ fn touched(units: u32, window_len: u128) -> (u128, u128) {
 }
 
 /// [`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four
-/// chunk handles, four pending places, and two four-word masks. Each read [`split_reads`] counts adds its second
-/// window.
+/// chunk handles, four pending places, and two four-word masks; and per window, the `Arc` block of the one chunk the
+/// owner stitches when the window completes an entry an earlier window opened. Each read [`split_reads`] counts adds
+/// its second window.
 pub(crate) fn chunk_bytes(
     (units, slot_units): (u32, u32),
     destinations: usize,
@@ -1695,7 +1702,9 @@ pub(crate) fn chunk_bytes(
     let reads = usize::try_from(touched).unwrap_or(usize::MAX);
     let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
     let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
-    windows * destinations.max(1) as u128 * chunk as u128
+    // An `Arc` block holds two counts beside its value.
+    let stitched = 2 * size_of::<usize>() + size_of::<Entries>();
+    windows * (destinations.max(1) as u128 * chunk as u128 + stitched as u128)
 }
 
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
@@ -2187,6 +2196,8 @@ impl Window {
                         context.unit(context.write, unit, bytes, tally, (&mut rows, keep.clone()));
                     let seen = |failed| (unit, (failed, context.crc.checksum(bytes)));
                     let first = self.confirms.as_deref().filter(|_| self.rest.is_none());
+                    #[cfg(test)]
+                    let first = first.filter(|_| !KEEP_DISPUTED_UNITS.with(std::cell::Cell::get));
                     let lacked = first.is_some_and(|first| {
                         first.contains(&(unit, (Some(UnitDamage::Unread { unit }), 0)))
                     });
@@ -2380,6 +2391,7 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
+    reissued: u32,
     /// Rereads that [`take_reread`](Self::take_reread) returned and whose second read has yet to arrive. A completion
     /// matches one by its kind and range, so a caller delivers each issued read's completion once.
     issued: Vec<Reread>,
@@ -2407,7 +2419,8 @@ pub struct SlotDecode {
     /// `rest` holds the rows beyond a stitched window's `room`.
     rest: Option<Rest>,
     stitched: usize,
-    parts: Vec<usize>,
+    /// The stitched windows that left a [`Rest`].
+    splits: usize,
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2499,6 +2512,7 @@ impl SlotDecode {
             unread: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
+            reissued: 0,
             issued: Vec::new(),
             firsts: BTreeMap::new(),
             disputed: 0,
@@ -2509,7 +2523,7 @@ impl SlotDecode {
             spares: Vec::new(),
             rest: None,
             stitched: 0,
-            parts: Vec::new(),
+            splits: 0,
         })
     }
 
@@ -2524,7 +2538,8 @@ impl SlotDecode {
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
     /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
-    /// marks, each list holding up to its reservation or twice its length. `None` when the estimate overflows `usize`.
+    /// marks, each list holding up to its reservation or twice its length. Per window of the slot, [`chunk_bytes`]
+    /// adds the `Arc` block of one stitched chunk. `None` when the estimate overflows `usize`.
     pub fn bytes(
         (units, slot_units): (u32, u32),
         limits: &LoadLimits,
@@ -2736,31 +2751,31 @@ impl SlotDecode {
         let ours = |context: &Arc<Context>| Arc::ptr_eq(context, &self.context);
         match done {
             Done::Window(mut out) if out.first >= self.next && ours(&out.context) => {
-                let deferred = self.confirming.contains_key(&out.first);
-                let repeat = !out.confirms && (deferred || self.landed.contains_key(&out.first));
+                let waits_for_second_read = self.confirming.contains_key(&out.first);
+                let first_read = !out.confirms;
+                let repeat =
+                    first_read && (waits_for_second_read || self.landed.contains_key(&out.first));
                 self.helper_failed |= out.refused && !repeat;
                 if out.rest.is_none() && self.spares.len() < SPARES {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
-                match (out.confirms, deferred) {
-                    (false, false) if failed && !self.landed.contains_key(&out.first) => {
-                        let (first, count) = (out.first, out.count);
-                        let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
-                            Some((damage, sum)) => (unit, (Some(damage), sum)),
-                            None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
-                        };
-                        let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
-                        let seen = out.damage.iter().map(failed).chain(opened);
-                        self.confirming.insert(first, seen.collect());
-                        self.rereads.push_back(Reread::Units { first, count });
-                    }
-                    (false, true) => {}
-                    _ => {
-                        self.confirming.remove(&out.first);
-                        self.disputed += out.disputed;
-                        self.landed.entry(out.first).or_insert(out);
-                    }
+                let defers = first_read && failed && !repeat;
+                let repeats_deferred_first_read = first_read && waits_for_second_read;
+                if defers {
+                    let (first, count) = (out.first, out.count);
+                    let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
+                        Some((damage, sum)) => (unit, (Some(damage), sum)),
+                        None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
+                    };
+                    let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
+                    let seen = out.damage.iter().map(failed).chain(opened);
+                    self.confirming.insert(first, seen.collect());
+                    self.rereads.push_back(Reread::Units { first, count });
+                } else if !repeats_deferred_first_read {
+                    self.confirming.remove(&out.first);
+                    self.disputed += out.disputed;
+                    self.landed.entry(out.first).or_insert(out);
                 }
             }
             Done::Dest(mut job) if ours(&job.context) => {
@@ -2855,7 +2870,7 @@ impl SlotDecode {
         if let Some((first, skip)) = out.rest {
             let mut bytes = std::mem::take(&mut out.bytes);
             bytes.drain(..((first - out.first) as usize * UNIT_LEN).min(bytes.len()));
-            self.parts.push(self.stitched);
+            self.splits += 1;
             self.rest = Some(Rest {
                 first,
                 skip,
@@ -2871,7 +2886,9 @@ impl SlotDecode {
     /// The reads released: the slot windows every destination applied, in unit order, and the suffix reads landed.
     pub fn released(&self) -> usize {
         let applied = self.confirmed.iter().min().copied().unwrap_or(0);
-        applied - self.parts.partition_point(|&part| part <= applied) + self.reads
+        // Only the split that left `self.rest` can lie beyond `applied`.
+        let waits = (self.rest.as_ref()).is_some_and(|rest| rest.after > applied);
+        applied + usize::from(waits) - self.splits + self.reads
     }
 
     /// Removes and returns the first queued reread the caller can issue. A slot reread reuses its first read's
@@ -2888,6 +2905,7 @@ impl SlotDecode {
         };
         let at = self.rereads.iter().position(issuable)?;
         let reread = self.rereads.remove(at)?;
+        self.reissued = self.reissued.saturating_add(1);
         self.issued.push(reread);
         Some(reread)
     }
@@ -3266,6 +3284,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,
+            second_reads: self.reissued,
             patch,
         })
     }
@@ -3391,6 +3410,8 @@ impl Regroup {
     fn put(&mut self, dest: usize, entry: Loaded, extents: &[u64]) {
         let Some((at, extent)) = self.places.get_mut(dest) else {
             let chunk = &mut self.chunks[dest];
+            chunk.entries.reserve_exact(1);
+            chunk.extents.reserve_exact(extents.len());
             chunk.entries.push(entry);
             return chunk.extents.extend_from_slice(extents);
         };

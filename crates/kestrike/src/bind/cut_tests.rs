@@ -39,6 +39,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::bind_eni;
+use super::fake_links;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, ROUTE_READ, VOLUME,
     euid, host_at, neighbor_entry, temp_base, with_non_utf8_base,
@@ -930,7 +931,8 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
             assert_eq!(
                 runs,
                 [
-                    "ip -o link show",
+                    fake_links::VERSION,
+                    fake_links::LINKS,
                     format!("ip link set dev if6 mtu {}", episode.mtu.trim()).as_str(),
                     "ip link set dev if6 up",
                     "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",

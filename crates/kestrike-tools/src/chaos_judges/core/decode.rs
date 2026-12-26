@@ -471,7 +471,8 @@ impl Scan<'_> {
 
     /// `walk` processes [`Step`] values in one loop at a constant call depth, from the value at
     /// `at` to the offset behind the outermost value. When the heap refuses a place for a
-    /// container, `walk` clears any supplied span vector and returns `Ok(None)`.
+    /// container, `walk` empties `spans`, releases their buffer, calls [`yielded_to_stack`] and
+    /// returns `Ok(None)`.
     fn walk(
         &self,
         at: usize,

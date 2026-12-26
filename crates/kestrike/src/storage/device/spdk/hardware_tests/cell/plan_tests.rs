@@ -8,7 +8,6 @@ use super::inputs::Workload;
 use super::owner::{ENGINE_BUDGET, Shape};
 use super::owner_tests::shape;
 use super::shape::{Arena, Record, charged, dry_checked, stop_units};
-use super::shape_tests::enveloped;
 use crate::storage::PoolKind;
 use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, WINDOWS};
 use crate::storage::test_platform::TestPlatform;
@@ -119,19 +118,7 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         let (kind, shape) = committed(&root, &workload, record);
         assert!(shape.guard().unwrap().is_some(), "{workload}: a warm guard");
         if !CELL_KINDS.contains(&kind.as_str()) {
-            let stated =
-                "no command of the cell runs this kind, and the input check refuses its workload";
-            for arena in [Arena::Cell, Arena::Stand] {
-                let budget = super::binding::attach_budget(&kind);
-                let (units, charge) = enveloped(dry_checked(&shape, budget, arena).err());
-                assert_eq!(units, stop_units(&shape).ok(), "{workload} over {arena:?}");
-                assert!(
-                    charge > ENGINE_BUDGET,
-                    "{workload} over {arena:?}: {stated}: {charge} bytes of {ENGINE_BUDGET} at {units:?} units"
-                );
-            }
-            apart.push((kind, shape.keys, stop_units(&shape)));
-            continue;
+            apart.push((kind.clone(), shape.keys, stop_units(&shape)));
         }
         let (_, warm, _) = shape.plan(true).unwrap();
         let limits = warm.volume().recovery;

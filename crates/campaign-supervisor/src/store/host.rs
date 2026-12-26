@@ -1964,7 +1964,8 @@ impl<'a> ListFile<'a> {
 
     pub fn sync(&self) -> io::Result<()> {
         step::call(Step::Sync, || self.file.sync_all())?;
-        self.named()
+        self.named()?;
+        self.standing()
     }
 
     /// # Errors

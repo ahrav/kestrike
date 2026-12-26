@@ -3914,8 +3914,9 @@ pub(crate) const RESTART_UNJUDGED: &str = "a restart cell lacks the incarnations
 /// record; the lineage arm, which a restart takes when it inherits its shard from another host's session
 /// ([`inherits`]), reads the volume record once more and the shard record three times more, after the bump and after
 /// Report #2; a takeover reads each record four times and writes the shard record once by its
-/// compare-and-swap; and the coverage fencing reads and writes each page at most `failover::restart::FENCE_ROUNDS`
-/// times. `None` for a key no incarnation touches: another volume, another shard's record, or a coverage page at or past
+/// compare-and-swap; and the coverage fencing reads and writes each page at most
+/// `1 + (failover::restart::FENCE_ROUNDS - 1) * ceil(incarnation.pages / 16)` times.
+/// `None` for a key no incarnation touches: another volume, another shard's record, or a coverage page at or past
 /// the shard record's page count.
 fn restart_intended(
     report: &super::Report,
@@ -3923,7 +3924,8 @@ fn restart_intended(
     incarnation: &super::restarting::Incarnation,
 ) -> Option<(u64, u64)> {
     use crate::storage::store::Key;
-    let fence = crate::failover::restart::FENCE_ROUNDS as u64;
+    let rounds = crate::failover::restart::FENCE_ROUNDS as u64;
+    let fence = 1 + (rounds - 1) * u64::from(incarnation.pages).div_ceil(16);
     let lineage = inherits(report, incarnation);
     let (volume, shard) = match (incarnation.takeover, lineage) {
         (true, _) => (4, 4),

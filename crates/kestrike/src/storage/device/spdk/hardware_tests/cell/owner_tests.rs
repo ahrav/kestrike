@@ -4266,7 +4266,7 @@ fn fills_in_flight_stage_no_more_bytes_than_the_seam_allows() {
 }
 
 #[test]
-fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file() {
+fn a_warm_attach_no_plan_fits_reads_refused_for_its_envelope_and_keeps_the_owner_file() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -4291,6 +4291,9 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
     let mut found = None;
     while found.is_none() && rig.budget > 4096 {
         rig.budget -= rig.budget / 64;
+        if cold_fits(rig.budget) {
+            continue;
+        }
         let stops = rig.stops;
         let storages = Storages::default();
         let (record, tenure) = open(
@@ -4300,16 +4303,10 @@ fn a_warm_attach_refused_for_its_envelope_reads_refused_and_keeps_the_owner_file
             &storages,
             &mut || Ok(()),
         );
-        match tenure {
-            Some(tenure) => {
-                assert_eq!(record.open, Opened::Warm, "{}", rig.budget);
-                stop(&mut rig, tenure).unwrap();
-            }
-            None => found = Some((record, stops)),
-        }
+        assert!(tenure.is_none(), "{}: {record:?}", rig.budget);
+        found = Some((record, stops));
     }
-    let (record, stops) = found.expect("a budget the warm attach passes");
-    assert!(cold_fits(rig.budget), "the cold attach fits {}", rig.budget);
+    let (record, stops) = found.expect("a budget the cold attach passes");
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Refused, "Envelope", false)
@@ -10139,21 +10136,43 @@ fn attach_held(arena: &BufferArena<TestPlatform>) -> (OwnerFile, usize) {
     let mut rig = Sim::new(arena, broad().bytes);
     let fitted = filled(&mut rig, control.path(), charge).unwrap();
     assert_eq!(fitted.captured, file.captured);
-    let standing = kept(&rig, control.path());
-    rig.budget = charge - 1;
-    let record = reopened(&mut rig, control.path());
-    assert_eq!(
-        (record.open, record.reason_code.as_str(), record.fallback),
-        (Opened::Refused, "Envelope", false),
-        "the attach's own charge is the planned one"
-    );
-    assert!(kept(&rig, control.path()) == standing);
     rig.budget = charge;
     let record = reopened(&mut rig, control.path());
     assert_eq!(
         (record.open, record.reason_code.as_str(), record.fallback),
         (Opened::Warm, "Open", false)
     );
+    rig.budget = charge - 1;
+    let storages = Storages::default();
+    let (record, tenure) = open(
+        &mut rig,
+        control.path(),
+        &broad(),
+        &storages,
+        &mut || Ok(()),
+    );
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Cold, "Unloadable", true),
+        "the attach's own charge is the planned one"
+    );
+    let mut tenure = tenure.expect("the cold tenure");
+    let run = (SEED, &broad().classes[..]);
+    let get = |fill: Request| Request {
+        op: Op::Get,
+        ..fill
+    };
+    let gets: Vec<Request> = broad_fills().into_iter().map(get).collect();
+    let missed = drive_with(&mut rig, control.path(), &mut tenure, run, &gets[..1]);
+    assert_eq!(missed, [Outcome::Miss], "the cold tenure holds no object");
+    let acked = drive_with(&mut rig, control.path(), &mut tenure, run, &broad_fills());
+    let hits = drive_with(&mut rig, control.path(), &mut tenure, run, &gets);
+    assert!(
+        acked.iter().all(|&outcome| outcome == Outcome::Acked)
+            && hits.iter().all(|&outcome| outcome == Outcome::Hit),
+        "the cold tenure serves each fill and its hit: {acked:?} {hits:?}"
+    );
+    stop(&mut rig, tenure).unwrap();
     (file, charge)
 }
 
@@ -12487,7 +12506,7 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
 }
 
 #[test]
-fn a_clean_stop_of_600000_objects_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone() {
+fn a_clean_stop_of_800000_objects_under_131072_byte_buffers_opens_warm_for_the_kind_nvme_alone() {
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
@@ -12501,7 +12520,7 @@ fn a_clean_stop_of_600000_objects_under_131072_byte_buffers_opens_warm_for_the_k
     let record = br#"{"read_ops":8,"read_commands":16,"read_ahead":1,"buffer_bytes":131072,"table_depth":24,"metadata_commands":1}"#;
     let shape = Shape {
         bytes: 4 << 30,
-        keys: 600_000,
+        keys: 800_000,
         classes: vec![Class {
             metadata: 48,
             body: 2048,
@@ -12560,7 +12579,7 @@ fn a_clean_stop_of_600000_objects_under_131072_byte_buffers_opens_warm_for_the_k
     assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
     let file = clean_stop(&mut rig, tenure).unwrap();
     let captured = (file.captured.named.units, file.captured.entries);
-    assert_eq!(captured, (14_636, 600_000));
+    assert_eq!(captured, (19_514, 800_000));
     let limits = super::device::limits().unwrap();
     let dry = Dry::new(shape.bytes, &shape.values(), limits).unwrap();
     let layout = shape.admitted().unwrap();
@@ -12573,12 +12592,21 @@ fn a_clean_stop_of_600000_objects_under_131072_byte_buffers_opens_warm_for_the_k
     rig.budget = ENGINE_BUDGET;
     let cut = Err(Cut::new("warm-envelope Envelope"));
     assert_eq!(enveloped(&rig), cut, "the stop under every other kind");
-    let refused = (Opened::Refused, "Envelope".to_owned(), false, None);
-    assert_eq!(opening(&mut rig), refused, "the open under 2^28");
-    assert_eq!(lines(), standing, "the refused open keeps both lines");
 
     rig.budget = nvme;
     let hit = Some(vec![Outcome::Hit]);
     let warm = (Opened::Warm, "Open".to_owned(), false, hit);
     assert_eq!(opening(&mut rig), warm, "the open under 2^30");
+    assert_eq!(lines(), standing, "the warm open keeps both lines");
+
+    rig.budget = ENGINE_BUDGET;
+    let missed = Some(vec![Outcome::Miss]);
+    let cold = (Opened::Cold, "Unloadable".to_owned(), true, missed);
+    assert_eq!(opening(&mut rig), cold, "the open under 2^28");
+    let [owner, scope] = lines();
+    assert_eq!(
+        (owner, &scope),
+        (None, &standing[1]),
+        "the cold fallback retires the owner file and keeps the scope"
+    );
 }
