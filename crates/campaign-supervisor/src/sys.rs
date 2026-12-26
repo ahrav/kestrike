@@ -2871,9 +2871,28 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "x86_64"))]
     pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
+    /// Whether the listener's last call failed because the reported call
+    /// ended first, as it does when its task is killed.
+    fn reporter_ended() -> bool {
+        io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
+    }
+
+    /// Whether every task under the filter of `listener` has exited.
+    fn hung_up(listener: &std::os::fd::OwnedFd) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut listener = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `listener` is writable storage for one `pollfd`.
+        unsafe { libc::poll(&raw mut listener, 1, 0) != 0 }
+    }
+
     /// The kernel admits one listener among a thread's filters, so one
-    /// filter reports every system call of `calls` to `answer`. Returns
-    /// the listener's descriptor number.
+    /// filter reports every system call of `calls` to `answer`. The
+    /// listener serves until the filter's last task exits. Returns the
+    /// listener's descriptor number.
     pub(crate) fn answered_each(
         calls: &[libc::c_long],
         mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
@@ -2892,6 +2911,9 @@ pub(crate) mod tests {
                 // SAFETY: `notice` is writable storage for one
                 // `seccomp_notif`.
                 if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
+                    if reporter_ended() && !hung_up(&listener) {
+                        continue;
+                    }
                     return;
                 }
                 let value = answer(&notice.data);
@@ -2906,7 +2928,9 @@ pub(crate) mod tests {
                 };
                 let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
                 // SAFETY: `response` lives through the call, which reads it.
-                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
+                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0
+                    && !reporter_ended()
+                {
                     return;
                 }
             }
@@ -4890,19 +4914,18 @@ pub(crate) mod tests {
             if data.args[2] != width {
                 return None;
             }
-            let written = seen.metadata().is_ok_and(|note| note.len() > 0);
-            let waits = !written && Instant::now() < deadline;
+            let waits = !seen.exists() && Instant::now() < deadline;
             Some(-i64::from(if waits { libc::EINTR } else { libc::EIO }))
         });
         let mut leader = quiet("/bin/sh");
-        // Behind the note, the leader and its helper stay in loops without a
-        // system call. A leader inside `wait` can reap the killed helper, and
-        // a kill during a reported `read` ends the listener. `ulimit` bounds
-        // the loops that no kill reaches.
+        // The leader ends as `sleep`, which waits on no child. In the shell's
+        // `wait` it can reap the killed helper before its own kill ends it.
         leader
             .args([
                 "-c",
-                "ulimit -t 60; while :; do :; done & echo $$ $! > \"$1\"; while :; do :; done",
+                "/bin/sh -c 'echo $PPID $$ > \"$1.part\" && mv \"$1.part\" \"$1\"
+                    exec sleep 600' sh \"$1\" &
+                exec sleep 600",
                 "sh",
             ])
             .arg(&noted);
