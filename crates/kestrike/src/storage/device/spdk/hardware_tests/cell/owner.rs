@@ -1865,6 +1865,7 @@ fn record(name: &str) -> bool {
         (rest.split_once('-')).is_some_and(|(of, page)| shard(of) && number::<u16>(page).is_some())
     };
     name == "watermark"
+        || name == "label"
         || ["shard-", "replacement-"]
             .iter()
             .any(|kind| name.strip_prefix(kind).is_some_and(shard))

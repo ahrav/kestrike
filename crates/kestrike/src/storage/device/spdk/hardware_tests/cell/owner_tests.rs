@@ -4928,6 +4928,7 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
     assert!(!removed.exists());
     let records = [
         "watermark",
+        "label",
         "shard-1",
         "shard-4294967295",
         "replacement-7",
