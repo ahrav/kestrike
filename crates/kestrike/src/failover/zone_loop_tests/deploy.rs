@@ -199,6 +199,8 @@ impl Zone {
             serving: Some(self.serving),
             served: Some(5),
             read_defects: Some(0),
+            metadata: Some(crate::failover::report::Metadata::Open),
+            retention: crate::failover::rollout::tests::kept(),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
                 outcome: Some(RecoveryOutcome::Completed),
@@ -2025,6 +2027,8 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                     serving: Some(Serving::Serving),
                     served: Some(5),
                     read_defects: Some(0),
+                    metadata: Some(crate::failover::report::Metadata::Open),
+                    retention: crate::failover::rollout::tests::kept(),
                     ..entry(
                         name.as_str(),
                         shard,

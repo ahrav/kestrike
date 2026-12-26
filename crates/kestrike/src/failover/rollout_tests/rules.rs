@@ -5820,6 +5820,68 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
     }
 }
 
+#[test]
+fn a_transfer_whose_target_opened_cold_halts_the_load_whatever_the_admitted_record_named() {
+    for named in [true, false] {
+        let mut world = if named { saved_world() } else { solo() };
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        assert!(action.saved, "named {named}");
+        world.later(20);
+        world.complete(&action);
+        world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        world.entry(1).retention = None;
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (ticked.state, ticked.reason),
+            (State::Halted, Some(Reason::LoadDamage)),
+            "named {named}"
+        );
+        assert!(gate.unreleased().any(|held| held.id == action.id));
+    }
+}
+
+#[test]
+fn a_restart_admitted_ahead_of_its_first_checkpoint_halts_on_a_cold_open_once_a_tick_read_that_checkpoint()
+ {
+    type Read = fn(&mut World, &Action);
+    let readings: [(&str, Read, bool); 3] = [
+        (
+            "a checkpoint named at the admitted tenure",
+            |world, _| super::handed::checkpoint_shard_1(world),
+            true,
+        ),
+        (
+            "the planned exit withdrawn",
+            |world, action| {
+                let entry = world.entry(1);
+                entry.exit = exit(action.id, ExitStatus::Withdrawn);
+                entry.withdrawal = Some(Withdrawal::Planned);
+            },
+            true,
+        ),
+        ("neither", |_, _| {}, false),
+    ];
+    for (name, read, halts) in readings {
+        let mut world = solo();
+        let mut gate = gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert!(!action.saved);
+        world.later(1);
+        read(&mut world, &action);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(20);
+        world.complete(&action);
+        world.entry(1).retention = None;
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        let halted = (ticked.state, ticked.reason) == (State::Halted, Some(Reason::LoadDamage));
+        assert_eq!(halted, halts, "{name}");
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(unreleased, halts, "{name}");
+    }
+}
+
 fn saved_world() -> World {
     let mut world = solo();
     let record = world.records.get_mut(&shard(1)).unwrap();

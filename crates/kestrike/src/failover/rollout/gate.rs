@@ -1205,6 +1205,7 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
         && known.action
             == Action {
                 admitted_us: known.action.admitted_us,
+                saved: known.action.saved || logged.saved,
                 ..*logged
             }
 }
@@ -2410,6 +2411,9 @@ impl Gate {
             .collect();
         let mut verified = Vec::new();
         for (admitted, backed) in self.actions.iter_mut().zip(backed) {
+            if !admitted.action.saved && named_ahead(&admitted.action, observation) {
+                admitted.action.saved = true;
+            }
             let ended = self.began.ended.contains(&admitted.action.id.bytes());
             if ended && target(&admitted.action).is_some() {
                 let mut standing = admitted.clone();
@@ -3353,7 +3357,7 @@ impl Gate {
             seen: seen(observation, target),
             admitted_us: observation.now_us,
             retry: 0,
-            saved: saved(record),
+            saved: true,
         };
         let flight = self.flight(observation);
         match self.check(&action, observation, &flight, &observation.pairs()) {
@@ -4480,6 +4484,15 @@ fn saved(record: &ShardRecord) -> bool {
         return false;
     }
     record.checkpoint.is_some()
+}
+
+fn named_ahead(action: &Action, observation: &Observation<'_>) -> bool {
+    let (shard, generation, attempts) = action.shard;
+    let record = observation.shard(shard).and_then(|fact| fact.record);
+    let named = record.is_some_and(|record| {
+        (record.generation, record.attempts) == (generation, attempts) && saved(record)
+    });
+    named || handled(action, observation)
 }
 
 /// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as
