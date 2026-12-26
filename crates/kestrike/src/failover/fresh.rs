@@ -275,7 +275,8 @@ pub struct Refused {
 impl Refused {
     /// A recovering request accounts for a bump that may still commit after an unknown outcome, including the bump
     /// behind a refusal retained when `flip.attempts == 0`. A [`Check::Retention`] requests the exact target.
-    pub fn retirement(&self, volume: VolumeId) -> Option<Retirement> {
+    /// The request names `shard`, the shard of the sequence that refused, as its issuing shard.
+    pub fn retirement(&self, shard: Shard, volume: VolumeId) -> Option<Retirement> {
         let trigger = match &self.check {
             Check::Volume(trigger) => trigger.clone(),
             Check::NotSole(refusal) if refusal.observed() => Trigger::Report(*refusal),
@@ -283,11 +284,13 @@ impl Refused {
         };
         let flip = self.flip?;
         match self.check {
-            Check::Bump(StoreError::Unknown) => Retirement::recovering(volume, flip, trigger),
-            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
-                Retirement::recovering(volume, flip, trigger)
+            Check::Bump(StoreError::Unknown) => {
+                Retirement::recovering(shard, volume, flip, trigger)
             }
-            _ => Retirement::new(volume, Role::Active, flip, trigger),
+            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
+                Retirement::recovering(shard, volume, flip, trigger)
+            }
+            _ => Retirement::new(shard, volume, Role::Active, flip, trigger),
         }
     }
 }
