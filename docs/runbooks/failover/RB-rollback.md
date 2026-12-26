@@ -9,7 +9,7 @@
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release targeting the retained earlier artifact, with a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact; a halted or finished wave, or an operator's decision to return; after an emergency stop, a proof for each action it abandoned ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | The gate refuses the rollback (its decision reads `Refused` with `digest` or `incompatible`): the procedure ends. A step would restart hosts outside the gate, restart the fleet cold or rewind a counter. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3, but for the reads of [RB-wave](RB-wave.md) step 5, which send nothing, move no host and go on: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew. |
-| Required access | As [RB-wave](RB-wave.md). The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads beside it, and its access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. |
+| Required access | As [RB-wave](RB-wave.md). A build's declared format set, which step 1 compares: `kestrike-inspect format-set`, run from that build (RB-activation step 11); the access to each build's `kestrike-inspect` file, and the read that binds a listed or reported build to the build whose `kestrike-inspect` printed a set: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds whose reconciler has run against `{store_table}`, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The record that holds the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads beside it, and its access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` requests; `{approver}` approves. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (an abandon by RB-wave step 7, which step 2's `busy` deviation and step 3 reach); the same for a rebuild of step 3 behind a reopen over a latched halt that ends an action its log leaves out (RB-wave step 3); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes. |
@@ -246,6 +246,26 @@ owners, the standbys and the retained rollback artifact, carries the rule, and a
 shard record of the zone holds a suffix that a later session's suffix follows with a certified end below its
 recorded end; a published checkpoint whose cut passes the suffix ends that state.
 
+A rollback below a build that holds a warm load's unit total to the entries it restores is unsupported while a
+shard record holds a history that only such a build opens. A build with that rule counts no unit for an entry
+its conversion omits, one with the absent expiry pair, one expired at the load's reading or one that the
+coverage covers, so its tenure fills the units the omission freed, and a later load that omits the entry again
+restores those fills with no unit counted for it
+([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)).
+A build without this rule counts the units of every entry of the final set ahead of its conversion, the entries
+its conversion then omits among them. Over a history that a build with the rule opens, one whose checkpoint rows
+and suffix inserts together hold more units than the pool's capacity while the entries the load restores fit it,
+such a build refuses `Units` with the cause `limit`. No record version tells the two builds apart. Where no
+composition drops, each start of that build is refused the same way and the checkpoint stays named; where the cold
+fallback runs and its conditions hold, the refusing tenure clears the checkpoint, and the fills that the record
+held are lost with it. So before a zone runs a build with the rule, every build that can start warm on a shard of
+the zone, the owners, the standbys and the retained rollback artifact, carries the rule, and a rollback below it
+waits until each shard record of the zone names a checkpoint that a build with the rule published over its
+restored membership and whose cut passes the suffixes that hold the fills over the freed units. That checkpoint
+ends the state for the history it replaces and for no later one: a build without the rule makes such a history
+itself once a load of its own omits an entry, its tenure fills the freed units and its next load counts the entry
+beside the fills.
+
 An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
 volume behind the audited daemon, and from the first such fill a start of that volume with no trusted reading holds
 it, where a volume that only builds without the entry filled holds no deadline and opened empty.
@@ -306,7 +326,7 @@ free of a `0x8005` root.
   builds whose reconciler has run against `{store_table}`, each with its declared format set; and the list of
   the builds that have attached a device of the zone, each with its declared format set and its kind: a product
   build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown. An entry whose kind reads unknown was read: the stop on the root versions applies to it, and the stop on a list that cannot be read does not. The record that holds
-  either list: `TBD - BLOCKS EXECUTION` (no production command prints a build's format set or its kind, and the gate keeps
+  either list: `TBD - BLOCKS EXECUTION` (no production command prints a build's kind, and the gate keeps
   no record of the builds that ran).
 - **Target proof:** the artifact digest and the zone and color.
 - **Action:** first read the format comparison record and the release descriptor: `TBD - BLOCKS EXECUTION`.
@@ -348,6 +368,14 @@ free of a `0x8005` root.
   device before it writes them, so the second list holds each build that ran as an owner. The floor of the
   rollback is an artifact whose declared row for the shard record reads
   up to 7.
+  The stop on a rule that no version shows: a build that ends a suffix where the next session's suffix says, or
+  that counts a warm load's units over the entries it restores, can leave a shard record that an artifact
+  without that rule opens wrongly or refuses at each start (both rules stand under
+  [What the code does](#what-the-code-does)). The first rule came with the commit `6f909fc15d` and the second with
+  `9e2579bfaa`. Where a build of the second list carries either rule and the earlier
+  artifact's source revision does not, the procedure ends here the same way: no declared set names the rule, and
+  no read of this step shows that every shard's checkpoint has ended that state. A source revision that is unread,
+  the artifact's or a listed build's, ends the procedure too.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
   earlier artifact's set declares, also for an artifact that reads volume format 4, receipt format 2, shard record formats up to 7
@@ -387,8 +415,7 @@ free of a `0x8005` root.
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
   activation, record header, recovery block, checkpoint unit, watermark, assignment, frame, clock contract, mappings, link, report,
   request, heartbeat, probe, attachment era). The reconciler status is none of them: the comparison reads no
-  status schema, as the paragraph on the status schema above states. The comparison tool: `TBD - BLOCKS EXECUTION` (no production
-  command prints a build's format set). This step uses the earlier artifact's declared set and the reported
+  status schema, as the paragraph on the status schema above states. The comparison tool: `kestrike-inspect format-compare --present FILE --target FILE`, over the printed set of a present build as the first file and the earlier artifact's as the second (RB-activation step 11 states the command, the printed form and the exit statuses): exit 0 with the one line `compatible` passes the pair in both directions; exit 1 with the one line `incompatible refusal=` names the first family that fails and the side that cannot read; every other status or output, exit 2 and a version answer among them, is no verdict, and the pair counts as a set that cannot be read and as no demonstrated incompatibility. This step uses the earlier artifact's declared set and the reported
   digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The
   gate compares the listed sets with each other and reads no artifact. Where this step is entered on a return
   from step 2 with a wave of this rollback installed, each end it gives is taken by step 2's end, whose rule

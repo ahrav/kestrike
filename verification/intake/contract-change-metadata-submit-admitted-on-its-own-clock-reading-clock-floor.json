@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-metadata-submit-admitted-on-its-own-clock-reading-clock-floor",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record metadata-submit-admitted-on-its-own-clock-reading change with the floor of ServingAuthority::reading. First, the refused reading below the latest deadline sample becomes a reading below the greatest reading the authority accepted, which the latest deadline sample never exceeds. Second, the submit on a reading just inside the window holds for a reading at or above that greatest reading. Before, a staged command whose submission read the window's exclusive end was submitted when the serving clock stepped back to a reading just inside the window, with no renewal. The change opens no gate: it refuses a submit that was admitted, and every reading a nondecreasing clock gives is at or above the greatest accepted one. Evidence: the stepped-back arm of a_staged_suffix_block_write_is_submitted_only_on_its_own_reading_inside_the_window of crates/kestrike/src/storage/volume/metadata_tests.rs and a_staged_probe_stays_staged_when_the_clock_steps_back_from_the_window_s_end of metadata_submit_clock_tests.rs in the same directory, run by cargo test -p kestrike --test storage_unit over a tree of commit d4031dd6916cadffaea5719663222ed9957795f8 that carries this change's clock_step_back_tests.rs, effect_clock_tests.rs, metadata_submit_clock_tests.rs and metadata_tests.rs of that directory and the module line of clock_step_back_tests in its mod.rs, fail there: the staged command reaches the device.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "metadata-submit-admitted-on-its-own-clock-reading",
+    "reason": "The record's invariant states the greatest accepted reading as the bound of a submission's own reading and the staged command's hold on a reading below it."
+  }
+}

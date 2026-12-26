@@ -7268,7 +7268,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
-  `action` `none` with a `reason`. A contract change's `id` names the record
+  `action` `none` with a `reason`. A contract change also holds `changed`, a
+  nonblank text that states what changed, and `admit` refuses one without it
+  under the code `intake`. A contract change's `id` names the record
   it changes after `contract-change-`, with an ordinal or a few words behind
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
@@ -7301,7 +7303,11 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
-  the merge base names; the refusal names the record. A record the merge base
+  the merge base names; the refusal names the record. A row names a record
+  only where its `changed` is a nonblank text, whether the record's id is
+  its `reference` or stands in `changed`, and only where `admit` refuses
+  nothing of the row under `intake`: the comparison takes the rows of the
+  register's one read that the register's judgment passed. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
   none of the pull request's. The comparison holds each record to the
   catalog's shape rule before it reads the record's `id` or `invariant`. A
