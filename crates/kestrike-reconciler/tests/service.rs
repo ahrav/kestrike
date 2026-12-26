@@ -6857,6 +6857,7 @@ mod unjudged_volumes {
             shown: vec![(2, 21, None, Shown::Omitted)],
             unlisted: None,
             unread: None,
+            bound: None,
         };
         let parts = sealed("omitted", &history);
         assert!(
@@ -6881,6 +6882,7 @@ mod unjudged_volumes {
                 shown: vec![(2, 21, Some(last), Shown::Unvalued)],
                 unlisted: None,
                 unread: None,
+                bound: None,
             };
             let parts = sealed(&format!("unvalued-{last}"), &history);
             for part in &parts {
@@ -6902,6 +6904,7 @@ mod unjudged_volumes {
             ],
             unlisted: None,
             unread: None,
+            bound: None,
         };
         let parts = sealed("deleted", &history);
         for part in &parts[21..60] {
@@ -6915,12 +6918,42 @@ mod unjudged_volumes {
     }
 
     #[test]
+    fn a_tick_that_leaves_a_shard_unread_counts_toward_volume_unjudged_and_its_zero_ends_no_run() {
+        let beside = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: None,
+            unread: Some((3, 1, 80)),
+            bound: None,
+        };
+        let parts = sealed("omitted-beside-unread", &beside);
+        assert!(parts.iter().all(|part| !part.flags.store));
+        assert_eq!(fires("volume-unjudged", &parts), [56]);
+
+        let own = History {
+            ticks: 80,
+            shown: vec![(2, 21, None, Shown::Omitted)],
+            unlisted: None,
+            unread: Some((2, 30, 34)),
+            bound: None,
+        };
+        let parts = sealed("omitted-own-unread", &own);
+        for part in &parts[20..] {
+            let unread = (30..=34).contains(&part.tick);
+            assert_eq!(part.flags.store, !unread, "tick {}", part.tick);
+            assert_eq!(part.volumes[3], u32::from(!unread), "tick {}", part.tick);
+        }
+        assert_eq!(fires("volume-unjudged", &parts), [61]);
+    }
+
+    #[test]
     fn a_volume_listing_that_fails_counts_every_volume_unknown_and_raises_no_volume_unjudged() {
         let history = History {
             ticks: 90,
             shown: Vec::new(),
             unlisted: Some((21, 70)),
             unread: None,
+            bound: None,
         };
         let parts = sealed("unlisted", &history);
         for part in &parts {
