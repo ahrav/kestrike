@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -90,8 +90,8 @@ entry, and a row that leaves `Recorded` shows no clear.
   a reason of the loop's cached outcome alone, and neither an unreleased action nor a copy on its way: ask the
   wave's owner. Where a wave or a rollback is installed, a `Start` or a `Rollback` that was sent has no
   decision read, or a host's move outside the gate stands, its controller takes, behind this edit's rename and
-  ahead of the lock's release, the `check` line and the document that [RB-rollback](RB-rollback.md) step 2's
-  rule asks: without them the edit ends the reads bound to the `directory_version`. The hand-over of that line
+  ahead of the lock's release, the two lines of this edit's `install` and the document that [RB-rollback](RB-rollback.md) step 2's
+  rule asks: without them the edit ends the reads bound to the `directory_version`. The hand-over of those lines
   to the controller: `TBD - BLOCKS EXECUTION`; until it exists a set that cannot wait goes on and ends those
   reads, and a clear waits for the owner's word.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
