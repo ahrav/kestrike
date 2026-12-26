@@ -1300,7 +1300,10 @@ fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() 
     let reason = state
         .publish(RECORD, b"own\n", &go)
         .expect_err("the staged file is not removed");
-    assert_eq!(reason, stated(&unstaged));
+    assert_eq!(
+        reason,
+        format!("cell-record: left at its bound; the installed entry is removed again; {unstaged}")
+    );
     assert_eq!(names(&path), both[1..]);
 }
 
@@ -1353,19 +1356,15 @@ fn a_withdrawal_that_unlinks_the_record_is_synced_where_the_staged_file_s_remova
             syncs,
             "{case}: the one directory sync stands behind the record's unlink"
         );
-        let unstaged = format!(
-            "cell-record: {exists}; the installed entry is not removed for certain: \
-             cell-record.tmp is not removed: {exists}"
-        );
-        let stands = match unsynced {
-            None => String::new(),
-            Some(cause) => format!("; its removal is not synced: {cause}"),
+        let unstaged = format!("cell-record.tmp is not removed: {exists}");
+        let stated = match unsynced {
+            None => format!("the installed entry is removed again; {unstaged}"),
+            Some(cause) => format!(
+                "the installed entry is not removed for certain: {unstaged}; its removal is not \
+                 synced: {cause}, so cell-record may stand"
+            ),
         };
-        assert_eq!(
-            reason,
-            format!("{unstaged}{stands}, so cell-record may stand"),
-            "{case}"
-        );
+        assert_eq!(reason, format!("cell-record: {exists}; {stated}"), "{case}");
         assert_eq!(names(&path), left, "{case}");
     }
 }

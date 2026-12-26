@@ -2,7 +2,7 @@
 
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
 use crate::failover::report::alarm_tests::fired_on_parts;
-use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart};
+use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
 use crate::failover::report::{Phase, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
@@ -75,8 +75,16 @@ fn slot(reason: Alarmed) -> usize {
     ALARMS.iter().position(|held| *held == reason).unwrap()
 }
 
+/// The counts of `reason` in `part`: its alarms, then its beginnings.
+fn events(part: &ZonePart, reason: Alarmed) -> [u32; 2] {
+    [part.events.alarms, part.events.begun].map(|counts| counts[slot(reason)])
+}
+
 fn served_cell(shards: u32) -> Cell {
-    let mut cell = Cell::new(6, shards);
+    served(Cell::new(6, shards))
+}
+
+fn served(mut cell: Cell) -> Cell {
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
     publish(&mut cell, |_, _| Vec::new());
@@ -105,6 +113,17 @@ fn a_second_shard_unserved_behind_the_first_pages_beside_it() {
 }
 
 #[test]
+fn two_shards_that_pass_the_bound_on_one_tick_count_two_beginnings_under_one_page() {
+    let mut cell = served_cell(2);
+    let parts = rounds(&mut cell, &[1, 2], BOUND_TICKS + 20);
+    let counts = [BOUND_TICKS - 1, BOUND_TICKS, BOUND_TICKS + 1];
+    let counts = counts.map(|at| events(&parts[at], Alarmed::Unserved));
+    assert_eq!(counts, [[0, 0], [2, 2], [4, 2]], "alarms and beginnings");
+    fires_first_at(UNSERVED, &parts, BOUND_TICKS);
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 1, "one page for the two");
+}
+
+#[test]
 fn a_restart_that_ends_inside_the_bound_pages_nobody_and_the_next_one_counts_from_its_own_start() {
     let mut cell = served_cell(1);
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS);
@@ -130,7 +149,7 @@ fn a_shard_served_for_less_than_thirty_surveys_inside_each_bound_adds_its_outage
         parts.extend(rounds(&mut cell, &[1], 50));
         fires_first_at(UNSERVED, &parts, third + 9);
         let paged = parts.last().unwrap().events;
-        let counts = [paged.alarms, paged.begun].map(|counts| counts[slot(Alarmed::Unserved)]);
+        let counts = events(parts.last().unwrap(), Alarmed::Unserved);
         assert_eq!(counts, [50 - 9, 1], "{served}: ahead of the served stretch");
         parts.extend(rounds(&mut cell, &[], served));
         let behind = parts.last().unwrap().events;
@@ -256,8 +275,14 @@ fn an_unread_stretch_adds_one_fresh_window_at_most_and_keeps_what_the_clock_coun
 fn an_unread_stretch_past_the_bound_keeps_the_alarm_and_pages_no_second_time() {
     let mut cell = served_cell(1);
     let mut parts = rounds(&mut cell, &[1], BOUND_TICKS + 5);
-    parts.extend((0..60).map(|_| Unread::Record.round(&mut cell)));
+    let counts = |parts: &[ZonePart]| events(parts.last().unwrap(), Alarmed::Unserved);
+    assert_eq!(counts(&parts), [5, 1]);
+    for unread in [Unread::Record, Unread::OwnerReport, Unread::Directory] {
+        parts.extend((0..60).map(|_| unread.round(&mut cell)));
+        assert_eq!(counts(&parts), [5, 1], "{unread:?}: no judged tick");
+    }
     parts.extend(rounds(&mut cell, &[1], 10));
+    assert_eq!(counts(&parts), [15, 1]);
     assert_eq!(fired_on_parts(UNSERVED, &parts), 1);
 }
 
@@ -469,47 +494,80 @@ fn control_a_row_over_the_count_of_a_standing_alarm_misses_the_second_shard() {
 
 #[test]
 fn a_foreign_name_at_the_pair_cap_takes_the_place_of_the_closed_attach_and_of_its_cause() {
+    use crate::failover::evidence::Pair;
+    use crate::failover::records::ERA;
+    use crate::failover::standbys::Closed;
     for foreign in [false, true] {
-        let mut cell = served_cell(1);
+        let mut config = super::config::config_of(8);
+        config.owner.registrant_max = 3;
+        let mut cell = served(Cell::with(12, 1, true, config.validate().unwrap()));
+        cell.drops = false;
         let record = cell.shard(1);
-        let third = (1..=6).map(host).find(|&third| {
+        let third = (1..=12).map(host).find(|&third| {
             let live = cell.volume(1).live(third).is_some();
             third != record.owner && Some(third) != record.standby && !live
         });
-        full(&cell, 1, third.unwrap());
-        if foreign {
-            plant_volume(&cell, 1, |held| held.shard = Some(shard(9)));
-        }
+        let (third, bounds) = (third.unwrap(), *cell.bounds.bounds());
+        plant_volume(&cell, 1, |held| {
+            let attach = held.push(EventKind::Attach, third, ERA).unwrap();
+            let pair = Pair {
+                key: held.attach_key(third).unwrap(),
+                ..crate::failover::evidence_tests::pair(third.get() as u8, 1, 1)
+            };
+            *held = held.enroll(third, pair, &bounds).unwrap().unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == attach);
+            let entry = entry.unwrap();
+            entry.kind = EventKind::Ended;
+            entry.instance = Some(super::directory::instance(third.get()));
+            assert_eq!(held.pairs.len(), bounds.pair_cap());
+            held.shard = if foreign { Some(shard(9)) } else { held.shard };
+        });
+        cell.drain(third);
         cell.lose(record.standby.unwrap().get());
-        let part = rounds(&mut cell, &[], 40).pop().unwrap();
+        let part = rounds(&mut cell, &[1], 40).pop().unwrap();
         let blocked = |blocker: Blocker| part.blockers[blocker.position()];
         let read = (
             blocked(Blocker::AttachClosed),
+            part.attaches.closed[closed_at(Closed::PairCap)],
             part.attaches.closed.iter().sum::<u32>(),
             blocked(Blocker::ForeignVolume),
         );
-        assert_eq!(read, if foreign { (0, 0, 1) } else { (1, 1, 0) });
+        let expected = if foreign { (0, 0, 0, 1) } else { (1, 1, 1, 0) };
+        assert_eq!(read, expected, "foreign {foreign}");
     }
 }
 
-#[test]
-fn an_owner_that_withholds_every_get_keeps_its_class_and_pages_at_the_bound() {
+/// The sole owner seals the serving entry after `change` modifies it. `sealed_with` returns the zone's parts through
+/// `BOUND_TICKS`.
+fn sealed_with(change: impl Fn(&mut VolumeEntry)) -> Vec<ZonePart> {
     let mut cell = served_cell(1);
     let mut parts = Vec::new();
     for _ in 0..=BOUND_TICKS {
         publish(&mut cell, |cell, number| {
-            let served = cell.fixture.serves(number).into_iter();
-            let withheld = served.map(|entry| VolumeEntry {
-                withheld: true,
-                ..entry
-            });
-            withheld.collect()
+            let mut served = cell.fixture.serves(number);
+            served.iter_mut().for_each(&change);
+            served
         });
         parts.push(acted(&mut cell).part);
     }
+    parts
+}
+
+#[test]
+fn an_owner_that_withholds_every_get_keeps_its_class_and_pages_at_the_bound() {
+    let parts = sealed_with(|entry| entry.withheld = true);
     fires_first_at(UNSERVED, &parts, BOUND_TICKS);
     let served = CLASSES.iter().position(|class| *class == Class::Served);
     assert_eq!(parts[BOUND_TICKS].classes[served.unwrap()], 1);
+}
+
+#[test]
+fn an_entry_in_phase_serving_that_names_no_serving_state_counts_as_unserved() {
+    let parts = sealed_with(|entry| {
+        assert_eq!(entry.phase, Some(Phase::Serving));
+        entry.serving = None;
+    });
+    fires_first_at(UNSERVED, &parts, BOUND_TICKS);
 }
 
 #[test]
@@ -608,14 +666,15 @@ fn a_shard_whose_owner_the_directory_leaves_out_pages_at_the_bound() {
 fn a_shard_whose_fence_and_service_pass_their_bounds_on_one_tick_pages_for_each() {
     let mut fences = Fences::held();
     fences.stopped = vec![1];
-    fences.run(&[], BOUND_TICKS - FENCE_TICKS - 1);
+    fences.run(&[], BOUND_TICKS - FENCE_TICKS);
     fences.run(&[1], FENCE_TICKS + 20);
     let first = |reason: Alarmed| {
         let mut parts = fences.parts.iter();
         parts.position(|part| part.events.begun[slot(reason)] == 1)
     };
+    // A tick builds its part ahead of its steps, so a fence that begins on a tick stands in the next tick's part.
     assert_eq!(first(Alarmed::Unserved), Some(BOUND_TICKS));
-    assert_eq!(first(Alarmed::Fence), Some(BOUND_TICKS));
+    assert_eq!(first(Alarmed::Fence), Some(BOUND_TICKS + 1));
     assert_eq!(fences.pages(), 1);
     assert_eq!(fired_on_parts(UNSERVED, &fences.parts), 1);
 }

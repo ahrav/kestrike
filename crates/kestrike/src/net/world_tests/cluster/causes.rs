@@ -405,6 +405,7 @@ fn drawn_kinds(shapes: &[Shape]) -> BTreeMap<&'static str, Device> {
             first_version: _,
             compact: _,
             uploads: _,
+            attach: _,
         } = *shape;
         let Faults {
             loss,

@@ -3,6 +3,7 @@ use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
+use crate::net::ownership::ActivatedEpoch;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{AsReconciler, MemLog};
 
@@ -598,6 +599,74 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
                 false => (SILENT, 1, true),
             };
             assert_eq!(read(&seen, 1), expected, "{at}0 s");
+        }
+    }
+}
+
+#[test]
+fn an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served_at_the_record_s_tenure()
+ {
+    const GRACE_US: u64 = 60 * S;
+    type Change = fn(&mut VolumeEntry);
+    let later = |e: &mut VolumeEntry| {
+        let (generation, epoch) = e.tenure.expect("the serving entry's tenure");
+        e.tenure = Some((generation, ActivatedEpoch::new(epoch.get() + 2).unwrap()));
+    };
+    let rows: [(&str, bool, Option<Change>, Option<u64>); 6] = [
+        ("a Report at the grace", true, Some(|_| {}), None),
+        (
+            "a Report one microsecond older than the grace",
+            false,
+            Some(|e| e.report_age_us = Some(GRACE_US + 1)),
+            None,
+        ),
+        (
+            "no Report age",
+            false,
+            Some(|e| e.report_age_us = None),
+            None,
+        ),
+        ("another tenure", false, Some(later), None),
+        ("no entry of the shard", false, None, None),
+        (
+            "a Report at the grace until the reports stop",
+            true,
+            Some(|_| {}),
+            Some(15),
+        ),
+    ];
+    for (row, kept, change, stops_at) in rows {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        fixture.stopped.insert((3, 1));
+        assert!(fixture.unhealthy.insert(2));
+        let mut served = fixture.serves(2);
+        assert_eq!(served.len(), 1, "{row}: H2 owns shard 1");
+        served[0].report_age_us = Some(GRACE_US);
+        let entries: Vec<VolumeEntry> = match change {
+            Some(change) => {
+                change(&mut served[0]);
+                served
+            }
+            None => Vec::new(),
+        };
+        for at in 0..=25 {
+            let stopped = stops_at.is_some_and(|stops_at| at >= stops_at);
+            for number in (1..=fixture.hosts).filter(|&number| number != 2) {
+                fixture.publish(number, &[]);
+            }
+            if !stopped {
+                fixture.publish(2, &entries);
+            }
+            let directory = Ok(fixture.directory());
+            let now_us = NAMED + at * 10 * S;
+            let seen = fixture.zone.tick(directory, &mut fixture.world, now_us);
+            let fresh = stops_at.is_none_or(|stops_at| at < stops_at + 3);
+            let expected = match kept && at >= 10 && fresh {
+                true => SILENT,
+                false => PROTECTED,
+            };
+            assert_eq!(read(&seen, 1).0, expected, "{row}, at {at}0 s");
         }
     }
 }

@@ -35,6 +35,13 @@ by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
 table, is refused ahead of its first stage.
 
+On AArch64 the executable's CPU check runs ahead of `serve`
+(`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
+lacks a feature the check compares, the start writes the check's line on the
+error stream and exits 126 with no `READY=1`. The unit then runs on a host
+whose CPU has the features the line names, or from a build made for this
+host's CPU.
+
 `--no-iommu` reads `refused` unless this host is on the deployment's
 no-IOMMU allowlist. `allowed` states that approval: on a host with no guest
 IOMMU the device then runs with no DMA isolation, and on a host with one
