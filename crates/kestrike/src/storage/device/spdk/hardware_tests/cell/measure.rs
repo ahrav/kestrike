@@ -26,7 +26,7 @@ use super::device::{
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
-use super::phases::{Plan, Ran, Step, gated};
+use super::phases::{Plan, Ran, Step, ended_behind, gated};
 use super::record::{
     Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
 };
@@ -3062,6 +3062,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Err((why, standing)) => unbound(why, standing),
     };
     drop(cycle);
+    let ran = ran.map_err(|why| ended_behind(why, step.as_mut()));
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
