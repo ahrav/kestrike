@@ -5,15 +5,18 @@
 use std::fs;
 
 use kestrike_tools::gameday::{judge, parse_input};
-use kestrike_tools::host_stop::{Record, Signal};
+use kestrike_tools::host_stop::{Record, SKEW_SECONDS, Signal};
 use kestrike_tools::host_stop_controller::{Command, entry};
 use kestrike_tools::json::Value;
+use kestrike_tools::python::repr_float;
 
+use super::after_stop::flip;
 use super::plane::{Action, CALLER, RECORD, STATUS, State};
-use super::sealing::{judged, window_end};
-use super::stop_run::time;
-use super::{Case, member, text_of};
-use crate::host_stop_support::{TARGET, met, tree};
+use super::sealing::window_end;
+use super::steps::Step;
+use super::stop_run::{instance_row, time};
+use super::{Case, member, set, text_of};
+use crate::host_stop_support::{TARGET, met, tree, value};
 
 /// The eight rules that read the run window to its end.
 const OPEN: [&str; 8] = [
@@ -279,9 +282,184 @@ fn watch_refuses_evidence_without_a_shown_stop_and_evidence_restored_or_sealed()
         case.evidence.join("injection/collected.json"),
     )
     .expect("the seal is copied");
-    let _ = judged(&root);
     refused(
         &mut case,
         "injection/collected.json exists: the seal names each mark",
     );
+
+    let mut case = Case::new("watch-aborted");
+    case.faulted(flip("gd2-guardrail-5", "ALARM"), false);
+    assert_eq!(case.run(), 1, "{}", case.output());
+    let marks = case.marks();
+    assert!(
+        marks.contains_key("stopped") && marks.contains_key("abort"),
+        "{marks:?}"
+    );
+    refused(
+        &mut case,
+        "injection/abort.json exists: watch follows a run that ended with no abort",
+    );
+}
+
+#[test]
+fn watch_reads_the_stop_request_in_the_directory_it_locked() {
+    let mut case = Case::new("watch-swapped");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let injection = case.evidence.join("injection");
+    let first = case.scratch.0.join("injection-first");
+    let (at, aside) = (injection.clone(), first.clone());
+    let mut swapped = false;
+    case.plant(Box::new(move |_, step| {
+        if !swapped && matches!(step, Step::OpenDirectory) {
+            swapped = true;
+            fs::rename(&at, &aside).expect("the run's directory is moved away");
+            fs::create_dir(&at).expect("another directory takes the name");
+            for mark in ["roles.json", "stopped.json"] {
+                fs::copy(aside.join(mark), at.join(mark)).expect("the mark is copied");
+            }
+        }
+        None
+    }));
+    let (calls, printed) = (case.log().len(), case.output().len());
+    assert_eq!(case.watch(), 2, "{}", case.output());
+    let output = case.output();
+    assert!(
+        output[printed..].contains("injection/stop.json"),
+        "{}",
+        &output[printed..]
+    );
+    assert_eq!(case.log().len(), calls, "a refused watch makes no call");
+    for directory in [&injection, &first] {
+        assert!(
+            !directory.join("watch.json").exists(),
+            "{}",
+            directory.display()
+        );
+    }
+}
+
+fn status_reads(case: &Case, calls: usize) -> Vec<f64> {
+    case.log()[calls..]
+        .iter()
+        .filter(|logged| logged.op == STATUS)
+        .map(|logged| logged.wall.expect("a status read answered"))
+        .collect()
+}
+
+#[test]
+fn a_record_of_another_state_ends_the_watch_whether_or_not_it_dates_a_launch() {
+    let mut case = Case::new("watch-pending");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let pending = |mut reply: Value| {
+        let row = instance_row(&mut reply);
+        row.insert("State", value(r#"{"Code": 0, "Name": "pending"}"#));
+        row.remove("LaunchTime");
+        reply
+    };
+    case.plane.borrow_mut().shape(
+        RECORD,
+        vec![Box::new(|reply: Value| reply), Box::new(pending)],
+    );
+    let calls = case.log().len();
+    let (end, error) = window_end();
+    case.assert_unwritten(&unread(end + error), "the target's record reads pending");
+    assert_eq!(status_reads(&case, calls).len(), 2, "{}", case.output());
+}
+
+#[test]
+fn a_wall_reading_that_is_not_at_or_after_the_stopped_report_ends_the_watch() {
+    for (label, step, shown) in [
+        (
+            "watch-nan",
+            f64::NAN,
+            " at nan, not at or after the stopped report at ",
+        ),
+        (
+            "watch-back",
+            -1000.0,
+            ", not at or after the stopped report at ",
+        ),
+    ] {
+        let mut case = Case::new(label);
+        assert_eq!(case.run(), 0, "{}", case.output());
+        let stepped = Action::Hook(Box::new(move |plane: &mut State| {
+            plane.step = step;
+            Action::Answer
+        }));
+        let back = Action::Hook(Box::new(|plane: &mut State| {
+            plane.step = 0.0;
+            Action::Answer
+        }));
+        case.plane
+            .borrow_mut()
+            .script(STATUS, vec![Action::Answer, stepped, back]);
+        let calls = case.log().len();
+        let (end, error) = window_end();
+        case.assert_unwritten(&unread(end + error), "the target reads {");
+        assert!(case.stdout().contains(shown), "{label}: {}", case.stdout());
+        let statuses = case.ops()[calls..]
+            .iter()
+            .filter(|op| *op == STATUS)
+            .count();
+        assert_eq!(statuses, 2, "{label}: {}", case.output());
+    }
+}
+
+#[test]
+fn a_launch_is_before_the_stopped_report_where_its_whole_second_ends_the_skew_ahead_of_it() {
+    let skew = SKEW_SECONDS as f64;
+    for (label, ahead, counted) in [
+        ("watch-launch-edge", skew + 1.0, true),
+        ("watch-launch-inside", skew + 0.75, false),
+    ] {
+        let mut case = Case::new(label);
+        case.plane.borrow_mut().call_seconds = 0.25;
+        assert_eq!(case.run(), 0, "{}", case.output());
+        let stopped = time(&case.marks()["stopped"]);
+        case.plane
+            .borrow_mut()
+            .instances
+            .get_mut(TARGET)
+            .expect("the target")
+            .launched = stopped - ahead;
+        let calls = case.log().len();
+        if counted {
+            assert_eq!(case.watch(), 0, "{label}: {}", case.output());
+            assert!(case.marks().contains_key("watch"), "{label}");
+            continue;
+        }
+        let (end, error) = window_end();
+        let seen = format!(
+            "the target's record dates its last launch at {}, less than {} s before the stopped \
+             report at {}",
+            repr_float(stopped - ahead),
+            SKEW_SECONDS + 1,
+            repr_float(stopped)
+        );
+        case.assert_unwritten(&unread(end + error), &seen);
+        assert_eq!(status_reads(&case, calls).len(), 1, "{}", case.output());
+    }
+}
+
+#[test]
+fn the_watch_ends_at_the_exact_sum_of_the_run_windows_end_and_the_clock_error() {
+    let mut case = Case::new("watch-exact");
+    case.repackage(|p| set(p, &["clock_error_seconds"], value("0.10000000000000002")));
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let mut moved = false;
+    case.plane.borrow_mut().after = Some(Box::new(move |state: &mut State, op: &str| {
+        if op == STATUS && !moved && state.t >= 394.0 {
+            moved = true;
+            state.t = 400.1;
+        }
+    }));
+    let calls = case.log().len();
+    assert_eq!(case.watch(), 0, "{}", case.output());
+    let reads = status_reads(&case, calls);
+    let at = reads
+        .iter()
+        .position(|read| *read == 400.1)
+        .expect("a status read dated 400.1");
+    assert_eq!(reads.len(), at + 2, "{reads:?}");
+    assert_eq!(time_of(&case.marks()["watch"], "to"), reads[at + 1]);
 }

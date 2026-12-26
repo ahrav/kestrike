@@ -15,7 +15,7 @@ use super::context::{Stream, beside, seconds};
 use super::controller::{Controller, window};
 use super::fault::Halt;
 use super::run::TOOL;
-use crate::gameday::{must_be_sealed, package_of, read_evidence};
+use crate::gameday::{Decimal, exact, must_be_sealed, package_of, read_evidence, shown};
 use crate::host_stop::{
     Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_stopped, instance_id,
     launch_time, read_bytes, read_json,
@@ -403,10 +403,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let start = self.wall();
         let (root, injection) = self.evidence_dirs(evidence, "no stop to watch")?;
         let limit = self.cx.file_limit;
-        let stop = self.stop_request(&injection)?;
-        let instance = self.stopped_instance(&stop)?;
         let held = self.locked(&injection)?;
         self.at_its_name(&held, &injection)?;
+        let stop = self.stop_request(&injection)?;
+        let instance = self.stopped_instance(&stop)?;
         for (mark, reason) in [
             ("watch.json", "the watch is written once"),
             (
@@ -429,6 +429,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 "injection/stopped.json is missing: watch follows a stop that was shown",
             ));
         }
+        if self.stands_in(&injection, "abort.json")? {
+            return Err(refused(
+                "injection/abort.json exists: watch follows a run that ended with no abort",
+            ));
+        }
         let what = Text::from("injection/roles.json");
         let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
         let approved = self.operator.approval().package_sha256();
@@ -439,20 +444,22 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             return Err(other_package());
         }
         let (p, _) = package_of(&package, &self.bounds()?)?;
-        let error = Number::of(
+        let end = exact(&window(&p, "run").1.value())
+            .expect("the package check admitted the run window's end");
+        let error = exact(
             p.get("clock_error_seconds")
                 .expect("a package's clock error"),
         )
         .expect("the package check admitted the clock error");
-        let until = window(&p, "run").1.plus(error);
+        let until = &end + &error;
         let path = beside(&injection, "stopped.json");
         let stopped_at = check_stopped(&path, &stop, Number::from(start), limit)?;
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
-        let watched = self.armed(|c| c.watching(&instance, stopped_at, until, &mut seen));
+        let watched = self.armed(|c| c.watching(&instance, stopped_at, &until, &mut seen));
         self.deadline = None;
         let opening = match watched {
-            Ok(Some(watched)) => return self.write_watch(&instance, &watched, until),
+            Ok(Some(watched)) => return self.write_watch(&instance, &watched, &until),
             Ok(None) => None,
             Err(Halt::Aborted(bound)) => {
                 seen.push_str("; ");
@@ -464,8 +471,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         };
         let opening = opening.unwrap_or_else(|| {
             format!(
-                "no read shows the target stopped at {until}, the run window's end plus the clock \
-                 error: "
+                "no read shows the target stopped at {}, the run window's end plus the clock \
+                 error: ",
+                shown(&until)
             )
         });
         let mut line = Text::from(format!("{TOOL}{opening}the watch is unwritten: "));
@@ -478,7 +486,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         &mut self,
         instance: &Text,
         watched: &Watched,
-        until: Number,
+        until: &Decimal,
     ) -> Result<u8, Halt> {
         let mut mark = Object::new();
         mark.insert("instance", Value::String(instance.clone()));
@@ -493,11 +501,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let mut line = Text::from(TOOL);
         line.push_text(instance);
         line.push_str(&format!(
-            " read stopped {} times from {} to {}, at or after {until}, the run window's end plus \
+            " read stopped {} times from {} to {}, at or after {}, the run window's end plus \
              the clock error",
             watched.reads,
             repr_float(watched.from),
-            repr_float(watched.to)
+            repr_float(watched.to),
+            shown(until)
         ));
         self.cx.say(Stream::Out, &line);
         Ok(0)
@@ -507,13 +516,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         &mut self,
         instance: &Text,
         stopped_at: Number,
-        until: Number,
+        until: &Decimal,
         seen: &mut Text,
     ) -> Result<Option<Watched>, Halt> {
         self.cx.record.release()?;
         self.deadline = None;
         self.require_caller()?;
-        let left = (seconds(until) - self.wall()).max(0.0);
+        let left = (until.nearest() - self.wall()).max(0.0);
         let deadline = self.monotonic() + left + seconds(self.operator.deadline_seconds());
         self.deadline = Some(deadline);
         let mut watched: Option<Watched> = None;
@@ -527,7 +536,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     });
                     counted.to = at;
                     counted.reads += 1;
-                    if Number::from(at) >= until {
+                    if exact(&Value::Float(at)).is_some_and(|read| read >= *until) {
                         return Ok(watched);
                     }
                 }
@@ -556,29 +565,33 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if *status.state() != "stopped" {
             return Ok(None);
         }
-        if Number::from(at).partial_cmp(&stopped_at) == Some(Ordering::Less) {
+        if !matches!(
+            Number::from(at).partial_cmp(&stopped_at),
+            Some(Ordering::Greater | Ordering::Equal)
+        ) {
             seen.push_str(&format!(
-                " at {}, before the stopped report at {stopped_at}",
+                " at {}, not at or after the stopped report at {stopped_at}",
                 repr_float(at)
             ));
             return Ok(None);
         }
         let record = self.instance_record(instance, None)?;
-        let launch = launch_time(record.launch()).map_err(Halt::Failed)?;
         if *record.state() != "stopped" {
             *seen = Text::from("the target's record reads ");
             seen.push_text(record.state());
             return Ok(None);
         }
-        if launch
-            .plus(Number::from(SKEW_SECONDS))
-            .partial_cmp(&stopped_at)
-            != Some(Ordering::Less)
-        {
+        let launch = launch_time(record.launch()).map_err(Halt::Failed)?;
+        let second_end = launch.plus(Number::from(SKEW_SECONDS + 1));
+        if !matches!(
+            second_end.partial_cmp(&stopped_at),
+            Some(Ordering::Less | Ordering::Equal)
+        ) {
             *seen = Text::from(format!(
-                "the target's record dates its last launch at {launch}, not more than \
-                 {SKEW_SECONDS} s before the stopped report at {stopped_at}, so it shows no stop \
-                 that held since that report"
+                "the target's record dates its last launch at {launch}, less than {} s before \
+                 the stopped report at {stopped_at}, so it shows no stop that held since that \
+                 report",
+                SKEW_SECONDS + 1
             ));
             return Ok(None);
         }
