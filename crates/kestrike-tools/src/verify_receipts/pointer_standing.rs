@@ -178,10 +178,9 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
         }
         let known = [Some(OPEN), Some(CREDITED)].contains(&status(new));
         if kind == Kind::Verification && !enters && !known {
-            let reason = format!(
-                "the base holds the {word}, and it reads {}, not {OPEN} or {CREDITED}",
-                read(new)
-            );
+            let held = status(new).map_or_else(|| "no text".to_owned(), shown);
+            let reason =
+                format!("the base holds the {word}, and it reads {held}, not {OPEN} or {CREDITED}");
             refusals.push(ledger.refused(CHANGE, id, &reason));
         }
     }
