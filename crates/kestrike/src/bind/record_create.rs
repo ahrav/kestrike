@@ -23,8 +23,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::held_directory::HeldDirectory;
-use super::mappings::{Mappings, Unsynced, check_record_name};
-use super::record_step::{RecordStep, step};
+use super::mappings::{Mappings, check_record_name};
 
 /// The cause a create-only record write ([`Mappings::create_bytes`], [`Mappings::create_bytes_in`]) carries
 /// where its publication found the record's name taken. The entry under the name stands as it stood, of
@@ -88,10 +87,7 @@ impl Mappings {
         let directory = HeldDirectory::open(parent)?;
         let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
-        let opened = step(RecordStep::DirectoryOpen, move || directory.readable());
-        let ran = opened.is_ok();
-        let synced = Self::synced(opened).map_err(|failed| Unsynced::error(failed, ran));
-        Self::confirmed(installed, synced)
+        Self::settled(directory, installed)
     }
 
     /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
