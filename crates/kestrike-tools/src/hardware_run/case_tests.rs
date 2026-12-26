@@ -764,6 +764,46 @@ fn a_member_left_in_the_group_of_a_passing_case_fails_the_case_and_is_contained(
     start.expect_taken();
 }
 
+/// The lane's hold writes `stopped` into the entry of a case whose leader has ended, where the
+/// census of the ending step finds a member in its group. Where the group is gone behind the
+/// hold's stop, the entry gains no `custody` and holds every member of a passing case beside.
+/// The judge turns that entry down, and so does the lane: `after_case` fails the role with the
+/// proof's line, in a role that holds no `kill` and in one that holds it. The same entry without
+/// the member fails nothing.
+///
+/// The case rejects a lane that calls such a role credited, in either kind of role.
+#[test]
+fn a_case_whose_group_the_lane_stopped_behind_its_end_fails_the_role() {
+    let proof = "every member stopped before custody was reported";
+    let mut failures = Vec::new();
+    for (role, status) in [("{}", 0), (r#"{"ready":"READY","kill":0}"#, -libc::SIGKILL)] {
+        for stopped in [None, Some(proof)] {
+            let bench = Bench::new("case-stopped", profile(role, "{}"));
+            let host = bench.host();
+            let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+            let case = object(&cases(execution.role())[0]).clone();
+            let mut entry = parsed(r#"{"id":"the::case"}"#);
+            if status != 0 {
+                let killed = parsed(r#"{"kind":"killed","ordinal":1}"#);
+                entry.insert("killed", Value::Object(killed));
+            }
+            if let Some(proof) = stopped {
+                entry.insert("stopped", text(proof));
+            }
+            let id = Text::from("the::case");
+            let (out, err) = (bench.at("out"), bench.at("err"));
+            let ended =
+                execution.after_case(&case, &id, &mut entry, Some(status), &out, &err, false);
+            assert!(ended.is_ok(), "{role}");
+            failures.push(execution.first_failure().map(ToString::to_string));
+        }
+    }
+    let failed = Some(format!(
+        "the::case's process group was stopped by the lane: {proof}"
+    ));
+    assert_eq!(failures, [None, failed.clone(), None, failed]);
+}
+
 #[test]
 fn a_witness_the_output_lacks_fails_the_case_with_each_witness_s_count() {
     let ran = replayed("witnesses");
