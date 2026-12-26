@@ -302,6 +302,7 @@ enum Event {
         label: Label,
         units: (u32, u32),
         cut: CutId,
+        version: u64,
     },
     /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
     Cut { cut: CutId },
@@ -580,6 +581,7 @@ impl Event {
                 label,
                 units,
                 cut,
+                ..
             } => {
                 script.captured(EVIDENCE, (KeyId(*n), *label), *cut, *units);
             }
@@ -733,7 +735,7 @@ struct World {
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
-    lied: Vec<(u32, u64, Kept)>,
+    lied: Vec<((u32, Lie), u64, Kept)>,
     /// The unit and the acceptance ordinal of each lied read that [`World::lies_spent`] found delivered.
     spent: Vec<(u32, u64)>,
     /// The tenure whose bootstrap took a listed lie.
@@ -1005,11 +1007,12 @@ impl World {
             label: first(o.n),
             tenure: None,
         });
-        let captured = objects.iter().map(|o| Event::Captured {
+        let captured = (objects.iter().zip(&a.entries)).map(|(o, entry)| Event::Captured {
             n: o.n,
             label: first(o.n),
             units: o.units.expect("a captured object"),
             cut: CUT,
+            version: entry.version,
         });
         let events = (published.chain([Event::Cut { cut: CUT }]))
             .chain(captured)
@@ -1136,6 +1139,7 @@ impl World {
                     label,
                     units,
                     cut,
+                    version: entry.version,
                 });
             }
             let publisher = tenure_of(named.session);
@@ -1397,12 +1401,12 @@ impl World {
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, kept));
+            self.lied.push(((unit, lie), ordinal, kept));
         }
     }
 
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
-        let armed = |(unit, _): &(u32, Lie)| self.lied.iter().any(|(at, ..)| at == unit);
+        let armed = |listed: &(u32, Lie)| self.lied.iter().any(|(lie, ..)| lie == listed);
         let unread: Vec<(u32, Lie)> = (self.lies.iter().copied())
             .filter(|lie| !armed(lie))
             .collect();
@@ -1416,7 +1420,7 @@ impl World {
         }
         let capture = serving.control.capture();
         let delivered = successes(&capture);
-        for (unit, ordinal, kept) in &self.lied {
+        for ((unit, _), ordinal, kept) in &self.lied {
             // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
             // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
             // `Truncated`.
@@ -1433,7 +1437,7 @@ impl World {
             }
         }
         let mut units: Vec<u32> = Vec::new();
-        for (unit, ordinal, _) in std::mem::take(&mut self.lied) {
+        for ((unit, _), ordinal, _) in std::mem::take(&mut self.lied) {
             self.spent.push((unit, ordinal));
             if !units.contains(&unit) {
                 units.push(unit);
@@ -1702,6 +1706,7 @@ impl World {
             label: first(n),
             units: (unit, unit),
             cut: CUT,
+            version: 0,
         });
         true
     }
@@ -1719,19 +1724,22 @@ impl World {
             "a history is judged with a lie listed and unarmed: {:?}",
             self.lies
         );
-        let armed = self.lied.iter().map(|(unit, ordinal, _)| (*unit, *ordinal));
+        let armed = (self.lied.iter()).map(|((unit, _), ordinal, _)| (*unit, *ordinal));
         let armed: Vec<(u32, u64)> = armed.collect();
         assert!(
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
+        let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for event in &self.events {
+            let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+            let used = row && used.next() == Some(true);
             if event
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                if !self.unused(event) {
+                if used {
                     script.without_information_next();
                 }
                 event.record(&mut script);
@@ -1740,52 +1748,23 @@ impl World {
         script.finish()
     }
 
-    /// Whether the tenure that dropped its cut, or whose load refused it, made no use of the cut in any key group: a
-    /// group's history lacks the uses of the other groups' objects, so the row of a used cut joins every group's
-    /// history without information. Any other event reads `true`.
-    ///
     /// A qualifying event counts as use across key groups when its tenure matches the row's tenure. An untagged
     /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
     /// before the first activation.
     /// A durable eviction counts as use in the active tenure.
-    fn unused(&self, event: &Event) -> bool {
-        let (Event::Dropped { tenure, cut, .. } | Event::LoadRefused { tenure, cut, .. }) = event
-        else {
-            return true;
-        };
-        let mut active = Tenure::INITIAL;
-        for used in &self.events {
-            let by = match used {
-                Event::Activate { tenure, .. } => {
-                    active = *tenure;
-                    continue;
-                }
-                Event::Restore {
-                    tenure: by,
-                    cut: from,
-                    ..
-                } if from == cut => *by,
-                Event::Read {
-                    tenure: by, answer, ..
-                } => match answer {
-                    Answer::Hit(..)
-                    | Answer::Unreadable(_)
-                    | Answer::Cut(..)
-                    | Answer::Failed(..)
-                    | Answer::Missing => *by,
-                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => continue,
-                },
-                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
-                    by.unwrap_or(active)
-                }
-                Event::Evict { durable: true, .. } => active,
-                _ => continue,
-            };
-            if by == *tenure {
-                return false;
-            }
+    /// `used_drops` reads the whole history because a qualifying event in any key group counts as use when its tenure
+    /// matches the drop's tenure.
+    fn used_drops(&self) -> Vec<bool> {
+        let row =
+            |event: &Event| matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        if !self.events.iter().any(row) {
+            return Vec::new();
         }
-        true
+        let mut script = Script::new();
+        for event in &self.events {
+            event.record(&mut script);
+        }
+        crate::oracle::used_drops(&script.finish())
     }
 
     fn damage_outside_reads(&self) {
@@ -1835,7 +1814,7 @@ impl World {
     /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
     /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
     /// readers outside the groups still read it: the client judgment over the whole history, and
-    /// [`World::unused`], which takes a miss as a use by its tenure in every group.
+    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group.
     fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
         let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let mut unlisted: Vec<String> = Vec::new();
@@ -2265,14 +2244,14 @@ fn a_get_that_ended_with_no_byte_behind_an_admitted_frame_keeps_that_its_owner_f
             }
             get.end(&mut world.events, Some(tenure), cancelled);
         }
-        let dropped = Event::Dropped {
+        world.events.push(Event::Dropped {
             tenure,
             cut: CUT,
             cause: LoadCause::Saved,
-        };
+        });
         assert_eq!(
-            world.unused(&dropped),
-            !admitted,
+            world.used_drops(),
+            [admitted],
             "admitted {admitted}: the tenure used its cut where an owner of it found an object"
         );
         match admitted {
@@ -2339,6 +2318,7 @@ fn a_whole_history_that_names_an_unlisted_object_is_refused() {
         label,
         units,
         cut: CUT,
+        version: 0,
     });
     drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
     assert_eq!(world.key_groups(), [[1]]);
@@ -2535,6 +2515,7 @@ fn the_whole_history_judgment_judges_the_keys_of_a_group_in_one_history() {
                 label: first(n),
                 units,
                 cut: CUT,
+                version: 0,
             });
         }
     }
@@ -3764,6 +3745,7 @@ fn open<'w>(
         readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     }
     let attached = (authority, own);
+    let clock = (clock, crate::storage::volume_fixture::TICK);
     let (volume, control, registry) =
         attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
@@ -3818,11 +3800,10 @@ fn open<'w>(
 fn boot_nonce(
     served: u8,
     side: u8,
-) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
-    move |nonce: &mut [u8; 16]| {
-        nonce[..2].copy_from_slice(&[served, side]);
-        Ok(())
-    }
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&[served, side]);
+    crate::entropy::fixed_draws(nonce)
 }
 
 impl<'w> Serving<'w> {
@@ -4160,6 +4141,7 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
                     label,
                     units,
                     cut,
+                    version: 0,
                 });
             }
         }
@@ -6283,6 +6265,7 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
             label,
             units,
             cut,
+            version: 0,
         });
         if !recorded {
             let before = world.events.len();
@@ -6717,6 +6700,7 @@ fn suffixed_of(count: u8, evictions: u8, suffix: Suffix, chain: Chain) -> (World
         label: SECOND,
         units: (block_unit(lap), new_unit),
         cut: CUT,
+        version: 0,
     });
     for (at, (lsn, bytes)) in appended.blocks.iter().enumerate() {
         let durable = suffix != Suffix::Unwritten;
@@ -8029,6 +8013,19 @@ fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
     serve_taken(&mut world, c_host(), |_, _, _| {});
 }
 
+#[test]
+fn a_listed_lie_stops_the_history_where_the_bootstrap_armed_another_lie_of_its_unit() {
+    let mut world = World::new(4, false);
+    let unit = row_unit(world.a.named, 0);
+    world.lies.push((unit, Lie::Corrupt));
+    let from = world.lie_about_unit(unit, 0);
+    let stopped = refusal(|| serve_taken(&mut world, c_host(), |_, _, _| {}));
+    let unarmed = format!(
+        "the bootstrap read no unit of [({unit}, Misdirected {{ from: {from} }})] with its lie armed"
+    );
+    assert!(stopped.contains(&unarmed), "{stopped}");
+}
+
 /// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
 /// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
 /// read as an honest run.
@@ -8053,7 +8050,10 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
+    let corrupt = (unit, Lie::Corrupt);
+    world
+        .lied
+        .push((corrupt, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -8125,10 +8125,10 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
     for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        let kept = (unit, world.unit(unit));
+        let (corrupt, kept) = ((unit, Lie::Corrupt), (unit, world.unit(unit)));
         match arm {
-            "listed" => world.lies.push((unit, Lie::Corrupt)),
-            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            "listed" => world.lies.push(corrupt),
+            "undelivered" => world.lied.push((corrupt, u64::MAX, vec![kept.clone()])),
             _ => {}
         }
         let grounds = Grounds::over(storage(1));
@@ -8143,7 +8143,7 @@ fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
             other[0] ^= 0xFF;
             world
                 .lied
-                .push((unit, delivered, vec![kept, (copy, other)]));
+                .push((corrupt, delivered, vec![kept, (copy, other)]));
         }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);

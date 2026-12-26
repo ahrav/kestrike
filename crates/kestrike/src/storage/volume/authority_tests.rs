@@ -360,23 +360,24 @@ fn expiry_withholds_hits_reads_fills_and_replies_and_rtype_zero_withdraws() {
         session,
     );
     time.set(99);
-    for op in [
+    let operations = [
         Operation::Get,
         Operation::Read,
         Operation::Fill,
         Operation::Reply {
             lineage: token.lineage,
         },
-    ] {
+    ];
+    for op in operations {
         assert_eq!(dev.volume.admit_authority(op, Some(token)), Ok(token));
-        time.set(100);
+    }
+    time.set(100);
+    for op in operations {
         assert_eq!(
             dev.volume.admit_authority(op, Some(token)),
             Err(Denial::WindowExpired)
         );
-        time.set(99);
     }
-    time.set(100);
     poll(&mut dev);
     assert_eq!(dev.volume.authority_report().state, State::Serving);
     let count = dev.volume.report.metadata_submitted;
