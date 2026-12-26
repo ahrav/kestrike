@@ -1418,36 +1418,51 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 /// fresh tenure opens cold and owes its first publication from its open (`Duties::settle`): its pass starts there
 /// and walks 41 slots a turn, 50 turns over the lab's slots and 100 over the wider sizing's, then writes the one
 /// unit of its empty checkpoint and publishes it, so the record names a checkpoint inside the first thousand
-/// rounds. The ceiling places the idle tenure's next pass 60 seconds behind the first pass's start, whether or
-/// not the tenure changed anything, so the record names another checkpoint inside the thousand rounds behind the
-/// ceiling's 600,000, and no earlier. A tenure that has named no checkpoint in its first thousand rounds, or no
-/// second one a thousand rounds behind the ceiling, is stopped, and the case fails for the checkpoint it does not
-/// name. So the case rejects a tenure with no publication due at its open, which names its first checkpoint
-/// behind the ceiling, and a plan whose ceiling is shorter than 60 seconds, which names its second ahead of the
-/// ceiling's rounds, or absent, which names none. The policy's pacing, the capture's headroom
+/// rounds. Behind that checkpoint, once the record holds the tenure's suffix, one client PUTs one object, so the
+/// suffix holds a change the checkpoint lacks and the pass the ceiling brings has it to capture: the case's second
+/// time does not rest on a pass over an unchanged checkpoint. The ceiling places the tenure's next pass
+/// 60 seconds behind the first pass's start, so the record names another checkpoint inside the thousand rounds
+/// behind the ceiling's 600,000, and no earlier. A tenure that has named no checkpoint in its first thousand
+/// rounds, or no second one a thousand rounds behind the ceiling, is stopped, and the case fails for the
+/// checkpoint it does not name. So the case rejects a tenure with no publication due at its open, which names its
+/// first checkpoint behind the ceiling, and a plan whose ceiling is shorter than 60 seconds, which names its
+/// second ahead of the ceiling's rounds, or absent, which names none. The policy's pacing, the capture's headroom
 /// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset. A
 /// sizing of three entries a key holds the pass, the side list and the slot bound to the storage's slots and
 /// not to twice its keys.
 #[test]
 fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_ceiling_behind_it() {
-    let wide = Config {
-        keys_max: 2_049,
+    // The lab configuration and the wider sizing, under the endpoint identifier that the fixture's client names.
+    let lab = Config {
+        endpoint: OWNER.endpoint,
         ..configured()
     };
-    for config in [configured(), wide.clone()] {
+    let wide = Config {
+        keys_max: 2_049,
+        ..lab.clone()
+    };
+    for config in [lab, wide.clone()] {
         let plan = planned(&config).expect("the configuration plans");
         let volume = Volume::fresh(&plan, config.volume_bytes);
         assert_eq!(volume.shard().checkpoint, None);
+        let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
+        let (mut upload, mut outcome, mut opened) = (None, None, false);
         let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             // The store's record is read each hundredth round: a round holds no more than a part of a pass.
             if rounds % 100 == 0 {
-                let checkpoint = volume.shard().checkpoint;
-                if checkpoint != last {
+                let record = volume.shard();
+                if record.checkpoint != last {
                     named.push(rounds);
-                    last = checkpoint;
+                    last = record.checkpoint;
                 }
+                opened = !record.ancestry.as_slice().is_empty();
+            }
+            // The one change, behind the first checkpoint and the suffix that opens behind it.
+            if named.len() == 1 && opened && outcome.is_none() {
+                let client = &mut round.clients[0];
+                (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
             }
             let late = (named.is_empty() && rounds == 1_000) || rounds == CEILING_ROUNDS + 1_000;
             if named.len() == 2 || late {
@@ -1463,6 +1478,11 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         assert!(
             first <= 1_000,
             "the first checkpoint, from the open: {named:?}"
+        );
+        assert_eq!(
+            outcome,
+            Some(UploadOutcome::Published),
+            "the change behind the first checkpoint"
         );
         assert!(
             (CEILING_ROUNDS..CEILING_ROUNDS + 1_000).contains(&second),
