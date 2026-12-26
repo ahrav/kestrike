@@ -224,7 +224,8 @@ impl Fleet<'_> {
             self.degraded.successive.interrupted = Some(tenure);
             if self.config.planted(Plant::InterruptedActivation) {
                 let host = self.topology.members[member].host;
-                self.activations.push((at, tenure, host));
+                self.activations
+                    .push((at, tenure, host, super::BringUp::Rising));
                 self.planted = true;
             }
         }
@@ -508,7 +509,7 @@ impl Fleet<'_> {
         }
         let at = super::hosts::TAKEN;
         let shard = self.cells[at].placement.shard;
-        let Some(&(_, boot, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
+        let Some(&(_, boot, _, _)) = self.activations.iter().find(|(of, ..)| *of == at) else {
             return;
         };
         let key = Key::Shard(shard);
@@ -526,7 +527,7 @@ impl Fleet<'_> {
         let (before, winner) = (decoded(base), decoded(&versions[won]));
         let served = 2 * u64::from(winner.attempts);
         let activated =
-            (self.activations.iter()).any(|(of, tenure, _)| *of == at && tenure.a == served);
+            (self.activations.iter()).any(|(of, tenure, _, _)| *of == at && tenure.a == served);
         let due = self.losses.iter().any(|loss| !loss.episode.due.is_empty());
         // The script's faults have settled: the write lands after the cell's heal, so no later episode sends a GET
         // to the tenure it deposes.

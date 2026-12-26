@@ -84,7 +84,7 @@ pub struct Bootstrap {
     /// The pending or active session epoch, zero on HELLO.
     pub epoch: u64,
     pub caps: Caps,
-    /// The sender's bootstrap sequence.
+    /// On a HELLO or a CONFIRM, the bootstrap sequence the client drew for that frame; on a CHALLENGE or a READY, the sequence of the frame it answers.
     pub sequence: u64,
 }
 
@@ -335,6 +335,17 @@ impl Sessions {
     pub fn nonces(&self, peer: PeerId) -> Option<([u8; 16], [u8; 16])> {
         let handshake = self.peers.get(usize::from(peer.0))?.active?.handshake;
         Some((handshake.owner_nonce, handshake.client_nonce))
+    }
+
+    /// The epoch, the owner and client boot nonces and the caps of `peer`'s pending handshake, which the CHALLENGE that answers it carries.
+    pub(super) fn pending(&self, peer: PeerId) -> Option<(u64, [u8; 16], [u8; 16], Caps)> {
+        let pending = self.peers.get(usize::from(peer.0))?.pending?;
+        Some((
+            pending.epoch.get(),
+            pending.owner_nonce,
+            pending.client_nonce,
+            pending.caps,
+        ))
     }
 
     fn peer_mut(&mut self, peer: PeerId) -> Result<&mut Peer, SessionReject> {

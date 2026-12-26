@@ -38,7 +38,9 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
         assert_eq!(report.takeovers, 0);
         assert!(report.hosts.takeovers.is_empty());
         let s1 = &report.shards[KILLED];
-        let owners: Vec<u64> = (s1.activated.iter()).map(|(_, host)| host.get()).collect();
+        let owners: Vec<u64> = (report.activated(s1.placement.shard).iter())
+            .map(|(_, host)| host.get())
+            .collect();
         assert_eq!(owners, [H0, H0], "root {root}");
         let swept: Vec<(bool, bool)> = (s1.recoveries.iter())
             .map(|recovery| (recovery.after_crash, recovery.sweep.is_some()))
@@ -131,7 +133,7 @@ fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its
         }
     }
     let report = passing(&Config::supervised_kill(1));
-    let tenures: Vec<(u64, u64)> = (report.shards[KILLED].activated.iter())
+    let tenures: Vec<(u64, u64)> = (report.activated_at(KILLED).iter())
         .map(|(tenure, host)| (tenure.a, host.get()))
         .collect();
     assert_eq!(tenures, [(10, H0), (12, H0)]);
@@ -792,7 +794,7 @@ fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_proces
             panic!("{own:?}");
         };
         assert!(next > ended, "{next:?} follows {ended:?}");
-        let hosts: Vec<u64> = (shard.activated.iter())
+        let hosts: Vec<u64> = (report.activated(shard.placement.shard).iter())
             .map(|(_, host)| host.get())
             .collect();
         assert_eq!(hosts, [host, host], "the boot's tenure and the takeover's");
@@ -938,13 +940,21 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
         panic!("H0's wait on the lost volume and its wait on the replacement: {own:?}");
     };
     assert!(replaced > standby, "{own:?}");
-    let (activated, h1) = *shard.activated.last().expect("the replacement's tenure");
+    let (activated, h1) = *report
+        .activated(shard.placement.shard)
+        .last()
+        .expect("the replacement's tenure");
     const H1: u64 = 1002;
-    assert_eq!(h1.get(), H1, "{:?}", shard.activated);
-    assert!(
-        activated.g > shard.activated[0].0.g,
+    assert_eq!(
+        h1.get(),
+        H1,
         "{:?}",
-        shard.activated
+        report.activated(shard.placement.shard)
+    );
+    assert!(
+        activated.g > report.activated(shard.placement.shard)[0].0.g,
+        "{:?}",
+        report.activated(shard.placement.shard)
     );
     let own = of(H1);
     let fresh = own
@@ -1146,10 +1156,13 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
         let behind = shard.recoveries.iter_mut().find(|r| r.after_crash);
         behind.expect("the restart's recovery").host = other;
     }));
-    assert!(missing(&|shard| {
-        let (tenure, _) = *shard.activated.last().expect("the restart's tenure");
-        shard.activated.push((tenure, other));
-    }));
+    let mut elsewhere = report.clone();
+    let activated = elsewhere.activated_at(KILLED);
+    let (tenure, _) = *activated.last().expect("the restart's tenure");
+    let id = elsewhere.shards[KILLED].placement.shard;
+    let entry = (id, tenure, other, BringUp::Served);
+    elsewhere.evidence.activations.push(entry);
+    assert!(kill_witnesses(&elsewhere).contains(&(false, SUPERVISED_RESTART)));
     let own = |entry: &&mut Supervised| entry.host().get() == H0;
     assert!(missing(&|shard| {
         let log = shard.supervised.iter_mut().rev();
@@ -1473,9 +1486,7 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
 
 /// On the impaired-brief fleet, the agent on the stalled cell's holder observes three runs of the cell's
 /// process: the boot run serves, the restart behind the stall holds, and its successor recovers and serves.
-/// On each run's first observed turn, the agent receives `Starting` before the fleet-generated phase:
-/// `Serving`, `Held`, and `Recovering`, respectively. The restart's `Starting` status carries no exit label.
-/// The successor's first observed `Starting`, `Recovering`, and `Serving` statuses each carry `Ended::Held`.
+/// The restart's `Starting` status carries the exit-label value `None`.
 #[test]
 fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes_for_the_run_that_turn()
  {
@@ -1507,14 +1518,14 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
         Phase::Serving,
         Phase::Starting,
         Phase::Held,
+        Phase::Withdrawn,
         Phase::Starting,
-        Phase::Recovering,
         Phase::Serving,
     ];
     assert_eq!(phases, expected, "{order:?}");
-    let (boot, held, successor) = (order[0].1, order[2].1, order[4].1);
+    let (boot, held, successor) = (order[0].1, order[2].1, order[5].1);
     assert!(boot.1 < held.1 && held.1 < successor.1, "{order:?}");
-    for starting in [0, 2, 4] {
+    for starting in [0, 2] {
         let (announced, built) = (order[starting], order[starting + 1]);
         assert_eq!(
             (announced.0, announced.1),
@@ -1522,11 +1533,11 @@ fn a_run_s_starting_status_reaches_the_agent_ahead_of_the_status_the_fleet_makes
             "one turn holds both statuses of one run: {order:?}"
         );
     }
-    assert_eq!(order[6].1, successor, "{order:?}");
+    let (stopped, started, served) = (order[4], order[5], order[6]);
+    assert_eq!((stopped.0, stopped.1), (started.0, held), "{order:?}");
+    assert!(served.1 == successor && served.0 > started.0, "{order:?}");
     let labels: Vec<Option<Ended>> = order.iter().map(|&(.., label)| label).collect();
     let held_label = Some(Ended::Held);
-    let expected = [
-        None, None, None, held_label, held_label, held_label, held_label,
-    ];
+    let expected = [None, None, None, held_label, None, held_label, held_label];
     assert_eq!(labels, expected, "{order:?}");
 }

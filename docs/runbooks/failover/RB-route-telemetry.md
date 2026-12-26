@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator knows which producer went silent or which report the reconciler refused, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `telemetry` and whose `runbook` is this guide. `status-absent` and `status-late` name [RB-control-plane](RB-control-plane.md) directly. |
@@ -43,7 +43,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   document whose `format` reads 4 or above with no row of class `Silent` is no such reading: it is the zero of
   that tick and no end of the firing. `report-forged` fires on a rise of its
   count, and the loop counts a run of equal refused reports once: a count that stands still shows no new refused
-  report, not that the refusals ended; go to step G2. The count reads at `part.events.refused.tag` of
+  report, not that the refusals ended; go to step G2. The refusals of a host ended where the unit's journal
+  holds, behind that host's refusal line, the closing line
+  `report of host <h>: this tick's read of it refused none`:
+  [RB-control-plane step F1](RB-control-plane.md#step-f1-compare-the-keys) reads both lines and takes the
+  host from them. The count reads at `part.events.refused.tag` of
   `status.json`, one tick a document, and an alarm record carries none (`Fired` of the reference evaluator in
   `failover/report/alarm_tests/mod.rs`): each record of the series shows a rise at its time, so compare the
   records' times with the count of two documents.
@@ -63,6 +67,15 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened.
+
+**One standing wrong key can fire `report-forged` more than once.** The row fires on a rise of
+`zones.events.refused.tag`, and a firing ends on the first status that shows no rise. The loop counts each new
+refused report of a host once. So where a host seals a report less often than the loop ticks, each new report
+is a firing of its own: 30 in ten minutes at the default tick of 10 s with a report every 20 s, and 28 in
+300 ticks for a host whose reports come 10 in a hundred slower than the ticks. The firings are one incident:
+it stands from the journal's refusal line for that host to its closing line
+([RB-control-plane step F1](RB-control-plane.md#step-f1-compare-the-keys)), and no firing between the two
+opens a second one. The same holds for the ticket `report-schema` of [RB-route-deploy](RB-route-deploy.md).
 
 On the reconciler service of this tree the report source answers `Unreachable` for every host, and the warm-up
 hold stays on for a run whose every admitted directory listed a host in the zone; `shard-silent` and `host-silent`

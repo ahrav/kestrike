@@ -156,7 +156,8 @@ pub(super) fn admit(store: &Store) -> Result<(), Error> {
             && let Some(reason) = held(found)?
         {
             refusal = Some(Error::Held(format!(
-                "hardware run {number:04} requires evidence-backed disposition: {reason}"
+                "hardware run {number:04} requires evidence-backed disposition: {reason}; \
+                 record one with `campaign hardware dispose --state DIR --run {number} --evidence TEXT`"
             )));
         }
         Ok(())

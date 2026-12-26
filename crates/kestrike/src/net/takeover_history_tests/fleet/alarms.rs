@@ -476,7 +476,8 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlaneOutage
+        HandoffWave { .. }
+        | PlaneOutage
         | StoreOutage
         | StoreLatency
         | EnrollOutage
@@ -492,7 +493,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback { .. } => {
+        | ColdFallback(_) => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)

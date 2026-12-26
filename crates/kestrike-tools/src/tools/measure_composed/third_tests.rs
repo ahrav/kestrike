@@ -58,6 +58,8 @@ fn the_golden_text_reads_to_its_run_line_its_five_phases_and_their_rows() {
     };
     assert_eq!([acked(false), acked(true)], [3, 4]);
     assert_eq!([steady.ended[2][ACKED], steady.ended[3][ACKED]], [3, 4]);
+    let looked = [1, 3].map(|at| (read.phases[at].held, read.phases[at].absent));
+    assert_eq!(looked, [(3, 0), (0, 1)], "steady and the restart");
     assert_eq!(read.phases[3].history, 9);
     assert!(read.phases.iter().all(|phase| phase.elapsed_us.is_some()));
 }
@@ -116,6 +118,8 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
         Composed::read(sealed(&past).as_bytes()).is_ok(),
         "a phase's last call can end behind the reading that ends its span"
     );
+    let thirteen = changed(&golden, "\"held\":3,", "");
+    assert_eq!(refusal(&thirteen), "line 10", "a phase line with no held");
     let behind = format!("{golden}{row}\n");
     assert_eq!(refusal(&behind), "a row stands behind the last phase line");
     let unended = golden.strip_suffix('\n').unwrap();

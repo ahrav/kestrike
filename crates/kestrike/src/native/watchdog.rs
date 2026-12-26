@@ -310,14 +310,20 @@ impl Reserved {
         let (lock, wake) = &*self.0.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
         state.armed = Some(self.0.timer.now());
-        drop(state);
+        // The notified worker can reacquire the state lock only after `begin` releases it.
         wake.notify_all();
+        drop(state);
         self.0
     }
 
     #[cfg(test)]
     pub(crate) fn shared(&self) -> Shared {
         self.0.shared()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Duration {
+        self.0.deadline
     }
 }
 

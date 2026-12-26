@@ -768,23 +768,33 @@ fn usage_rows() -> [(&'static str, Command); 4] {
 }
 
 #[test]
-fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_line_s_bound() {
+fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_write_s_bound()
+{
     use std::io::Read;
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
     let bound = kestrike::soak::SMOKE.patience;
     let margin = Duration::from_secs(5);
-    let mut held: Vec<_> = usage_rows()
-        .into_iter()
-        .map(|(row, mut command)| {
+    let mut help = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    help.env_clear().arg("--help");
+    let usage = usage_rows().map(|(row, command)| (row, command, 2));
+    let mut held: Vec<_> = (usage.into_iter())
+        .chain([("help", help, 3)])
+        .map(|(row, mut command, status)| {
             let (reader, writer) = stalled();
             let started = Instant::now();
+            // The help text goes to standard output, and the line of every other row to standard error.
+            let (output, error) = match row {
+                "help" => (Stdio::from(writer), Stdio::null()),
+                _ => (Stdio::null(), Stdio::from(writer)),
+            };
             let child = command
                 .current_dir("/")
-                .stdout(std::process::Stdio::null())
-                .stderr(writer)
+                .stdout(output)
+                .stderr(error)
                 .spawn()
                 .unwrap();
-            (row, reader, child, started)
+            (row, status, reader, child, started)
         })
         .collect();
     let mut ended = vec![None; held.len()];
@@ -792,7 +802,7 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
     while ended.iter().any(Option::is_none) {
         std::thread::sleep(Duration::from_millis(50));
         let mut overdue = false;
-        for (index, (_, _, child, started)) in held.iter_mut().enumerate() {
+        for (index, (_, _, _, child, started)) in held.iter_mut().enumerate() {
             if ended[index].is_none() {
                 ended[index] = child.try_wait().unwrap();
                 if ended[index].is_none() {
@@ -803,22 +813,22 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
         }
         if overdue {
             let mut inside = Vec::new();
-            for (index, (row, _, child, _)) in held.iter_mut().enumerate() {
+            for (index, (row, _, _, child, _)) in held.iter_mut().enumerate() {
                 if ended[index].is_none() {
                     child.kill().unwrap();
                     child.wait().unwrap();
                     inside.push(format!("{row} {:?} behind its start", running[index]));
                 }
             }
-            panic!("still inside its final line: {inside:?}");
+            panic!("still inside its final write: {inside:?}");
         }
     }
-    for (index, (row, mut reader, _, _)) in held.into_iter().enumerate() {
+    for (index, (row, expected, mut reader, _, _)) in held.into_iter().enumerate() {
         let status = ended[index].expect("each run ended");
-        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert_eq!(status.code(), Some(expected), "{row}: {status}");
         assert!(
             running[index] + margin >= bound,
-            "{row}: the premise: the run was last seen inside its line {:?} behind its start",
+            "{row}: the premise: the run was last seen inside its write {:?} behind its start",
             running[index]
         );
         let mut left = Vec::new();

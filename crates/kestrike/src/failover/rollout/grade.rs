@@ -8,7 +8,7 @@ use crate::failover::report::{
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
-use crate::net::ownership::{ShardGeneration, session_of};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,19 +341,62 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool, saved: bool) -> Option<Reason> 
     }
 }
 
-pub(crate) fn active(exit: &Exit) -> bool {
+fn active(exit: &Exit) -> bool {
     !matches!(exit.status, ExitStatus::Exited | ExitStatus::Resumed(_))
 }
 
+fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool {
+    let waits = (entry.exit)
+        .is_some_and(|exit| matches!(exit.status, ExitStatus::Withdrawn | ExitStatus::Waiting));
+    let planned = entry.withdrawal == Some(Withdrawal::Planned);
+    let later = |record: &ShardRecord, (generation, epoch): (ShardGeneration, ActivatedEpoch)| {
+        let above = (record.attempts.checked_mul(2))
+            .and_then(ActivatedEpoch::new)
+            .is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));
+        record.owner != host && above
+    };
+    let passed = (record.zip(entry.tenure)).is_some_and(|(record, tenure)| later(record, tenure));
+    waits && planned && passed
+}
+
+/// `in_progress` returns `None` for a planned withdrawal in `Withdrawn` or `Waiting` when the record names another
+/// owner at a later tenure.
+/// `host` is the host whose report holds `entry`.
+/// `record` must return shard records from the observation tick.
+pub(crate) fn in_progress<'r>(
+    entry: &VolumeEntry,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> Option<Exit> {
+    let exit = entry.exit.filter(active)?;
+    (!moved(entry, host, record(entry.shard))).then_some(exit)
+}
+
 /// The first entry of `report` that shows an exit in progress or an active roll.
-pub(crate) fn exiting_entry(report: &HostReport) -> Option<&VolumeEntry> {
-    (report.entries.iter())
-        .find(|entry| entry.exit.as_ref().is_some_and(active) || entry.roll_active == Some(true))
+pub(crate) fn exiting_entry<'a, 'r>(
+    report: &'a HostReport,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> Option<&'a VolumeEntry> {
+    (report.entries.iter()).find(|entry| {
+        in_progress(entry, host, &record).is_some() || entry.roll_active == Some(true)
+    })
 }
 
 /// Whether `report` shows an exit in progress or an active roll on any entry.
-pub(crate) fn exiting(report: &HostReport) -> bool {
-    exiting_entry(report).is_some()
+pub(crate) fn exiting<'r>(
+    report: &HostReport,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> bool {
+    exiting_entry(report, host, record).is_some()
+}
+
+/// The lookup supplies [`in_progress`] with shard records from `observation`'s tick.
+pub(crate) fn records<'a, 'o>(
+    observation: &'o Observation<'a>,
+) -> impl Fn(Shard) -> Option<&'a ShardRecord> + 'o {
+    |shard| observation.shard(shard).and_then(|fact| fact.record)
 }
 
 pub(crate) fn target(action: &Action) -> Option<Host> {

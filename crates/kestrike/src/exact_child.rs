@@ -37,7 +37,10 @@ fn quiet(launch: &mut Launch) -> io::Result<Launched> {
 ///
 /// As [`child::run`].
 pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
-    child::run_through(quiet, id, deadline, body);
+    child::run_through(quiet, id, deadline, || {
+        body();
+        let _ = crate::soak::writers_joined(Duration::from_secs(2));
+    });
 }
 
 /// Panics unless the calling process has the marker of a case's child. A process it forks, a
