@@ -2843,7 +2843,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 Decision::Hold(None) => return Err(ReconcileError::Exhausted),
                 Decision::Retain => return Ok(None),
             };
-            Ok(Some((request, hold, Cause::Loss)))
+            Ok(Some((request, hold, Cause::Loss, None)))
         })
     }
 
@@ -2872,11 +2872,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if Target::of(record) != target {
                 return Err(ReconcileError::Stale);
             }
-            let prior = this.receipt(shard)?;
+            let read = this.receipt(shard)?;
             let active = this
                 .client
                 .read::<VolumeRecord>(Key::Volume(record.active))?;
-            let prior = prior.as_ref().map(Read::value);
+            let prior = read.as_ref().map(Read::value);
             if !replaced(record, active.value(), prior) {
                 return Ok(None);
             }
@@ -2890,14 +2890,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 attempts: record.attempts,
                 run,
             };
-            Ok(Some(
-                match loss::unfenced(record, HostEvidence::Lost, hold || run > 1) {
-                    Decision::Provision(request) => (request, false, cause),
-                    Decision::Hold(Some(request)) => (request, true, cause),
-                    Decision::Hold(None) => return Err(ReconcileError::Exhausted),
-                    Decision::Retain => return Ok(None),
-                },
-            ))
+            let (request, hold) = match loss::unfenced(record, HostEvidence::Lost, hold || run > 1)
+            {
+                Decision::Provision(request) => (request, false),
+                Decision::Hold(Some(request)) => (request, true),
+                Decision::Hold(None) => return Err(ReconcileError::Exhausted),
+                Decision::Retain => return Ok(None),
+            };
+            Ok(Some((request, hold, cause, Some(read))))
         })
     }
 
@@ -2909,18 +2909,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         gate: &StandbyGate,
         shard: Shard,
         layout: Layout,
-        judge: impl Fn(
-            &mut Self,
-            &ShardRecord,
-        ) -> Result<Option<(Request, bool, Cause)>, ReconcileError>,
+        judge: impl Fn(&mut Self, &ShardRecord) -> Result<Option<Starting>, ReconcileError>,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
         for _ in 0..REPLACEMENT_ROUNDS {
             let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
             shared(record.value())?;
-            let Some((request, hold, cause)) = judge(self, record.value())? else {
+            let Some((request, hold, cause, read)) = judge(self, record.value())? else {
                 return Ok(None);
             };
-            let read = self.receipt(shard)?;
+            let read = match read {
+                Some(read) => read,
+                None => self.receipt(shard)?,
+            };
             let next = match &read {
                 Some(read) if read.value().request == request => {
                     let current = read.value();
@@ -4945,6 +4945,8 @@ impl Readiness {
         }
     }
 }
+
+type Starting = (Request, bool, Cause, Option<Option<Read<Receipt>>>);
 
 /// [`PageZero::read`] classifies the coverage page 0 fence against a shard record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

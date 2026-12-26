@@ -954,3 +954,35 @@ fn a_seal_parked_behind_a_withdrawal_s_page_write_is_refused_on_its_version() {
     assert_eq!(bar(&store), Ok(PageZero::Sealed));
     assert_eq!(versions(&store), sealed);
 }
+
+#[test]
+fn a_start_writes_at_the_receipt_it_judged_and_latches_no_receipt_that_moved_behind_it() {
+    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let store = completed();
+    let inner = store.clone();
+    let hook = hooked(&store, page_key(), Point::AfterRead, move || {
+        let read = receipt_now(&inner);
+        let competing = Receipt {
+            request: Request {
+                generation: ShardGeneration::new(GENERATION + 1).unwrap(),
+                ..read.value().request
+            },
+            attempt: 1,
+            phase: Phase::Open,
+            ..read.value().clone()
+        };
+        client(&inner).replace(&read, competing).unwrap();
+    });
+    let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
+    let at = (shard(), Target::of(&shard_now(&store)));
+    let client = Client::open(hook, MemLog::default()).unwrap();
+    let started = Reconciler::new(client).unfenced_exit(&gate, &release, at, true, layout());
+    let condition = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+    assert_eq!(
+        started.map(|read| read.map(Read::into_value)),
+        Err(condition)
+    );
+    let kept = receipt_now(&store).into_value();
+    let read = (kept.request.generation.get(), kept.held, kept.cause);
+    assert_eq!(read, (GENERATION + 1, false, Cause::Loss));
+}
