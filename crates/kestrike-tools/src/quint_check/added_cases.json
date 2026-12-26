@@ -18,6 +18,7 @@
 {"family": "watermark", "name": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "after": "watermark-mutant-drop-clears-an-unactivated-capture", "outcome": "violation DropClearsActivated", "shard": 1},
 {"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "outcome": "violation DropClearsActivated", "shard": 0},
 {"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor", "outcome": "violation runSafety", "shard": 0},
-{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1}
+{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value", "outcome": "violation ClearIsAdmitted", "shard": 1}
 ]
 }

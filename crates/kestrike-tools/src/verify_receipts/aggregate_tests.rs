@@ -17,7 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::verify_receipts::checker::{Checker, Run};
-use crate::verify_receipts::credit::Refused;
+use crate::verify_receipts::credit::{Refused, reply_rows};
 use crate::verify_receipts::domains::{Domain, LaneKey};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::ingest::{Reading, ingest};
@@ -328,15 +328,21 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
     );
     let domains = domains(&[("campaigns", None, None, None)]);
     let mut children = Planted::new();
-    children.refusals = r#"[{"code": "unbound-input", "record": null, "reason": "x"},
-        {"code": "missing-result", "record": "R1", "reason": "y"},
-        {"code": "unbound-input", "record": null, "reason": "z"}]"#;
+    children.refusals = r#"[{"code": "unbound-input", "record": null, "reason": "x", "more": 1},
+        {"code": "missing-result", "record": "R1", "reason": "y", "more": 0}]"#;
     let verdict = judged(lanes, &domains, &mut children).unwrap();
     assert_eq!(
         reason(&verdict, "campaigns"),
         "credit refused: ['missing-result', 'unbound-input']"
     );
-    for refusals in ["crash", r#"{"code": "x"}"#, r#"[{"record": null}]"#, "null"] {
+    let twice = r#"[{"code": "missing-result"}, {"code": "missing-result"}]"#;
+    for refusals in [
+        "crash",
+        r#"{"code": "x"}"#,
+        r#"[{"record": null}]"#,
+        "null",
+        twice,
+    ] {
         let mut children = Planted::new();
         children.refusals = refusals;
         let verdict = judged(lanes, &domains, &mut children).unwrap();
@@ -1615,7 +1621,7 @@ impl Children for InProcess<'_> {
             attempt: &attempt,
         };
         recredit(self.judges, &expected, receipt, evidence)
-            .map(|refusals| Value::Array(refusals.iter().map(Refused::row).collect()))
+            .map(|refusals| reply_rows(&refusals))
             .map_err(|fault| Crash::new(Text::from(fault.to_string())))
     }
 }
