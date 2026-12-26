@@ -508,6 +508,52 @@ fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_
     );
 }
 
+#[test]
+fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start_activates() {
+    use crate::failover::reconcile::{ReconcileError, Reconciler};
+    use crate::failover::records::{ERA, VolumeId};
+    use crate::storage::store::sim::{AsProvisioner, MemLog};
+    for reach in [Reach::Instance, Reach::Attached] {
+        let store = Shared::new();
+        let record = single(fresh_fixture::shard_record(0), reach);
+        let cut = ShardRecord {
+            active: VolumeId::new("vol-0dead").unwrap(),
+            ..record
+        };
+        let act = |record| {
+            let principal = AsProvisioner(store.clone());
+            let client = Client::open(principal, MemLog::default()).unwrap();
+            let layout = fresh_fixture::volume_record().layout;
+            Reconciler::new(client).create_first(record, layout, ERA)
+        };
+        let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
+        for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+            store.schedule(arm);
+        }
+        let stopped = act(cut).map(drop);
+        let left = stored();
+        let rerun = act(cut).map(drop);
+        let renamed = act(record).map(|read| *read.value());
+        let (mut local, mut script) = (Locals::default(), fresh_script().mapping(reach));
+        let started = fresh_for(reach).run(&mut client(&store), &mut local, &mut script);
+
+        let unavailable = ReconcileError::Store(StoreError::Unavailable);
+        assert_eq!(stopped, Err(unavailable), "{reach:?}: the cut");
+        assert_eq!(
+            (rerun, renamed),
+            (Err(ReconcileError::VolumeRecorded(cut.active)), Ok(record)),
+            "{reach:?}: the rerun, then the act under the new name"
+        );
+        assert!(started.is_ok(), "{reach:?}: {:?}", started.err());
+        assert_eq!(shard_now(&store).attempts, 1, "{reach:?}");
+        assert!(
+            left.is_some(),
+            "{reach:?}: the cut left the volume's record"
+        );
+        assert_eq!(stored(), left, "{reach:?}: the left record keeps its bytes");
+    }
+}
+
 pub(crate) fn reaches() -> [Reach; 3] {
     [
         instance(),
@@ -4487,16 +4533,11 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     assert!(reruns(&refused, crate::host::Role::Fresh));
 }
 
-/// HOLD-UNDER-NAMED-SHARD at step 1 of the single-reach sequences, over one shard record of `Instance` reach and one
-/// volume. A volume record that names another shard refuses `Volume(Trigger::VolumeState)`: the restart at `E > 0`
-/// before any device command and any write, and the fresh acquisition at `E = 0` before the local record, any
-/// device call, the bump and the enrollment write. The same record with no shard named, as a shard's first volume
-/// has it, and with its own shard named reaches the fencing boundary in both sequences.
 #[test]
 fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_step_one() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let foreign = SingleReachCheck::Volume(Trigger::VolumeState);
-    for (named, passes) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, passes) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let restarting = single(restart_fixture::shard_record(3), instance());
         let held = VolumeRecord {
             shard: named,
@@ -4526,9 +4567,13 @@ fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_
             );
             continue;
         }
-        assert_eq!(refused_before_device(restarting, held), foreign);
+        assert_eq!(
+            refused_before_device(restarting, held),
+            foreign,
+            "naming {named:?}"
+        );
         let (check, local) = fresh_refused_with_no_write(first, unactivated, Locals::default());
-        assert_eq!(check, foreign);
+        assert_eq!(check, foreign, "naming {named:?}");
         assert_eq!(local.persists, 0, "no local record");
     }
 }

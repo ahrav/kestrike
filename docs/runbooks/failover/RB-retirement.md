@@ -65,10 +65,10 @@ generation can activate: at the last generation a session activates, qualifying 
 (`Exhausted`), and an operator diagnoses the shard. `Reconciler::supersede` then commits
 `(g + 1, V', host, E = 0)` by one write at the exact version of its read. That write clears the label, the binding
 and the saved-state names and keeps the coverage pages. The step leaves the superseded volume's record as it is.
-A record the step creates through `provision` names no shard, and no flip and no create under a replacement
+A record the step creates through `provision` names the step's shard, and no flip and no create under a replacement
 receipt writes a volume of single reach. A rerun of the step can complete a creation over a record that names
-the step's own shard, and keeps that name; only a writer outside this build's production paths leaves such a
-record. A displaced volume of a single-reach shard whose record names no shard, the superseded volume or an
+the step's own shard, and keeps that name; over a record that names no shard and is otherwise the one it creates,
+as a build ahead of that naming left it, the rerun names the shard. A displaced volume of a single-reach shard whose record names no shard, the superseded volume or an
 unstamped successor that is superseded later, has no retire act in this build: `retire` and `retire_spare` refuse
 `ForeignVolume` for a volume whose record names no shard and that the shard record names in no role.
 `retire_spare` retires a spare the shard record names only where the volume record names that shard too, and a

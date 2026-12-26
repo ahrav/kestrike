@@ -168,9 +168,10 @@ shard, and hears nothing of it while its clock stands still.
   another shard's create stored the volume's record first, the change ends `Conflict` behind its own write. No shipped
   binary calls it. So the state is no move under way, and waiting ends nothing.
   - The named shard's record names the volume active or spare: two shards claim one volume.
-  - It names the volume in neither place: the shard record was created over a volume that the named shard had left
-    (`Reconciler::create_shard` takes the pair on its caller's word), a generation change of this shard met the named
-    shard's create as above, or one of the two records is damaged.
+  - It names the volume in neither place: a writer outside this tree's steps created the shard record over a
+    volume that the named shard had left (`Reconciler::create_shard` creates a shard record only under the
+    witness of `Reconciler::provision_first`, whose create stored that volume's record naming the same shard),
+    a generation change of this shard met the named shard's create as above, or one of the two records is damaged.
 - **Timeout:** none.
 - **Deviation:** the `shard:` line names this shard or none: the pair is gone, and the row changes with the next
   survey. A record cannot be read or decoded: take nothing from it.

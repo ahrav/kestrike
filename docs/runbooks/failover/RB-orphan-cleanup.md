@@ -103,7 +103,12 @@
   never written or was lost, and neither a tag nor a record tells the two apart. Record its id, its creation time
   and its attachments and escalate to `{escalation_owner}`, who decides by the provider's audit record of its
   creation; it is not deleted here. One recorded short of retired leaves the scan: it is in use, or it is
-  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md). Run both listings as written and add no
+  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md), or it is the first volume of a create that
+  stopped behind its volume record (`Reconciler::provision_first`): its record reads `Provisioning` and names a
+  shard whose record is absent or names another volume active. No step of this runbook retires that one, and
+  the reconciler's retirement reads the shard record first and finds none while its shard has no record
+  (`StoreError::Absent`): record its id, its volume record and the
+  read of that shard's record and escalate to `{escalation_owner}`. Run both listings as written and add no
   option to them: each ignores the endpoint URLs that the shell's environment and the profile's configuration set
   and runs the AWS CLI on `PATH`, as step 2's scan does, so the volumes and the records come from the own
   endpoints of `{region}`, and `--query` prints the volumes alone, so a listing that `--max-items` cut carries no

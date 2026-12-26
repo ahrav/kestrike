@@ -1048,7 +1048,7 @@ impl From<CodecError> for ReportError {
             CodecError::Length => Self::Length,
             CodecError::Magic => Self::Magic,
             CodecError::Flag | CodecError::Version => Self::Flag,
-            CodecError::Field | CodecError::Checksum => Self::Field,
+            CodecError::Field | CodecError::Checksum | CodecError::Coverage { .. } => Self::Field,
         }
     }
 }

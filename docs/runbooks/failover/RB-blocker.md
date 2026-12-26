@@ -347,7 +347,7 @@ status), in either case built from the same process's recovery status for this v
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
   | `records`, `fresh`, `local` | `stop` | [Record read failed](#a-record-read-failed-or-a-host-local-refusal) |
-  | `deposed` | `stop` | Nothing to do: a later tenure exists. |
+  | `deposed` | `stop` | Read the shard record and the record of the volume it names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names another owner, another active volume or a later tenure of this host, a later tenure exists and there is nothing to do. Where the shard record still names this host at the refused tenure and the volume record names no shard, no later tenure exists: the refusal is the missing name, it recurs at every start, and [the fresh acquisition's section](#a-fresh-acquisition-that-refused-with-no-retirement-request) states where that shows. Go to [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards), whose naming of the record is the one way out. |
   | `coverage` | `hold` | [Coverage fencing](#a-coverage-fencing-refusal) |
   | outcome `running` with `recovery-stuck` | | [Stuck attempt](#a-recovery-attempt-that-runs-too-long) |
   | outcome `completed` with `recovery-stuck` | | [Stuck attempt](#a-recovery-attempt-that-runs-too-long): the attempt ended after the ticket; check that the owner serves. |
@@ -2888,7 +2888,26 @@ can (`short_of_live` in `host/serve.rs`): that entry reads `entries.phase` held 
 and step 3 routes it by its labels. A fresh acquisition that refuses with no flip request ends in one of four ways
 (`fresh_exit` in `host/recover.rs`):
 
-- `deposed` and `superseded` end the process `Deposed`: a later tenure exists, and there is nothing to do.
+- `deposed` and `superseded` end the process `Deposed`. Read the shard record and the record of the volume it
+  names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names
+  another owner, another active volume or a later tenure of this host, a later tenure exists, and there is
+  nothing to do. Where the shard record still names this host at the refused tenure and the volume record names
+  no shard, no later tenure exists: the sequence refuses a volume whose record names no shard (`judged_volume`
+  in `failover/poll.rs`), a restart over the same records refuses the same way, and a serving owner whose poll
+  reads such a record ends `Deposed` as well. Go to
+  [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards): the naming
+  of the record under its shard (`Reconciler::name_active`) is the one way out, and no production command
+  reaches it on this tree, so escalate to `{escalation_owner}` with both decoded records. Until the record is
+  named the refusal recurs with no bound: the supervisor starts the process again behind every end, behind a
+  backoff of 1 s that doubles to 8 s (EVERY-END-RESTARTS of `supervise::Core`), and each start ends
+  `Deposed` again. No final status states it, since a refusal that ends `Deposed` hands over none
+  (`fresh_rerun_status` in `host/recover.rs`), so `fresh-refused` cannot fire for it and no alarm row reads
+  it. It shows in the owner unit's own output: the lab build's word `run` of `kestrike-owner` ends each such
+  incarnation with one line on standard error, which reads `ended deposed: Deposed` behind the word's prefix,
+  and with exit status 5, whose usage text names a later tenure for this cause as well. Under a supervisor the
+  line repeats for each incarnation, 8 s or a little more apart once the backoff stands at its cap. The
+  supervisor shell of this tree, which is compiled for tests and under the lab cfg alone, writes the same ends
+  into the file `supervisor` of the volume's state directory as `end` lines that read `label=deposed`.
 - `records` and `restart` end it `Rerun::Records`. A store outage is the usual cause of `records`: follow
   [RB-store-degraded](RB-store-degraded.md).
 - A coverage refusal (`fence`, `fencing`, `unresolved-page`) follows the classes of

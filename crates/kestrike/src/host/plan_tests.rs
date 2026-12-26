@@ -7,24 +7,27 @@
 
 use std::cell::{Cell, RefCell};
 use std::net::Ipv4Addr;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{BUDGET, Plan, Refused, SUFFIX, TICK, recovery_cpus};
+use super::{
+    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    Ancestry, CoveragePage, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix,
-    VolumeRecord, delta_blocks,
+    Ancestry, CodecError, CoveragePage, ERA, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, Record,
+    ShardRecord, Suffix, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
+use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::single_reach::tests::{created, single};
 use crate::host::config::{Client as Peer, Config, RESERVATION_COMMANDS};
 use crate::host::duties::{Duties, Periods, Records};
@@ -56,18 +59,20 @@ use crate::storage::device::sim::{
 use crate::storage::device::{DeviceAcceptance, assume_label};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
-use crate::storage::page_coverage::{Coverage, ENTRY_LEN};
+use crate::storage::page_coverage::{Coverage, ENTRY_LEN, Fencing, page_len};
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::Client as StoreClient;
-use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store_tests::client;
+use crate::storage::store::sim::{AsProvisioner, MemLog, Shared};
+use crate::storage::store::{
+    Client as StoreClient, ITEM_LIMIT, Key, Outcome, Store, StoreError, Version, Write,
+};
+use crate::storage::store_tests::{client, record as store_record};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MEDIA, arena_with, attached, facts_for};
 use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
-    AttachFacts, AttachShape, BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk, EngineBudget,
-    IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority, ShapeMember,
-    ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    AttachError, AttachFacts, AttachShape, BufferArena, CacheVersion, CapturePolicy, CpuSet, Disk,
+    EngineBudget, IO_UNIT, LoadLimits, PoolKind, Readiness, ReservationLimits, ServingAuthority,
+    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -2311,6 +2316,207 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
     assert_eq!(blocks, 1_027);
     assert!(BUDGET - sum < 160 << 20, "{sum}");
+}
+
+fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
+    let pages = u64::from(record.pages.get());
+    let cap = usize::try_from(record.page_cap.get()).unwrap();
+    let entries = (cap - page_len(0)) / ENTRY_LEN;
+    let full = |page: u64| {
+        let mut bytes = Vec::with_capacity(entries * ENTRY_LEN);
+        for entry in 0..entries as u64 {
+            let mut chunk = [0; ENTRY_LEN];
+            chunk[..8].copy_from_slice(&(entry * pages + page).to_le_bytes());
+            chunk[32..40].copy_from_slice(&1_u64.to_le_bytes());
+            chunk[40..].copy_from_slice(&1_u64.to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+        }
+        let value = CoveragePage {
+            entries: bytes,
+            ..CoveragePage::default()
+        };
+        let encoded = value.encode();
+        assert_eq!(encoded.len(), cap, "page {page} is full");
+        encoded
+    };
+    (0..pages).map(full).collect()
+}
+
+#[test]
+fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
+    let ceiling: u64 = 7 * (1 << 19) - 1;
+    let products = (5 * 734_003, 2_048 * 1_792);
+    assert_eq!(
+        (coverage_ceiling(), products),
+        (ceiling, (ceiling, ceiling + 1))
+    );
+    let sized = |keys_max| Config {
+        keys_max,
+        ..configured()
+    };
+    let (_, words) = refusal(&sized(917_505));
+    assert!(words.contains("EngineBudgetExceeded"), "{words}");
+    let plan = planned(&sized(917_504)).expect("the largest sizing plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let pools = plan.dataplane().arena.validate();
+    let mut unbounded = EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(
+        &pools.expect("the arena validates"),
+        TestPlatform::heap(4096),
+        &mut unbounded,
+    );
+    let arena = arena.expect("the arena initializes");
+    let bytes = configured().volume_bytes;
+    let device = || {
+        let sim = SimConfig {
+            seed: 7,
+            capacity: bytes,
+            queue_depth: 16,
+            max_transfer: 262_144,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        sim_attached(sim, media(bytes), facts_for(bytes, 262_144)).0
+    };
+    let disk = device();
+    let layout = plan.layout();
+    let blocks = delta_blocks(&layout);
+    let journal = Suffix {
+        session: 1,
+        start: 0,
+        certified: blocks,
+        end: blocks,
+    };
+    let clock = ScriptedClock::trusted();
+    let opened = |pages: u16, entries: usize| {
+        let authority = ServingAuthority::fixture();
+        let session = authority.session();
+        let record = ShardRecord {
+            shard: session.shard(),
+            generation: session.generation(),
+            spare: None,
+            pages: NonZeroU16::new(pages).unwrap(),
+            page_cap: NonZeroU32::new(u32::try_from(page_len(entries)).unwrap()).unwrap(),
+            ..store_record()
+        };
+        let store = Shared::new();
+        let limit = store.0.borrow().limit.max(page_len(entries));
+        store.0.borrow_mut().limit = limit;
+        let provisioner = StoreClient::open(AsProvisioner(store.clone()), MemLog::default());
+        let created = Reconciler::new(provisioner.unwrap()).create_first(record, layout, ERA);
+        let created = created.map(|read| *read.value());
+        let mut raw = store.clone();
+        let mut commit = |key, write: Write| {
+            let written = raw.write(&key, &write);
+            assert!(
+                matches!(written, Outcome::Committed(_)),
+                "{key:?}: {written:?} behind {created:?}"
+            );
+        };
+        for (page, value) in (0..).zip(full_pages(&record)) {
+            let expect = Version::FIRST;
+            let write = match created {
+                Ok(_) => Write::Exact { expect, value },
+                Err(_) => Write::Create(value),
+            };
+            commit(Key::Page(record.shard, page), write);
+        }
+        if created.is_err() {
+            commit(Key::Shard(record.shard), Write::Create(record.encode()));
+        }
+        let mut reader = client(&store);
+        let fenced = Fencing::fenced(&mut reader, &record, session, INTERVALS, FENCE_ROUNDS);
+        let fencing = fenced.expect("the fence completes");
+        let coverage = fencing.coverage().expect("a complete fencing");
+        let manifest = ShardRecord {
+            checkpoint: Some(NamedCheckpoint {
+                units: layout.slot_units,
+                ..NamedCheckpoint::default()
+            }),
+            ancestry: Ancestry::new(&[journal]).unwrap(),
+            ..record
+        };
+        let source = WarmSource::new(&manifest, layout, session, coverage).unwrap();
+        let heap = coverage.heap_bytes();
+        let authority = carrying(authority, source);
+        let charge = Attached::attach_charge(
+            &storage,
+            &arena,
+            &disk,
+            &*clock,
+            &authority,
+            plan.depth(),
+            TICK,
+        );
+        (created, heap, charge.unwrap(), authority)
+    };
+    let (created, heap, full, _) = opened(5, 734_003);
+    assert_eq!(created.map(|record| record.pages.get()), Ok(5));
+    assert_eq!(heap, (1 << 19) * 392 + 5 * 9);
+    let (stored, held, within, _) = opened(678, 5_413);
+    assert!(page_len(5_413) <= ITEM_LIMIT && page_len(734_003) > ITEM_LIMIT);
+    assert_eq!(stored.map(|record| record.pages.get()), Ok(678));
+    assert_eq!(held, (1 << 19) * 392 + 678 * 9);
+    let (refused, doubled, past, stale) = opened(2_048, 1_792);
+    let over = CodecError::Coverage {
+        entries: ceiling + 1,
+        ceiling,
+    };
+    let over = ReconcileError::Store(StoreError::Codec(over));
+    assert_eq!(refused.map(drop), Err(over));
+    assert_eq!(doubled, (1 << 20) * 392 + 2_048 * 9);
+
+    let mut side = EngineBudget::new(BUDGET);
+    CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let volume = Attached::attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        plan.depth(),
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    );
+    let volume = volume.map_err(|(error, _)| error).expect("a cold attach");
+    let caps = plan.owner(&storage).expect("the plan's caps");
+    let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, 2);
+    let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
+    let beside = arena.config().charge() + endpoint + side.used();
+    assert!(full + beside <= BUDGET, "{full} + {beside}");
+    assert!(within + beside <= BUDGET, "{within} + {beside}");
+    assert!(past + beside > BUDGET, "{past} + {beside}");
+    let again = plan.storage(TestPlatform::heap(4096));
+    let again = again.expect("a second storage initializes");
+    let unsourced = ServingAuthority::fixture();
+    let cold = Attached::attach_charge(
+        &again,
+        &arena,
+        &device(),
+        &*clock,
+        &unsourced,
+        plan.depth(),
+        TICK,
+    );
+    let mut left = EngineBudget::new(BUDGET - beside);
+    let clock = ScriptedClock::trusted();
+    let start = Attached::attach(
+        &again,
+        &arena,
+        device(),
+        clock,
+        stale,
+        plan.depth(),
+        TICK,
+        &mut left,
+    );
+    let start = start.map(drop).map_err(|(error, _)| error);
+    assert_eq!((start, Ok(left.used())), (Ok(()), cold), "the cold plan");
+    assert!(left.used() < past, "{} < {past}", left.used());
+    let other = full - heap + beside;
+    assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
 }
 
 #[test]

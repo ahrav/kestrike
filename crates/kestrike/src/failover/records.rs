@@ -184,6 +184,12 @@ pub enum CodecError {
     Field,
     /// The value's digest does not match its body.
     Checksum,
+    /// [`ShardRecord::loadable`] rejects a shard record when its page coverage capacity (`entries`) exceeds
+    /// `ceiling`.
+    Coverage {
+        entries: u64,
+        ceiling: u64,
+    },
 }
 
 /// The successor rule a value broke: an immutable field it changed, a field it changed that only the flip, the `E`
@@ -1317,6 +1323,15 @@ impl ShardRecord {
     pub(crate) fn creatable(&self) -> bool {
         let first = !self.single_reach() || self.generation.get() == 1;
         self.format().0 <= SHARD_CREATE_MAX && first
+    }
+
+    pub(crate) fn loadable(&self) -> Result<(), CodecError> {
+        let entries = crate::storage::page_coverage::capacity(self);
+        let ceiling = crate::host::plan::coverage_ceiling();
+        match entries > ceiling {
+            true => Err(CodecError::Coverage { entries, ceiling }),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn storable(&self) -> bool {
