@@ -4,7 +4,6 @@ mod cases;
 mod family;
 mod handoff;
 mod head;
-mod ready;
 mod reclaim;
 mod reclaim_cases;
 mod reclaim_tables;
@@ -15,8 +14,6 @@ mod runs;
 mod handoff_tests;
 #[cfg(test)]
 mod head_tests;
-#[cfg(test)]
-mod ready_tests;
 #[cfg(test)]
 mod reclaim_cases_tests;
 #[cfg(test)]
@@ -30,7 +27,6 @@ mod tenure_tests;
 
 use handoff::*;
 pub use head::*;
-pub use ready::*;
 pub use reclaim::*;
 pub use reclaim_cases::*;
 pub use reclaim_tables::*;

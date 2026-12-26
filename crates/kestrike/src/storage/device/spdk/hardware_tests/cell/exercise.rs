@@ -212,14 +212,6 @@ Set by start for the owner alone:
                              file the owner read. It refuses ahead of its entry, so it writes no record of
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
-  KESTRIKE_CELL_IMAGE_SHA256 the SHA-256 of the executable start ran from, read through the exe link of
-                             start's own process under /proc, 64 lowercase hexadecimal digits. The owner
-                             exits 2 where the variable is unset, is
-                             not 64 lowercase hexadecimal digits or differs from the SHA-256 of the owner's
-                             own executable, read the same way. It refuses ahead of its workload's read and
-                             its entry, as above, so a file put at the executable's path between start's
-                             read and the unit's start takes no step of an owner; a build published at that
-                             path in between is refused as well
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
@@ -240,22 +232,6 @@ with nothing attached, the owner file kept and cell-owner-scope kept where it st
 file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
-The fixture owner's open gives its warm load one limit: the wait's end stands one limit past a reading of that
-owner's clock ahead of the open.
-Each turn of the load's wait starts with a reading of that clock, and the load is polled in that turn while the
-reading stands under that end. At a reading at or past it with the load still running, the open shuts the warm
-volume and attaches cold as the fallback with the reason Bootstrapping. Where the warm volume's shut fails behind
-that reading, the open starts no fallback and reads refused with the reason Bootstrapping beside the failed stop
-step, and the owner file stands. At such a reading with the load verified and its replay still pending, the open
-starts no fallback and reads refused with the reason Replay, and the owner file stands. Where a reading in that
-wait fails, or the reading ahead of the open gave no end, the open shuts the warm volume and reads refused with
-the reason warm-wait, and the owner file stands.
-start's wait for the open record is one limit of its own, counted from start's reading behind the launch, so it
-can end ahead of the owner's.
-The owner reads the unit's stop request ahead of each turn of that wait and ahead of the fallback's attach.
-Where the request is set, the open shuts the warm volume where it still stands, starts no attach and reads
-refused, with the reason warm-wait in the wait and attach ahead of the fallback, and keeps the owner file. A
-poll in flight ends ahead of that reading.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line
@@ -329,10 +305,6 @@ device that reaches the mark exits 1 the same way, until the operator on the rig
 mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
 of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
 mark alone: a start that finds a bound volume and no identity record exits 2.
-Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
-entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
-identity that a removal took from cell-identity and did not return, and where that listing fails or holds more
-entries; the mark and the entry stay until the operator on the rig at rest removes that entry.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
@@ -353,14 +325,12 @@ stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
-owner writes it ahead of its attach where KESTRIKE_ALLOW_NO_IOMMU=1 is set and
+owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
 start history and its removal of its took record. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
-its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
-and ending it there is a killed owner. From an unproven stop until its mark
+writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
 second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
@@ -482,29 +452,18 @@ impl Exercise {
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
-        Reader::socketed(&base.state)?;
+        if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
+            return Err(Reader::name("STATE"));
+        }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let once = |text: String| move |_: &str| Some(OsString::from(text.clone()));
         let keys = match reader.set("KEYS")? {
             Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
-        let event = reader.set("EVENT")?;
-        let rule = "replace, return, successor or cut, or unset";
-        let event = Event::parse(event.as_deref())
-            .ok_or_else(|| Reader::refused("EVENT", event.as_deref().unwrap_or(""), rule))?;
-        let arm = reader.set("ARM")?;
-        let arm = Arm::parse(arm.as_deref())
-            .ok_or_else(|| Reader::refused("ARM", arm.as_deref().unwrap_or(""), Arm::WORDS))?;
+        let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
+        let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
         let successor = event == Event::Successor;
-        let lone = |short: &str, record: &str| {
-            let name = Reader::name(short);
-            format!("{name} is not set: the event successor takes the peer's {record}")
-        };
-        let stray = |short: &str, path: &str, record: &str| {
-            let rule = format!("the peer's {record} beside the event successor alone");
-            Reader::refused(short, path, &rule)
-        };
         let peer = match (
             successor,
             reader.set("PEER_OPEN")?,
@@ -515,11 +474,9 @@ impl Exercise {
                 Reader(&once(ledger)).path("PEER_LEDGER")?,
             )),
             (false, None, None) => None,
-            (true, None, _) => return Err(lone("PEER_OPEN", "open record")),
-            (false, Some(open), _) => return Err(stray("PEER_OPEN", &open, "open record")),
-            (true, Some(_), None) => return Err(lone("PEER_LEDGER", "ledger")),
-            (false, None, Some(ledger)) => {
-                return Err(stray("PEER_LEDGER", &ledger, "ledger"));
+            (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
+            (true, Some(_), None) | (false, None, Some(_)) => {
+                return Err(Reader::name("PEER_LEDGER"));
             }
         };
         Ok(Self {
@@ -545,14 +502,8 @@ impl Exercise {
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-        let unread = |error: std::io::Error| {
-            let rule = format!(
-                "a regular file of at most {WORKLOAD_BYTES} bytes: the read gave {:?}",
-                error.kind()
-            );
-            Reader::refused("WORKLOAD", &self.workload.display().to_string(), &rule)
-        };
-        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true).map_err(unread)
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
+            .map_err(|_| Reader::name("WORKLOAD"))
     }
 
     #[cfg(test)]
@@ -579,19 +530,17 @@ impl Exercise {
         let classes = workload.classes();
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
             .map_err(|error| format!("{}: {error}", Reader::name("KEYS")))?;
-        let rule = format!("a count whose double is at most {}", u64::MAX);
-        let doubled = self.keys.checked_mul(2);
         let shape = Shape {
             bytes: self.base.bytes,
-            keys: doubled.ok_or_else(|| Reader::refused("KEYS", &self.keys.to_string(), &rule))?,
+            keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
             classes,
             concurrency: 1,
             record: None,
             cpus,
         };
-        let volume = workload.volume_bytes();
-        let rule = format!("the workload's volume size, {volume} bytes");
-        Reader::held("BYTES", self.base.bytes, &rule, self.base.bytes == volume)?;
+        if self.base.bytes != workload.volume_bytes() {
+            return Err(Reader::name("BYTES"));
+        }
         let prefix = shape.prefix();
         if prefix
             .as_ref()
@@ -706,8 +655,8 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
 /// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
-/// whatever the entry's type.
-/// A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
 /// the budget.
 ///
 /// # Errors
@@ -754,7 +703,12 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    if matches!(kind, "open" | "ready" | "took") && taken_aside(rest) {
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -1262,9 +1216,7 @@ pub(crate) const CHECKPOINT_US_PER_LIMIT_S: u64 = 375_000;
 pub(crate) const CLOSE_US_PER_LIMIT_S: u64 = 125_000;
 
 pub(crate) fn stoppable<'a, R: Rig<'a>>(limit_s: u64) -> Result<(), String> {
-    let patience = R::PATIENCE;
-    let rule = format!("an eighth of the limit holds twice the rig's patience, {patience:?}");
-    Reader::held("LIMIT_S", limit_s, &rule, closes(limit_s, patience))
+    Reader::held("LIMIT_S", closes(limit_s, R::PATIENCE))
 }
 
 pub(super) fn closes(limit_s: u64, patience: Patience) -> bool {
@@ -1538,7 +1490,7 @@ pub(crate) fn resolved(
 }
 
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
-/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
 #[cfg(test)]
 pub(crate) fn judged(

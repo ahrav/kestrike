@@ -353,13 +353,12 @@ const WRITERS: [Writer; 25] = [
     Writer {
         tool: "watchdog_fixtures",
         style: Style::Record,
-        count: 11,
+        count: 10,
         recipes: &[
             "idle_then_full_deadline",
             "disarm_then_rearm",
             "partial_then_expiry",
             "three_episodes",
-            "disarm_at_deadline",
         ],
         model: "watchdog",
         fixtures: "crates/kestrike/src/native/watchdog_tests/replay_fixtures",

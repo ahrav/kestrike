@@ -6,16 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape, condemned_at_draw,
-    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
-    store_absent, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -464,30 +463,9 @@ pub(crate) fn held_dir_with(
     Ok(held.to_owned())
 }
 
-/// The tenure retains ownership of the lock while its drive borrows the lock through `Lent`.
-pub(crate) struct Lent<'b>(&'b mut OwnerLock);
-
-impl<'b> Lent<'b> {
-    pub(crate) fn of(lock: &'b mut OwnerLock) -> Self {
-        Self(lock)
-    }
-
-    pub(crate) fn lock(&self) -> &OwnerLock {
-        self.0
-    }
-
-    pub(crate) fn sessions(&mut self) -> Sessions<'_> {
-        Sessions::new(self.0)
-    }
-
-    pub(crate) fn drawn(&mut self) -> Result<u64, Refused> {
-        drawn(self.0)
-    }
-}
-
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    lock: &'b mut OwnerLock,
+    pub(crate) lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -497,10 +475,6 @@ impl<'b> Sessions<'b> {
             lock,
             drawn: VecDeque::new(),
         }
-    }
-
-    pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
-        (&*self.lock, std::mem::take(&mut self.drawn))
     }
 
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
@@ -552,7 +526,6 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
-    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -565,11 +538,6 @@ impl Bound<'_, '_> {
             false => Ok(()),
         }
     }
-
-    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
-        self.budget = budget;
-        self
-    }
 }
 
 impl<'a> Bench<'a> for Bound<'a, '_> {
@@ -579,14 +547,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
-        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock,
+            lock: &*self.sessions.lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities,
+            authorities: std::mem::take(&mut self.sessions.drawn),
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -596,7 +563,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
-            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -654,6 +620,15 @@ pub(crate) fn finish_by(
 
 pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
 
+/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
+pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
+    if idle {
+        return Some(pair);
+    }
+    std::mem::forget(pair);
+    None
+}
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 /// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
@@ -674,7 +649,6 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
-    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -761,7 +735,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'_>,
+            &mut ArenaRegistration<'a>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -783,7 +757,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'_>,
+            &mut ArenaRegistration<'a>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -797,16 +771,14 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
-        let attached = attach_or_hold(&mut registration, |registration| {
-            bind(
-                &self.host,
-                self.lock,
-                registration,
-                requested(self.depth),
-                pair,
-                limits,
-            )
-        });
+        let attached = bind(
+            &self.host,
+            self.lock,
+            &mut registration,
+            requested(self.depth),
+            pair,
+            limits,
+        );
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
@@ -922,7 +894,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Planner {
             table_depth: self.depth,
             tick: TICK,
-            budget: self.budget,
+            budget: ENGINE_BUDGET,
         }
     }
 
