@@ -1007,6 +1007,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/judge_tlc/run.rs` | `scripts/rust-lane.sh` | The runner command the `tlc` lane writes into `tlc.argv`, one word a line: `bash scripts/tool.sh tla-check --jar <jar> --workers <workers> --tier <profile> --output <output>`, the jar and the output recorded resolved, which `command_rules` rebuilds from the identity record and the registry's `workers` and compares the fixed words literally, the interpreter by its `bash` basename, and the jar and output under the host or off-host path rules; and the files `tlc.exit`, `tlc.txt` and `results.json` the lane leaves beside it. |
 | `crates/kestrike-tools/src/kani/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The documents the receipt verifier reads from the tool `judge-kani`, started from its own image through `bounded-start`: `profiles`, one JSON object that maps each of the two profiles to its list of harness names, then a line feed; `cases --profile <module>` and `evidence-files --profile <module>`, one name a line, each line ended by a line feed; `committed --evidence <dir>`, one JSON array of the committed paths below the checkout's top, then a line feed; and `derive --evidence <dir> --revision <revision> --profile <module>`, one JSON object with the members `report` and `receipt`, judged away from the lane's host. The verifier takes a start that exits 0 with nothing on standard error and reports every other end as a crash. |
 | `crates/kestrike-tools/src/kani/declaration.rs` | `crates/kestrike-tools/tests/rust_lane_checkers/kani/fixture.rs` | The batch plan and its evidence names: `batches` and `batch_files` in the Rust module, `harnesses` and `planned` in the case file. The fixture expands harness names from the declaration, sorts the selected names, and starts a new batch when the next harness's weight exceeds the remaining budget. A single batch uses unnumbered evidence names; multiple batches use names indexed from one. `the_kani_lane_runs_each_batch_in_order_in_its_own_process_and_records_it` compares the plan and evidence names with the lane's actual invocations and records. |
+| `crates/kestrike-tools/src/kani/surface.rs` | `scripts/rust-lane.sh` | The names that Cargo's dependency record cannot state: `inexact` of the Rust module and `kani_inexact` of the lane script refuse a name that holds white space other than a space, as `char::is_whitespace` reads white space, a name that ends in a space, or a step that ends in a backslash. The script holds the rule as one pattern over bytes. `the_kani_lane_s_name_filter_and_the_judge_s_rule_refuse_the_same_names` of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` gives both one table of names and compares their answers. |
 | `crates/kestrike-tools/src/orderings/built.rs` | `scripts/rust-lane.sh` | Which dependency file of the kernel crate's library stands for a build outside `cfg(test)`. The two rules differ on purpose, and an editor of one reads the other before feeding one side's file to the other. `verus` of the lane script runs `"${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics` and starts `lane-read check-record` on its output, which takes the artifact messages of the library whose profile is no test, requires one file name among theirs that ends in `.rmeta`, and prints the `.d` file beside that `.rmeta`, which the lane copies as `cargo.d`: a file whose rules name the `.d` and a `.rmeta`. The lane script copies the file's bytes and reads no path of it; the tool `judge-verus` reads them. The Rust module takes a file by its own rules, one whose output is named `libkestrike-<hex>.rlib`, which a build of the library writes into the same `deps` directory and a check does not, so `Record::read` refuses the lane's `cargo.d` as it refuses the `.d` file of a test build. `workspace` of the lane script holds the Rust module's rule and passes its file to that module: its `build` step runs `"${built[@]}" --message-format=json-render-diagnostics`, and the lane starts `lane-read build-record` on its output, which takes the artifact messages of the library whose profile is no test, requires one file name among theirs that ends in `.rlib` and prints the `.d` file beside that `.rlib` (`library_record` of `crates/kestrike-tools/src/tools/lane_read/built.rs` holds both words' rule); the lane copies that file into its evidence with the file's time kept, and gives the copy's path to the suite's run as `WEAKEN_BUILD_RECORD`. The case of `crates/kestrike-tools/tests/weaken_orderings/check.rs` that runs the check on the checkout passes that path as `--record`, so `Record::read` reads a file with a rule for `libkestrike-<hex>.rlib` and compares the sources' times with the time rustc left. The variable's name stands in both files, and `the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound` of `crates/kestrike-tools/tests/rust_lane_build.rs` holds the lane's word to the case's constant. |
 | `crates/kestrike-tools/src/orderings/verdicts.rs` | `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs` | The Cargo status line of a GenMC case build that compiled the kernel package, `^\s*(?:Checking\|Compiling) genmc-kernels v`: `GENMC_REBUILT` in the Rust module and `REBUILT`, which `a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt` reads, in the case file. |
 | `crates/kestrike-tools/src/peak_rss/run.rs` | `crates/kestrike/src/own_peak.rs` | The hand-off of a test executable's own peak resident memory: the runner names an empty file of mode 0600, `own` in a directory of mode 0700 that it made, in `PEAK_RSS_OWN` and its own process ID, in decimal, in `PEAK_RSS_RUNNER` (`OWN` and `RUNNER` of the Rust module), and an executable whose parent is that process writes the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, in KiB, as decimal digits and one line feed to that file from an exit handler (`arrange` and `write_own` of the kernel crate's module, which holds the two names as literals). `own_peak` of the runner reads 1 to 19 digits and a line feed as a figure and an empty file as none, and gives none for every other content behind one line on standard error. `own_peak_tests::only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds_it` of the kernel crate holds the writer to the two names and the form, and the cases of `peak_rss::runs` and `peak_rss::start` in the tools crate hold the runner to them with stand-in writers. No case starts a kernel test executable through the runner: the `workspace` lane's suite does, and `peak_bound` fails that lane where the two files part. |
@@ -1473,7 +1474,7 @@ standard error and exit 2; a failed write to standard output exits 120.
 | bands | none | writes each band file the declaration renders under `crates/kestrike/src/`, following a link at the name | 0 |
 | batches | `--profile` | prints the profile's batches, one a line, harnesses separated by spaces | 0 |
 | cases | `--profile` | prints the profile's harnesses, one a line | 0 |
-| committed | `--evidence` | prints one JSON array of the checkout paths a receipt of that evidence binds | 0 |
+| committed | `--evidence` | prints one JSON array of the committed files a judgment of that evidence depends on; a receipt binds each of them, with the catalogs and the evidence files beside them | 0 |
 | compare | `--evidence` | compares `compare-without.*` with `compare-with.*`; prints the comparison | 0 equal, 1 a difference |
 | derive | `--evidence`, `--revision`, `--profile` | judges away from the lane's host; prints one JSON object with `report` and `receipt`, and writes no file | 0 |
 | evidence-files | `--profile` | prints the run record's name and every batch file of the profile, one a line | 0 |
@@ -1577,27 +1578,56 @@ The lane keeps Cargo's dependency record of each build in the evidence: `kani-li
 listing's build and `<stem>.d` behind each batch (`kani.d`, or `kani-N.d` for batch N). Cargo writes
 the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of the lane's target
 directory, when a build finishes. Each of the lanes `kani` and `kani-compare` takes an exclusive
-lock (`flock`) on the file `kani-target.lock` beside its target directory, ahead of provisioning,
+lock (`flock`) on a file beside its resolved target directory, ahead of provisioning,
 and holds it until the lane's shell exits; each command the lane starts inherits the lock's
-descriptor. Where the lock is held, the lane fails with the lock's path and builds nothing. Under
+descriptor. The file's path is the resolved directory's path and `.lock`: `kani-target.lock`
+beside `kani-target`, and for a `kani-target` that is a link, a file beside the directory the
+link names, under that directory's name. Where the lock is held, the lane fails with the lock's path and builds nothing. The
+lane opens the lock's name for reading and writing, an open that returns at once on a FIFO, and
+fails where the entry it opened is no regular file. Under
 the lock the lane removes the `kani` directory of its target directory,
 since Cargo's fingerprint compares file times and takes a build that an
 earlier run left there, from another checkout or behind a copy that keeps file times, as the build
-of this checkout's sources. The lane `kani` removes the record ahead of
-each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
-no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
+of this checkout's sources. Cargo keeps fingerprints and intermediate files in its build
+directory, which a `build.build-dir` of a configuration file sets apart from the target
+directory: `kani-compare` exports `CARGO_BUILD_BUILD_DIR`, which outranks that key, as the
+`kani` directory it removed, and `kani` refuses a configuration that sets the key through
+`judge-genmc config`. The lane `kani` removes the record ahead of
+each batch, so the copy it keeps is one that batch's build wrote. A build that does not finish
+can leave no record or a part of one: the lane fails behind a listing that left none, and the
+judge refuses a batch whose record is absent, is no whole rule or names another set of paths
+than the listing's. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
 `/tmp` where that is unset. The lane resolves that name from the top and builds in the resolved
 directory, so a relative name means one place for the listing, which Cargo starts in the
 package's directory, and for the batches. The lane fails ahead of provisioning where the name resolves to a place at
 or below the checkout, since the record would name the files a build generates there and the
-judge refuses a path below the checkout that Git does not track. The record is one rule, the library's path and a colon, then the absolute path
+judge refuses a path below the checkout that Git does not track. It fails as well, ahead of the
+lock and of any removal, where the checkout stands at or below the `kani` directory that the
+lane removes, and where the resolved path of the target directory or of the checkout holds a
+line feed. The record is one rule, the library's path and a colon, then the absolute path
 of each file the compiler read for the library and for each local package it depends on, build
 scripts included, and each path a build script asked Cargo to watch, with a space in a path written
 as `\ `. `Built::read` of `crates/kestrike-tools/src/kani/built.rs` requires that form and refuses
 a record above 16 MiB, a text of several lines or of none, a first word that is no path and a colon,
 an empty name, a relative path, a path with a NUL and a path that stands twice. Cargo escapes a
 space and no backslash, so a backslash, a space and a slash in a row spell one name with a space
-and two names alike; the reader refuses a rule that holds them. The record states the lane's top:
+and two names alike; the reader refuses a rule that holds them. That check reads absolute paths,
+and Cargo writes the record's paths relative to a directory that `CARGO_BUILD_DEP_INFO_BASEDIR`
+or `build.dep-info-basedir` of a configuration file names: the lane clears the variable, and the
+shaping rule of `crates/kestrike-tools/src/genmc/configuration.rs` names the key, so `kani`
+refuses a configuration that sets it through `judge-genmc config`. Cargo's record is exact for a
+name that holds no white space other than a space, does not end in a space and has no step that
+ends in a backslash. The
+compiler's record escapes a space alone, and Cargo parts that record at every white-space
+character, as `char::is_whitespace` reads one, and joins a word that ends in a backslash to the
+next: under each of the two pinned toolchains, a name that ends in a tab or in U+00A0 reached
+Cargo's record without that end, and a name with U+2003 inside reached it as two names. The
+final record shows no such loss, so two checks stand ahead of it. The lane `kani` refuses, ahead
+of the listing, a checkout that holds an entry with another name, tracked or not, outside its
+`target` and `.git` directories, where the judge refuses every path as untracked (`kani_inexact`
+of `scripts/rust-lane.sh`), and the judge refuses a checkout in which Git tracks one
+(`check_names` of `crates/kestrike-tools/src/kani/surface.rs`). `kani-compare` keeps no record
+and makes no such check. The record states the lane's top:
 the directory above the one path that ends in `crates/kestrike/src/lib.rs`, so a judgment on
 another host reads the same names. The judge takes each path below that top, with its `.` and `..`
 steps folded, and refuses one that reaches its place through a symbolic link of the checkout or
@@ -1615,7 +1645,8 @@ is: the build script of `crates/spdk-sys` takes `crates/kestrike-tools/src/measu
 is refused, inside the packages and outside them, and so is a file the record brings in at the
 checkout's top under a name a receipt gives an evidence file, such as `Cargo.lock`. A file the
 record names itself is scanned whatever its extension, since the record does not say which inputs
-the compiler read as Rust; one that is no UTF-8 and no declared source is passed over as data. A
+the compiler read as Rust; one that is no UTF-8, no `.rs` file and no declared source is passed
+over as data. A
 path outside the top, such as a file of the build's output directory or an installed library, is
 not read. Behind the batches' judgments the judge compares
 each batch's record with the listing's and refuses a batch whose record is absent or names another
@@ -1624,7 +1655,7 @@ set of paths. A judgment of evidence with no `kani-list.d` refuses by that name.
 declaration, the Verus declaration and inventory, the manifests, the packages' tracked files, the
 tracked files at or below the paths that the record of `DIR` names outside the packages, and the
 judge's hashed sources. A receipt binds each of them, and the catalogs beside them. Where `DIR`
-holds no record the command prints the same list with no file from outside the packages. The record names no manifest and no lock file; the judge binds the
+holds no record the command prints the same list without the files that a record names outside the packages. The record names a manifest or a lock file only where a build script asks Cargo to watch one; the judge binds the
 manifests by its own walk and the lane keeps `Cargo.lock` and the Cargo configuration beside it. A
 file that a build script reads without asking Cargo to watch it stands in no record.
 

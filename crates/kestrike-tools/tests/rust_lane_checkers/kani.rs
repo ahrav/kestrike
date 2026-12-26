@@ -94,13 +94,24 @@ fn kani_command(
         .arg(SCRIPT)
         .args(words)
         .current_dir(cwd);
-    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL"] {
+    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL", "RUNNER_TEMP"] {
         command.env_remove(name);
     }
     command
         .env("GIT_CEILING_DIRECTORIES", lane.dir())
         .envs(env.iter().copied());
     command
+}
+
+#[test]
+fn a_kani_case_s_lane_takes_no_target_directory_from_the_test_process() {
+    let lane = Lane::new();
+    let command = kani_command(&lane, lane.dir(), &[], &["kani", "pr"], &[]);
+    let held: Vec<_> = command
+        .get_envs()
+        .filter(|(name, _)| *name == "RUNNER_TEMP")
+        .collect();
+    assert_eq!(held, [(OsStr::new("RUNNER_TEMP"), None)]);
 }
 
 fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
@@ -116,6 +127,7 @@ fn cancelled_kani_step_leaves_no_process() {
         ("CARGO_BUILD_JOBS", OsStr::new("")),
         ("KANI_JOBS", OsStr::new("")),
         ("KANI_TOTAL", OsStr::new("")),
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
     let root = tools_in(private_top(&lane));
@@ -196,6 +208,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
         ("RUSTC_WRAPPER", "sccache"),
         ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
         ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "--cfg x"),
+        ("CARGO_BUILD_DEP_INFO_BASEDIR", "/elsewhere"),
     ];
     let mut env = borrowed(&env);
     env.extend(
@@ -255,6 +268,57 @@ fn a_kani_deadline_is_a_positive_base_10_count() {
             "{given:?}"
         );
     }
+}
+
+#[test]
+fn the_kani_lane_s_name_filter_and_the_judge_s_rule_refuse_the_same_names() {
+    use kestrike_tools::kani::surface::inexact;
+    let every = (1..=u32::from(char::MAX)).filter_map(char::from_u32);
+    let near = |held: &char| {
+        let code = u32::from(*held);
+        held.is_whitespace()
+            || [1..=0xff, 0x1670..=0x1690, 0x2000..=0x206f, 0x3000..=0x3002]
+                .iter()
+                .any(|block| block.contains(&code))
+    };
+    let mut names: Vec<String> = ["a b/c d.rs", "dir\\/inner.rs", "mid\\dle/inner.rs"]
+        .map(str::to_owned)
+        .to_vec();
+    for held in every.filter(near).filter(|held| *held != '/') {
+        names.extend([format!("a{held}"), format!("a{held}b")]);
+    }
+    let lane = Lane::new();
+    let listed = lane.path("names");
+    let framed: String = names.iter().map(|name| format!("{name}\0")).collect();
+    written(&listed, framed);
+    let script = read_file(&checkout(SCRIPT));
+    let body = function(&script, "kani_inexact");
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "-c",
+            &format!("set -o pipefail\nkani_inexact() {{{body}\n}}\nkani_inexact < \"$1\""),
+            "-",
+        ])
+        .arg(&listed);
+    let ran = bounded(command, LIMIT);
+    assert!(ran.status.success(), "{ran:?}");
+    let printed = String::from_utf8(ran.stdout).expect("the output is UTF-8");
+    let mut refused: Vec<&str> = printed.split_terminator('\n').collect();
+    refused.sort_unstable();
+    refused.dedup();
+    let mut flagged: Vec<String> = names
+        .iter()
+        .filter(|name| inexact(name))
+        .map(|name| name.replace('\n', "\t"))
+        .collect();
+    flagged.sort_unstable();
+    flagged.dedup();
+    assert_eq!(refused, flagged);
+    assert!(
+        flagged.len() > 40 && flagged.len() < names.len() / 2,
+        "the premise: the table holds flagged names and names that pass"
+    );
 }
 
 fn declared_cbmc() -> Vec<String> {
@@ -934,10 +998,18 @@ fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
 /// report and receipt. With an empty configuration the lane starts `cargo kani list`.
 #[test]
 fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_the_listing() {
-    for (config, listed) in [
-        (r#"{"build":{"rustflags":["--cfg","x"]}}"#, false),
-        ("{}", true),
+    for (config, entry) in [
+        (
+            r#"{"build":{"rustflags":["--cfg","x"]}}"#,
+            Some("build.rustflags"),
+        ),
+        (
+            r#"{"build":{"dep-info-basedir":"/elsewhere"}}"#,
+            Some("build.dep-info-basedir"),
+        ),
+        ("{}", None),
     ] {
+        let listed = entry.is_none();
         let lane = Lane::new();
         let toolchain = kani_toolchain(&lane);
         let run = run_file(&lane, "listed\n");
@@ -963,18 +1035,18 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
             "{config}: {started}"
         );
         let failure = lane.read("evidence/failure.txt");
-        if listed {
+        let Some(entry) = entry else {
             assert_eq!(failure, "cargo kani --lib list wrote no kani-list.json\n");
             assert_eq!(lane.read("evidence/config.txt"), "", "{config}");
             continue;
-        }
+        };
         assert!(
             failure.starts_with("the Kani judgment refused: "),
             "{config}: {failure}"
         );
         assert!(
             lane.read("evidence/config.txt")
-                .contains("the cargo configuration sets build.rustflags"),
+                .contains(&format!("the cargo configuration sets {entry}")),
             "{config}"
         );
         for record in ["report.json", "receipt.json"] {

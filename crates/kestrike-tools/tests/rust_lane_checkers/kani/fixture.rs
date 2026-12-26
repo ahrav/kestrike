@@ -416,8 +416,11 @@ fresh() {
         exit 101
     }
     [ -z "${STUB_LOCKS:-}" ] || {
-        if flock -n "$1.lock" true 2> /dev/null; then echo free; else echo held; fi >> "$STUB_LOCKS"
+        local answer=0
+        flock -s -n "$1.lock" true || answer=$?
+        case $answer in 0) echo free ;; 1) echo held ;; *) echo "flock $answer" ;; esac >> "$STUB_LOCKS"
     }
+    [ -z "${STUB_BUILDS:-}" ] || printf '%s\n' "${CARGO_BUILD_BUILD_DIR-}" >> "$STUB_BUILDS"
 }
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     fresh "$CARGO_TARGET_DIR"

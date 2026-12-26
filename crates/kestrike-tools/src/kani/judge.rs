@@ -1,7 +1,8 @@
 //! The judgment of one evidence directory for one profile, and the report and the receipt it derives.
 //!
 //! [`judge`] runs its checks in a fixed order and returns the first refusal: the identity, the bound
-//! files, the pins, the manifests, the source surface, the cargo configuration, the listing, the run
+//! files, the pins, the manifests, the source surface, the tracked names, the cargo configuration,
+//! the listing, the run
 //! record and its provenance, the batch files, each recorded batch, the stop, the completion, then
 //! each batch's judgment. A refusal raised inside a batch names that batch where the profile has
 //! several. [`derive`] turns the outcome into the report and the receipt; a credited receipt binds
@@ -22,7 +23,7 @@ use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
 use super::surface::{
     build_sources, check_config, check_inventory, check_kani_config, check_listed, check_manifests,
-    check_surface, manifests,
+    check_names, check_surface, manifests,
 };
 use super::{EXPECTED, INVENTORY, RUN_RECORD, VERUS, located_batch};
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
@@ -139,6 +140,7 @@ pub fn judge(
         )));
     };
     let proved = check_surface(top, expected, &listed.below(top)?)?;
+    check_names(top, &env::vars_os().collect())?;
     check_config(evidence)?;
     check_kani_config(evidence)?;
     let listing = evidence.json("kani-list.json")?;
