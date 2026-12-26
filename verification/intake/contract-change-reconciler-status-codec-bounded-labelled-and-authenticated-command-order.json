@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-command-order",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of reconciler-status-codec-bounded-labelled-and-authenticated in verification/obligations.json names a third gate reason that is a decision of a command: overtaken stands beside host-move and owns, and a part that carries one of the three beside any gate state neither seals nor decodes. The gate answers Overtaken to a Start, a Rollback and a Resume at or below the highest order it decided, and that answer changes no gate state, so no sealed status pairs it with one. The record's cases each_non_canonical_byte_refuses_with_its_rule and the_gate_state_seals_only_beside_a_reason_it_can_carry hold the rows of overtaken.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated"
+  }
+}
