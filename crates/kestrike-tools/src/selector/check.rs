@@ -5299,7 +5299,7 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
             .any(|test| held.targets.contains(&test.as_str()));
     let own = |inner: &&&Split| {
         let prefixes = inner.prefixes();
-        prefixes.names_tree(&name) || name == prefixes.module
+        prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
     };
     if let Some(inner) = tree.inner.iter().find(own).filter(|_| ran && !dedicated) {
         shapes.push(text!(
