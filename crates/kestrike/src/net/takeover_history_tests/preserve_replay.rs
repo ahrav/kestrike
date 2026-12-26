@@ -48,9 +48,10 @@
 //!
 //! A model payload unit stands for the extent its fill took, and a model row unit for the row its key has in the slot's
 //! one data unit: the code packs the rows of a cut, where the model gives each a unit of its own. The model's
-//! `phase`, `srv`, `att`, `own`, its ghosts and the store's restoration are compared nowhere, and `nextW` names the
-//! write a step issues. No driven step refuses a fill or an eviction, removes an entry by an invalidation or an
-//! expiry, drops a slot from the possible set or moves the tenure.
+//! `phase`, `srv`, `att`, `own`, its ghosts, the store's restoration and the LSN of a payload's write are compared
+//! nowhere, `ev` tells a refused capture alone, and `nextW` names the write a step issues. No driven step refuses a fill
+//! or an eviction, removes an entry by an invalidation or an expiry, drops a slot from the possible set or moves the
+//! tenure.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -168,10 +169,11 @@ struct Meta {
     lsn: i64,
 }
 
-/// The model's `Cut`, whose rows the row units name.
+/// The model's `Cut`: its LSN and the two row writes it names.
 #[derive(Debug, Clone, serde::Deserialize)]
 struct Cut {
     lsn: i64,
+    ws: BTreeSet<i64>,
 }
 
 /// The model's `Pub`.
@@ -601,7 +603,8 @@ impl Replay {
         let cut = st.cuts.get(&st.named).map(|cut| cut.lsn);
         let held = tenure.read.version().get().cmp(&version);
         let (ver, before) = self.versions;
-        let rises = st.ver > ver || std::mem::take(&mut self.wrote);
+        let wrote = std::mem::take(&mut self.wrote);
+        let rises = st.ver > ver || wrote;
         self.versions = (st.ver, version);
         holds("named slot", slot == st.named)?;
         holds("tenure", i64::from(record.attempts) == st.ten + ATTEMPTS)?;
@@ -715,6 +718,11 @@ impl Replay {
         let Some(captured) = captured.filter(|_| ids[1] == ids[0] + 1) else {
             return false;
         };
+        let cut = st.cuts.get(&i64::from(slot));
+        let sealed = |cut: &&Cut| u64::try_from(cut.lsn) == Ok(captured.proof.cut());
+        let Some(cut) = cut.filter(sealed).filter(|cut| cut.ws == ids.into()) else {
+            return false;
+        };
         let mut staged = (first..).zip(&captured.units);
         if !staged.all(|(unit, bytes)| tenure.unit(unit) == bytes[..]) {
             return false;
@@ -729,8 +737,8 @@ impl Replay {
         };
         let mut named = BTreeSet::new();
         for ((k, id), unit) in KEYS.zip(ids).zip(rows(slot)) {
-            let row = st.write(id, ("row", unit)).filter(|row| row.key == k);
-            let Some(row) = row else {
+            let row = st.write(id, ("row", unit));
+            let Some(row) = row.filter(|row| (row.key, row.lsn) == (k, cut.lsn)) else {
                 return false;
             };
             match self.fills.get(&row.of) {
@@ -939,7 +947,7 @@ fn a_publish_that_abandons_its_unknown_write_fails_at_the_possible_slots() {
 #[test]
 fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 37] = [
+    let rows: [(&str, &str, Edit); 40] = [
         ("warmTakeover", "state 1: resident slots", |trace| {
             *at(trace, 1, ("live", 0)) = int(0);
         }),
@@ -983,7 +991,7 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
             at(trace, 4, ("cuts", 0))["lsn"] = int(1);
         }),
         ("warmTakeover", "state 5: record version", |trace| {
-            *st(trace, 4, "ver") = int(2);
+            *st(trace, 5, "ver") = int(0);
         }),
         ("warmTakeover", "state 1: record version", |trace| {
             *st(trace, 1, "ver") = int(1);
@@ -1018,6 +1026,15 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             at(trace, 3, ("meta", 3))["key"] = int(1);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("meta", 3))["lsn"] = int(1);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("cuts", 0))["lsn"] = int(1);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("cuts", 0))["ws"] = set(&[3]);
         }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             at(trace, 3, ("meta", 4))["ref"] = int(0);

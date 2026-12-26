@@ -3648,7 +3648,7 @@ driver that does not retry an acknowledged Publish fails `warmTakeover` at
 state 5 on the pending Publishes, one that leaves either of the stage's two
 units unread fails it at state 3, where the Publish is refused `Unverified`,
 a planted defect that takes a Publish of unknown outcome out of the set
-fails `slotsExhausted` at state 2, and each of thirty-seven edits to a
+fails `slotsExhausted` at state 2, and each of forty edits to a
 recorded state, one or more for each compared variable, fails its trace
 at that state. The `preserve-replay` case makes the traces again with
 `preserve_fixtures`, requires each to equal its committed fixture byte
