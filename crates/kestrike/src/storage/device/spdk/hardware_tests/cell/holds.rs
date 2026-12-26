@@ -323,6 +323,11 @@ impl Owner for Worded {
         self.0.recorded_serial()
     }
 
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        self.0.stated_volume()
+    }
+
     fn release_under(
         &self,
         lock: super::binding::OwnerLock,

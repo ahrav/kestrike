@@ -7052,6 +7052,16 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
 }
 
 #[test]
+fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
+    let scratch = Scratch::checked();
+    let words = var(&[(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)]);
+    let kind = |binder, word: Option<&str>| owned(&words, binder, word);
+    let binder = Binder::new(Host::system(), scratch.path().to_owned());
+    let owner = super::super::super::holds::owning(&words, &kind)(binder, Some("nvme")).unwrap();
+    assert_eq!(owner.stated_volume(), Some(CACHE_NAME.to_owned()));
+}
+
+#[test]
 fn the_successor_s_cache_name_is_read_under_replace_beside_a_stated_serial_alone() {
     let read = |pairs: &[(&str, &str)]| {
         let named = |(name, value): &(&str, &str)| (Reader::name(name), (*value).to_owned());

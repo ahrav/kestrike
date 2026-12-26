@@ -174,15 +174,17 @@ A return is judged at the first start behind the change. A store that is new ove
 MetadataOutcome::StaleSession at each start whose session stands at or below the highest root on the medium,
 and its first start above that root opens cold: where that root stands at the session of the store's first
 start, that start is refused and the second opens cold. A gated cell's own commands make
-two returns, and neither reads order shown: the store they seed stands at generation 1 and they flip no tenure,
-so the ledger they write holds no line of a later generation. Where such a return passes rule 5 its order is
+two returns, and neither reads order shown: the store they seed stands at generation 1 and, in a cycle with no
+replace, they flip no tenure, so the ledger they write holds no line of a later generation. Where such a
+return passes rule 5 its order is
 unshown, and an accepted open fails rule 5 and carries no order. A store directory that is removed is such a new
 store. A store
 directory that is set back to an earlier copy of itself is accepted by the store, which compares its records
 with nothing outside the directory, and the next start opens where the copy's records lead it: a warm open
 meets no refusal that marks the return, and a cold open is held to the roots on the medium as a new store's
-is. A takeover, a flip and a foreign holder need a writer of the store or of the device's reservation
-that a gated cell has not got.
+is. A takeover and a foreign holder need a writer of the store or of the device's reservation
+that a gated cell has not got. A flip has one in the gated case replace, which runs in a cycle of the event
+replace on a volume that several hosts can reach; hardware_tests/gated/guide.md states it.
 The control arm drops the event's rule and keeps the event's inputs. A control pass of a successor shows
 rules 1 to 3 over the successor's own answers. Rule 1 holds a hit to the successor's last fill of the key, or to
 the former's last fill where the successor has none, and it credits the former's fills only where the former's
