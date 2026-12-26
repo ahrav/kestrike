@@ -1,14 +1,14 @@
 //! The expiry sweep: removal never precedes the per-call sample, a missing
 //! sample skips the stage, validity stays lookup's, a replacement attempt
-//! survives the removal of its expired incumbent, and the persistent cursor
-//! resumes and wraps.
+//! survives the removal of its expired incumbent, the persistent cursor
+//! resumes and wraps, and the zone bounds skip only zones with nothing due.
 
 use super::admission::Decision;
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Commit, SELECT_CONTROLS, SELECT_MIN, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous, hold_pool_gate_during_commit, ready, release_holder};
-use super::expire::{ExpiryReport, sweep};
+use super::expire::{ExpiryReport, ZONE_SLOTS, sweep};
 use super::lookup::LookupError;
 use super::lookup_tests::{body, hit_key, key, lookup};
 use super::owner::Storage;
@@ -16,8 +16,8 @@ use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, s
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture;
-use super::{ExtentLease, FillPublishError};
-use crate::index::{IndexConfig, Ratio};
+use super::{AllocationId, ExtentLease, FillPublishError};
+use crate::index::{IndexConfig, Key, Ratio};
 
 /// One second on the engine's nanosecond timeline: the deadlines and samples
 /// here count whole seconds.
@@ -408,7 +408,7 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        access.tables().rest_expiry_cursor(at);
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired
@@ -451,7 +451,7 @@ fn the_candidate_ends_the_run_at_every_position_of_steps_and_remainder() {
         // whole steps and three more.
         {
             let live = storage.live_pool().unwrap();
-            live.lock().unwrap().tables().state.cursor_expiry = 1;
+            live.lock().unwrap().tables().rest_expiry_cursor(1);
         }
         let report = expire(&storage);
         assert_eq!(removed(&report), Some(expired), "expired slot {expired}");
@@ -661,8 +661,9 @@ enum Omit {
     PassMinimum,
 }
 
-/// A bind behind the expiry cursor mid-pass, the cursor at slot 14 before
-/// the pass wraps, with the earliest deadline: once the sample reaches it,
+/// A bind behind the expiry cursor mid-pass, the cursor at slot 78, in the
+/// table's second zone, before the pass wraps, the bind in the first zone,
+/// which the cursor left, with the earliest deadline: once the sample reaches it,
 /// the resident is the sweep's candidate within `ceil(count / visits) + 1`
 /// calls, `visits` the visits each call's allowance funds and `count` the
 /// slot count. A run continues past the wrap within its call, so the walk
@@ -679,22 +680,24 @@ enum Omit {
 /// the resident is never reached; a sample at or past the other deadlines
 /// would run the sweep regardless and mask the fault. With
 /// `Omit::PassMinimum` the step runs, and the wrap publishes the pass's
-/// least, above the bind's deadline.
+/// least, above the bind's deadline. The bind lies outside the cursor's
+/// zone, whose running least would otherwise carry its deadline to the wrap
+/// in the pass minimum's place.
 fn bind_behind_the_cursor(omit: Omit) {
     const BIND: u64 = 20;
     const LATER: u64 = 100;
     const SAMPLE: u64 = BIND;
-    let storage = ready(16);
+    let storage = ready(ZONE_SLOTS + 16);
     let count = storage.live_pool().unwrap().records().len();
     for n in 0..12u8 {
         assert_eq!(publish(&storage, n + 1, LATER), usize::from(n));
     }
-    let cursor = 14;
+    let cursor = ZONE_SLOTS + 14;
     let before = {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        let tables = access.tables();
-        tables.state.cursor_expiry = cursor;
+        let mut tables = access.tables();
+        tables.rest_expiry_cursor(cursor);
         (tables.state.pass_earliest, tables.state.earliest_deadline)
     };
     let slot = publish(&storage, 13, BIND);
@@ -749,7 +752,7 @@ fn an_earlier_deadline_bound_behind_the_cursor_expires_within_one_revisit() {
 }
 
 #[test]
-#[should_panic(expected = "was not the candidate within 7 calls")]
+#[should_panic(expected = "was not the candidate within 28 calls")]
 fn negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor() {
     bind_behind_the_cursor(Omit::Both);
 }
@@ -758,4 +761,246 @@ fn negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor(
 #[should_panic(expected = "call 1: the wrap published a bound above the bind's deadline")]
 fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
+}
+
+/// The key numbered `n`, for a table of more residents than `key` names.
+fn wide(n: u16) -> Key {
+    let mut key = [0xA5; 32];
+    key[..2].copy_from_slice(&n.to_le_bytes());
+    key
+}
+
+/// Publishes the key numbered `n` with a deadline of `deadline` seconds.
+fn place(storage: &Storage<TestPlatform>, n: u16, deadline: u64) -> AllocationId {
+    super::lookup_tests::publish(storage, wide(n), deadline * SECOND, &body(1))
+}
+
+/// Zones: a zone whose bound the sample has not reached costs one visit and
+/// a zone it has reached is walked slot by slot. The table is three whole
+/// zones and a last one of eight slots, every slot resident, with one due
+/// resident at the second zone's seventh slot and one at the last zone's
+/// fifth. The first call passes the first zone in one visit and walks seven
+/// slots; the second walks the second zone's other 57 slots, passes the
+/// third zone in one visit and walks five slots of the last. A zone a
+/// candidate left keeps the candidate's deadline as its bound, so the pass
+/// after the removals walks the second and the last zone whole once more,
+/// 64 and 8 visits, beside the last zone's three remaining slots and one
+/// visit for each of the other two zones, and the pass after that is four
+/// visits, one a zone; then the bound stands above the sample and a call
+/// visits nothing. A sweep that walks every slot would spend 71 visits on
+/// the first call, not 8.
+#[test]
+fn a_zone_with_nothing_due_costs_one_visit_and_a_due_zone_is_walked() {
+    const SLOTS: usize = 3 * ZONE_SLOTS + 8;
+    let (second, last) = (ZONE_SLOTS + 6, 3 * ZONE_SLOTS + 4);
+    let storage = roomy(SLOTS);
+    for n in 0..SLOTS {
+        let deadline = if n == second || n == last { 10 } else { 1000 };
+        assert_eq!(place(&storage, n as u16, deadline).slot_index(), n);
+    }
+    ticks(&storage, &[Some(10)]);
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (Some(second), 1 + 7));
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (Some(last), 57 + 1 + 5));
+    assert!(!report.wrapped && !report.budget_exhausted);
+    let mut visited = 0;
+    loop {
+        let report = expire(&storage);
+        assert_eq!(removed(&report), None, "nothing else is due: {report:?}");
+        if report.visited == 0 {
+            break;
+        }
+        visited += report.visited;
+    }
+    assert_eq!(visited, 3 + (1 + 64 + 1 + 8) + 4);
+    drain(&storage);
+}
+
+/// A deadline bound behind the cursor inside the cursor's zone is removed
+/// once the sample reaches it. The second zone is walked on a stale bound,
+/// the deadline of a resident an earlier call removed, and the walk stops
+/// short of the zone's end where the call's one pass ends, with every
+/// resident it passed far from due. A bind then makes a resident with
+/// deadline 20 behind the cursor in that zone. The visit that leaves the
+/// zone stores the zone's running least as its bound, and the bind folded
+/// its deadline into that running least, so the bound is 20 and the pass at
+/// sample 20 walks the zone and removes the resident.
+///
+/// `omit_running_least` undoes the bind's fold into the cursor's zone's
+/// running least. The visit that leaves the zone then stores a bound above
+/// the bound resident's deadline, every later pass skips the zone, and a
+/// funded loop at sample 20 goes idle with the resident still in place.
+fn bind_inside_the_cursors_zone(omit_running_least: bool) {
+    const SLOTS: usize = 3 * ZONE_SLOTS;
+    const FAR: u64 = 1000;
+    let (first, behind) = (ZONE_SLOTS + 36, ZONE_SLOTS + 2);
+    let storage = roomy(SLOTS);
+    let mut ids = Vec::new();
+    for n in 0..SLOTS {
+        let deadline = if n == first { 10 } else { FAR };
+        ids.push(place(&storage, n as u16, deadline));
+        assert_eq!(ids[n].slot_index(), n, "the fixture's slots");
+    }
+    ticks(&storage, &[Some(10)]);
+    // One visit for the first zone and 37 slots up to the candidate.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (Some(first), 1 + 37));
+    // The zone's other 27 slots, one visit for the third zone, the wrap, one
+    // visit for the first zone, and the second zone again on the candidate's
+    // deadline, up to the slot the call began at: 37 slots.
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, 27 + 1 + 1 + 37));
+    assert_eq!(in_flight_and_cursor(&storage).1, first + 1);
+    // The removed slot is refilled, so the slot freed next is the only free
+    // one and the bind lands in it.
+    drain(&storage);
+    assert_eq!(place(&storage, SLOTS as u16, FAR).slot_index(), first);
+    super::lookup_tests::remove(&storage, &wide(behind as u16), ids[behind]);
+    drain(&storage);
+    let running_least = |storage: &Storage<TestPlatform>| {
+        let live = storage.live_pool().unwrap();
+        *live.lock().unwrap().tables().zone_earliest
+    };
+    let before = running_least(&storage);
+    assert_eq!(
+        place(&storage, SLOTS as u16 + 1, 20).slot_index(),
+        behind,
+        "the bind lands behind the cursor in its zone"
+    );
+    assert_eq!(u64::from(running_least(&storage)), 20);
+    if omit_running_least {
+        let live = storage.live_pool().unwrap();
+        *live.lock().unwrap().tables().zone_earliest = before;
+    }
+    // The sample has not reached the bind's deadline: the call leaves the
+    // second zone and removes nothing.
+    let report = expire(&storage);
+    assert_eq!(removed(&report), None, "{report:?}");
+    ticks(&storage, &[Some(20)]);
+    loop {
+        let report = expire(&storage);
+        if removed(&report) == Some(behind) {
+            drain(&storage);
+            return;
+        }
+        assert_eq!(removed(&report), None, "{report:?}");
+        assert!(
+            report.visited > 0,
+            "the resident bound behind the cursor inside its zone outlived a funded loop"
+        );
+    }
+}
+
+#[test]
+fn a_deadline_bound_behind_the_cursor_inside_its_zone_expires() {
+    bind_inside_the_cursors_zone(false);
+}
+
+#[test]
+#[should_panic(
+    expected = "the resident bound behind the cursor inside its zone outlived a funded loop"
+)]
+fn negative_control_an_omitted_zone_running_least_hides_the_bind_from_every_pass() {
+    bind_inside_the_cursors_zone(true);
+}
+
+/// After any history of publications, removals by key, stopped sweeps and
+/// clock steps, a funded loop removes every resident whose deadline the
+/// sample has reached and no other: each removal the sweep reports names a
+/// resident the model holds with a deadline at or before the sample, and
+/// when the loop goes idle the model holds no such resident. The model is
+/// the list of residents by slot, kept by the test from what it published
+/// and removed. A zone bound above one of its residents' deadlines would
+/// leave that resident in place when the loop goes idle.
+#[test]
+fn a_funded_loop_removes_exactly_the_due_residents_after_any_history() {
+    const SLOTS: usize = 3 * ZONE_SLOTS + 8;
+    let storage = roomy(SLOTS);
+    let mut rng = crate::storage::seeded::SplitMix64::new(0x20E5);
+    let mut residents: Vec<Option<(AllocationId, u16, u64)>> = vec![None; SLOTS];
+    let (mut now, mut next_key) = (1u64, 0u16);
+    let minimum = SELECT_MIN + storage.commit_bundle();
+    // Takes a reported removal out of the model, after checking it was due.
+    let take = |residents: &mut Vec<Option<(AllocationId, u16, u64)>>, slot: usize, now: u64| {
+        let (_, _, deadline) = residents[slot]
+            .take()
+            .expect("the sweep removed a slot the model holds free");
+        assert!(
+            deadline <= now,
+            "slot {slot} of deadline {deadline} at {now}"
+        );
+        drain(&storage);
+    };
+    let (mut swept, mut loops) = (0, 0);
+    for round in 0..1500 {
+        match rng.below(8) {
+            0..=3 => {
+                if residents.iter().flatten().count() < SLOTS {
+                    let deadline = match rng.below(3) {
+                        0 => now + 1 + rng.below(30),
+                        _ => now + 500 + rng.below(500),
+                    };
+                    let id = place(&storage, next_key, deadline);
+                    let slot = &mut residents[id.slot_index()];
+                    assert!(
+                        slot.is_none(),
+                        "round {round}: a publication into a held slot"
+                    );
+                    *slot = Some((id, next_key, deadline));
+                    next_key += 1;
+                }
+            }
+            4 => {
+                let held: Vec<usize> = (0..SLOTS).filter(|&s| residents[s].is_some()).collect();
+                if !held.is_empty() {
+                    let slot = held[rng.below(held.len() as u64) as usize];
+                    let (id, n, _) = residents[slot].take().unwrap();
+                    super::lookup_tests::remove(&storage, &wide(n), id);
+                    drain(&storage);
+                }
+            }
+            5 | 6 => {
+                now += rng.below(3);
+                ticks(&storage, &[Some(now)]);
+                let allowance = minimum + rng.below(40) as usize * SELECT_PER_VISIT;
+                let report = storage
+                    .expire_step(&mut WorkBudget::new(allowance))
+                    .unwrap();
+                if let Some(slot) = removed(&report) {
+                    take(&mut residents, slot, now);
+                    swept += 1;
+                }
+            }
+            _ => {
+                now += rng.below(8);
+                ticks(&storage, &[Some(now)]);
+                loop {
+                    let report = expire(&storage);
+                    match removed(&report) {
+                        Some(slot) => {
+                            take(&mut residents, slot, now);
+                            swept += 1;
+                        }
+                        None if report.visited == 0 => break,
+                        None => {}
+                    }
+                }
+                loops += 1;
+                let overdue: Vec<(usize, u64)> = (0..SLOTS)
+                    .filter_map(|s| residents[s].map(|(_, _, deadline)| (s, deadline)))
+                    .filter(|&(_, deadline)| deadline <= now)
+                    .collect();
+                assert!(
+                    overdue.is_empty(),
+                    "round {round}: residents {overdue:?} are due at {now} after a funded loop"
+                );
+            }
+        }
+    }
+    // The history is not vacuous: the sweep removed residents and funded loops ran.
+    assert!(
+        swept > 100 && loops > 100,
+        "{swept} removals, {loops} loops"
+    );
 }

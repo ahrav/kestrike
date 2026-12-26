@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_slot_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -218,6 +218,11 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
             .map(|&next| u64::from(next))
             .collect(),
         tables.free_slots.to_vec(),
+        tables
+            .expiry_zones
+            .iter()
+            .map(|&bound| u64::from(bound))
+            .collect(),
         tables.tails.iter().map(|&tail| u64::from(tail)).collect(),
         tables
             .keys

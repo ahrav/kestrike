@@ -53,6 +53,7 @@ use super::blocks::Block;
 use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
+use super::expire::{ZONE_SLOTS, zones};
 use super::extent::{
     ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, RunNode, index_capacity,
     index_table_nodes, space_words,
@@ -353,6 +354,12 @@ pub(crate) struct TableImage {
     block_words: Field<u64>,
     /// The sequence arena's free and live bits, 48 words per root.
     block_bits: Field<u64>,
+    /// One gate-owned deadline bound per expiry zone.
+    expiry_zones: Field<u32>,
+    /// The gate-owned running least of the expiry cursor's zone. It stands
+    /// behind the last table, so the tables ahead of it keep the offsets
+    /// the pool state's size gives them.
+    zone_earliest: Field<u32>,
 }
 
 /// Offset and element count of every table, for inventory checks.
@@ -418,6 +425,10 @@ pub struct TableInventory {
     pub block_words: (usize, usize),
     /// Offset and count of the sequence arena's free-bit and live-bit words.
     pub block_bits: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds, one per expiry zone.
+    pub expiry_zones: (usize, usize),
+    /// Offset and count of the running least of the expiry cursor's zone.
+    pub zone_earliest: (usize, usize),
 }
 
 /// Exclusive, gate-protected view of the volume's tables.
@@ -446,6 +457,13 @@ pub(crate) struct Tables<'a> {
     pub parked_summary: &'a [AtomicU64],
     /// One policy `next` link per slot.
     pub policy_next: &'a mut [u32],
+    /// One deadline bound per expiry zone, in whole seconds: no resident of
+    /// the zone's slots has a deadline below it (the `expire` module).
+    pub expiry_zones: &'a mut [u32],
+    /// The least deadline bound or visited in the expiry cursor's zone since
+    /// the cursor stood at that zone's first slot; the sweep stores it as the
+    /// zone's bound when the cursor leaves the zone.
+    pub zone_earliest: &'a mut u32,
     /// The volume's one policy domain.
     pub domain: &'a mut Domain,
     /// One position word per slot, shared: a parking thread stores its retirement's epoch there without the gate.
@@ -470,6 +488,30 @@ pub(crate) struct Tables<'a> {
 }
 
 impl Tables<'_> {
+    /// Folds the deadline, in whole seconds, that `bind` is making resident in `slot` into the slot's expiry
+    /// zone, into the running least of the cursor's zone when that zone is the slot's, and into the volume's
+    /// two bounds; `true` when it lowered the published bound.
+    /// `Lane::install` and `Tables::fold_lanes` fold the same deadline for a range-split restore.
+    #[inline(always)]
+    pub(crate) fn note_slot_deadline(&mut self, slot: usize, deadline: u32) -> bool {
+        let zone = slot / ZONE_SLOTS;
+        let bound = &mut self.expiry_zones[zone];
+        *bound = (*bound).min(deadline);
+        if zone == self.state.cursor_expiry / ZONE_SLOTS {
+            *self.zone_earliest = (*self.zone_earliest).min(deadline);
+        }
+        self.state.note_deadline(deadline)
+    }
+
+    /// Rests the expiry cursor on `slot`, as a test does to start a run inside the table: the running least
+    /// of the cursor's zone restarts from that zone's bound, which no resident of the zone lies below, so the
+    /// visit that leaves the zone stores a bound that keeps ZONE-BOUND.
+    #[cfg(test)]
+    pub(crate) fn rest_expiry_cursor(&mut self, slot: usize) {
+        self.state.cursor_expiry = slot;
+        *self.zone_earliest = self.expiry_zones[slot / ZONE_SLOTS];
+    }
+
     /// Stores `slot`'s record generation, cache version, full key and portable pair.
     /// `Lane::install` and `Tables::fold_lanes` write the same facts for a range-split restore; a fact added here is added
     /// there, and the lane equivalence test compares both. The caller binds naming before publishing slot rights, whose release orders read validation after these stores.
@@ -886,6 +928,8 @@ impl TableImage {
             layout.field::<u64>(roots.checked_mul(ROOT_WORDS).ok_or(ControlLayoutOverflow)?)?;
         let block_bits =
             layout.field::<u64>(roots.checked_mul(BIT_WORDS).ok_or(ControlLayoutOverflow)?)?;
+        let expiry_zones = layout.field::<u32>(zones(slot_count))?;
+        let zone_earliest = layout.field::<u32>(1)?;
         Ok(Self {
             gate: layout.field::<Gate>(1)?,
             state,
@@ -916,6 +960,8 @@ impl TableImage {
             block_lists,
             block_words,
             block_bits,
+            expiry_zones,
+            zone_earliest,
         })
     }
 
@@ -959,6 +1005,8 @@ impl TableImage {
             block_lists: entry(self.block_lists),
             block_words: entry(self.block_words),
             block_bits: entry(self.block_bits),
+            expiry_zones: entry(self.expiry_zones),
+            zone_earliest: entry(self.zone_earliest),
         }
     }
 
@@ -1056,6 +1104,8 @@ impl TableImage {
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
             self.block_bits.init(control, |_| 0);
+            self.expiry_zones.init(control, |_| u32::MAX);
+            self.zone_earliest.init(control, |_| u32::MAX);
             // SAFETY: the three fields were initialized just above and are
             // disjoint from each other and from every other field of the one
             // mapping; no other reference into them is live.
@@ -1391,6 +1441,8 @@ impl PoolAccess<'_> {
                 parked_slots: image.parked_slots.as_slice(control),
                 parked_summary: image.parked_summary.as_slice(control),
                 policy_next: &mut *image.policy_next.slice_ptr(control).as_ptr(),
+                expiry_zones: &mut *image.expiry_zones.slice_ptr(control).as_ptr(),
+                zone_earliest: &mut (*image.zone_earliest.slice_ptr(control).as_ptr())[0],
                 domain: &mut (*image.domain.slice_ptr(control).as_ptr())[0],
                 positions: image.positions.as_slice(control),
                 journal_words: &image.journal_words.as_slice(control)[0],
