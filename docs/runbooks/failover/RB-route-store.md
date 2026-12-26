@@ -194,11 +194,11 @@ neither row fires.
   for its size, is written saturated, with no entry. A saturated page excludes every version of every key on it
   (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm load
   restores no object of one. A PUT whose BEGIN such a page refuses ends with status 27, `AttemptExhausted`,
-  which a service does not retry. The page's store key names the shard and the page
-  number, and no generation and no volume: `page#<shard>#<page>`. No write through the store client clears a
-  page's saturation. So a restart, a standby's takeover and a replacement volume each fence the same page and
-  read it saturated, and no step of this tree brings a saturated page back. A shard whose pages all read
-  saturated admits no fill, and behind its next warm load it serves no hit.
+  which a service does not retry. The page's store key names the shard and the page number, and no generation
+  and no volume: `page#<shard>#<page>`. No write through the store client clears a page's saturation. So a
+  restart, a standby's takeover and a replacement volume each fence the same page and read it saturated, and no
+  step of this tree brings a saturated page back. A shard whose pages all read saturated admits no fill, and
+  behind its next warm load it serves no hit.
 - **The warning.** The row on the largest page fires on the third consecutive report in which that page reads
   at or above nine tenths of the page capacity. Both numbers are assumed. It says that one page is within a
   tenth of its capacity. It is not guaranteed ahead of a saturated page: a page can pass from below nine tenths
@@ -212,11 +212,11 @@ neither row fires.
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
   shard under another name, whose creation sets its own page count and page capacity. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
-- **A damaged page.** A stored page that reads saturated beside entries, or that fails another condition of the
-  coverage fence's form check, is a damaged page and no saturated one. It never passes as a valid page: the
-  fence refuses it, the tenure withdraws from the shard's pages, and the refusal clears and rewrites no page.
-  The saturated gauge counts no such page. The hold it leaves is
-  [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
+- **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
+  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
+  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
+  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
+  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 
