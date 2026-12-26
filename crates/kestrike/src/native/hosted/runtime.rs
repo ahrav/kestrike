@@ -1140,6 +1140,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         self.transport.borrow().rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.transport.borrow().rx_drawn()
+    }
+
     /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
         self.owed.set(true);
@@ -1193,6 +1197,10 @@ impl<'a> Datagrams<'a> for Silent {
         self.rx_ring
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, _: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1241,6 +1249,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
 
     fn rx_ring(&self) -> u32 {
         self.transport.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.transport.rx_drawn()
     }
 
     fn reclaim(&mut self) {

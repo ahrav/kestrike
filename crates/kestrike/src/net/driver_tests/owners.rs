@@ -17,7 +17,7 @@ use crate::net::driver::{
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
-use crate::net::link::{LinkEnd, Net, network};
+use crate::net::link::{LinkEnd, Net, network, rx_drawn_stands};
 use crate::net::memory::sources;
 use crate::net::owner_tests::{
     Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
@@ -3004,6 +3004,10 @@ fn the_hub_behind_its_turns() {
     assert_eq!(polled(&mut ports[1], &receive), [(0xB2, Some(PeerId(0)))]);
     hub.borrow_mut().finish();
     assert_eq!(hub.borrow().strangers(), 0);
+    // Each port gives the draws of the hub's two receives, three datagrams over the two links, whichever port was handed them.
+    ports
+        .iter_mut()
+        .for_each(|port| rx_drawn_stands(port, &receive, 3));
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::super::super::link::{Faults, LinkEnd, Net, network};
+use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
@@ -1043,6 +1043,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
 
     fn rx_ring(&self) -> u32 {
         self.under.rx_ring()
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        self.under.rx_drawn()
     }
 
     fn reclaim(&mut self) {
@@ -5841,6 +5845,8 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
+    // The counting transport gives each datagram its link drew, which its probe counted as handed on.
+    rx_drawn_stands(&mut near.link, near.pool, probes[0].received.get() as u64);
 }
 
 /// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped

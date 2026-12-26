@@ -23,6 +23,8 @@
 //!   it did not take holds no reference once the call returns. The caller
 //!   may drop its own handle at once: the buffer stays off the free stack
 //!   until the last reference returns.
+//! - The count of drawn frames never falls, and only a receive call that
+//!   drew a frame raises it ([`Datagrams::rx_drawn`]).
 //!
 //! Every transport implements this one contract; the in-memory test link is one implementation.
 
@@ -150,6 +152,16 @@ pub trait Datagrams<'a> {
     /// calls: the effective descriptor count after the device's own
     /// adjustment, every one of which the device may refill at once.
     fn rx_ring(&self) -> u32;
+
+    /// The frames this transport's receive calls drew so far: every frame a
+    /// call removed from the device or the link, counted at the draw and
+    /// ahead of any check, the ones the receive refused or missed among them.
+    /// The count never falls. A receive call that drew none leaves it as it
+    /// was, and so do a send and a reclaim, so its rise across a turn's
+    /// receive call is what that call drew, whatever the call handed in. A
+    /// transport that wraps another gives the count of the one under it,
+    /// also for a lease it does not hand on.
+    fn rx_drawn(&self) -> u64;
 
     /// Returns the device references of transmits the device finished
     /// reading, within a bounded budget and without sending. The endpoint

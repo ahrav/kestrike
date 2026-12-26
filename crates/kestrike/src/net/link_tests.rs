@@ -13,7 +13,7 @@ use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Recei
 use super::frame::{AUTHENTICATED_LEN, Direction, Kind};
 use super::link::{
     Draws, Faults, LinkLimits, Net, TxRelease, UNBOUNDED, network, network_drawn, network_later,
-    sites,
+    rx_drawn_stands, sites,
 };
 use super::owner_tests::{ENDPOINT, PRINCIPALS};
 use super::packet::{PacketLease, PacketPool, test_arena, test_pool};
@@ -1675,7 +1675,8 @@ fn retiring_keeps_the_first_failure_noted_past_the_bound_first() {
 /// `delivered` counts each lease a receive hands back toward its end and
 /// nothing else: a duplicate and a stale copy count as their own
 /// deliveries, a truncated datagram counts once, an injected datagram
-/// counts, and a lost datagram and one the ring missed count none.
+/// counts, and a lost datagram and one the ring missed count none. The
+/// end's count of drawn frames holds the missed datagram with the delivered.
 #[test]
 fn delivered_counts_each_lease_a_receive_hands_back() {
     let pool = test_pool(16, 1).unwrap();
@@ -1749,6 +1750,8 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
         (1, 1),
         "a missed datagram"
     );
+    // The receive drew both: the datagram it wrote into a slot and the one that found no posted buffer.
+    rx_drawn_stands(&mut far, &pool, 2);
 }
 
 /// Each datagram's fate in carried order toward end 1 of a link that

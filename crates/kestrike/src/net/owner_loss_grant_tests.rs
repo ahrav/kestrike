@@ -516,6 +516,10 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted<'_> {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(

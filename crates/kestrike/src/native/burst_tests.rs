@@ -17,6 +17,7 @@ use super::registration::{ArenaRegistration, DeviceId, DeviceLease};
 use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
 use super::wire::{Refused, RxMeta, Station, Wire};
+use crate::net::link::rx_drawn_stands;
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
     Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
@@ -560,7 +561,7 @@ fn a_registration_unverified_under_a_live_burst_ends_retained_sends() {
     );
 }
 
-/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first.
+/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first, and the count of drawn frames holds that one frame behind the refused receive.
 #[test]
 fn a_registration_unverified_under_a_live_burst_ends_receives() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -625,6 +626,8 @@ fn a_registration_unverified_under_a_live_burst_ends_receives() {
         before,
         "the refusal asks the device for no frame"
     );
+    let drawn = burst.rx_drawn();
+    assert_eq!(drawn, 1, "a receive refused ahead of its draw counts none");
 }
 
 /// An accepted datagram is one header mbuf holding the wire headers, the frame header and its inline piece, chained to one payload descriptor per retained piece at its source's address and IOVA, each holding one device reference; once the device frees it, every header buffer, reference and descriptor is back.
@@ -1266,7 +1269,7 @@ fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
     );
 }
 
-/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack.
+/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack. The count of drawn frames holds the three refused frames with the three handed over, and a receive into no slot, a reclaim and a send of no datagram leave it there.
 #[test]
 fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     let mut f = fixture();
@@ -1327,6 +1330,8 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     );
     drop(leases);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+    // The port returned six frames: the receive counted each ahead of its checks.
+    rx_drawn_stands(&mut f.burst, f.receive, 6);
 }
 
 /// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.

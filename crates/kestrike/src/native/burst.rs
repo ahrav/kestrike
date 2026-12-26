@@ -1338,6 +1338,11 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.port.rx_ring()
     }
 
+    /// The report's count of the frames the port returned, which a receive raises ahead of its checks.
+    fn rx_drawn(&self) -> u64 {
+        self.report.received
+    }
+
     fn egress_exceeded(&mut self) -> Option<u64> {
         self.port.egress_exceeded()
     }

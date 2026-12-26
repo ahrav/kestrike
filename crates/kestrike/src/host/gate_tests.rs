@@ -948,6 +948,10 @@ impl<'a> Datagrams<'a> for RingUnwinds<'a> {
         std::panic::resume_unwind(Box::new("the transport's ring read unwound"))
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.0.reclaim();
     }

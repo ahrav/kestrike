@@ -50,6 +50,10 @@ impl<'a> Datagrams<'a> for Relabelled<'a> {
         self.end.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.end.reclaim();
     }
@@ -219,6 +223,11 @@ fn a_poll_counts_each_datagram_it_did_not_drop_as_accepted_at_each_of_its_four_c
             ("a verified pair and a third alone", (3, 3, 0)),
         ],
     );
+    // The relabelled end gives each datagram the link handed the client's end, whatever label its receive wrote, and so does a second one over that end's side.
+    let drawn = scene.net.borrow().report(0).delivered;
+    assert_eq!(scene.client.transport().rx_drawn(), drawn);
+    let (end, labels) = (scene.client.transport().end.rejoin(), scene.labels.clone());
+    rx_drawn_stands(&mut Relabelled { end, labels }, &pool, drawn);
 }
 
 /// A poll accepts nothing of an empty receive, and nothing of a datagram of a class the client drops, which it still counts as received: another peer's, a truncated one, one that does not parse, one whose tag fails, a copy the replay window refuses and a frame of an earlier session. The datagram relabelled, truncated and forged is one the client accepts as the owner sent it, and a frame of the standing session is accepted where one of the session before it is not.
