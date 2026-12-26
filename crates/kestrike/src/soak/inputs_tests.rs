@@ -391,9 +391,11 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
     );
     let span = format!(
         "A run occupies the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 bytes \
-         there: a pass shows nothing of the rest of the volume, nor of its speed.",
+         there: a pass shows nothing of the rest of the volume, and of its speed only that each read and each fill \
+         ended inside its patience of {} seconds.",
         SMOKE.keys,
-        body / 1000
+        body / 1000,
+        SMOKE.patience.as_secs()
     );
     assert_eq!(whole.matches(&span).count(), 1, "{span}");
     let shown = format!("{:?}", Witnesses::default());

@@ -284,8 +284,8 @@ Four members and the witnesses, each with what it says:
                     workload drew in the window. No verdict reads it.
   reason_code       in the lifecycle line, how the volume opened: `opened
                     fresh` where the run formatted it, `opened cold` where
-                    its format stood, and otherwise the code of the
-                    outcome that kept the volume from opening.
+                    its format stood, and on a volume that did not open
+                    the code of the outcome it stood at.
   aborted_fill      in the lifecycle line, true once the run ended a fill
                     unpublished, as it does with a fill that is open at
                     the close. A pass can hold true.
@@ -328,7 +328,8 @@ what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. A run occupies the first 64 MiB of the volume and
 holds at most 32 records of up to 200,000 bytes there: a pass shows nothing
-of the rest of the volume, nor of its speed. The read-back and the drain
+of the rest of the volume, and of its speed only that each read and each
+fill ended inside its patience of 30 seconds. The read-back and the drain
 share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still

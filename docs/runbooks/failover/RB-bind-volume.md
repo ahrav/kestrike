@@ -286,7 +286,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
   an earlier run on the volume. A run occupies the first 64 MiB of the volume, which its run line states as
   `occupied_bytes` beside the volume's size, `volume_bytes`, and holds at most 32 records of up to 200,000
-  bytes there: a pass shows nothing of the rest of the volume, nor of its speed. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
+  bytes there: a pass shows nothing of the rest of the volume, and of its speed only that each read and each
+  fill ended inside its patience of 30 seconds. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
   by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
