@@ -3985,6 +3985,11 @@ fn each_survey_input_of_the_gate_refuses_a_handoff_at_the_wiring() {
         "a host that suspects itself"
     );
     assert_eq!(
+        refused(|zone| zone.hold(true), 0),
+        Decision::Refused(Reason::OperatorHold),
+        "the operator's hold of the directory the tick admitted"
+    );
+    assert_eq!(
         refused(|zone| zone.silent.push(OWNER), 4),
         Decision::Refused(Reason::Stale),
         "an owner whose last report is older than the fresh window"
@@ -4731,20 +4736,190 @@ fn a_withheld_transfer_s_shard_takes_no_enrollment_unit_from_another_shard_s_rep
     );
 }
 
-/// The copies sent, the gate's state and its reason on each of eight ticks after an admitted handoff whose first
-/// delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a progress bound of 60 s. A failed
-/// instance listing holds the gate on the first `held` of those ticks.
-fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
+impl Zone {
+    fn hold(&mut self, held: bool) {
+        let listing = self.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.zone_hold = held;
+    }
+
+    fn decided(&mut self, commands: Vec<Command>) -> (usize, Vec<Decision>, State, Option<Reason>) {
+        for command in commands {
+            self.fixture.zone.command(command).unwrap();
+        }
+        self.step();
+        let outcome = self.fixture.zone.deployed().unwrap();
+        let decisions = outcome.decisions.clone();
+        (
+            self.requests().len(),
+            decisions,
+            outcome.state,
+            outcome.reason,
+        )
+    }
+}
+
+fn admitted_under_a_short_bound() -> Zone {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
     let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
-    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.step();
-    assert_eq!(zone.unreleased(), 1);
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    zone
+}
+
+#[test]
+fn a_first_copy_the_operator_s_hold_withholds_leaves_on_the_tick_that_reads_the_hold_clear() {
+    let mut zone = admitted_under_a_short_bound();
+    zone.hold(true);
+    let held = (0, vec![], State::Held, Some(Reason::OperatorHold));
+    for _ in 0..3 {
+        assert_eq!(zone.decided(Vec::new()), held);
+    }
+    zone.hold(false);
+    assert_eq!(
+        zone.decided(Vec::new()),
+        (1, vec![], State::Verifying, None)
+    );
+    assert_eq!(zone.requests()[0].owner, host(OWNER));
+}
+
+#[test]
+fn a_first_copy_the_operator_s_hold_withholds_past_the_progress_bound_halts_until_an_abandon_then_a_resume()
+ {
+    let mut zone = admitted_under_a_short_bound();
+    zone.hold(true);
+    let held = (0, vec![], State::Held, Some(Reason::OperatorHold));
+    for _ in 0..6 {
+        assert_eq!(zone.decided(Vec::new()), held);
+    }
+    let halt = Some(Reason::ProgressUnverified);
+    let halted = |decisions: Vec<Decision>| (0, decisions, State::Halted, halt);
+    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "70 s unsent");
+    zone.hold(false);
+    assert_eq!(zone.decided(Vec::new()), halted(vec![]), "the hold clear");
+    let resumed = zone.decided(vec![Command::Resume]);
+    assert_eq!(resumed, halted(vec![Decision::Accepted]), "a resume alone");
+    let id = ExitOperation::new([7; 16]).unwrap();
+    let freed = zone.decided(vec![Command::Abandon { id }, Command::Resume]);
+    let accepted = vec![Decision::Accepted; 2];
+    assert_eq!(freed, (0, accepted, State::Idle, Some(Reason::NoWave)));
+    assert_eq!(zone.unreleased(), 0);
+    let (sent, decisions, ..) = zone.decided(vec![zone.handoff(8)]);
+    assert!(
+        matches!(decisions[..], [Decision::Admitted(_)]),
+        "{decisions:?}"
+    );
+    assert_eq!((sent, zone.decided(Vec::new()).0), (0, 1));
+}
+
+#[test]
+fn a_due_resend_waits_under_the_operator_s_hold_and_leaves_on_the_tick_that_reads_it_clear() {
+    for answer in [Delivery::Unknown, Delivery::Delivered] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.world.deliveries.extend([answer; 4]);
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        assert_eq!(zone.decided(Vec::new()).0, 1, "{answer:?}");
+        zone.hold(true);
+        let held = (1, vec![], State::Held, Some(Reason::OperatorHold));
+        for _ in 0..4 {
+            assert_eq!(zone.decided(Vec::new()), held, "{answer:?}");
+        }
+        zone.hold(false);
+        assert_eq!(zone.decided(Vec::new()).0, 2, "{answer:?}");
+        let [first, second] = zone.requests()[..] else {
+            panic!("two copies: {answer:?}");
+        };
+        assert_eq!(first.operation, second.operation, "{answer:?}");
+        assert!(first.sequence < second.sequence, "{answer:?}");
+    }
+}
+
+#[test]
+fn a_wave_under_the_operator_s_hold_sends_the_owner_no_restart_while_its_standby_s_host_is_lost_inside_the_hold()
+ {
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.hold(true);
+    let held = Some(Reason::OperatorHold);
+    let started = zone.decided(vec![zone.start()]);
+    assert_eq!(started, (0, vec![Decision::Accepted], State::Held, held));
+    zone.instance_state(TARGET, InstanceState::Terminated);
+    zone.silent.push(TARGET);
+    for _ in 0..8 {
+        assert_eq!(zone.decided(Vec::new()), (0, vec![], State::Held, held));
+    }
+    let survey = zone.survey();
+    assert_ne!(state_of(survey.plan(), 1).0, ShardState::Protected);
+    assert!(survey.status().holds.operator);
+}
+
+#[test]
+fn the_status_names_the_operator_s_hold_and_the_zone_host_hold_apart_and_each_alone_once_the_other_clears()
+ {
+    for operator_first in [true, false] {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        zone.silent.extend([1, TARGET, BYSTANDER]);
+        for _ in 0..8 {
+            zone.step();
+        }
+        zone.hold(true);
+        let read = |zone: &mut Zone| {
+            let (sent, decisions, ..) = zone.decided(vec![zone.handoff(7)]);
+            let status = zone.survey().status().clone();
+            let holds = (status.holds.operator, status.holds.zone_host);
+            (sent, decisions, status.gate, holds)
+        };
+        let held = |reason: Reason, holds: (bool, bool)| {
+            let refused = vec![Decision::Refused(reason)];
+            (0, refused, Some((State::Held, Some(reason))), holds)
+        };
+        let both = held(Reason::OperatorHold, (true, true));
+        assert_eq!(read(&mut zone), both, "both holds");
+        let left = match operator_first {
+            true => {
+                zone.hold(false);
+                held(Reason::Hosts, (false, true))
+            }
+            false => {
+                zone.silent.clear();
+                zone.step();
+                held(Reason::OperatorHold, (true, false))
+            }
+        };
+        assert_eq!(read(&mut zone), left, "operator first: {operator_first}");
+        zone.hold(false);
+        zone.silent.clear();
+        let admits = |zone: &mut Zone| {
+            let (_, decisions, ..) = zone.decided(vec![zone.handoff(7)]);
+            matches!(decisions[..], [Decision::Admitted(_)])
+        };
+        let admitted = (0..6).any(|_| admits(&mut zone));
+        assert!(admitted, "operator first: {operator_first}");
+    }
+}
+
+/// The copies sent, the gate's state and its reason on each of eight ticks after an admitted handoff whose first
+/// delivery returns `Unknown`, with a 10 s tick, a 20 s resend interval and a progress bound of 60 s. A failed
+/// instance listing holds the gate on the first `held` of those ticks.
+fn delayed(held: usize) -> Vec<(usize, State, Option<Reason>)> {
+    let mut zone = admitted_under_a_short_bound();
+    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     let mut ticks = Vec::new();
     for tick in 0..8 {
         zone.fixture.world.faults.instances = tick < held;

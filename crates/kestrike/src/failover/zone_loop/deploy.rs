@@ -607,6 +607,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
                 hosts: survey.status().holds.zone_host || suspecting,
+                operator: view.directory.zone_hold(),
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status().holds.warm_up || unreported,
                 designating,
