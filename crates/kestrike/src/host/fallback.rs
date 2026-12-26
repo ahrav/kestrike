@@ -22,7 +22,8 @@
 //! checkpoint, holds at every start with no bound; a caller's stop that fails ahead of the park leaves an exit
 //! that parks beside no park; tenures that served and left no capture and no certified suffix raise the
 //! figure, so the first warm end behind them can park with fewer than [`HELD_WARM_ENDS`] such ends in a row;
-//! and a start that ends on a fault, a refused setup step among them, is no hold and is rerun as before.
+//! and a start that ends on a fault, a refused setup step among them, is no hold: it ends its process, the
+//! supervisor reruns it, and its bump raises the figure all the same.
 
 use super::exit::{Exit, Refusal, Rerun};
 use super::gate::HostGate;
@@ -71,17 +72,18 @@ pub enum Verdict {
 /// where its shard record counts this many attempts or more past its manifest.
 ///
 /// The figure is a ceiling on the held warm ends in a row: every committed bump and takeover write since the
-/// manifest's newest tenure adds one. A history with no held end, no start that died inside its load and no
-/// tenure that left no capture reaches 2, a
-/// transfer's write and the target's bump, so the bound leaves the first four such ends of a plain restart to
-/// the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
+/// manifest's newest tenure adds one. A history in which every start served and left a capture or a certified
+/// suffix reaches 2, a
+/// transfer's write and the target's bump, so the bound leaves the first four held warm ends of a plain restart
+/// to the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
 /// `supervise::BACKOFF_CAP_US`, those four reruns wait 1, 2, 4 and 8 s: 15 s of backoff beside four whole
 /// starts, with the park behind the backoff's cap. A change of those terms changes the span and leaves the
 /// bound. The span is what a cause that passes has to clear in: a read the device failed, a recovery clock its
 /// provider has not yet synchronised, a helper thread the host could not start. The bound rests on no figure
 /// for how long any of them lasts: a cause that outlasts the span
-/// parks the owner, and the park then ends at the named standby's takeover or, where the record names no
-/// standby, at an operator's stop of the process. A refusal of the volume's own budget for the load's memory
+/// parks the owner, and the park then ends as [`Exit::parks`] states: at the named standby's takeover or, where
+/// the record names no standby, at an operator's stop of the process or at a role read that fails or unwinds.
+/// A refusal of the volume's own budget for the load's memory
 /// repeats at every start of one build, configuration and checkpoint, so no span lets it pass.
 pub const HELD_WARM_ENDS: u32 = 5;
 

@@ -35,7 +35,7 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`). A bring-up whose
   warm load ended short of `Live` holds the same way, and its process ends and is rerun, while the shard record
-  counts fewer than five attempts past the tenure its checkpoint or its newest suffix names; at five or more
+  counts fewer than five attempts past the newest tenure its checkpoint and its suffixes name; at five or more
   that end parks (`HELD_WARM_ENDS` in `host/fallback.rs`), and
   [a warm load that holds at every start](#a-warm-load-that-holds-at-every-start) states how the park ends.
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
@@ -1085,7 +1085,7 @@ and origin load is sealed and measured.
 
 The fallback also bounds the reruns of a load it does not drop. Behind its verdict and its one attempt, where the
 checkpoint stays named for certain, it reads the shard record its tenure named: at five attempts or more past the
-tenure whose session the checkpoint or the newest suffix carries, the bring-up's end parks where it held
+newest tenure whose session the checkpoint or a suffix carries, the bring-up's end parks where it held
 (`HELD_WARM_ENDS` in `host/fallback.rs`;
 [a warm load that holds at every start](#a-warm-load-that-holds-at-every-start)). A drop that committed leaves
 no checkpoint to load, and a drop of unknown outcome is rerun, so neither parks.
@@ -1115,7 +1115,7 @@ refusal of cause `Saved` or `Limit` (`decide`, module `host::fallback`). Each ne
 standby behind a takeover reads everything anew. It opens warm by itself where each read returns and the compared
 reads agree. It holds the same way while the device fails the read, and a unit or block that returns other bytes at
 each read holds every start, warm and cold alike. A warm start that holds so is rerun only while the shard record
-counts fewer than five attempts past the tenure its checkpoint or its newest suffix names: the start that reaches
+counts fewer than five attempts past the newest tenure its checkpoint and its suffixes name: the start that reaches
 five parks its owner with the checkpoint named, and
 [a warm load that holds at every start](#a-warm-load-that-holds-at-every-start) holds the act that reruns it once
 the device may read whole again.
@@ -1154,10 +1154,11 @@ field tells a failed read from two reads that differ.
 - **Precondition:** the owner entry reads `entries.metadata` `unloadable` and `entries.load_refusal`
   `unreadable`.
 - **Target proof:** the shard record of the entry's shard and the entry's `entries.retention`.
-- **Action:** read the shard record ([reading a store record](README.md#reading-a-store-record)) and note the
-  named checkpoint, the cut and each suffix's `start`, `certified` and `end`. The command that decodes the record
-  reads `TBD - BLOCKS EXECUTION`; until it exists those fields are unread, and so is the test of a suffix past
-  the delta region. Read `entries.retention`: `unread_units` counts the slot's unread units and `suffix_unread`
+- **Action:** read the shard record with `kestrike-record 'shard#<shard>'`
+  ([reading a store record](README.md#reading-a-store-record)) and note the
+  named checkpoint, the cut and each suffix's `start`, `certified` and `end`. The delta region's size comes from
+  the active volume's record: `kestrike-record 'volume#<volume id>'` prints `M`, `K` and `S` as `units`, `slots`
+  and `slot_units` in its `layout:` line. Read `entries.retention`: `unread_units` counts the slot's unread units and `suffix_unread`
   the unread suffix blocks. The account names neither the unit nor the LSN. The read of the device's error for a
   warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
   volume's state and the served reads' defects alone. Where a suffix's
@@ -1171,16 +1172,17 @@ field tells a failed read from two reads that differ.
   of this section clears the checkpoint, rewrites the record, formats the volume or releases a hold.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** a later entry of the owner reads `serving`: a start's reads completed and the hold ended;
-  record the entry and stop. A held entry with no later incarnation of its owner within the timeout, over a
+  record the entry and stop. The record names no checkpoint: the fallback of another refusal cleared it
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); return to step 2. The record names a
+  suffix past the delta region and still names the checkpoint: the fallback held on another condition; read
+  [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) for the condition and go to
+  [step M1](#step-m1-recognise-the-refusal) with the entry. A held entry with no later incarnation of its owner
+  within the timeout, over a
   shard record that counts five attempts or more past the newest tenure its checkpoint and its suffixes name:
   the owner parked at the count; go to [step P1](#step-p1-read-the-park-and-rerun-the-owner). A held entry with
   no later incarnation or report of its owner within the timeout, over a record that counts fewer:
   the rerun is the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence;
-  escalate with the one entry and say so. The record names no checkpoint: the fallback of another refusal cleared it
-  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); return to step 2. The record names a
-  suffix past the delta region and still names the checkpoint: the fallback held on another condition; read
-  [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) for the condition and go to
-  [step M1](#step-m1-recognise-the-refusal) with the entry.
+  escalate with the one entry and say so.
 - **Retry or reconcile:** none. Each restart reads every unit and block again.
 - **Rollback or roll-forward:** none. The retirement of a volume is
   [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss)'s, under its approvals.
@@ -1200,7 +1202,8 @@ count judges every such end alike, whatever the load's refusal, cause and unread
 no field and no store write is added for it. The figure rises by one with each committed bump and takeover write
 since that tenure, so it is a ceiling on the held warm ends in a row: four held ends of a plain restart are
 rerun, across the supervisor's backoffs of 1, 2, 4 and 8 s, and the fifth parks; behind a transfer, a takeover, a
-start that died inside its load or a tenure that served and left no capture, the park comes sooner.
+start that died inside its load, a start that ended on a fault or a tenure that served and left no capture, the
+park comes sooner.
 
 The park is the exit `Exit::Refused` with the refusal `WarmLoad`, which names the parked tenure's `(g, owner, E)`
 (`host/exit.rs`). The process keeps running with no device, rereads its role once per view period and writes
@@ -1231,12 +1234,18 @@ Where the cause lay in the first host,
 it loads warm and serves. Where the cause lies in the volume or in its saved state, its first end short of
 `Live` parks it, at a figure above the count.
 
+The count judges every hold of a warm bring-up at its tenure, so it also parks a hold that is no refusal of the
+load: a root of a version this build refuses, whose entry reads `entries.metadata` `unsupported`, a root slot
+the attach refused or left unread, and an authority that withdrew ahead of `Live`. Through such a park the
+agent keeps the last status the incarnation gave it, as behind one held start of that kind, and no next
+incarnation follows. Step 3 sends the entry by its own label to its section, and step P1 makes no rerun for it.
+
 The count does not cover these: a process that dies inside its load returns no exit, and its next start counts
 its bump; an owner that serves and then dies at every start raises the same figure and parks nowhere; a cold
 start, whose record names no checkpoint, holds at every start as before; behind a stop of the custody that
 fails, no park runs; behind tenures that served and left no capture and no certified suffix, the first warm
 end can park with fewer than five such ends in a row; and a start that ends on a fault, a refused setup step
-among them, is no hold, and the supervisor reruns it as before.
+among them, is no hold: the supervisor reruns it, and its bump raises the figure all the same.
 
 ### Step P1: Read the park and rerun the owner
 
@@ -1259,8 +1268,10 @@ among them, is no hold, and the supervisor reruns it as before.
   and the open is unread, the end is not shown, and neither is a park, since a start still inside its load reads
   the same; escalate to `{escalation_owner}` with the record and the fact
   that the reports carry no entry, and make no stop. A record that cannot be read or decoded: escalate and make
-  no stop.
-- **Action:** decide by the end that parked the owner. An end that read `unreadable` is of a unit or block the
+  no stop. Where the two reads differ or the record counts fewer than five attempts, the owner is not shown
+  parked: make no stop and return to step 2.
+- **Action:** decide by the end that parked the owner. An end that read `unreadable` with no
+  `entries.load_cause` is of a unit or block the
   device did not read ([step K1](#step-k1-read-the-hold-and-escalate)), and the device may read whole again:
   rerun. An end whose `entries.load_cause` reads `clock` passes once the host's recovery clock reads trusted:
   rerun only behind step C1 of [RB-route-recovery](RB-route-recovery.md#a-warm-load-refused-unrestorable) that
@@ -1268,7 +1279,8 @@ among them, is no hold, and the supervisor reruns it as before.
   load that failed, which the open does not tell apart, and an open refused for a turn that unwound names no
   cause: one rerun shows whether the cause stands. A refusal for memory is of the volume's budget for the load,
   which refuses again at every start of one build, configuration and checkpoint, or of the host's allocator, and
-  the entry does not tell the two apart. A saved state the load refuses is refused again at every start of one
+  the entry does not tell the two apart. A saved state the load refuses, an `unreadable` end whose
+  `entries.load_cause` reads `saved` among them, is refused again at every start of one
   build, configuration and checkpoint, and behind a rerun the start's own fallback can clear the checkpoint
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Make no rerun for these two and
   escalate to `{escalation_owner}`. Any other end: make no rerun and escalate. To rerun the owner, stop the parked owner
@@ -1707,7 +1719,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   overwrite broke the root's crc: a cold attach holds and step M1 diagnoses it, and a warm attach goes on to the
   load this item describes.
 - A held bring-up ends the process, and each next incarnation runs the same-host restart, which bumps `E` once and
-  holds again at the same read; a standby takes the shard over once per nomination while the host's health bit
+  holds again at the same read, until, over a record that names a checkpoint, the record counts five attempts past
+  its manifest and the held start parks
+  ([a warm load that holds at every start](#a-warm-load-that-holds-at-every-start)); a standby takes the shard over once per nomination while the host's health bit
   reads false ([a held owner on a live host](#a-held-owner-on-a-live-host)) and holds the same way. At
   `E = ATTEMPTS_MAX` (`failover/records.rs`, 2^31 - 2) the restart refuses `Check::Exhausted` before its bump, and
   that refusal requests a flip (`fn disposition` in `failover/restart.rs`).

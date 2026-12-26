@@ -1789,7 +1789,8 @@ where
                     bounded,
                 );
                 // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone,
-                // so a park at the bound of held warm ends leaves the agent the status the bring-up handed over.
+                // so a park at the bound of held warm ends leaves the agent the last status the cell took
+                // (FALLBACK-PAIRED).
                 let retiring = matches!(settled.exit, Exit::Retire(_));
                 break 'ended Unstopped {
                     exit: settled.exit,

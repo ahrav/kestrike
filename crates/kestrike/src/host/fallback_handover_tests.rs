@@ -775,17 +775,18 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
 /// recovery clock, is settled under each hold the fallback can store, over a record one attempt under the count
 /// and over a record at it. The fixtures' record stands three attempts past the tenure of its checkpoint and
 /// the restart's bump adds the fourth; a record raised by one beforehand stands at five. The fallback returns the
-/// stored hold in every row, and the exit parks exactly at the count, at the tenure of the bring-up. The last
-/// pair of rows stores a verdict of drop for a load that was given no checkpoint: the drop's writer refuses
-/// ahead of every request, which leaves the checkpoint named for certain, so the count judges that end as it
-/// judges a hold. A decision that parked for some holds alone, that chose its count by the verdict, or that
-/// reran every refused drop fails a row.
+/// stored hold in every row of a hold, and the exit parks exactly at the count, at the tenure of the bring-up. The
+/// last two pairs of rows store a verdict of drop whose drop, for certain, does not commit, which leaves the
+/// checkpoint named, so the count judges that end as it judges a hold: a load that was given no checkpoint,
+/// for which the fallback issues no drop, and a drop the store denies, since another write moved the record's
+/// version behind the tenure's read. A decision that parked for some holds alone, that chose its count by the
+/// verdict, or that reran every refused drop fails a row.
 #[test]
 fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
     use crate::failover::retire::{Stale, Target};
     use crate::failover::takeover::tests::rewrite;
     use crate::host::{Exit, Refusal};
-    use crate::storage::store::StoreError;
+    use crate::storage::store::{Refusal as Denial, StoreError};
     assert_eq!(HELD_WARM_ENDS, 5, "the count the rows are worked for");
     let gate = HostGate::qualified();
     let holds = [
@@ -798,9 +799,14 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
         Held::Root,
         Held::Spent,
     ];
-    let held = holds.map(|held| (Verdict::Hold(held), Fallback::Held(held)));
-    let stale = Fallback::Refused(StoreError::Stale(Stale::Target));
-    for (verdict, expected) in held.into_iter().chain([(Verdict::Drop, stale)]) {
+    let held = holds.map(|held| (Verdict::Hold(held), "stored", Fallback::Held(held)));
+    let ungiven = Fallback::Refused(StoreError::Stale(Stale::Target));
+    let denied = Fallback::Refused(StoreError::Refused(Denial::Condition));
+    let drops = [
+        (Verdict::Drop, "ungiven", ungiven),
+        (Verdict::Drop, "denied", denied),
+    ];
+    for (verdict, drop, expected) in held.into_iter().chain(drops) {
         for past in [4, 5] {
             let (store, media) = warm_volume();
             let registry = own_holds();
@@ -816,7 +822,10 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
                 };
                 let decided = unbrought.decided().expect("the bring-up's verdict");
                 unbrought.decide(Decided { verdict, ..decided });
-                let given = given.filter(|_| verdict != Verdict::Drop);
+                if drop == "denied" {
+                    rewrite(&store, |record| record);
+                }
+                let given = given.filter(|_| drop != "ungiven");
                 let fallen = fall_back(
                     &gate,
                     unbrought,
@@ -828,7 +837,7 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
                 (fallen, unbrought.exit.clone(), Target::of(named))
             });
             let (fallen, exit, target) = settled;
-            let row = format!("{verdict:?}, {past} attempts past the manifest");
+            let row = format!("{verdict:?} {drop}, {past} attempts past the manifest");
             assert_eq!(fallen, expected, "{row}");
             let parks = Exit::Refused(Refusal::WarmLoad(target));
             let reruns = Exit::Held { recovery: target };

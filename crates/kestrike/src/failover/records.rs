@@ -2813,8 +2813,8 @@ mod tests {
     /// Each committed bump, takeover write and transfer write raises the figure by one and leaves the manifest.
     /// The records are built through the record's own writers from the capturing tenure's record, whose figure
     /// is 0: a restart's bump reads 1 and a takeover's write behind it 2, and a transfer's write and the target's
-    /// bump read 1 and 2, the largest figure a history reaches with no held end, no start that died inside its
-    /// load and no tenure that left no capture. A writer that reset the count, or that rewrote a session of the
+    /// bump read 1 and 2, the largest figure of a history in which every start served and left a capture or a
+    /// certified suffix. A writer that reset the count, or that rewrote a session of the
     /// manifest, fails a row.
     #[test]
     fn each_bump_takeover_and_transfer_write_adds_one_attempt_past_the_manifest() {
