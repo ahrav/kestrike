@@ -1,9 +1,12 @@
 use super::*;
 use crate::failover::detect::host::Revalidated;
+use crate::failover::reconcile::Reconciler;
 use crate::failover::report::{
     RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, VolumeEntry,
 };
+use crate::failover::zone_loop::config::ZoneBounds;
 use crate::host::Inbound;
+use crate::storage::store::sim::AsReconciler;
 
 struct Turned {
     at: u64,
@@ -269,6 +272,15 @@ fn named_behind_the_report<'d>(world: &World, drive: Drive<'d>) -> Drive<'d> {
     }
 }
 
+fn named_in_the_vet<'d>(world: &World, drive: Drive<'d>) -> Drive<'d> {
+    let store = world.store.clone();
+    let vet: Vet = Box::new(move |_, _, _, _| {
+        names_another_shard(&store);
+        Ok(())
+    });
+    Drive { vet, ..drive }
+}
+
 fn unheld_under_a_standby() -> World {
     let world = unheld();
     rewrite(&world.store, |record| ShardRecord {
@@ -325,6 +337,7 @@ fn named_at_the_role_read() -> World {
 }
 
 type Customize = fn(&World, Drive<'static>) -> Drive<'static>;
+type NamedPark = (fn() -> World, Customize, &'static str);
 type ParkRow = (
     &'static str,
     fn() -> World,
@@ -340,14 +353,6 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
     let refused_connect: Customize = |_, drive| Drive {
         refused: Some(SpdkAttachError::Connect),
         ..drive
-    };
-    let named_in_the_vet: Customize = |world, drive| {
-        let store = world.store.clone();
-        let vet: Vet = Box::new(move |_, _, _, _| {
-            names_another_shard(&store);
-            Ok(())
-        });
-        Drive { vet, ..drive }
     };
     let rows: [ParkRow; 10] = [
         (
@@ -753,5 +758,154 @@ fn a_no_holder_park_keeps_its_refusal_and_stays_whatever_shard_the_volume_s_reco
         let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
         assert_eq!(fired(&turns), page, "{named:?}");
         assert_eq!(commands(&world.registry), ["report"], "{named:?}");
+    }
+}
+
+struct Zoned {
+    parts: Vec<crate::failover::report::status::ZonePart>,
+    rows: Vec<crate::failover::zone_loop::status::ShardStatus>,
+    warmed: usize,
+}
+
+fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
+    use crate::failover::records::Record;
+    use crate::failover::report::Writer;
+    use crate::failover::zone_loop::ZoneLoop;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory, HostEntry, ShardEntry};
+    use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
+    use crate::failover::zone_loop::tests::directory::{entry, listing, report_keys, shard_entry};
+    use crate::failover::zone_loop::tests::observe::{ZONE, host_state, in_use, period};
+    use crate::failover::zone_loop::tests::world::World as Zone;
+    use crate::host::agent::tests::host_key;
+    let holder = *inputs().holder();
+    let hosts = [holder.host, c_host(), host(21), host(22)];
+    let instance = |of: Host| match of == holder.host {
+        true => holder.instance,
+        false => crate::failover::sim::instance_of_host(of),
+    };
+    let mut listed = listing(0, 0);
+    listed.hosts = (hosts.iter())
+        .map(|&of| HostEntry {
+            host: of,
+            instance: instance(of),
+            ..entry(of.get(), (of.get() % 3) as u32)
+        })
+        .collect();
+    listed.hosts.sort_by_key(|entry| entry.host);
+    listed.shards = vec![ShardEntry {
+        shard: inputs().shard(),
+        ..shard_entry(1)
+    }];
+    let mut keys = report_keys(&listed);
+    for (of, key) in &mut keys {
+        if matches!(key, DerivedKey::Report(_)) {
+            *key = DerivedKey::Report(reader_key(*of).unwrap());
+        }
+    }
+    rewrite(store, |record| ShardRecord {
+        spare: None,
+        ..record
+    });
+    let mut world = Zone::new(ZONE);
+    world.instances.extend(hosts.map(|of| Instance {
+        instance: instance(of),
+        state: InstanceState::Running,
+        system_check: StatusCheck::Ok,
+        instance_check: StatusCheck::Ok,
+    }));
+    world.volume(holder.volume, in_use());
+    world.attach(holder.volume, holder.instance);
+    let standby = Holder {
+        volume: holder.volume,
+        host: c_host(),
+        instance: instance(c_host()),
+    };
+    world.attach(standby.volume, standby.instance);
+    let mut writer = Writer::new(standby.host, &host_key(standby.host), period()).unwrap();
+    let client = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
+    let tick_us = bounds.config().tick_us;
+    let mut zone = ZoneLoop::new(Reconciler::new(client), bounds);
+    let (mut parts, mut rows) = (Vec::new(), Vec::new());
+    for (at, turn) in turns.borrow().iter().enumerate() {
+        world.reports.insert(holder.host, turn.report.clone());
+        let item = store
+            .0
+            .borrow()
+            .current(&Key::Volume(holder.volume))
+            .cloned();
+        let volume = VolumeRecord::decode(&item.unwrap().value).unwrap();
+        let waiting = (&standby, inputs().shard(), run(1));
+        let status = crate::host::recover::standing(waiting, (&volume, &shard_now(store)), None);
+        let entry = VolumeEntry {
+            phase: Some(status.phase),
+            ..status.entry.unwrap()
+        };
+        let sent_us = period().get() * (at as u64 + 1);
+        let report = writer.seal(&host_state(), &[entry], sent_us, sent_us);
+        world.reports.insert(standby.host, report.unwrap());
+        let directory = Ok(Directory::new(listed.clone(), keys.clone()).unwrap());
+        let tick = zone.tick(directory, &mut world, 1_000 * tick_us + at as u64 * tick_us);
+        assert_eq!(tick.survey.plan().steps, [], "no step over the volume");
+        rows.push(tick.survey.status().shards[0]);
+        parts.push(tick.part);
+    }
+    let warmed = parts.iter().position(|part| !part.flags.warm_up);
+    Zoned {
+        warmed: warmed.expect("the warm-up ends"),
+        parts,
+        rows,
+    }
+}
+
+#[test]
+fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_names_the_cause() {
+    use crate::failover::report::alarm_tests::{catalog, fired_on_parts};
+    use crate::failover::zone_loop::status::{Blocker, ShardState};
+    use crate::failover::zone_loop::tests::config::config_of;
+    let plain: Customize = |_, drive| drive;
+    let named_warm: fn() -> World = || {
+        let world = World::warm(false);
+        names_another_shard(&world.store);
+        world
+    };
+    let parks: [NamedPark; 3] = [
+        (named_warm, plain, "Retired"),
+        (named_at_the_role_read, plain, "Retired"),
+        (|| World::warm(false), named_in_the_vet, "Retire("),
+    ];
+    for (settle_s, turned, bound_ticks) in [(150, 90, 64), (300, 120, 109)] {
+        for (world, customize, exit) in parks {
+            let world = world();
+            let link: &'static Link = Box::leak(Box::default());
+            let own = inputs().holder().host;
+            let (turn, turns) = watched(own, &world.store, link);
+            let drive = Drive {
+                park: Box::leak(Box::new(turn)),
+                park_calls: turned / 2,
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, link, customize(&world, drive));
+            let ending = ran.ending.expect("each park ends its incarnation");
+            let ended = format!("{:?}", ending.exit);
+            assert!(ending.exit.parks() && ended.contains(exit), "{ended}");
+            assert_eq!(turns.borrow().len(), turned as usize, "{exit}");
+            assert!(turns.borrow().iter().all(|turn| turn.healthy), "{exit}");
+            let ticket = BTreeMap::from([("producer-missing".to_owned(), ("ticket", 3))]);
+            assert_eq!(fired(&turns), ticket, "{exit}: the host's own rows");
+            let mut config = config_of(1);
+            config.detach_settle_us = settle_s * 1_000_000;
+            let zone = zoned(&turns, &world.store, config.validate().unwrap());
+            let at = zone.warmed + bound_ticks;
+            let fires = |to: usize| fired_on_parts("shard-unserved", &zone.parts[..to]);
+            assert_eq!((fires(at), fires(at + 1)), (0, 1), "{exit}: at {at}");
+            assert_eq!(fires(zone.parts.len()), 1, "{exit}");
+            let row = crate::failover::report::alarm_tests::row(&catalog(), "shard-unserved");
+            assert_eq!(row["severity"], "page");
+            for row in &zone.rows[zone.warmed..] {
+                assert_eq!(row.blocker, Some(Blocker::ForeignVolume), "{exit}: {row:?}");
+            }
+            let silent = zone.rows.last().unwrap().state == ShardState::StandbySilent;
+            assert_eq!(silent, shard_now(&world.store).standby.is_some(), "{exit}");
+        }
     }
 }

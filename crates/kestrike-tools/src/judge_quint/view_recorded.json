@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+          "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
         ],
         [
           "case.qnt",
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "d7e3a09473de81c93e64c0079d28bdce296ff8a2cf3274303d762e32722a6ac2"
+      "sha256": "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
     },
     "visit.qnt": {
       "properties": [
@@ -861,7 +861,7 @@
         "WorkerOutlivesDisarm",
         "safety"
       ],
-      "sha256": "36ad87613d0a7e9ab59d69144598737f692fff1c9fb6e01efec7ac4d3c20b7c8"
+      "sha256": "6f05d0e7fe0a68bc35d91ea7af23610037cb65d6a266f8b04f78345a6ebc88e4"
     },
     "watermark.qnt": {
       "properties": [
@@ -895,11 +895,11 @@
     "again": [
       {
         "blobs": {
-          "quint/tenure.qnt": "22364a6381e77180f0a5bac23c86220d9b411ae3"
+          "quint/tenure.qnt": "156bbca6eff8d7cedf521074eda7944e7e3c55e9"
         },
         "changed": [],
-        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it",
-        "commit": "1fb2a94f27125c41d79a75892418531df90b9741",
+        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it Taken again over commit, where the model also holds a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741.",
+        "commit": "9671f133a47067208f6a1879ca34694a5e5331bc",
         "paths": [
           "crates/kestrike/src/failover/tenure_replay_fixtures",
           "quint/tenure.qnt"
@@ -928,7 +928,7 @@
     ],
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

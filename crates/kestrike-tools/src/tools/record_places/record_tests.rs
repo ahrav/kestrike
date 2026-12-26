@@ -61,6 +61,17 @@ fn the_span_that_opens_first_holds_the_marks_inside_it() {
 }
 
 #[test]
+fn single_curved_marks_delimit_nothing_and_double_curved_marks_a_quotation() {
+    let text = "`src/a.rs`: ‘single marked words’ ‘outer “inner” words’ \"kept\" it’s\n";
+    let record = read(text);
+    assert_eq!(
+        record.places,
+        [place(1, "src/a.rs", "inner"), place(1, "src/a.rs", "kept")]
+    );
+    assert_eq!(record.faults, []);
+}
+
+#[test]
 fn the_cell_word_is_counted_and_is_no_place() {
     let record =
         read("its cell reads \"not stated\"\n`src/a.rs`: \"not stated\" \"not stated here\"\n");
@@ -125,12 +136,18 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
         format!("sys_read at commit `{ID}`\n"),
         format!("a _read at commit `{ID}`\n"),
         format!("unread at commit `{ID}`\n"),
+        format!("e\u{301}read at commit `{ID}`\n"),
+        format!("\u{e9}read at commit `{ID}`\n"),
+        format!("\u{200d}read at commit `{ID}`\n"),
+        format!("\u{2014}read at commit `{ID}`\n"),
+        format!("ead at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&other), [], "{other}");
     }
     for declared in [
         format!("(read at commit `{ID}`)\n"),
         format!("rows:read at commit `{ID}`\n"),
+        format!("the rows \u{2014} read at commit `{ID}`\n"),
     ] {
         assert_eq!(commits(&declared), [(1, ID.to_owned())], "{declared}");
     }
@@ -148,6 +165,12 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at **commit**",
         "**Read at commit**:",
         "*read* at\ncommit ,",
+        "**Read at commit:**",
+        "*read at commit,*",
+        "read at commit **",
+        "read at commit: **",
+        "read at commit (**",
+        "read at\ncommit:\n*",
     ] {
         let declared = format!("{words} `{ID}`\n");
         let line = declared.lines().count();
@@ -160,6 +183,9 @@ fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them
         "read at _commit_",
         "read: at commit",
         "read at commits",
+        "**read at commit:**:",
+        "read at commit:*:",
+        "read at commit **;",
     ] {
         let other = format!("{words} `{ID}`\n");
         assert_eq!(commits(&other), [], "{other}");
@@ -209,9 +235,16 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
     let text = format!("`{OWN}`: \"its own words\" \"not stated\"\n`src/a.rs`: \"kept\"\n");
     let record = read(&text);
     let fault = "\"its own words\" follows the record's own path".to_owned();
-    assert_eq!(record.faults, [(1, fault)]);
+    assert_eq!(record.faults, [(1, fault.clone())]);
     assert_eq!(record.places, [place(2, "src/a.rs", "kept")]);
     assert_eq!(record.cells, 1);
+    for spelled in ["DOCS/RECORD.MD", "docs/Record.md"] {
+        let record = read(&format!("`{spelled}`: \"its own words\"\n"));
+        assert_eq!(record.faults, [(1, fault.clone())], "{spelled}");
+        assert_eq!(record.places, [], "{spelled}");
+    }
+    let other = read("`docs/record.md.txt`: \"kept\"\n");
+    assert_eq!(other.places, [place(1, "docs/record.md.txt", "kept")]);
 }
 
 #[test]

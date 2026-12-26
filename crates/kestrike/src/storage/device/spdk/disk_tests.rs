@@ -648,8 +648,8 @@ impl Scripted {
 // `Script::polling` callback of an admin poll, which runs after the driver's
 // last use of each pointer an earlier Identify read returned. Methods treat
 // controller, namespace, qpair and PCI device pointers as opaque handles.
-// `Scripted::entering` blocks the calling thread on `paused` until the test
-// resumes the call.
+// On the next call matching the pause set by `Scripted::entering`, `record`
+// blocks the calling thread on `paused` until the test resumes the call.
 unsafe impl Native for Scripted {
     unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         record(Call::ConnectOptions, 0);

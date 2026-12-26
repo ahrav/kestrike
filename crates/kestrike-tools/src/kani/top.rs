@@ -67,14 +67,19 @@ pub(crate) fn ceiling(top: &Path, environ: &Environ) -> Result<Option<OsString>,
 }
 
 /// `below` reports a mismatch between `top` and the top level that `git -C <top>` with [`LEVEL`]
-/// printed in `found`. `below` compares the paths [`paths::resolve`] returns. It returns `None`
-/// when Git exits with a nonzero status or both paths resolve to the same path. A printed path
-/// that is relative or fails to resolve counts as a mismatch.
+/// printed in `found.stdout`. `below` returns `None` when Git exits unsuccessfully.
 pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
     if !found.status.success() {
         return None;
     }
-    let level = named(&found.stdout);
+    apart(top, &found.stdout)
+}
+
+/// `apart` reports a mismatch between `top` and the top level that Git `printed` for it.
+/// `apart` returns `None` when the printed path is absolute and [`paths::resolve`] maps both
+/// paths to the same path.
+pub(crate) fn apart(top: &Path, printed: &[u8]) -> Option<String> {
+    let level = named(printed);
     let same = level.is_absolute()
         && matches!(
             (paths::resolve(top), paths::resolve(level)),

@@ -29,7 +29,7 @@ use crate::host_stop::{
     DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
     STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
     kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
-    read_snapshot, steps_tail, sync_directory,
+    read_snapshot, stands, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -307,11 +307,21 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )));
         }
         let injection = beside(&root, "injection");
-        if self.cx.files.lstat(&injection).is_ok() {
-            return Err(Halt::refused(text!(
-                Text::from_os(injection.as_os_str()),
-                " exists: a run's marks are written once",
-            )));
+        match stands(self.cx.files, &injection) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " exists: a run's marks are written once",
+                )));
+            }
+            Err(error) => {
+                return Err(Halt::refused(text!(
+                    Text::from_os(injection.as_os_str()),
+                    " cannot be looked up, so whether a run's marks stand there is unknown: ",
+                    &strerror(&error),
+                )));
+            }
         }
         let inputs = [
             (self.operator.path(), "the operator file"),
@@ -442,9 +452,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let request_at = self.monotonic();
         self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
+        let requested = self.ready()?;
+        self.requested = Some(requested);
         let mut request = Object::new();
         request.insert("instance", Value::String(run.instance().clone()));
-        request.insert("time", Value::Float(self.ready()?));
+        request.insert("time", Value::Float(requested));
         request.insert("identity", Value::String(self.operator.identity().clone()));
         let request = Value::Object(request);
         self.mark("stop", &request)?;
@@ -663,7 +675,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let steps = self.gd2.steps();
         let tail = steps_tail(steps);
-        let time = self.wall();
+        let time = self.abort_time();
         let kept = DETAIL_MAX.saturating_sub(tail.chars().count());
         // Each code point is written as one character or more, so the first `kept` characters of
         // the escaped text come from its first `kept` code points.
@@ -747,6 +759,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
+    /// The abort mark uses wall time unless `sent` is true and both `requested` and `request_at`
+    /// are present. It then uses the later of the wall time and `requested` plus the monotonic
+    /// seconds since `request_at`.
+    fn abort_time(&self) -> f64 {
+        let wall = self.wall();
+        match (self.sent, self.requested, self.request_at) {
+            (true, Some(requested), Some(request_at)) => {
+                wall.max(requested + (self.monotonic() - request_at))
+            }
+            _ => wall,
+        }
+    }
+
     /// Writes the mark `name` in the abort path, and returns the line for standard error that says it
     /// stands with its durability unknown, may stand or is unwritten when the write fails or
     /// panics. For a mark absent from `self.written`, the line says `may stand` if this write or

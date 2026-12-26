@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -164,6 +164,8 @@ pub enum PutRefused {
     Interval,
     /// As [`GetRefused::Unrouted`].
     Unrouted,
+    /// An earlier [`Client::invalidate`] call took the last request field, `u64::MAX`, whether or not the transport took its frame. Each later invalidate that has a session, a route and an ordered interval is refused so, ahead of the session's send sequence and with no frame sent, and no later session restores the field. [`Client::put`] never returns it.
+    RequestNumbersSpent,
 }
 
 /// What one poll did.
@@ -182,6 +184,8 @@ pub struct PollReport {
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
+    /// `other_version` records the wire versions from the last `FrameError::Version` for an owner datagram in this poll: `found` comes from the datagram and `spoken` is `VERSION`. The datagram also counts in `dropped`.
+    pub other_version: Option<OtherVersion>,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -236,7 +240,7 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
-    /// The request field of the last INVALIDATE sent.
+    /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
     invalidated: VecDeque<Invalidated>,
@@ -412,6 +416,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.bootstrap_sent = sent;
     }
 
+    /// Sets the last request field that an invalidate call took to `request`, so a test reaches the field's last value without that many calls.
+    #[cfg(test)]
+    pub(super) fn seed_invalidate_request(&mut self, request: u64) {
+        self.invalidate_request = request;
+    }
+
     /// This client's boot nonce, which every session it opens carries.
     #[cfg(test)]
     pub(super) fn boot_nonce(&self) -> [u8; 16] {
@@ -559,7 +569,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame.
+    /// The client returns `NoSession` when the active owner session or its nonces are unavailable, `Unrouted` as for [`get`](Self::get), `Interval` when `low > high`, `RequestNumbersSpent` once a call has taken the last request field, and `RequestPressure` when sequence allocation fails or the transport refuses or fails the frame. A call takes its request field once the session has given it a send sequence, whether or not the transport then takes the frame, so refused and failed frames count toward the last field.
     pub fn invalidate(&mut self, key: [u8; 32], low: u64, high: u64) -> Result<u64, PutRefused> {
         let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
         if !self.routable() {
@@ -579,6 +589,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let (owner_nonce, client_nonce) = sessions.nonces(OWNER).ok_or(PutRefused::NoSession)?;
         if low > high {
             return Err(PutRefused::Interval);
+        }
+        // The last request field is used once. The refusal stands ahead of the send sequence, so it takes nothing of the session.
+        if self.invalidate_request == u64::MAX {
+            return Err(PutRefused::RequestNumbersSpent);
         }
         // A spent send sequence ends the session, so its requests end with it.
         let Ok(sequence) = sessions.next_sequence(OWNER) else {
@@ -840,6 +854,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            other_version: None,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
         let got = got.min(scratch.len());
@@ -911,6 +926,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        if let Some(found) = inbox.other_version {
+            report.other_version = Some(OtherVersion {
+                found,
+                spoken: VERSION,
+            });
+        }
     }
 
     /// Resends the bootstrap frame of an opening that went unanswered, or fails the opening once its resends are spent. The resend is the pending handshake's CONFIRM while [`Sessions::confirm`] grants a repeat, and a fresh HELLO otherwise.
@@ -1315,15 +1336,23 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    other_version: Option<u16>,
 }
 
 impl<'m> Inbox<'_, 'm> {
     /// The datagram parsed, when it came from the owner and parses.
-    fn parsed<'b>(&self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
+    fn parsed<'b>(&mut self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
         if meta.peer != Some(OWNER) {
             return None;
         }
-        parse(self.crc, lease.bytes(), meta.truncated).ok()
+        match parse(self.crc, lease.bytes(), meta.truncated) {
+            Ok(frame) => Some(frame),
+            Err(FrameError::Version { found }) => {
+                self.other_version = Some(found);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
@@ -1589,7 +1618,11 @@ pub(super) fn seal_data(
     frames: &mut [[u8; HEADER_LEN]],
     (staged, slots): (&[Staged], &[SourceSlot<'_>]),
 ) -> usize {
-    seal_tagged(ring, endpoint, frames, |at| {
+    if frames.is_empty() {
+        return 0;
+    }
+    let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
+    seal_tagged(ring, endpoint, frames, &mut digests, |at| {
         staged[at]
             .2
             .and_then(|slot| slots.get(usize::from(slot)))
@@ -1602,7 +1635,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -1611,14 +1644,17 @@ pub(super) fn yields_a_frame(after: usize, vector: impl FnOnce() -> bool) -> boo
     after == 1 && !vector()
 }
 
+/// [`seal_tagged`] passes at most `GROUP` frames to each [`KeyRing::tags`] call.
+const GROUP: usize = 16;
+
 /// Tags each frame of `frames` over the body `body` returns for its index, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
 fn seal_tagged<'b>(
     ring: &KeyRing,
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
+    digests: &mut [[u8; DATA_DIGEST_LEN]],
     body: impl Fn(usize) -> Option<&'b [u8]>,
 ) -> usize {
-    const GROUP: usize = 16;
     let mut sealed = 0;
     while sealed < frames.len() {
         let mut end = frames.len().min(sealed + GROUP);
@@ -1627,18 +1663,25 @@ fn seal_tagged<'b>(
         }
         let mut tags = [[0; TAG_LEN]; GROUP];
         let mut taken = 0;
-        let input = |at: usize| {
-            mac_input_for(
-                &frames[at],
-                [body(at)?, &[]],
-                endpoint,
-                Direction::ClientToOwner,
-            )
+        let mut scratch = digests.iter_mut();
+        let mut input = |at: usize| {
+            let payload = [body(at)?, &[]];
+            match scratch.next() {
+                Some(digest) => ring.mac_input(
+                    OWNER,
+                    &frames[at],
+                    payload,
+                    (endpoint, Direction::ClientToOwner),
+                    digest,
+                ),
+                None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
+            }
         };
         if let Some(first) = input(sealed) {
             // `MacInput` has no empty value, so the first input fills the array before each slot takes its own.
             let mut inputs = [first; GROUP];
-            for at in sealed..end {
+            taken = 1;
+            for at in sealed + 1..end {
                 let Some(input) = input(at) else {
                     break;
                 };

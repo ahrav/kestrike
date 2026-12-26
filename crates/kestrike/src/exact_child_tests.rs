@@ -647,6 +647,21 @@ fn a_test_that_declares_another_id_panics_before_it_spawns() {
 }
 
 #[test]
+fn child_only_panics_in_the_test_process_and_returns_in_a_case_s_child() {
+    let id =
+        "exact_child_tests::child_only_panics_in_the_test_process_and_returns_in_a_case_s_child";
+    let refused = panic::catch_unwind(exact_child::child_only).err();
+    let message = refused.as_ref().map(|refused| panic_text(&**refused));
+    if exact_child::is_child(id) {
+        assert_eq!(message, None);
+    } else {
+        let message = message.expect("the call panics in a process with no marker");
+        assert!(message.contains("belongs in a one-case child"), "{message}");
+    }
+    exact_child::run(id, DEADLINE, || {});
+}
+
+#[test]
 fn a_child_that_exits_nonzero_or_fails_its_test_fails() {
     for (scenario, code) in [("exit", 3), ("panic", 101)] {
         let child = control(scenario);

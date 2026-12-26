@@ -347,6 +347,7 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     use std::os::unix::fs::MetadataExt;
     let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create";
     in_child(id, || {
+        crate::exact_child::child_only();
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
         let _earlier = unsafe { libc::umask(0o022) };
         // SAFETY: `unshare` takes its flags by value. With `CLONE_FS` the calling thread gets a copy of the
@@ -1781,7 +1782,13 @@ fn a_fixed_record_back_at_its_name_for_the_state_listing_refuses_an_outside_link
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
     for fixed in FIXED {
-        for name in [fixed.to_owned(), format!("{fixed}{STAGING_SUFFIX}")] {
+        let names = [
+            fixed.to_owned(),
+            format!("{fixed}{STAGING_SUFFIX}"),
+            format!("{fixed}.t\u{ad}mp"),
+            format!("{fixed}.tmp\u{200b}"),
+        ];
+        for name in names {
             let record = state.join(&name);
             fs::write(&record, b"a fixed record").unwrap();
             fs::hard_link(&record, &receipt).unwrap();
@@ -2514,25 +2521,35 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let link = outside.join("receipt");
+    let ordinary = outside.join("absent");
+    let targets = (reserved_names().into_iter())
+        .map(|name| (state.join(&name), name))
+        .chain([(ordinary.clone(), "a name beside the link".to_owned())]);
     let mut results = Vec::new();
-    for name in reserved_names() {
-        std::os::unix::fs::symlink(state.join(&name), &link).unwrap();
-        let refusal = open(&link, &state).err();
+    for (target, name) in targets {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (refusal, stages) = staging(|| open(&link, &state).err());
         let entries = records(&state);
+        let absent = lookup(&target);
         let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
         still_link.is_ok().then(|| fs::remove_file(&link).unwrap());
-        results.push((name, refusal, entries, still_link.ok()));
+        results.push((name, refusal, stages, entries, absent, still_link.ok()));
     }
+    let _ = fs::remove_file(&ordinary);
     fs::remove_dir(&outside).unwrap();
     remove(&state);
     let expected = cannot(&link, libc::EEXIST);
-    for (name, refusal, entries, still_link) in results {
+    for (name, refusal, stages, entries, absent, still_link) in results {
         assert_eq!(
-            refusal,
-            Some(expected.clone()),
-            "a receipt at a dangling link to the absent name {name} is refused"
+            (refusal, stages),
+            (Some(expected.clone()), 0),
+            "a receipt at a dangling link to the absent name {name}: (the refusal, the files the open staged)"
         );
-        assert_eq!(entries, 0, "{name}: the link's target stays absent");
+        assert_eq!(
+            (entries, absent),
+            (0, Some(std::io::ErrorKind::NotFound)),
+            "{name}: (the state directory's records, the lookup of the link's target)"
+        );
         assert_eq!(still_link, Some(true), "{name}: the link is still a link");
     }
 }
@@ -3637,54 +3654,6 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_is_refused_with_the_ope
     );
 }
 
-/// `read_lease` retries `EAGAIN` while less than two seconds have passed, and sets the lease's owner to 0, so the
-/// break sends no `SIGIO`, whose default action ends the process. `read_lease` returns `Ok(false)` where the file
-/// system grants no read lease: `EINVAL`, or `EAGAIN` past the retries on NFS or SMB.
-///
-/// # Errors
-///
-/// `read_lease` propagates `F_SETOWN` errors and `F_SETLEASE` errors other than `EINVAL` and `EAGAIN`. After the
-/// retry window, it also propagates `EAGAIN` on file systems other than NFS and SMB.
-fn read_lease(file: &fs::File) -> std::io::Result<bool> {
-    let begun = Instant::now();
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETLEASE` takes an integer lease type.
-    while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_RDLCK) } != 0 {
-        let error = std::io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINVAL) => return Ok(false),
-            Some(libc::EAGAIN) if begun.elapsed() < Duration::from_secs(2) => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            Some(libc::EAGAIN) => {
-                return if on_a_network_file_system(file)? {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
-            }
-            _ => return Err(error),
-        }
-    }
-    // SAFETY: `file` keeps the descriptor valid throughout the call; `F_SETOWN` takes an integer owner.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETOWN, 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(true)
-}
-
-/// `on_a_network_file_system` recognizes NFS and SMB by their file system magic numbers.
-fn on_a_network_file_system(file: &fs::File) -> std::io::Result<bool> {
-    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor of `file`.
-    let (read, kind) = unsafe {
-        let mut status: libc::statfs = std::mem::zeroed();
-        (libc::fstatfs(file.as_raw_fd(), &mut status), status.f_type)
-    };
-    if read != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok([0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind))
-}
-
 /// A write-only open of a file under a read lease waits for the lease break, for up to the kernel's
 /// `lease-break-time`. With `O_NONBLOCK`, the open fails with `EWOULDBLOCK`.
 #[test]
@@ -3701,7 +3670,7 @@ fn a_receipt_at_a_file_under_a_lease_is_refused_with_the_lease_error_and_keeps_i
             seeded.write_all(b"a leased receipt").unwrap();
             drop(seeded);
             let leased = fs::File::open(&receipt).unwrap();
-            let granted = read_lease(&leased);
+            let granted = crate::lease::granted(&leased, libc::F_RDLCK);
             if !matches!(granted, Ok(true)) {
                 drop(leased);
                 remove(&state);
@@ -3745,6 +3714,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3752,6 +3722,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),
@@ -3912,6 +3885,7 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
         "soak::receipt::tests::a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock",
         || {
             use std::os::unix::process::CommandExt;
+            crate::exact_child::child_only();
             let state = state("receipt-beside-a-spawn");
             let (notes, note) = std::io::pipe().unwrap();
             let (gate, mut go) = std::io::pipe().unwrap();
@@ -5040,6 +5014,76 @@ fn a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refu
                 not_run("this host refuses a mount in a user and mount namespace");
             }
         },
+    );
+}
+
+fn counted(directory: &Path) -> usize {
+    let entries: Result<Vec<_>, _> = fs::read_dir(directory).unwrap().collect();
+    entries.unwrap().len()
+}
+
+fn filled(directory: &Path, total: usize) {
+    for entry in counted(directory)..total {
+        fs::File::create_new(directory.join(format!("entry-{entry}"))).unwrap();
+    }
+}
+
+#[test]
+fn a_receipt_beside_a_state_or_store_directory_with_one_name_past_the_listing_s_limit_is_refused_and_keeps_its_bytes()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    const LIMIT: usize = 16_384;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (named, in_store) in [("state", false), (STORE_DIR, true)] {
+        let state = state("receipt-listing-limit");
+        let store = state.join(STORE_DIR);
+        if in_store {
+            fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        }
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let (existing, absent) = (outside.join("existing"), outside.join("absent"));
+        fs::write(&existing, b"an earlier receipt").unwrap();
+        let lock = Held::acquire(&state).unwrap();
+        let listed = if in_store { &store } else { &state };
+        filled(listed, LIMIT);
+        let at_limit = (
+            counted(listed),
+            [&existing, &absent].map(|receipt| open_receipt(receipt, &lock).map(drop)),
+        );
+        fs::remove_file(&absent).unwrap();
+        filled(listed, LIMIT + 1);
+        let scanned = std::rc::Rc::new(std::cell::Cell::new(false));
+        let behind = scanned.clone();
+        BEHIND_STATE_LISTING.set(Some(Box::new(move || behind.set(true))));
+        let standing = open_receipt(&existing, &lock).map(drop);
+        drop(BEHIND_STATE_LISTING.take());
+        let (created, staged) = staging(|| open_receipt(&absent, &lock).map(drop));
+        let past = (counted(listed), [standing, created]);
+        let kept = fs::read(&existing).unwrap();
+        let made = lookup(&absent);
+        drop(lock);
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        seen.push((named, at_limit, past, (scanned.get(), staged), kept, made));
+        let refused = Err(format!(
+            "receipt: the {named} directory: the listing holds more than {LIMIT} entries"
+        ));
+        expected.push((
+            named,
+            (LIMIT, [Ok(()), Ok(())]),
+            (LIMIT + 1, [refused.clone(), refused]),
+            (in_store, usize::from(in_store)),
+            b"an earlier receipt".to_vec(),
+            Some(std::io::ErrorKind::NotFound),
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the directory, (its entries at the limit, the opens of an existing receipt and of an absent one), the \
+         same with one entry more, (the existing receipt's scan passed its state listing, the files the absent \
+         receipt's open staged), the existing receipt's bytes, the lookup of the absent receipt's name)"
     );
 }
 

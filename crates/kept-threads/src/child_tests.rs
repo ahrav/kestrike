@@ -4178,12 +4178,13 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
                 continued()
             })
         });
+        let sent = signals_sent();
         let mut missing = Launch::of("/kept-threads/no/such/program");
         assert_eq!(refusal(&mut missing), os(libc::ENOENT));
         assert_eq!(
-            unreaped(),
-            1,
-            "a launch whose reap failed left its child to no later wait"
+            (unreaped(), signals_sent()),
+            (1, sent),
+            "a launch whose reap failed inside its deadline left its child to no later wait, or signalled it"
         );
         let until = Instant::now() + REAP;
         while unreaped() > 0 {
@@ -4200,6 +4201,154 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
             "a later sweep left the child whose reap failed unreaped"
         );
     });
+}
+
+const BOUND: Duration = Duration::from_secs(3);
+
+/// `Late` selects the call whose error response [`failing_wait`] delays by
+/// at least [`BOUND`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Late {
+    /// The first poll after the launch's first wait.
+    Poll,
+    /// The launch's second wait.
+    Wait,
+}
+
+/// `Script` holds the launch's count of polling waits, whether its first
+/// poll after its first wait arrived, and the arrival time of the late call.
+type Script = (AtomicUsize, AtomicBool, std::sync::OnceLock<Instant>);
+
+/// `failing_wait` installs a listener on the calling thread. The listener
+/// holds the child's first `exit_group` until the returned sender is
+/// dropped. It answers the launch's first poll after its first wait with
+/// `EINTR` and the launch's second wait with `EPERM`. It sends the error
+/// response of the call `late` selects at least [`BOUND`] after that call
+/// arrives.
+fn failing_wait(
+    id: &str,
+    late: Option<Late>,
+) -> (Attended, Arc<Script>, std::sync::mpsc::Sender<()>) {
+    let this = caller().cast_unsigned();
+    let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+    let wait: &[Arg] = &[Arg::Low {
+        index: 3,
+        word: polling,
+    }];
+    let mut reported: Vec<Reported<'_>> =
+        vec![(libc::SYS_exit_group, &[]), (libc::SYS_waitid, wait)];
+    reported.extend(POLLS.iter().map(|call| (*call, &[][..])));
+    let mut filter = reporting(&reported);
+    let (returned, returns) = std::sync::mpsc::channel::<()>();
+    let script: Arc<Script> = Arc::default();
+    let seen = Arc::clone(&script);
+    let (mut exit, mut held) = (None::<u64>, None::<(u64, Instant, libc::c_int)>);
+    let mut exited = false;
+    let attended = serving(
+        id,
+        || listener(&mut filter),
+        move |listener, notice| {
+            let (waits, interrupted, arrived) = &*seen;
+            let Some(notice) = notice else {
+                if let Some((id, _, errno)) = held.take_if(|(_, since, _)| since.elapsed() >= BOUND)
+                {
+                    let mut answer = libc::seccomp_notif_resp {
+                        id,
+                        ..failure(errno)
+                    };
+                    sent(listener, &mut answer)?;
+                }
+                let over = returns.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected);
+                if let Some(id) = exit.take_if(|_| over) {
+                    sent(
+                        listener,
+                        &mut libc::seccomp_notif_resp { id, ..continued() },
+                    )?;
+                }
+                return Ok(None);
+            };
+            let call = libc::c_long::from(notice.data.nr);
+            if notice.pid != this {
+                let first = call == libc::SYS_exit_group && !std::mem::replace(&mut exited, true);
+                exit = first.then_some(notice.id).or(exit);
+                return Ok((!first).then(continued));
+            }
+            let failed = if call == libc::SYS_waitid {
+                (waits.fetch_add(1, Ordering::SeqCst) == 1).then_some((Late::Wait, libc::EPERM))
+            } else {
+                let first = POLLS.contains(&call)
+                    && waits.load(Ordering::SeqCst) == 1
+                    && !interrupted.swap(true, Ordering::SeqCst);
+                first.then_some((Late::Poll, libc::EINTR))
+            };
+            let Some((kind, errno)) = failed else {
+                return Ok(Some(continued()));
+            };
+            if late != Some(kind) {
+                return Ok(Some(failure(errno)));
+            }
+            let now = Instant::now();
+            let _ = arrived.set(now);
+            held = Some((notice.id, now, errno));
+            Ok(None)
+        },
+    );
+    (attended, script, returned)
+}
+
+fn kills_at_a_wait_that_fails_past_the_bound(id: &'static str, late: Late) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let (attended, script, returned) = failing_wait(id, Some(late));
+        let began = Instant::now();
+        let launched = Launch::of("/kept-threads/no/such/program").spawn_within(BOUND);
+        let took = began.elapsed();
+        let (waits, interrupted, arrived) = &*script;
+        let scripted = (
+            waits.load(Ordering::SeqCst),
+            interrupted.load(Ordering::SeqCst),
+            arrived.get().map(|arrived| arrived.duration_since(began)),
+        );
+        drop(returned);
+        let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::ENOENT)));
+        assert!(
+            scripted.0 >= 2
+                && scripted.1
+                && scripted.2.is_some_and(|arrived| arrived < BOUND)
+                && took >= BOUND,
+            "premise: the launch's second wait fails past the bound, behind a call answered late \
+             that began inside it ({late:?}): {scripted:?} in {took:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent the child whose wait failed past the bound other than one `SIGKILL`, \
+             or kept it"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child() {
+    kills_at_a_wait_that_fails_past_the_bound(
+        "child::tests::\
+         a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child",
+        Late::Poll,
+    );
+}
+
+/// With `Late::Wait`, [`failing_wait`] holds the second wait's `EPERM`
+/// response for at least [`BOUND`] from arrival.
+#[test]
+fn a_launch_whose_wait_begins_inside_its_bound_and_fails_past_it_kills_its_child() {
+    kills_at_a_wait_that_fails_past_the_bound(
+        "child::tests::\
+         a_launch_whose_wait_begins_inside_its_bound_and_fails_past_it_kills_its_child",
+        Late::Wait,
+    );
 }
 
 #[test]
@@ -6854,3 +7003,35 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
 mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;
+
+#[test]
+fn a_marked_process_selects_one_case_by_its_own_arguments() {
+    let held = |args: &[&str]| super::selects_one(args.iter().map(std::ffi::OsString::from));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--include-ignored",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    let refused: [&[&str]; 9] = [
+        &[],
+        &["a::case"],
+        &["--exact", "a::case"],
+        &["a::case", "--test-threads=1"],
+        &["--exact", "--test-threads=1"],
+        &["--exact", "a::case", "b::case", "--test-threads=1"],
+        &["--exact", "a::case", "--test-threads=2"],
+        &["--exact", "a::case", "--test-threads=1", "--skip", "b"],
+        &["--exact", "a::case", "--test-threads=1", "--ignored"],
+    ];
+    for args in refused {
+        assert!(!held(args), "{args:?}");
+    }
+}

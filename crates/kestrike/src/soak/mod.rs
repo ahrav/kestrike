@@ -54,6 +54,8 @@ mod receipt;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
+#[cfg(test)]
+mod stepped;
 pub(crate) mod store;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
@@ -71,6 +73,8 @@ pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
+#[cfg(test)]
+pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
@@ -185,7 +189,7 @@ pub struct SoakConfig {
     pub cut_every: u32,
     /// How long each read's verdict, one fill's writes, the close's read
     /// drain, its quiesce, or the controller's disable may each take. Read
-    /// deadlines use microseconds since the run began.
+    /// deadlines, a fill's age and the close's drain and quiesce use microseconds since the run began.
     pub patience: Duration,
 }
 
@@ -422,7 +426,8 @@ struct Filling<'s, 'a, P: Platform> {
     generation: u32,
     taken: usize,
     bytes: Vec<u8>,
-    begun: Instant,
+    /// [`Soak::now`] in microseconds when the fill began. The value is signed so that a test can set it below zero.
+    begun: i128,
     /// Once `pause()` sets `paused`, the flag stays set for the lifetime of the fill.
     /// During close, the soak calls `pause()` on the open fill.
     /// Each poll of a paused fill returns to `pause()`.
@@ -514,7 +519,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     closing: bool,
     unheard: bool,
     #[cfg(test)]
-    clock: Option<u64>,
+    clock: Option<stepped::Stepped>,
     #[cfg(test)]
     observe_cancel: Option<fn(&Read)>,
     events: Vec<ReadEvent<'a>>,
@@ -563,7 +568,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         receipt: W,
     ) -> Self {
         // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
-        let events = (2 * volume.read_shape().read_ops as usize + 2).max(8);
+        let events = crate::net::tick_events(&volume.read_shape()).max(8);
         Self {
             storage,
             volume,
@@ -883,7 +888,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             generation,
             taken: 0,
             bytes: content(n, generation, len),
-            begun: Instant::now(),
+            begun: i128::from(self.now()),
             paused: false,
         });
         Ok(())
@@ -900,7 +905,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         #[cfg(test)]
         if let Some(age) = AGE_FILL.take() {
-            filling.begun = Instant::now().checked_sub(age).unwrap_or(filling.begun);
+            let age = i128::try_from(age.as_micros()).unwrap_or(i128::MAX);
+            filling.begun = i128::from(self.now()).saturating_sub(age);
         }
         let progress = filling.fill.progress(&self.volume);
         if filling.paused
@@ -910,7 +916,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.pause();
             return;
         }
-        if progress.failed || filling.begun.elapsed() > self.config.patience {
+        if progress.failed || self.past(self.age(filling.begun)) {
             let cause = match progress.failed {
                 true => FillCause::Write,
                 false => FillCause::Overdue,
@@ -1044,8 +1050,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
                 let id = self.admit();
-                let admitted_at = self.now();
-                let patience = u64::try_from(self.config.patience.as_micros()).unwrap_or(u64::MAX);
+                let (admitted_at, patience) = (self.now(), self.patience_us());
                 self.reads.push(Read {
                     id,
                     run: self.volume.session(),
@@ -1335,10 +1340,23 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn now(&self) -> u64 {
         #[cfg(test)]
-        if let Some(now) = self.clock {
-            return now;
+        if let Some(clock) = &self.clock {
+            return clock.read();
         }
         u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn patience_us(&self) -> u64 {
+        u64::try_from(self.config.patience.as_micros()).unwrap_or(u64::MAX)
+    }
+
+    fn past(&self, waited: u128) -> bool {
+        let patience = self.config.patience.as_micros();
+        patience == 0 || waited > patience
+    }
+
+    fn age(&self, begun: i128) -> u128 {
+        u128::try_from(i128::from(self.now()).saturating_sub(begun)).unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -1504,14 +1522,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.poll_with(records);
     }
 
-    /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
+    /// An outstanding write keeps the fill open while `self.age(filling.begun) <= self.config.patience`, and at any
     /// age during the close.
     fn pause(&mut self) {
         let Some(mut filling) = self.filling.take() else {
             return;
         };
         filling.paused = true;
-        let inside = filling.begun.elapsed() <= self.config.patience;
+        let inside = !self.past(self.age(filling.begun));
         #[cfg(test)]
         if self.closing {
             IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
@@ -1670,6 +1688,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
+    /// A fill open at the close ends aborted and unpublished on either basis.
     ///
     /// The final poll lets a `Report` collected during quiescence inform the withdrawal check.
     /// For a `drained` run, `close` processes all collected terminals before the verdict.
@@ -1695,9 +1714,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         for at in 0..self.reads.len() {
             self.cancel(at);
         }
-        let begun = read_back.unwrap_or_else(Instant::now);
+        let (begun, patience) = (self.now(), self.patience_us());
         while (!self.reads.is_empty() || self.filling.is_some())
-            && begun.elapsed() < self.config.patience
+            && self.now().saturating_sub(begun) < patience
+            && read_back.is_none_or(|first| first.elapsed() < self.config.patience)
         {
             self.poll();
         }
@@ -1709,7 +1729,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 AbortSite::FinalTake,
             );
         }
-        let begun = Instant::now();
+        let begun = self.now();
         let quiesced = loop {
             #[cfg(test)]
             AT_QUIESCE.with_borrow_mut(|hook| {
@@ -1722,7 +1742,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
             let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
                 && self.volume.holds_terminals();
-            if (quiesced && !collected) || begun.elapsed() > self.config.patience {
+            let waited = u128::from(self.now().saturating_sub(begun));
+            if (quiesced && !collected) || self.past(waited) {
                 break quiesced;
             }
             self.poll();

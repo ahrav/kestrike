@@ -2,32 +2,26 @@
 //! the scan judged again over the lane's `extents.json` and the committed declaration, and the
 //! revision and the run come from the build identity the scan's report embeds. A refusal names
 //! each way the saved report, the build identity or the declared callers' run fails to support
-//! that receipt.
+//! that receipt. The receipt binds the digests of the exact `report.json`, `extents.json`,
+//! `identity.json` and declaration bytes used to judge it.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::Path;
 
 use super::credit::Refused;
 use super::domains::BARRIERS;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
-use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, read_json, same_json};
+use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, same_json, unopened, unreadable};
 use super::starts::{Limit, Starts};
 use super::values::{listed, member, members, said};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::scan_barriers::{self, Class, End, Malformed};
+use crate::scan_barriers::{self, Class, End, Malformed, Site};
 use crate::text::text;
 use crate::{ownership, python};
 
-/// The barrier lane's raw files, whose digests its receipt binds where each is a regular file.
-const BARRIER_EVIDENCE: [&str; 6] = [
-    "report.json",
-    "identity.json",
-    "extents.json",
-    "pins.txt",
-    "callers.txt",
-    "exit.txt",
-];
+const HASHED: [&str; 3] = ["pins.txt", "callers.txt", "exit.txt"];
 
 /// The members of the scan's report that the judgment derives from the extents record.
 const SCAN_FIELDS: [&str; 4] = ["credited", "sha256", "sites", "machine"];
@@ -75,21 +69,47 @@ pub fn callers_gaps(starts: &Starts, evidence: &Path, names: &[Text]) -> Result<
         .collect()
 }
 
+/// `Record` ties the digest and parse result to the same bytes.
+struct Record {
+    /// The SHA-256 of the bytes read from a regular file. A JSON parse failure preserves it.
+    digest: Option<Text>,
+    value: Result<Value, Crash>,
+}
+
+fn record(evidence: &Path, name: &str) -> Result<Record, Fault> {
+    let path = named(evidence, name);
+    let unread = |crash| Record {
+        digest: None,
+        value: Err(crash),
+    };
+    let stands = |code| unopened(&path, &io::Error::from_raw_os_error(code));
+    let Some(file) = opened(evidence, name)? else {
+        return Ok(unread(stands(libc::ENOENT)));
+    };
+    let status = file
+        .metadata()
+        .map_err(|error| Fault::system(&path, &error))?;
+    if status.is_dir() {
+        return Ok(unread(stands(libc::EISDIR)));
+    }
+    if !status.is_file() {
+        return Ok(unread(unreadable(&path, "it is no regular file")));
+    }
+    let bytes = read_open(file, &path, READ_LIMIT)?;
+    Ok(Record {
+        digest: Some(python::hexdigest(&bytes).into()),
+        value: json_of(&path, &bytes, NUMBER_BYTES, json::try_parse),
+    })
+}
+
 /// `barrier_scan` judges the lane's `extents.json` against the committed declaration and
 /// returns the scan's members of [`SCAN_FIELDS`], or the reason no judgment ran: an extents
 /// record that cannot be read, or one the judge finds malformed.
-///
-/// # Errors
-///
-/// `barrier_scan` returns a `Crash` fault for a declaration the scan refuses, and the fault of
-/// a declaration or an extents record nested past the judge's depth.
 fn barrier_scan(
-    declared: &Path,
-    declaration: &[u8],
-    evidence: &Path,
+    sites: &[Site],
+    extents: &Result<Value, Crash>,
 ) -> Result<Result<Object, Text>, Fault> {
-    let sites = scan_barriers::declared_in(declared, declaration).map_err(scan_fault)?;
-    let extents = match read_json(&named(evidence, "extents.json")) {
+    let extents = match extents {
         Ok(extents) => extents,
         Err(crash) => {
             return Ok(Err(text!(
@@ -98,7 +118,7 @@ fn barrier_scan(
             )));
         }
     };
-    let judgment = match scan_barriers::judge(&extents, &sites) {
+    let judgment = match scan_barriers::judge(extents, sites) {
         Ok(judgment) => judgment,
         Err(Malformed::Raised(Class::RecursionError, statement)) => {
             return Err(Fault::new("RecursionError", statement));
@@ -115,9 +135,9 @@ fn barrier_scan(
     };
     let mut scan = Object::new();
     scan.insert("credited", Value::Bool(judgment.credited()));
-    scan.insert("sha256", member(&extents, "sha256")?.clone());
+    scan.insert("sha256", member(extents, "sha256")?.clone());
     scan.insert("sites", Value::Array(judgment.entries().to_vec()));
-    scan.insert("machine", member(&extents, "machine")?.clone());
+    scan.insert("machine", member(extents, "machine")?.clone());
     Ok(Ok(scan))
 }
 
@@ -156,20 +176,14 @@ fn held<'a>(members: &'a Object, name: &str) -> &'a Value {
 /// identity's, an `identity.json` that cannot be read or differs from the report's identity, a
 /// build identity whose `sha256` is null or differs from the extents record's, and a build
 /// identity that names another executable than the report.
-///
-/// # Errors
-///
-/// `barrier_receipt` returns the crash of [`read_json`] for `report.json` or the declaration, a
-/// `Crash` fault for a report that is no object, the faults of the scan's judgment and of
-/// `callers`, and a fault where the report's identity or a judged site is no object or the
-/// declaration's `callers` are no list of texts.
 pub fn barrier_receipt(
     top: &Path,
     evidence: &Path,
     callers: &Callers<'_>,
 ) -> Result<(Value, Vec<Refused>), Fault> {
     let report_path = named(evidence, "report.json");
-    let Value::Object(report) = read_json(&report_path)? else {
+    let saved = record(evidence, "report.json")?;
+    let Value::Object(report) = saved.value? else {
         return Err(Fault::new(
             "Crash",
             text!(report_path, " holds no JSON object"),
@@ -187,7 +201,9 @@ pub fn barrier_receipt(
     let identity = members(&identity)?;
     let declared = top.join(BARRIERS);
     let declaration = scan_barriers::read_declaration(&declared).map_err(scan_fault)?;
-    let scan = barrier_scan(&declared, &declaration, evidence)?;
+    let sites = scan_barriers::declared_in(&declared, &declaration).map_err(scan_fault)?;
+    let extents = record(evidence, "extents.json")?;
+    let scan = barrier_scan(&sites, &extents.value)?;
     let judged = scan.as_ref().ok();
     let no_scan = Object::new();
     let judged_or_empty = judged.unwrap_or(&no_scan);
@@ -257,13 +273,14 @@ pub fn barrier_receipt(
             said(held(identity, "ci"))
         ));
     }
-    match read_json(&named(evidence, "identity.json")) {
+    let built = record(evidence, "identity.json")?;
+    match &built.value {
         Err(crash) => refuse(text!(
             "the lane left no build identity to read: ",
             crash.sentence()
         )),
         Ok(recorded) => {
-            if !python::equal(&recorded, held(&report, "identity")) {
+            if !python::equal(recorded, held(&report, "identity")) {
                 refuse(Text::from(
                     "the report's build identity differs from identity.json",
                 ));
@@ -290,7 +307,17 @@ pub fn barrier_receipt(
         ));
     }
     let mut inputs = Object::new();
-    for name in BARRIER_EVIDENCE {
+    let read = [
+        ("report.json", saved.digest),
+        ("identity.json", built.digest),
+        ("extents.json", extents.digest),
+    ];
+    for (name, digest) in read {
+        if let Some(digest) = digest {
+            inputs.insert(name, Value::String(digest));
+        }
+    }
+    for name in HASHED {
         let path = named(evidence, name);
         if ownership::is_file(&path)?
             && let Some(file) = opened(evidence, name)?
