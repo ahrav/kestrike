@@ -573,12 +573,30 @@ fn scratch(name: &str) -> std::path::PathBuf {
     )
 }
 
+/// Removes the default ACL of `dir`. A directory's default ACL sets each new entry's mode in the process's
+/// mask's place, and a scratch directory inherits one from the base it is made under, so a case that holds a
+/// create in `dir` to the mask removes it first.
+///
+/// # Panics
+///
+/// If `dir` holds a NUL byte, or if the removal fails otherwise than by finding none (`ENODATA`, or `ENOTSUP`
+/// on a file system with no ACLs).
+fn remove_default_acl(dir: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
+    let error = std::io::Error::last_os_error();
+    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+}
+
 /// Takes the owner's write bit from the mode a create asks for, through the process's mask, and establishes
 /// that the mask narrows a create in `dir`. A directory's default ACL sets each new entry's mode in the mask's
 /// place, and a scratch directory inherits one from the base it is made under, so the default ACL of `dir` is
-/// removed first. A file then created in `dir` at mode 0600, with no change of mode behind its create, must
-/// read mode 0400. Returns the earlier mask. The caller runs in a child of its own, since the mask is the
-/// whole process's.
+/// removed first ([`remove_default_acl`]). A file then created in `dir` at mode 0600, with no change of mode
+/// behind its create, must read mode 0400. Returns the earlier mask. The caller runs in a child of its own,
+/// since the mask is the whole process's.
 ///
 /// # Panics
 ///
@@ -586,14 +604,8 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// (`ENODATA`, or `ENOTSUP` on a file system with no ACLs), or if the file created under the mask does not
 /// read mode 0400.
 pub(crate) fn narrowing_mask(dir: &std::path::Path) -> libc::mode_t {
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let at = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("the path holds no NUL");
-    // SAFETY: both names are NUL-terminated and outlive the call.
-    let removed = unsafe { libc::lremovexattr(at.as_ptr(), c"system.posix_acl_default".as_ptr()) };
-    let error = std::io::Error::last_os_error();
-    let absent = matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
-    assert!(removed == 0 || absent, "{}: {error}", dir.display());
+    remove_default_acl(dir);
     // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the changed mask.
     let earlier = unsafe { libc::umask(0o200) };
     let probe = dir.join("unadjusted");
@@ -2094,6 +2106,7 @@ fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_
             };
             for mask in [0o200, 0o400, 0o600] {
                 let dir = scratch(&format!("create-mode-{mask:o}"));
+                remove_default_acl(&dir);
                 let held = HeldDirectory::open(&dir).unwrap();
                 // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
                 // the changed mask.
@@ -2250,6 +2263,7 @@ fn a_replacing_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at
             let mut expected = Vec::new();
             for mask in [0o277, 0o400] {
                 let dir = scratch(&format!("replace-mode-{mask:o}"));
+                remove_default_acl(&dir);
                 let held = HeldDirectory::open(&dir).unwrap();
                 // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
                 // the changed mask.
