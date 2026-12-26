@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::{
     ffi::OsStrExt,
-    fs::{OpenOptionsExt, PermissionsExt},
+    fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     process::{CommandExt, ExitStatusExt},
 };
 use std::{
@@ -194,8 +194,21 @@ pub(super) fn collected<T>(
     result.map_err(|e| format!("wait4: {}", strerror(&e)))
 }
 
+const NULL_DEVICE: u64 = libc::makedev(1, 3);
+
 pub(super) fn open_record(record: &OsStr) -> io::Result<std::fs::File> {
-    OpenOptions::new().create(true).append(true).open(record)
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(record)?;
+    let status = file.metadata()?;
+    let null = status.file_type().is_char_device() && status.rdev() == NULL_DEVICE;
+    if status.is_file() || null {
+        Ok(file)
+    } else {
+        Err(io::Error::other("not a regular file"))
+    }
 }
 
 /// A positive short write leaves the row prefix in the record without its final line feed.
