@@ -3991,7 +3991,7 @@
           "That holds where no sync of the run reported a failed writeback. A raise whose write or sync fails withdraws the store client under `Log`, and the run exits 3. The failure is held by that process alone, so a later start's successful reload is no proof of the file: keep the unit stopped and follow step 3 of [RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service), which takes that exit.",
           "Where such a loss is suspected, and behind a host crash or a power loss on a disk whose premise is unverified, keep the service stopped across a boot, by the disable and the stop of [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), and take step W1 of that runbook",
           "it assumes that the file size limit of the running process is not lowered below the file's length during the run",
-          "each start's reload writes a format 2 file back over itself and replaces a format 3 file whole",
+          "each start's reload replaces the file whole, with a synced copy of a format 2 file and with the conversion of a format 3 file",
           "the next start exits 4 with the line `state directory <path>: ...`, which names the file `watermark` with the condition `does not decode as a watermark`, and changes no byte of the file",
           "A synced write or a rename that the disk lost whole leaves earlier bytes that decode: the next start runs on that lower floor with no exit and no line.",
           "A run that ends inside a publish can leave `.status.json.staged` and `.status.sealed.staged` in the directory, and a run that ends inside a whole replace of the watermark can leave `watermark.tmp`.",

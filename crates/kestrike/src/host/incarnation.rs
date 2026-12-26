@@ -1807,19 +1807,20 @@ where
             }
             at
         };
-        let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
-        let records = renewal.as_mut();
         let mut stated = budget.stating(side.unwrap_or(0));
-        let brought = bring_up(
-            gate,
-            *tenure,
-            attachment,
-            endpoint,
-            &mut stated,
-            records,
-            rising,
-            handover,
-        );
+        let brought = {
+            let mut renewal = (tenure.enrolled.is_some()).then(|| Renewal::new(&mut client));
+            bring_up(
+                gate,
+                *tenure,
+                attachment,
+                endpoint,
+                &mut stated,
+                renewal.as_mut(),
+                rising,
+                handover,
+            )
+        };
         *budget = stated.stating(0);
         let owner = match brought {
             Ok(owner) => owner,
