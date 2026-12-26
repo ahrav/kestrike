@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -141,8 +141,12 @@ shard, and every shard of the host moves once its heartbeats stop.
   lost can page once for each start of the service. A run that starts while
   `complete.volumes` reads false counts none lost until its `loss_ticks`-th complete listing in a row. A count
   of 0 early in a run is the run's own, and no evidence that the volume returned. A volume that left state `error` counts by that listing's judgement at once. The row reads the
-  zone's count: a loss that begins while another volume counts as lost raises no page of its own. A firing of the row stops at a status that counts no lost
-  volume, and the row fires again at the next status that counts one (`again` of the row, one clear report). The plan reads a retirement request and a receipt's state first,
+  zone's count and fires where the count starts and again at each status whose count is above the last one read
+  (`again` 0 of the row), so a loss that begins while another volume counts as lost raises a page of its own. A
+  loss that begins on the status on which another volume stops counting leaves the count level and raises none, and a
+  monitor that starts while losses stand pages once for all of them. The count can dip and return while the same
+  volumes stay lost, and the return pages again: where a complete listing omits a lost volume or shows
+  it in another state than `error` for a time, since the loop then starts the volume's error run anew. The plan reads a retirement request and a receipt's state first,
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a
   record of shared reach reads a replacement state, and a record of `Instance` or `Attached` reach reads
   `Initial` at `E = 0` or `Protected`, with a blocker only where the owner's side gives one (`assess` and

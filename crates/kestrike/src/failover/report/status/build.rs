@@ -99,14 +99,16 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// A failed shard read leaves the shard's service status unknown, so the caller passes `judged` as false.
+    /// When `judged` is false, the tick preserves the alarm count and any standing alarm.
     pub(crate) fn alarmed(
         &mut self,
         (reason, shard): (Alarmed, Shard),
         (tick, now_us): (u64, u64),
         judged: bool,
     ) {
-        self.events.alarmed(reason);
+        if judged {
+            self.events.alarmed(reason);
+        }
         let standing = &mut self.standing[at(ALARMS, reason)];
         let stood = standing.get(&shard).filter(|stood| stood.stands(tick));
         let due = |stood: &&Stood| judged && now_us.saturating_sub(stood.risen_us) >= STANDING_US;
@@ -254,7 +256,8 @@ fn entry_class(entry: &VolumeEntry) -> Class {
 }
 
 pub(crate) fn serves(entry: &VolumeEntry) -> bool {
-    !entry.withheld && entry_class(entry) == Class::Served
+    let serving = entry.serving == Some(State::Serving);
+    serving && !entry.withheld && entry_class(entry) == Class::Served
 }
 
 /// The standby state of `status`, first match: `Unneeded` for a record at `E = 0`, a record of `Instance` or
