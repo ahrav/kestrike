@@ -743,7 +743,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
-/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose last preceding `let` initializer contains `child_env(`. Local references may include a leading `&` and a trailing `.as_slice()`.
+/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose last preceding `let` initializer contains `child_env(` and whose block stays open up to the reference: the text between them closes no brace it did not open. Local references may include a leading `&` and a trailing `.as_slice()`.
 fn direct_child_starts(code: &str) -> Vec<String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let name = concat!("ExactChild", "::spawn");
