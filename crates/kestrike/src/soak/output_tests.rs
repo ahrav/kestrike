@@ -596,6 +596,43 @@ fn the_hardware_cases_entry_refuses_a_line_at_its_bound_while_the_probe_of_the_o
     timed_out(stalled);
 }
 
+#[test]
+fn a_sink_whose_descriptor_names_a_pipe_once_the_sink_is_made_empties_nothing_and_writes_its_record()
+ {
+    child(
+        "a_sink_whose_descriptor_names_a_pipe_once_the_sink_is_made_empties_nothing_and_writes_its_record",
+        a_pipe_behind_the_sink,
+    );
+}
+
+fn a_pipe_behind_the_sink() {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the name is a NUL-terminated literal, and `memfd_create` returns a new descriptor or -1.
+    let stood = unsafe { libc::memfd_create(c"receipt".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(stood >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `stood` is an open descriptor that this case alone owns.
+    let stood = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(stood) });
+    assert!(
+        stood.metadata().unwrap().is_file(),
+        "the premise: the sink is made over a regular file"
+    );
+    let held = stood.as_raw_fd();
+    let mut out = Threaded::new(Descriptor::emptying(stood, None), SETTLED).unwrap();
+    let (reader, writer) = pipe();
+    // SAFETY: the output thread keeps `held` open, and `dup2` makes that descriptor name the pipe's write end.
+    let renamed = unsafe { libc::dup2(writer.as_raw_fd(), held) };
+    assert_eq!(renamed, held, "{}", std::io::Error::last_os_error());
+    drop(writer);
+    let printed = out.print("record\n".to_owned());
+    drop(out);
+    assert_eq!(
+        printed.map_err(|error| error.to_string()),
+        Ok(()),
+        "a kind read where the sink was made is a regular file's, whose emptying a pipe refuses"
+    );
+    assert_eq!(drained(reader), b"record\n");
+}
+
 struct Masked(std::sync::mpsc::Sender<[bool; 3]>);
 
 impl Write for Masked {

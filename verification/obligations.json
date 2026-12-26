@@ -29019,7 +29019,8 @@
         "failover::zone_loop::tests::reclaim::an_end_of_an_unbound_entry_waits_unlisted_on_a_survey_whose_volume_listing_comes_late",
         "failover::reconcile_deposition_tests::a_mark_behind_a_newest_listing_that_shows_a_marked_host_writes_nothing",
         "failover::zone_loop::tests::fence_waits::no_further_mark_lands_while_a_marked_host_of_the_set_lists_again",
-        "failover::zone_loop::tests::fence_waits::a_live_host_behind_the_owner_s_mark_alarms_fence_at_the_bound_though_the_standby_reports_no_more"
+        "failover::zone_loop::tests::fence_waits::a_live_host_behind_the_owner_s_mark_alarms_fence_at_the_bound_though_the_standby_reports_no_more",
+        "failover::zone_loop::tests::reclaim::an_end_that_writes_nothing_returns_one_write_and_no_second"
       ],
       "controls": [
         {

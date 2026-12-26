@@ -2963,14 +2963,22 @@ fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and
 }
 
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
+    stuck_beside_unnamed_shards(2)
+}
+
+/// Shard 1 holds a stuck entry that binds no instance, and each shard from 2 to `shards` names no standby and
+/// holds no census entry, under one write a tick.
+fn stuck_beside_unnamed_shards(shards: u32) -> (Cell, Host, Step) {
     let mut config = config_of(8);
     config.attach_stuck_us = 600 * S;
     config.writes_per_tick = 1;
-    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    let mut cell = Cell::with(8, shards, true, config.validate().unwrap());
     cell.run_until(200, |cell| hosts_of(&cell.volume(1)).len() == 2);
     let candidate = hosts_of(&cell.volume(1))[1];
     rebind(&cell, candidate, None);
-    cell.run_until(400, |cell| cell.shard(2).standby.is_some());
+    cell.run_until(600, |cell| {
+        (2..=shards).all(|number| cell.shard(number).standby.is_some())
+    });
     let entry = (volume(1), cell.volume(1).live(candidate).unwrap());
     let stuck = |cell: &mut Cell| {
         let survey = cell.survey();
@@ -2987,7 +2995,9 @@ fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
     let mut census = reconciler_client(cell.store());
     let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
     census.replace(&read, Census::empty(ZONE)).unwrap();
-    plant_shard(&cell, 2, |record| record.standby = None);
+    for number in 2..=shards {
+        plant_shard(&cell, number, |record| record.standby = None);
+    }
     let end = Step::End {
         shard: shard(1),
         host: candidate,
@@ -2997,11 +3007,64 @@ fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
 }
 
 fn reserved_second(outcomes: &[Outcome]) -> Option<Verdict> {
-    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(2));
+    reserved(outcomes, 2)
+}
+
+fn reserved(outcomes: &[Outcome], number: u32) -> Option<Verdict> {
+    let reserving = |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { shard: of, .. } if of == shard(number));
     outcomes
         .iter()
         .find(reserving)
         .map(|outcome| outcome.verdict)
+}
+
+/// An end that writes nothing returns one write. Under one write a tick, the reservation of shard 2 takes it
+/// and the reservation of shard 3 waits `Budget`.
+#[test]
+fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
+    let one_write = |outcomes: &[Outcome], end: Step, verdict: Verdict| {
+        let found = outcomes.iter().find(|outcome| outcome.step == end);
+        let found = found.map(|outcome| (outcome.verdict, outcome.reclaim));
+        assert_eq!(found, Some((verdict, None)), "{outcomes:?}");
+        let reservations = [2, 3].map(|number| reserved(outcomes, number));
+        assert_eq!(
+            reservations,
+            [Some(Verdict::Advance), Some(Verdict::Wait(Reason::Budget))],
+            "{verdict:?}: {outcomes:?}"
+        );
+    };
+    let (mut unlisted, _, end) = stuck_beside_unnamed_shards(3);
+    let mut rows = unlisted.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume(1)).unwrap();
+    row.attachments.push(String::new());
+    let (survey, outcomes) = unlisted.tick();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    one_write(&outcomes, end, Verdict::Wait(Reason::Unlisted));
+
+    let (mut moved, candidate, end) = stuck_beside_unnamed_shards(3);
+    let roles = |number: u32| [Some(moved.shard(number).owner), moved.shard(number).standby];
+    let taken: Vec<Host> = (1..=3).flat_map(roles).flatten().collect();
+    let mut hosts = (1..=8).rev().map(host);
+    let third = hosts.find(|host| *host != candidate && !taken.contains(host));
+    let third = third.unwrap();
+    plant_volume(&moved, 1, |held| {
+        held.events.push(AttachmentEvent {
+            seq: held.next,
+            kind: EventKind::Ended,
+            host: third,
+            era: ERA,
+            instance: Some(instance(third.get())),
+        });
+        held.next += 1;
+    });
+    moved.fixture.world.attach(volume(1), instance(third.get()));
+    let survey = moved.survey();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    plant_volume(&moved, 1, |held| {
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    });
+    let outcomes = moved.actuate(&survey);
+    one_write(&outcomes, end, Verdict::Alarm(Reason::Binding));
 }
 
 #[test]
