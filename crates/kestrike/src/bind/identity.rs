@@ -2316,8 +2316,8 @@ impl Host {
     /// names a `..`, below `proc` or in the spelling of `proc` itself,
     /// counts as covered under the bind, and so does an entry that is not
     /// absolute, which the kernel looks up from the working directory. The
-    /// rule resolves `proc` to its canonical name, so its lookups walk no
-    /// `..` of that spelling, and they step a `..` below `proc` back
+    /// rule walks the spelling of `proc` and the entry below its canonical
+    /// name, and it steps each `..` back
     /// lexically; the kernel's step up to the thread's root directory
     /// enters a mount on that directory. An entry on whose way a parent
     /// step, or the absolute text of a followed link, puts the lookup at a
@@ -2724,7 +2724,8 @@ impl Host {
     /// looked up inside a mount is the mount's entry, wherever it leads.
     /// The kernel looks up the names of `base` as spelled ahead of the
     /// entry's, so those are [walked](base_lookups) as the entry's are,
-    /// from the root or, for a `base` that is not absolute, from the
+    /// from the thread's root directory or, for a `base` that is not
+    /// absolute, from the
     /// working directory. Each of their places at or below the canonical
     /// name of `base` joins the entry's, so a mount there that holds a
     /// link on the way to `base` is a candidate for every entry. A place
@@ -2885,8 +2886,9 @@ impl Host {
             }
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
-        // The lookups follow the entry down from the canonical name of
-        // `base`. The kernel starts an entry that is not absolute at the
+        // The lookups follow the spelling of `base` to its canonical name
+        // and the entry down from it. The kernel starts an entry that is
+        // not absolute at the
         // working directory, and its step up at a `..` to the thread's root
         // directory enters a mount on that directory, whose tree the
         // candidates leave out. This rule reads the entry's own path: the
@@ -3781,29 +3783,34 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 
 /// The places where a name is looked up while the kernel resolves `base`
 /// as its host spells it, as [`walk_names`] hands them on from the place
-/// the kernel starts at: the root, or the working directory for a `base`
-/// that is not absolute. Of those places it keeps each one at or below
+/// the kernel starts at: the thread's root directory, or the working
+/// directory for a `base` that is not absolute. Of those places it keeps
+/// each one at or below
 /// `real`, the canonical name of `base`, with what the walk saw there and
 /// relative to `root`, as [`lookups`] keeps an entry's. A place above or
 /// beside `real` is left out: the names on the way to a base are no part
 /// of it, and [`Host::covered`] holds a kept place against the names of
-/// the base.
+/// the base. The walk reports a step [outside](Seen::Outside) against the
+/// place it starts at, which says nothing of `real`, so that report is
+/// dropped.
 ///
 /// `None` where the walk gives none or does not reach the end of `base`,
 /// and where the working directory cannot be read for a `base` that is
 /// not absolute.
-fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
+pub(super) fn base_lookups(root: &Path, real: &Path, base: &Path) -> Option<Vec<(Seen, PathBuf)>> {
     let start = match base.is_absolute() {
         true => PathBuf::from("/"),
         false => std::env::current_dir().ok()?,
     };
     let mut places = Vec::new();
-    let mut note = |seen, place: &Path| {
-        if !matches!(seen, Seen::Outside)
-            && place.starts_with(real)
-            && let Ok(rooted) = place.strip_prefix(root)
-        {
-            places.push((seen, rooted.to_path_buf()));
+    let mut note = |seen, place: &Path| match seen {
+        Seen::Outside => {}
+        Seen::Name | Seen::Link => {
+            if place.starts_with(real)
+                && let Ok(rooted) = place.strip_prefix(root)
+            {
+                places.push((seen, rooted.to_path_buf()));
+            }
         }
     };
     walk_names(base, &start, &mut note)?.then_some(places)
@@ -4131,7 +4138,9 @@ impl<'a> Mounts<'a> {
     /// ancestor's first occurrence in `candidates`, if present. It returns
     /// the last unmarked candidate, so list order breaks a tie between
     /// candidates the links leave unordered. [Tied](Self::tied) candidates
-    /// give [`Top::Ambiguous`].
+    /// give [`Top::Ambiguous`]. A reader that takes the mount's word for a
+    /// path holds the answer to [`over_each`](Self::over_each) over the same
+    /// candidates, as the cover rule's two readers do.
     fn on_top(&self, candidates: &[usize]) -> Top {
         if self.tied(candidates) {
             return Top::Ambiguous;
@@ -4291,12 +4300,12 @@ impl<'a> Mounts<'a> {
         let Some(whole) = self.parent(top).filter(based) else {
             return false;
         };
-        let at_base = (candidates.iter()).filter_map(|&(index, at_base)| at_base.then_some(index));
+        let stacked = (candidates.iter()).filter_map(|&(index, at_base)| at_base.then_some(index));
         table[top].shows(own, "/sys")
             && table[whole].whole(own)
             && table[top].device == table[whole].device
             && table[top].point() == table[whole].point().join("sys")
-            && self.over_each(whole, at_base)
+            && self.over_each(whole, stacked)
             && (candidates.iter()).all(|&(index, at_base)| at_base || index == top)
     }
 }
