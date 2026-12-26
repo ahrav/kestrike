@@ -166,7 +166,7 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(slots(&[&crowd(256)]).map(|slots| slots.len()), Ok(256));
     assert_eq!(
         slots(&[&crowd(257)]),
-        Err("it holds more than 256 backticked names".to_owned())
+        Err("it holds more than 256 code spans".to_owned())
     );
     // The 256th step is taken: each step behind the fixture's nine holds its Effect item.
     let steps = |last: usize| {
@@ -256,8 +256,9 @@ fn a_header_table_without_its_two_column_head_is_refused() {
     assert_eq!(read(""), Err(empty.to_owned()));
 }
 
-/// A page reads every line behind a table as a row of it, up to an empty line, whether the
-/// line opens with `|` or not: a second revision on such a line would stand on the page alone.
+/// A page reads a line of text behind a table's row as a row of it, whether the line opens with
+/// `|` or not, and ends the table at an empty line or where another block starts. The form takes
+/// the empty line alone, so no second revision stands on a line behind the header table.
 #[test]
 fn a_line_behind_the_header_table_that_is_not_blank_is_refused() {
     let last = "| Evidence | The record of steps 1 to 9. |\n";
@@ -322,7 +323,7 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Target  proof:** one run\n", 69, "two blanks in a row outside a code span"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n  TWO-PERSON-REQUIRED\n", 69, "a further line of an Effect item"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n\n  TWO-PERSON-REQUIRED\n", 70, "a further line of an Effect item"),
-        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:** TWO-PERSON-REQUIRED\n", 69, "the label `Effect` a second time in its step"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:** TWO-PERSON-REQUIRED\n", 69, "a label a second time in its step, `Effect`"),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Ef**fe**ct:** TWO-PERSON-REQUIRED\n", 69, UNOWNED),
         ("| Revision | 4 |", "| Revision | **4** |", 6, row),
         (repeat, "IRREVERSIBLE, **TWO-PERSON-REQUIRED** (step 9", 9, row),
@@ -350,8 +351,9 @@ fn a_link_with_a_title_is_refused() {
     assert_eq!(read(&linked).map(|runbook| runbook.marked), Ok(9));
 }
 
-/// A bullet indented by one blank is a sibling of the items on a page and a paragraph at the
-/// margin stands outside them, so neither is a line of the item above it.
+/// A bullet indented by one blank is a sibling of the items on a page, and a line of text at
+/// the margin goes on with the item's paragraph as a lazy line or, behind an empty line, stands
+/// outside the items: the form takes neither as a line of the item above it.
 #[test]
 fn a_step_line_at_an_indent_of_one_blank_or_at_the_margin_is_refused() {
     let last = "- **Evidence:** the signed record.";
@@ -476,7 +478,8 @@ fn an_indented_or_tabbed_or_other_heading_is_refused() {
 }
 
 /// A page shows an item under `*`, `+`, `N.` or `N)` as it shows one under `-`, so a second
-/// Effect or Action item under such a marker is refused, at the margin and nested.
+/// Effect or Action item under such a marker is refused at the margin, and under `*`, `+` or
+/// `N)` nested too. A nested `N.` that counts on from 1 reads, as text of the item above it.
 #[test]
 fn a_list_item_under_a_star_a_plus_or_a_number_is_refused() {
     let last = "- **Evidence:** the signed record.";
@@ -546,8 +549,9 @@ fn a_tilde_is_refused_wherever_it_stands() {
     ]);
 }
 
-/// `$` and `%` are text of a code span and nowhere else, and a `"` is text everywhere but in a
-/// link's destination, where it would open a title.
+/// `$` and `%` are text of a code span and nowhere else. A `"` is text wherever the line's own
+/// rule takes it, so in no Effect item, and stands in no link's destination, which holds no
+/// title.
 #[test]
 fn a_dollar_and_a_percent_stand_in_a_code_span_alone_and_a_quote_in_no_destination() {
     let plain = read(FIXTURE).expect("the fixture reads");
@@ -592,7 +596,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Revision | 4 |", "|Revision|4|", 6, "a table line that is no `| cell | cell |`"),
         ("| Revision | 4 |", "| Revision | 4", 6, "a table line that is no `| cell | cell |`"),
         ("| Revision | 4 |", "| Revision |  4 |", 6, "a table line that is no `| cell | cell |`"),
-        ("| Revision | 4 |", "| Revision | 4 |\n| Revision | 5 |", 7, "the header table's row `Revision` a second time"),
+        ("| Revision | 4 |", "| Revision | 4 |\n| Revision | 5 |", 7, "a header row's name a second time, `Revision`"),
         (lead, &second("| a read | Step 7 | 61 | 62 |\n"), 18, &cells(4, 3)),
         (lead, &second("| a read | Step 7 |\n"), 18, &cells(2, 3)),
         (lead, &unspaced, 15, "a table with no empty line ahead of it"),
@@ -746,8 +750,9 @@ const fn marked_up(text: &'static str) -> [&'static str; 5] {
 }
 
 /// `lined` is the verdict of a line of its own behind each place, where `step` is the verdict
-/// of a line at a step's margin or of a nested one: a line behind a table's row is that
-/// table's, a line behind a heading stands ahead of the items, and an Effect item is one line.
+/// of a line at a step's margin or of a nested one: a line behind a table's row is refused as
+/// neither empty nor a line of it, a line behind a heading stands ahead of the items, and an
+/// Effect item is one line.
 const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
     match margin {
         true => [TABLED, step, step, step, step],
@@ -759,7 +764,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 80] = [
+const TABLE: [(&str, bool, [&str; 5]); 82] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -800,6 +805,8 @@ const TABLE: [(&str, bool, [&str; 5]); 80] = [
     ("*a*", false, marked_up(STAR)),
     ("***a***", false, marked_up(STAR)),
     ("** a**", false, marked_up(STAR)),
+    ("a**b**", false, marked_up(STAR)),
+    ("**a**b", false, marked_up(STAR)),
     ("**a", false, marked_up("a `**` that no second one on its line closes")),
     ("``code``", false, marked_up("two backticks in a row")),
     ("`a``b`", false, marked_up("two backticks in a row")),

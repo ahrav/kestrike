@@ -14,7 +14,8 @@ working directory and the caller's Git environment: the stored objects, whatever
 says of replace refs, and the entry at the runbook's path a regular file of at most 4194304 bytes.
 No Git child fetches: an object that a partial clone lacks leaves the runbook unread.
 The tool trusts the object store for that file's object: it holds the bytes Git hands over to
-neither the size nor the object id the commit's tree lists.
+neither the object id that the commit's tree lists nor the size that Git's listing of the entry
+gives for that object.
 A REV that holds a colon is refused ahead of any Git child, whatever it names: a path behind a
 colon selects a tree, a file or a submodule's commit, and the tool holds a record to no commit
 that a path selects. Name the commit by a revision without a colon.
@@ -144,13 +145,15 @@ no reading:
   that fails, and a start with SIGCHLD ignored or set to leave no child to wait for, or one in
   which SIGXFSZ cannot be caught;
 - a runbook outside the strict form, by its line and its construct; and a runbook in the form
-  that holds more than 256 steps or more than 256 backticked names in the marked step's Action
-  item, no header row `Revision` or `Highest effect and overlays`, a revision that is no number,
-  a step with no Effect item or with one that holds the word inside a longer word, no marked step
-  or more than one, a header row that names another step than the marked one or holds the word
-  twice or inside a longer word, or a marked step with no Action item, with a backticked name of
-  that item that holds a brace and is no name in one pair of braces, of visible ASCII characters
-  alone, with no role slot at all, or with two role slots that are one handle, case set aside.
+  that holds more than 256 steps or more than 256 code spans in the marked step's Action item,
+  role slots and other code alike, no header row `Revision` or `Highest effect and overlays`, a
+  revision that is no number, a step with no Effect item or with one that holds the word inside
+  a longer word, no marked step or more than one, a header row `Highest effect and overlays`
+  that does not hold the word once and whole, at its start or behind a comma, with ` (step N,`
+  or ` (step N)` behind it for the marked step's number, or a marked step with no Action item,
+  with a code span of that item that holds a brace and is no name in one pair of braces, of
+  visible ASCII characters alone, with no role slot at all, or with two role slots that are one
+  handle, case set aside.
 
 A refused command line prints the usage and the refusal with the same status. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long

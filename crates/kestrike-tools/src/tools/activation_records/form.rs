@@ -65,8 +65,8 @@ struct Table {
     lines: usize,
 }
 
-/// An item that stands open in a step: the column its text stands at and, for a numbered item,
-/// its number.
+/// An item that stands open in a step: the indent its text stands at, counted in blanks, and,
+/// for a numbered item, its number.
 struct Open {
     column: usize,
     number: Option<u64>,
@@ -110,8 +110,9 @@ fn marker(text: &str) -> Result<Option<(Option<u64>, &str)>, &'static str> {
 }
 
 /// `characters` refuses the first byte of `line` that no line of the form holds, a blank at the
-/// line's end, and a text that holds `-`, `=`, `*` or `_` alone, or `-` and `:` alone: such a
-/// line underlines a heading, draws a rule or delimits a table with no vertical bar. `tabled`
+/// line's end, and a text that holds `-`, `=`, `*` or `_` alone, or `-` and `:` alone: every
+/// line that underlines a heading, draws a rule or delimits a table with no vertical bar is
+/// such a line, and the form refuses each of them, whatever a page makes of it. `tabled`
 /// is whether the line is a table's, which holds `|`.
 fn characters(line: &str, tabled: bool) -> Result<(), String> {
     for byte in line.bytes() {
@@ -275,8 +276,9 @@ fn headed(title: &str) -> Result<(), String> {
     plain(title, "a heading")
 }
 
-/// `cells` is the text of each cell of the table line `line`, which reads `| cell | cell |`
-/// with one blank each side of each `|` and text in each cell.
+/// `cells` is the text of each cell of the table line `line`, which reads `| cell | cell |`:
+/// it opens and closes with a `|` and holds text in each cell, with one blank between that
+/// text and the `|` each side of it.
 fn cells(line: &str) -> Result<Vec<&str>, String> {
     let inner = line
         .strip_prefix("| ")
@@ -287,8 +289,8 @@ fn cells(line: &str) -> Result<Vec<&str>, String> {
     };
     if cells.is_empty() || !cells.iter().all(filled) {
         return Err(
-            "a table line that is no `| cell | cell |`, one blank each side of each `|` and \
-             text in each cell"
+            "a table line that is no `| cell | cell |`, with text in each cell and one blank \
+             between that text and the `|` each side of it"
                 .to_owned(),
         );
     }
@@ -364,7 +366,8 @@ impl<'a> Form<'a> {
 
     fn filled(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         let tabled = line.starts_with('|') && self.part != Part::Steps;
-        // A page reads each line behind a table's row as a row of it, up to an empty line.
+        // A page reads a line of text behind a table's row as a row of it, and ends the table
+        // at an empty line or where another block starts: the form takes the empty line alone.
         if self.table.is_some() && !tabled {
             return Err("a line behind a table that is neither empty nor a line of it".to_owned());
         }
@@ -431,7 +434,7 @@ impl<'a> Form<'a> {
             (true, &[name, content]) => {
                 plain(name, "a header row's name")?;
                 if !self.rows.insert(name) {
-                    return Err(format!("the header table's row `{name}` a second time"));
+                    return Err(format!("a header row's name a second time, `{name}`"));
                 }
                 if name == REVISION || name == EFFECT {
                     plain(content, "a header row the reader reads")?;
@@ -492,7 +495,7 @@ impl<'a> Form<'a> {
             return Err(construct.to_owned());
         };
         if !self.labels.insert(label) {
-            return Err(format!("the label `{label}` a second time in its step"));
+            return Err(format!("a label a second time in its step, `{label}`"));
         }
         self.effect = label == EFFECT_ITEM;
         let worded =
@@ -514,9 +517,10 @@ impl<'a> Form<'a> {
         Ok(Line::Item(label, text))
     }
 
-    /// A further line of an item stands at the column of an open item's text, as the rows of
-    /// a list item and of a further line state. A line of text closes the items right of the
-    /// column it stands at, and a nested marker opens an item of that column's item.
+    /// A further line of an item stands at the indent of an open item's text, counted in
+    /// blanks, as the rows of a list item and of a further line state. A line of text closes
+    /// the items right of the indent it stands at, and a nested marker opens an item of that
+    /// indent's item.
     fn further(&mut self, indent: usize, text: &'a str) -> Result<Line<'a>, String> {
         let Some(innermost) = self.open.last().map(|open| open.column) else {
             return Err("a line of a step ahead of its first item".to_owned());

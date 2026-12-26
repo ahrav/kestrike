@@ -31,7 +31,8 @@ pub const MARK: &str = "TWO-PERSON-REQUIRED";
 /// The label of the item that names a step's role slots.
 const ACTION: &str = "Action";
 
-/// The most steps of a runbook and the most code spans of an Action item that [`read`] takes:
+/// The most steps of a runbook and the most code spans of the marked step's Action item that
+/// [`read`] takes, role slots and other code alike:
 /// the checks walk a record's steps once for each step, and each role slot is held to each
 /// other, so the two bounds cap a check at 256 walks and a reading at 256 comparisons a name.
 const MOST: usize = 256;
@@ -182,7 +183,7 @@ fn slots<'a>(action: &[&'a str]) -> Result<Vec<&'a str>, String> {
         .flat_map(|line| line.split('`').skip(1).step_by(2));
     for (count, name) in spans.enumerate() {
         if count == MOST {
-            return Err(format!("it holds more than {MOST} backticked names"));
+            return Err(format!("it holds more than {MOST} code spans"));
         }
         if !name.contains(['{', '}']) {
             continue;
@@ -255,15 +256,16 @@ struct Body<'a> {
     action: Vec<&'a str>,
 }
 
-/// `read` reads the header rows, the steps and the marked step of the runbook `text`, whose
-/// lines end as [`lines`] reads them.
+/// `read` reads the header rows, the steps and the marked step of the runbook `text`. A line
+/// feed, a carriage return ahead of one and a carriage return alone each end a line, and the
+/// last line needs no line end.
 ///
 /// # Errors
 ///
 /// `read` returns one sentence where the text gives no single reading. A text outside the
 /// strict form is refused first, over the whole text and ahead of any reading, by `line N: `
 /// and the construct of the form's table. A text in the form is refused where it holds more
-/// than [`MOST`] steps or code spans of the marked step's Action item, no header row `Revision`
+/// than 256 steps or code spans of the marked step's Action item, no header row `Revision`
 /// or [`EFFECT`], a revision that is no number, a step with no Effect item or with one that
 /// holds [`MARK`] inside a longer word, no marked step or more than one, a header row
 /// [`EFFECT`] that does not hold [`MARK`] once, whole, with ` (step N,` or ` (step N)` behind
