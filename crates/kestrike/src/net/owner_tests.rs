@@ -162,7 +162,7 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
-pub(super) fn payload(len: usize, seed: u64) -> Vec<u8> {
+pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
 }

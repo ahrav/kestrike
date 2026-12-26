@@ -37,6 +37,9 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r#"(?m)^{SPACE}*include{SPACE}+"([^"]+)""#)).expect("a valid pattern")
 });
 
+static INCLUDE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\b|[01])include\b").expect("a valid pattern"));
+
 /// `identity` reads the declaration under `top`, starts `<herd7> -version` with `environ`, digests the
 /// executable at `herd7` as given, the closure under `libdir` and the litmus files under `top`, makes
 /// the directory `evidence`, writes `identity.json` and then `pins.txt` there, and returns the line
@@ -179,6 +182,8 @@ fn version(herd7: &OsStr, environ: &Environ) -> Result<Text, Error> {
 ///
 /// `closure` returns a tool failure for a name that is no regular file under `libdir`, links followed,
 /// and [`Error::Os`] for a failed lookup or read.
+/// The word `include` outside an `include "<name>"` at a line's start is a tool failure with the
+/// file's name and the word's line.
 pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
     let mut found: Vec<(Text, String)> = Vec::new();
     let mut pending = vec![model.clone(), Text::from("stdlib.cat")];
@@ -203,11 +208,21 @@ pub fn closure(libdir: &Path, model: &Text) -> Result<Object, Error> {
         let bytes = reads.bytes(&path).map_err(Error::Os)?;
         let text = newlines(String::from_utf8_lossy(bytes).into_owned());
         let digest = crate::python::hexdigest(bytes);
-        pending.extend(
-            INCLUDE
-                .captures_iter(&text)
-                .map(|found| Text::from(&found[1])),
-        );
+        let mut read = Vec::new();
+        for line in INCLUDE.captures_iter(&text) {
+            read.push(line.get(0).expect("a match holds its own text").range());
+            pending.push(Text::from(&line[1]));
+        }
+        let unread = INCLUDE_WORD
+            .find_iter(&text)
+            .find(|word| !read.iter().any(|line| line.contains(&word.start())));
+        if let Some(word) = unread {
+            return Err(tool_failure(format!(
+                "the closure file {name} holds the word include at line {} outside an \
+                 `include \"NAME\"` at a line's start",
+                1 + text[..word.start()].matches('\n').count()
+            )));
+        }
         found.push((name, digest));
     }
     found.sort_by(|left, right| left.0.cmp(&right.0));
