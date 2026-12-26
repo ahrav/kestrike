@@ -1045,7 +1045,10 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let swept = (shard.recoveries.last()).is_some_and(|recovery| {
         recovery.after_crash && recovery.sweep.is_some() && own(recovery.host)
     });
-    let served = recovered && swept && shard.activated.iter().all(|(_, host)| own(*host));
+    let served = recovered && swept && {
+        let activated = report.activated(shard.placement.shard);
+        activated.iter().all(|(_, host)| own(*host))
+    };
     vec![
         (handed, FINAL_HANDED_OVER),
         (successor && served, SUPERVISED_RESTART),

@@ -255,7 +255,8 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
         reason,
         format!(
             "{harness} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \
-             kani-compare {harness}`, which runs `{run} compare-without.json`, then `{run} \
+             kani-compare {harness}`, which runs `{run} compare-without.json` and, where that \
+             run's status is outside 125, 129, 130, 137 and 143, `{run} \
              compare-with.json --cbmc-args --max-field-sensitivity-array-size 128`, and has `bash \
              scripts/tool.sh judge-kani compare` compare the two runs; then list the harness in \
              compared, or in argument_only only with the figures of a run without the arguments \
@@ -477,7 +478,7 @@ fn each_profile_runs_in_the_batches_its_weights_cut_from_its_sorted_harnesses() 
         ["kani-2.argv", "kani-2.txt", "kani-2.exit"]
     );
     let files = evidence_files(&expected, Some("pr")).expect("the files list");
-    assert_eq!(files.len(), 1 + 3 * cut.len());
+    assert_eq!(files.len(), 1 + 4 * cut.len());
     assert_eq!(files[0], "kani-run.json");
 }
 
@@ -494,7 +495,7 @@ fn a_budget_that_holds_the_summed_weight_runs_the_profile_as_one_batch_and_an_un
     );
     assert_eq!(
         evidence_files(&expected, Some("pr")).expect("the files list")[1..],
-        ["kani.argv", "kani.txt", "kani.exit"]
+        ["kani.argv", "kani.txt", "kani.exit", "kani.d"]
     );
     for (profile, shown) in [(Some("nightly"), "'nightly'"), (None, "None")] {
         match profile_cases(&expected, profile) {
@@ -547,7 +548,7 @@ fn a_weight_sum_past_the_integer_digits_opens_the_next_batch() {
         evidence_files(&expected, Some("pr"))
             .expect("the files list")
             .len(),
-        1 + 3 * 2
+        1 + 4 * 2
     );
 }
 

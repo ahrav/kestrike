@@ -271,8 +271,10 @@ const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b
 /// A raw samples file of [`PAIR_WORKLOAD`] and [`SEED`] in the form the raw cases write, the volume's or,
 /// for `wire`, the wire's: the header; the open part, one row for each row of the tape's steady span, started
 /// 2 microseconds behind its intended send and ended a span of its operation and class behind that send; and
-/// the four rate parts, 10 microseconds apart, each with its rows at equal gaps over its one second and each
-/// row in flight for half its gap. The volume's file holds no page line.
+/// the four rate parts, 10 microseconds apart, each with its rows over its one second. The wire's rows stand
+/// at equal gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the
+/// raw volume case starts them: a batch starts where its first row stands at equal gaps and is in flight for
+/// half of its rows' gaps. The volume's file holds no page line.
 fn samples(wire: bool) -> String {
     let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
     let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
@@ -332,15 +334,18 @@ fn samples(wire: bool) -> String {
             _ => (workload.concurrency(), schedule.load()),
         };
         let (begin_us, gap) = (end_us + 10, 1_000_000 / rows[index]);
+        // The rows that start together: the part's depth on the volume, which divides its rows, and one on
+        // the wire.
+        let batch = if wire { 1 } else { depth };
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
         ));
         for k in 0..rows[index] {
-            let start = begin_us + k * gap;
+            let start = begin_us + k / batch * batch * gap;
             let class = classes[usize::try_from(k).expect("a row's place") % classes.len()];
             text.push_str(&format!(
                 "[{start},{start},{},\"{}\",{class},\"ok\"]\n",
-                start + gap / 2,
+                start + batch * gap / 2,
                 ops[index / 2]
             ));
         }
