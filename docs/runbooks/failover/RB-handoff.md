@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -47,8 +47,11 @@
   `E + 2`, and the bump's from then on. The planner dates a former owner against that survey also where the
   shard's exposure clock stood open ahead of the transfer. The transfer is a change of the record's owner that
   the loop counts (MOVE-BOUND in `failover/zone_loop/plan.rs`): until a survey reads the target's served tenure,
-  or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard, and names
-  it only where no such host has room.
+  or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard. It names
+  the former owner where no such host has room. It names it also where a hold, the silent share or the full
+  start window of the tick stops the new attach of the host that rank gives and admits the former owner, whose
+  attach is live or, under the share or the window, whose start the window already holds (`chooses` in
+  `Zone::admit`).
   So a former
   owner whose agent sealed a report since the record's last change of owner or attempt is counted on the
   first survey that reads that change where the loop accepts the
@@ -671,10 +674,17 @@
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
   `planned` does not give condition 2. If the action or its retry stays unverified past `{wave_progress_us}` from its admission, escalate as for the takeover without waiting for `progress-unverified`.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** a second handoff once enrollment names the former owner standby. A second handoff
-  ahead of a served tenure of the target is the shard's second counted change: the loop then names no standby for
-  it for 3,600 s and its row reads `MoveBound` (`moved-unserved` in
-  [RB-route-standby-capacity](RB-route-standby-capacity.md)).
+- **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
+  and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,
+  or 3,600 s pass, the planner ranks the former owner behind every host that did not own the shard, so the
+  standby it names is another host wherever one has room. The gate refuses a handoff beside an unreleased action
+  on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
+  withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
+  handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
+  the two, is the shard's second counted change: the loop then names no standby for the shard's standby need
+  and its row reads `MoveBound`, until a survey reads a served tenure or 3,600 s pass behind that handoff,
+  whichever comes first (`moved-unserved` in [RB-route-standby-capacity](RB-route-standby-capacity.md)). A loop
+  that started between the two handoffs holds no count of the first.
 - **Evidence:** four records, kept apart: the current owner and tenure, as the shard record names them; the
   service on that owner, as this step's Action reads the target's entry; the disposition of the gate's handoff
   slot, held while the gate's action list shows the action, or its retry under the derived id (step 3),
