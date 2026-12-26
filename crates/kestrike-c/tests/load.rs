@@ -13,14 +13,14 @@
 //! the probe's count of its map and for the helper's reading of Cargo's
 //! artifact messages, and shows that each then fails.
 //!
-//! Three cases hold what a load does to the signals of its process, which
-//! is nothing: the native layer sets its SIGBUS action when a controller
-//! registers its first error handler, and no program here constructs one.
-//! The probe of either kind lists no signal with a handler behind the
-//! load, ends by SIGBUS on a bus fault of its own, as it would without the
-//! library, and runs the SIGBUS handler it set ahead of a `dlopen`. That
-//! last probe also lists SIGBUS as handled, so the listing reads a handler
-//! where one stands.
+//! Two cases hold what a load does to the signals of its process: it gives
+//! none a handler. The native layer sets its SIGBUS handler when a
+//! controller registers its first error handler, and no program here
+//! constructs one. The probe of either kind lists no signal with a handler
+//! behind the load and ends by SIGBUS on a bus fault of its own, as it
+//! would without the library, and a probe that set a SIGBUS handler ahead
+//! of its `dlopen` lists that signal and runs its handler on the fault, so
+//! the listing reads a handler where one stands.
 //!
 //! The cases run where the cache crate links the native layer, on 64-bit
 //! Linux, and need the native install, `cc`, `readelf` and `nm`. They have no
@@ -80,8 +80,8 @@ const OPENED: (&str, &[&str]) = ("probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]);
 const SIGBUS: i32 = 7;
 
 /// How a probe's run ended: its exit code, or the number of the signal that
-/// ended it, and what it printed.
-type Ended = (Option<i32>, Option<i32>, String);
+/// ended it, and what it printed on standard output and on standard error.
+type Ended = (Option<i32>, Option<i32>, String, String);
 
 /// The compiler with the probe's common words and its source.
 fn compiler() -> Command {
@@ -105,8 +105,13 @@ fn ended(library: &Path, kind: (&str, &[&str]), act: &str) -> Ended {
     shipped::built(library, "load", name, &mut compiler(), words, |binary| {
         let run = Command::new(binary).arg(act).env_clear().output();
         let run = run.expect("the probe starts");
-        let printed = String::from_utf8_lossy(&run.stdout).into_owned();
-        (run.status.code(), run.status.signal(), printed)
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            run.status.code(),
+            run.status.signal(),
+            text(&run.stdout),
+            text(&run.stderr),
+        )
     })
 }
 
@@ -183,30 +188,18 @@ mod library {
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// Behind a load of either kind no signal's action is a handler. A
-    /// library whose load sets the native layer's SIGBUS handler lists that
-    /// signal's number here.
+    /// Behind a load of either kind no signal's action is a handler, and a
+    /// bus fault of the program's own ends it by SIGBUS, as it ends the
+    /// same program without the library. A library whose load sets the
+    /// native layer's SIGBUS handler lists that signal's number, and under
+    /// a handler that returns from the fault the read is tried again
+    /// without end and the probe ends by its alarm.
     #[test]
-    fn a_load_of_either_kind_gives_no_signal_a_handler() {
+    fn behind_a_load_of_either_kind_no_signal_has_a_handler_and_a_bus_fault_ends_by_sigbus() {
         let library = shipped::library();
-        for kind in [LINKED, OPENED] {
-            let listed = ended(library, kind, "signals");
-            assert_eq!(listed, (Some(0), None, "caught -\n".to_owned()), "{kind:?}");
-        }
-    }
-
-    /// A program that holds the library, loaded either way, ends by SIGBUS
-    /// on a bus fault of its own and prints nothing, as the same program
-    /// does without the library. Under a handler that the load set and that
-    /// returns from the fault, the read is tried again without end and the
-    /// probe ends by its alarm.
-    #[test]
-    fn a_bus_fault_of_the_program_s_own_ends_it_by_sigbus_behind_a_load_of_either_kind() {
-        let library = shipped::library();
-        for kind in [LINKED, OPENED] {
-            let faulted = ended(library, kind, "fault");
-            assert_eq!(faulted, (None, Some(SIGBUS), String::new()), "{kind:?}");
-        }
+        let faulted = [LINKED, OPENED].map(|kind| ended(library, kind, "fault"));
+        let ended_by_sigbus = || (None, Some(SIGBUS), "caught -\n".to_owned(), String::new());
+        assert_eq!(faulted, [ended_by_sigbus(), ended_by_sigbus()]);
     }
 
     /// The SIGBUS handler that a program set ahead of its `dlopen` of the
@@ -218,7 +211,7 @@ mod library {
     fn a_sigbus_handler_set_ahead_of_the_load_runs_on_the_program_s_fault() {
         let handled = ended(shipped::library(), OPENED, "handled");
         let printed = format!("caught {SIGBUS}\nown\n");
-        assert_eq!(handled, (Some(0), None, printed));
+        assert_eq!(handled, (Some(0), None, printed, String::new()));
     }
 
     /// Five checks fail on their planted defects. The symbol listing of the

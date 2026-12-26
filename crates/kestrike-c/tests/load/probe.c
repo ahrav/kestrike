@@ -13,23 +13,22 @@
  * finds it by the executable's run path. A failed load, lookup or read of
  * the map prints its reason on standard error and exits 1.
  *
- * With one argument the probe prints neither line and does this behind the
- * load instead:
+ * With one argument the probe prints neither line. Behind the load it
+ * prints `caught` and the number of each signal whose action is a handler,
+ * in rising order, or `caught -` where none is, and then reads a page
+ * mapped behind the end of an empty file, which is a bus fault of the
+ * program's own:
  *
- *   signals  prints `caught` and the number of each signal whose action is
- *            a handler, in rising order, or `caught -` where none is;
- *   fault    reads a page mapped behind the end of an empty file, which is a
- *            bus fault of the program's own;
- *   handled  sets a SIGBUS handler of its own ahead of the dlopen, prints
- *            the `caught` line behind the load and takes the same fault; the
- *            handler writes `own` and exits 0. In a probe linked against the
- *            library the load stands ahead of `main`, and the handler is set
- *            behind it.
+ *   fault    does that and no more;
+ *   handled  first sets a SIGBUS handler of its own, ahead of the dlopen,
+ *            which writes `own` and exits 0. In a probe linked against the
+ *            library the load stands ahead of `main`, and the handler is
+ *            set behind it.
  *
- * A read that returns from its fault prints `returned`. The probe arms an
- * alarm of five seconds ahead of the fault, so a fault that repeats without
- * end ends the probe by SIGALRM, and sets its limit on a core file to 0, so
- * an end by SIGBUS writes none. An argument of another form exits 1.
+ * The probe arms an alarm of five seconds ahead of the fault, so a fault
+ * that repeats without end ends the probe by SIGALRM, and sets its limit
+ * on a core file to 0, so an end by SIGBUS writes none. A read that returns
+ * from its fault exits 0, and an argument of another form exits 1.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -138,11 +137,12 @@ static int mapped(void)
 int main(int argc, char **argv)
 {
 	const char *mode = argc > 1 ? argv[1] : "";
+	int handled = strcmp(mode, "handled") == 0;
 	struct sigaction action = {.sa_handler = own};
 	uint32_t version;
 	int count;
 
-	if (strcmp(mode, "handled") == 0 && sigaction(SIGBUS, &action, NULL) != 0) {
+	if (handled && sigaction(SIGBUS, &action, NULL) != 0) {
 		fprintf(stderr, "probe: the SIGBUS handler could not be set\n");
 		return 1;
 	}
@@ -163,18 +163,12 @@ int main(int argc, char **argv)
 #else
 	version = kestrike_version();
 #endif
-	if (strcmp(mode, "signals") == 0 || strcmp(mode, "handled") == 0) {
+	if (handled || strcmp(mode, "fault") == 0) {
 		caught();
-	}
-	if (strcmp(mode, "fault") == 0 || strcmp(mode, "handled") == 0) {
 		if (!fault()) {
 			fprintf(stderr, "probe: the fault could not be set up\n");
 			return 1;
 		}
-		printf("returned\n");
-		return 0;
-	}
-	if (strcmp(mode, "signals") == 0) {
 		return 0;
 	}
 	if (mode[0] != '\0') {
