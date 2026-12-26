@@ -155,7 +155,7 @@ abandoned action is accounted for.
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
   for no such proof: `observed_us` at or above the `until_us` of the authorization the gate holds, in a document
-  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and has installed no `Start` or `Rollback` of it since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no such install behind it proves the end. The gate
+  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and on which no command has installed an authorization since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no install behind it, of any release or color, proves the end. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. An unreleased handoff that resumed
   in place masks it too while it waits for its one retry: `Gate::advance` runs `Gate::retry` ahead of its
@@ -325,7 +325,7 @@ abandoned action is accounted for.
   and no entry of the owner for the action's shard at that tenure naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
   `failover/zone_loop/deploy.rs`). `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the
   phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a
-  `Refused` decision releases nothing and starts no bound. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`), and so does a rebuild that takes a handover read ahead of that `Abandon`: the action returns to step 2 for a new `Abandon`, and its copies can leave
+  `Refused` decision releases nothing and starts no bound. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`), and so does a rebuild that takes a handover read ahead of that `Abandon` and leaves the action's row unreleased, which the rebuild of a record from a reopen's rebuild wait under a log that leaves the action out does not ([RB-wave](RB-wave.md) step 3): the action returns to step 2 for a new `Abandon`, and its copies can leave
   again, a restored first copy that waits behind a hold among them. The bound therefore starts at the tick
   whose decision of the `Abandon` reads `Accepted` on the last gate that held the action unreleased, and only
   once the controller's log holds the action no longer and its record holds a handover read behind that `Abandon` (`ZoneLoop::handover`), so that no rebuild can restore it. That tick is a

@@ -133,6 +133,33 @@ fn an_abandoned_action_stays_in_the_flight_until_a_tick_reads_an_end_of_its_requ
 }
 
 #[test]
+fn a_record_that_names_another_shard_than_the_fact_that_holds_it_ends_no_abandoned_action() {
+    let (mut gate, mut world, action) = abandoned_handoff();
+    record_under_another_owner(&mut world, &action);
+    world.later(20);
+    let foreign = ShardRecord {
+        shard: shard(4),
+        ..world.records[&action.shard.0]
+    };
+    let again = handoff(&world, 1, 8);
+    let mut observation = world.observation();
+    let fact = (observation.shards.iter_mut()).find(|fact| fact.shard == action.shard.0);
+    fact.unwrap().record = Some(&foreign);
+    let held = gate.tick(&observation, vec![again]);
+    let flight = gate.flight(&observation);
+    let hosts: Vec<u64> = flight.hosts.iter().map(|host| host.get()).collect();
+    assert_eq!(held.abandoned, [action]);
+    assert_eq!((hosts, flight.transfers), (vec![1], 1));
+    assert_eq!(held.decisions, [Decision::Refused(Reason::Moved)]);
+    assert_eq!(gate.halt(), None);
+
+    world.later(20);
+    let freed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(freed.abandoned, []);
+    assert_eq!(flying(&gate, &mut world), (vec![], 0));
+}
+
+#[test]
 fn a_reading_short_of_an_end_keeps_an_abandoned_action_in_the_flight() {
     let short: [(&str, Written); 10] = [
         ("the owner recovering", owner_recovering_past_the_tenure),

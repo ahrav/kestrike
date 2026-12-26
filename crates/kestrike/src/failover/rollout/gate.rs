@@ -193,7 +193,6 @@ pub struct Wave {
 
 /// The controller's authorization of one wave toward one target digest, valid while the gate's clock reads below
 /// `until_us`. The controller mints `until_us` on the clock of the gate that evaluates it.
-/// `Gate::start_head` installs an authorization only if `until_us` is at most the gate's clock plus `authorization_us`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Authorization {
     pub wave: Wave,
@@ -922,6 +921,19 @@ impl<'a> Observation<'a> {
         at.ok().map(|at| &self.shards[at])
     }
 
+    fn keyed(&self) -> Cow<'_, Self> {
+        let foreign =
+            |fact: &ShardFact<'_>| (fact.record).is_some_and(|record| record.shard != fact.shard);
+        if !self.shards.iter().any(foreign) {
+            return Cow::Borrowed(self);
+        }
+        let mut view = self.clone();
+        for fact in view.shards.iter_mut().filter(|fact| foreign(fact)) {
+            fact.record = None;
+        }
+        Cow::Owned(view)
+    }
+
     fn records(&self) -> impl Iterator<Item = &'a ShardRecord> + '_ {
         self.shards.iter().filter_map(|fact| fact.record)
     }
@@ -1241,7 +1253,7 @@ struct Marks {
 impl Marks {
     fn of(&self, release: u64, color: Color) -> Option<u64> {
         let listed = (self.listed.iter()).find(|(pair, _)| *pair == (release, color));
-        listed.map(|&(_, mark)| mark).or(self.floor)
+        listed.map(|&(_, mark)| mark)
     }
 
     fn raise(&mut self, release: u64, color: Color, until_us: u64) {
@@ -1994,12 +2006,28 @@ impl Gate {
             }
         }
         let held = self.actions.len();
-        let returned: BTreeSet<Host> = (actions[..held].iter())
-            .filter(|row| row.progress == Progress::Unverified && row.rebooted)
-            .map(|row| row.action.host)
-            .collect();
-        for row in &mut actions[held..] {
-            row.rebooted |= target(&row.action).is_none() && returned.contains(&row.action.host);
+        if actions[held..]
+            .iter()
+            .any(|row| target(&row.action).is_none())
+        {
+            let marked = |rows: &[Admitted]| -> Vec<Action> {
+                let marked = (rows.iter())
+                    .filter(|row| row.progress == Progress::Unverified && row.rebooted);
+                marked.map(|row| row.action).collect()
+            };
+            let returned: BTreeSet<Host> =
+                (marked(&actions[..held]).iter().map(|action| action.host)).collect();
+            let booted: BTreeSet<(Host, [u8; 16])> = (marked(&self.actions).iter())
+                .filter_map(|action| Some((action.host, action.seen?.0)))
+                .collect();
+            for row in &mut actions[held..] {
+                let host = row.action.host;
+                let boot = row
+                    .action
+                    .seen
+                    .is_some_and(|(boot, _)| booted.contains(&(host, boot)));
+                row.rebooted |= target(&row.action).is_none() && (returned.contains(&host) || boot);
+            }
         }
         if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
             return Err(RebuildError::Length);
@@ -2055,6 +2083,7 @@ impl Gate {
     }
 
     pub fn unwritten(&self, action: &Action, observation: &Observation<'_>) -> Option<Shard> {
+        let observation = &*observation.keyed();
         let ActionKind::Restart { release, digest } = action.kind else {
             return None;
         };
@@ -2154,6 +2183,7 @@ impl Gate {
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
+        let observation = &*observation.keyed();
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
@@ -2387,7 +2417,7 @@ impl Gate {
                 Command::Removed { shard, directory } => {
                     (self.removed(shard, directory, observation), None)
                 }
-                command => match self.replayed(&command, observation) {
+                command => match self.acknowledged(&command, observation) {
                     Some(decision) => (decision, receipt(&command, decision)),
                     _ => (Decision::Refused(Reason::Inventory), None),
                 },
@@ -2427,6 +2457,23 @@ impl Gate {
     /// The decision of a command that repeats one the gate holds, and changes no state: one rule for every tick,
     /// which [`Gate::command`] asks first and a refused tick asks alone (KEPT). `None` for a command that would
     /// change the gate. Each of the two marks a `Handoff` answered `Admitted` here a receipt ([`receipt`]).
+    fn acknowledged(
+        &mut self,
+        command: &Command,
+        observation: &Observation<'_>,
+    ) -> Option<Decision> {
+        let decision = self.replayed(command, observation)?;
+        if let Command::Rollback {
+            release,
+            authorization,
+        } = command
+        {
+            let color = authorization.wave.color;
+            self.marks.raise(release.id, color, authorization.until_us);
+        }
+        Some(decision)
+    }
+
     fn replayed(&self, command: &Command, observation: &Observation<'_>) -> Option<Decision> {
         let installed = |release: &Release, authorization: &Authorization, rollback: bool| {
             let head = self.start_head(release, authorization, observation, rollback);
@@ -3048,7 +3095,7 @@ impl Gate {
         observation: &Observation<'_>,
         out: &mut Vec<Action>,
     ) -> (Decision, Option<Detail>) {
-        if let Some(decision) = self.replayed(&command, observation) {
+        if let Some(decision) = self.acknowledged(&command, observation) {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation);
@@ -3420,8 +3467,9 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        let mark = self.marks.of(release.id, wave.color);
-        let below = rollback && mark.is_some_and(|mark| authorization.until_us <= mark);
+        let under = |mark: Option<u64>| mark.is_some_and(|mark| authorization.until_us <= mark);
+        let decided = rollback && under(self.marks.of(release.id, wave.color));
+        let below = decided || (rollback && under(self.marks.floor));
         // `Start` checks for a copy against the held `until_us` only while the wave stays live.
         let copied = (self.wave.as_ref()).is_some_and(|started| {
             let live = !started.lapsed && authorization.until_us <= started.authorization.until_us;
@@ -3429,7 +3477,7 @@ impl Gate {
                 started.release == *release && started.authorization.wave == authorization.wave;
             named
                 && match rollback {
-                    true => below,
+                    true => decided,
                     false => live,
                 }
         });
@@ -3642,7 +3690,7 @@ impl Gate {
     /// both bounds of its kept baselines on the last tick and on `observation` (KEPT), not held
     /// by a zone input, the record still stands at the admitted tenure (a transfer's still naming its target as
     /// standby), a restart's release is installed under a current authorization with the restart's own host and
-    /// every zone host that holds no unreleased restart reporting its build, and the admission checks pass against
+    /// every nonexempt zone host ([`Gate::unknown_build`]) reporting its build, and the admission checks pass against
     /// the flight and the gate's other actions. The action's own slot counts for none of these checks, so its host
     /// reports its build as it did at the admission. The deploy phase sends a first copy, a resend and a
     /// rebuilt row only while this holds, so a request reaches its owner under the evidence a fresh admission needs;
@@ -3668,6 +3716,7 @@ impl Gate {
         id: ExitOperation,
         observation: &Observation<'_>,
     ) -> Result<(), Reason> {
+        let observation = &*observation.keyed();
         let action = (self.unreleased())
             .find(|action| action.id == id)
             .copied()
@@ -4203,6 +4252,7 @@ impl Gate {
     /// reported exit in progress the gate did not admit.
     /// Flight counts the host of each action in [`Gate::abandoned`] and counts the action as a transfer if it is one.
     pub fn flight(&self, observation: &Observation<'_>) -> Flight {
+        let observation = &*observation.keyed();
         self.flight_without(observation, None)
     }
 
@@ -4949,7 +4999,7 @@ fn identity(
 
 /// The identity of retry `retry` of the action `parent`, in a hash domain of its own, so retries of distinct actions
 /// differ and no retry equals a wave action's identity.
-fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
+pub(super) fn retry_identity(parent: ExitOperation, retry: u8) -> ExitOperation {
     let mut hash = Sha256::new();
     hash.update(b"ebs-deploy-rty01");
     hash.update(parent.bytes());
