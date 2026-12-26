@@ -37,7 +37,7 @@
 //!
 //! | Text | Accepted | Refused |
 //! |---|---|---|
-//! | the set | `rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`, and each `*.conf` of `rt_protos.d` and `rt_tables.d` there; an absent file or directory | an entry that is no regular file; one that cannot be read; more than 64 `*.conf` files in one drop-in directory |
+//! | the set | `rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`, and each `*.conf` of `rt_protos.d` and `rt_tables.d` there; an absent file or directory | an entry that is no regular file; one that cannot be read, a link whose target is gone and a listed drop-in file that does not open among them; more than 64 `*.conf` files in one drop-in directory |
 //! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` reads in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
 //! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#`; each behind leading spaces and tabs or none | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name, and ends its read of a file at a line in which it reads no number and name |
 //! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | every other first word, a sign and a number out of range among them, for the safe side: `ip` passes over a line with a negative number and reads on, reads a `+` as part of the number, and takes 256 one place past its table of 256; this reader refuses a greater number whatever `ip` makes of it |
@@ -108,15 +108,21 @@ pub(crate) fn check(host: &Host) -> Result<(), NamesRefusal> {
         // Each name of the kind with its value, across the three directories.
         let mut names = BTreeMap::new();
         for directory in DIRECTORIES.map(Path::new) {
-            judge(host, &directory.join(file), kind, &mut names)?;
+            judge(host, &directory.join(file), false, kind, &mut names)?;
             if drop_ins {
                 for conf in conf_files(host, &directory.join(format!("{file}.d")))? {
-                    judge(host, &conf, kind, &mut names)?;
+                    judge(host, &conf, true, kind, &mut names)?;
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Whether no entry stands at `path`, a link included: a link whose target is gone stands and cannot be read.
+fn absent(host: &Host, path: &Path) -> bool {
+    let entry = std::fs::symlink_metadata(host.under_root(path));
+    matches!(entry, Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
 /// The `*.conf` files of the drop-in directory `directory`, by name, and none for an absent directory.
@@ -127,7 +133,9 @@ fn conf_files(host: &Host, directory: &Path) -> Result<Vec<PathBuf>, NamesRefusa
         row,
     };
     let listing = match std::fs::read_dir(host.under_root(directory)) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound && absent(host, directory) => {
+            return Ok(Vec::new());
+        }
         listing => listing.map_err(|_| refused("an entry that cannot be read"))?,
     };
     let mut files = Vec::new();
@@ -144,11 +152,13 @@ fn conf_files(host: &Host, directory: &Path) -> Result<Vec<PathBuf>, NamesRefusa
     Ok(files)
 }
 
-/// Judges the names file at `path` of `kind`, an absent file as holding no line, and adds each of its names to
-/// `names`, the names of the kind's files judged ahead of it.
+/// Judges the names file at `path` of `kind` and adds each of its names to `names`, the names of the kind's
+/// files judged ahead of it. An absent file holds no line, unless it is `listed`: an entry that a drop-in
+/// directory's listing returned must open.
 fn judge(
     host: &Host,
     path: &Path,
+    listed: bool,
     (file, _, most, built_in): Kind,
     names: &mut BTreeMap<Vec<u8>, u32>,
 ) -> Result<(), NamesRefusal> {
@@ -158,7 +168,9 @@ fn judge(
         row,
     };
     let bytes = match Host::regular(&host.under_root(path)) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound && !listed && absent(host, path) => {
+            return Ok(());
+        }
         Err(error) if error.kind() == ErrorKind::InvalidInput => {
             return Err(refused(0, "an entry that is no regular file"));
         }
