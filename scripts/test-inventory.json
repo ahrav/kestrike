@@ -7374,6 +7374,7 @@
             "storage::volume::warm::suffix_sim_tests::the_close_drain_records_no_removal",
             "storage::volume::warm::suffix_sim_tests::the_damaged_invalidate_block_history_and_its_sibling_hold_under_the_pinned_roots",
             "storage::volume::warm::suffix_sim_tests::the_damaged_remove_block_history_and_its_sibling_hold_under_their_pinned_roots",
+            "storage::volume::warm::suffix_sim_tests::the_judgment_of_the_damaged_invalidate_block_history_rejects_the_omitted_count_of_the_other_arm",
             "storage::volume::warm::suffix_sim_tests::the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex",
             "storage::volume::warm::tests::a_block_of_the_other_encoding_refuses_behind_the_guard_s_refusal_and_an_unread_block",
             "storage::volume::warm::tests::a_budget_one_byte_short_of_the_warm_bytes_refuses_memory",
