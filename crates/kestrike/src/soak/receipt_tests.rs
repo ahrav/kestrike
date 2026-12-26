@@ -2521,25 +2521,35 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
     let link = outside.join("receipt");
+    let ordinary = outside.join("absent");
+    let targets = (reserved_names().into_iter())
+        .map(|name| (state.join(&name), name))
+        .chain([(ordinary.clone(), "a name beside the link".to_owned())]);
     let mut results = Vec::new();
-    for name in reserved_names() {
-        std::os::unix::fs::symlink(state.join(&name), &link).unwrap();
-        let refusal = open(&link, &state).err();
+    for (target, name) in targets {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (refusal, stages) = staging(|| open(&link, &state).err());
         let entries = records(&state);
+        let absent = lookup(&target);
         let still_link = fs::symlink_metadata(&link).map(|entry| entry.file_type().is_symlink());
         still_link.is_ok().then(|| fs::remove_file(&link).unwrap());
-        results.push((name, refusal, entries, still_link.ok()));
+        results.push((name, refusal, stages, entries, absent, still_link.ok()));
     }
+    let _ = fs::remove_file(&ordinary);
     fs::remove_dir(&outside).unwrap();
     remove(&state);
     let expected = cannot(&link, libc::EEXIST);
-    for (name, refusal, entries, still_link) in results {
+    for (name, refusal, stages, entries, absent, still_link) in results {
         assert_eq!(
-            refusal,
-            Some(expected.clone()),
-            "a receipt at a dangling link to the absent name {name} is refused"
+            (refusal, stages),
+            (Some(expected.clone()), 0),
+            "a receipt at a dangling link to the absent name {name}: (the refusal, the files the open staged)"
         );
-        assert_eq!(entries, 0, "{name}: the link's target stays absent");
+        assert_eq!(
+            (entries, absent),
+            (0, Some(std::io::ErrorKind::NotFound)),
+            "{name}: (the state directory's records, the lookup of the link's target)"
+        );
         assert_eq!(still_link, Some(true), "{name}: the link is still a link");
     }
 }
@@ -3704,6 +3714,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3711,6 +3722,9 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // The writer reports a write before it closes its descriptor, and a forked child can hold a copy for longer.
+            // The unlock releases the lock for every copy, so the next open can take it.
+            lock.unlock().unwrap();
             (
                 flags,
                 (behind_open, empty, behind_empty),
