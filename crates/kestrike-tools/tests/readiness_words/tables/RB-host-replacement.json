@@ -503,7 +503,7 @@
   {"case": "a_committed_host_change_counts_its_debt_hold_from_the_running_reconcilers_start",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"row": "Revision"}],
-   "equals": "62"},
+   "equals": "63"},
   {"case": "a_committed_host_change_counts_its_documents_only_under_the_invocation_recorded_at_the_first",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"section": "## The capacity proof of step 4"}, {"after": " 9. has headroom in a fresh report"}],
