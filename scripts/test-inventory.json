@@ -2368,6 +2368,8 @@
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_entry_that_ends_between_a_survey_s_reads_waits_from_the_survey_that_finds_it_ended",
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_whose_instance_an_attempt_detached_takes_no_role_ahead_of_the_settle_behind_it",
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_designation_waits_where_the_receipt_moved_behind_the_survey_that_planned_it",
+            "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::no_attach_entry_goes_out_on_the_survey_that_sees_an_attempt_s_end",
+            "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_request",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached",
             "host::lane::tests::a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits_its_flip",
