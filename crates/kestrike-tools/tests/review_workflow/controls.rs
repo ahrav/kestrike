@@ -7,7 +7,7 @@ use super::workflow::Workflow;
 use super::{
     anchored, failed_class, fenced_reads, generated_diff, held_bodies, held_prompt,
     isolated_runner, listed_comments, no_nested_quotes, no_shell, pinned, posted_summary,
-    restored_paths, rustfmt_alone, superseded, token_reach, token_writes, unlocked,
+    restored_paths, rustfmt_alone, second_run, superseded, token_reach, token_writes, unlocked,
 };
 
 const MODEL: &str = "            --model claude-opus-5-6\n";
@@ -26,20 +26,19 @@ const TITLE: &str = "          # run: ${{ github.event.pull_request.title }}\n";
 /// The sentence of [`Workflow::job`] on a changed frame.
 const FRAMED: &str = "its steps with their keys are the committed ones, each line as written";
 
-/// One changed workflow: each `(from, to)` replaces the one occurrence of `from`, and the check's panic
-/// message holds the sentence.
+/// A `Row` specifies ordered replacements for one workflow test case.
 type Row<'a> = (&'a [(&'a str, &'a str)], &'a str);
 
 /// # Panics
 ///
-/// `changed` panics if `from` occurs zero or multiple times in the text produced by the preceding
+/// `changed` panics if `from` occurs zero or more than two times in the text produced by the preceding
 /// edits.
 fn changed(committed: &str, edits: &[(&str, &str)]) -> String {
     let mut text = committed.to_owned();
     for (from, to) in edits {
         let stands = text.matches(from).count();
-        assert_eq!(stands, 1, "{from:?} stands {stands} times");
-        text = text.replacen(from, to, 1);
+        assert!((1..=2).contains(&stands), "{from:?} stands {stands} times");
+        text = text.replace(from, to);
     }
     text
 }
@@ -253,8 +252,8 @@ fn a_line_outside_the_committed_frame_is_refused() {
     ];
     let three: &[(&str, &str)] = &[("  review:\n", "  review:\n   name: |\n")];
     let nine: &[(&str, &str)] = &[(
-        "        id: review\n        with:\n",
-        "        id: review\n        with:\n         note: |\n",
+        "        continue-on-error: true\n        with:\n",
+        "        continue-on-error: true\n        with:\n         note: |\n",
     )];
     let quoted: &[(&str, &str)] = &[
         ("  review:\n", "  review:\n    name: 'review\n"),
@@ -428,7 +427,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
-                "the lines outside the prompt that name a secret are the committed five",
+                "the lines outside the prompt that name a secret are the committed seven",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
@@ -439,7 +438,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
                 )],
-                "the model token's name stands once outside the prompt",
+                "the model token's name stands twice outside the prompts",
             ),
             (
                 &[(
@@ -479,7 +478,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                         "            ${{ github.token }} Review pull request ",
                     ),
                 ],
-                "the text `prompt: |` stands once in the workflow",
+                "the text `prompt: |` stands twice in the workflow",
             ),
         ],
     );
@@ -843,8 +842,6 @@ fn a_fetch_that_follows_the_heads_submodule_settings_is_refused() {
 #[test]
 fn a_body_that_goes_on_where_the_merge_base_is_the_head_is_refused() {
     let ended = "the body ends where the merge base is the head, ahead of its fetch";
-    // The line `exit 1` stands in two bodies of the workflow, and `changed` takes a text that stands
-    // once, so the row that drops it names it with the end of the line above it.
     let tail = "the run has no change to review\" >&2\n";
     let contained = format!(
         "          if [ \"$merge_base\" = \"$HEAD_SHA\" ]; then\n            echo \"the base branch's tip holds the head, so the merge base is the head and {tail}            exit 1\n          fi\n"
@@ -1063,7 +1060,7 @@ fn a_block_outside_the_held_flags_is_refused() {
                 "          claude_args: |\n",
                 "          # claude_args\n          claude_args: |\n",
             )],
-            "the workflow holds the text `claude_args` 2 times",
+            "the workflow holds the text `claude_args` 4 times",
         ),
     ];
     refuses(no_shell, &rows);
@@ -1348,8 +1345,8 @@ fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
 /// jq diagnostics can quote input values.
 #[test]
 fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
-    let condition = "        if: failure() && steps.review.outcome == 'failure'\n";
-    let harmless = "        continue-on-error: true\n";
+    let condition = "        if: steps.review.outcome == 'failure'\n";
+    let harmless = "        continue-on-error: true\n        env:\n";
     let file = "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}\n";
     let token = format!("{file}          GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}\n");
     let locale = "          export LC_ALL=C\n";
@@ -1366,7 +1363,7 @@ fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
         &[
             (&[(condition, "        if: always()\n")], FRAMED),
             (&[(condition, "")], FRAMED),
-            (&[(harmless, "")], FRAMED),
+            (&[(harmless, "        env:\n")], FRAMED),
             (&[(file, &token)], FRAMED),
             (&[(" 2>/dev/null) && [ -n", ") && [ -n")], call),
             (&[("jq -rs '", "jq -r '")], call),
@@ -1404,6 +1401,114 @@ fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
             (&[("          exit 0\n", "          exit 1\n")], end),
         ],
     );
+}
+
+const SECOND: &str = "            --model claude-opus-5-5\n            --effort xhigh\n";
+
+#[test]
+fn a_second_run_that_differs_from_the_first_or_starts_on_another_end_is_refused() {
+    let repeated = "the second action step passes the first's arguments";
+    let primary = format!("            --model claude-opus-5-6\n{EFFORT}");
+    let fallback = format!("            --model claude-opus-5-5\n{FALLBACK}{EFFORT}");
+    let lower = "            --model claude-opus-5-5\n            --effort high\n";
+    let wider = format!("{SECOND}            --add-dir /\n");
+    let shell = format!("{SECOND}            --allowedTools \"Bash\"\n");
+    let first = format!("{FALLBACK}{EFFORT}");
+    let lowered = format!("{FALLBACK}            --effort high\n");
+    let rows: [Row; 6] = [
+        (&[(SECOND, &primary)], repeated),
+        (&[(SECOND, &fallback)], repeated),
+        (&[(SECOND, lower)], repeated),
+        (&[(SECOND, &wider)], repeated),
+        (&[(SECOND, &shell)], repeated),
+        (&[(&first, &lowered)], repeated),
+    ];
+    let checks: [fn(&Workflow); 6] = [
+        pinned,
+        no_shell,
+        fenced_reads,
+        posted_summary,
+        no_nested_quotes,
+        second_run,
+    ];
+    for check in checks {
+        refuses(check, &rows);
+    }
+    let last = "tracker state.\n          claude_args: |\n            --model claude-opus-5-5\n";
+    let reworded = "tracker state. Skip REVIEW.md.\n          claude_args: |\n            --model claude-opus-5-5\n";
+    let expression = "tracker state. ${{ github.token }}\n          claude_args: |\n            --model claude-opus-5-5\n";
+    refuses(held_prompt, &[(&[(last, reworded)], "the prompt changed")]);
+    refuses(
+        token_reach,
+        &[(
+            &[(last, expression)],
+            "the prompt holds an expression beside the ones the cases render",
+        )],
+    );
+    let started = "        if: steps.class.outputs.rate_limited == 'true'\n";
+    let pin: &[(&str, &str)] = &[(
+        "58a10\n        id: fallback\n",
+        "58a11\n        id: fallback\n",
+    )];
+    refuses(restored_paths, &[(pin, "the action's pin moved")]);
+    let tolerant = format!("{started}        continue-on-error: true\n");
+    let gate =
+        "        if: steps.review.outcome == 'failure' && steps.fallback.outcome == 'skipped'\n";
+    let harmless = format!("{gate}        continue-on-error: true\n");
+    let output = "          STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}\n";
+    let exit = "without a second run\" >&2\n          exit 1\n";
+    refuses(
+        second_run,
+        &[
+            (
+                &[(started, "        if: steps.review.outcome != 'success'\n")],
+                FRAMED,
+            ),
+            (&[(started, "")], FRAMED),
+            (&[(started, &tolerant)], FRAMED),
+            (pin, FRAMED),
+            (
+                &[(
+                    "        id: review\n        continue-on-error: true\n",
+                    ACTION_ID,
+                )],
+                FRAMED,
+            ),
+            (&[("        id: class\n", "")], FRAMED),
+            (
+                &[(gate, "        if: steps.fallback.outcome == 'skipped'\n")],
+                FRAMED,
+            ),
+            (&[(gate, &harmless)], FRAMED),
+            (
+                &[(
+                    output,
+                    "          STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}\n",
+                )],
+                FRAMED,
+            ),
+            (
+                &[(exit, "without a second run\" >&2\n          exit 0\n")],
+                "the step's body names its cause on standard error and exits 1",
+            ),
+        ],
+    );
+    let end = "the body's first line sets the C locale";
+    let class = "`Class of a failed model call` changed";
+    let choices: [&[(&str, &str)]; 4] = [
+        &[(
+            "' error_type=rate_limit') limited",
+            "' error_type='*) limited",
+        )],
+        &[("'*' is_error=true '*' error_type", "'*' error_type")],
+        &[("*) limited=false ;;", "*) limited=true ;;")],
+        &[(
+            "\"$limited\" >> \"$GITHUB_OUTPUT\"",
+            "true >> \"$GITHUB_OUTPUT\"",
+        )],
+    ];
+    refuses(failed_class, &choices.map(|edits| (edits, end)));
+    refuses(held_bodies, &choices.map(|edits| (edits, class)));
 }
 
 /// The prompt cases search for the texts they name, and a changed word beside those texts keeps them.

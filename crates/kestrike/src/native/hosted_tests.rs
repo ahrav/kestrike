@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
@@ -26,7 +26,7 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
     self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
 };
-use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
+use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, mappings, written_with};
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
@@ -41,9 +41,15 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
+mod judged_directory;
+mod two_mounts;
+mod unread_causes;
+
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
+const INTERRUPTED: &str = "native::hosted_tests::a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
+const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
@@ -76,6 +82,7 @@ const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopp
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
 const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
+const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -322,6 +329,8 @@ struct Scene {
     readied: std::sync::atomic::AtomicBool,
     unwritable: bool,
     physical: bool,
+    /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
+    table: Option<Option<String>>,
 }
 
 impl Scene {
@@ -473,6 +482,7 @@ fn run_scene(
             process.script.seen.set(scene.seen);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
+            process.script.table.replace(scene.table.clone());
             scene.keep(process);
             Hooks::default()
         }
@@ -630,12 +640,101 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
 }
 
-/// Each value a word admits gives its own field: the largest batch, the
-/// 1 GiB page, a host that may run without an IOMMU, one millisecond for
-/// each of the two deadlines, the least value their words state, each pool
-/// kind by its name, the receive ring's bound from the packet receive pool
-/// wherever it stands among the pools and zero where the words name none,
-/// and the peers in the order given.
+fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
+    let mut words = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
+    let at = words.iter().position(|word| word == name).unwrap();
+    words[at + 1] = value.into();
+    parse(words)
+}
+
+#[test]
+fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_that_range() {
+    type Field = fn(&Start) -> Duration;
+    let fields: [(&str, Field); 2] = [
+        ("--recovery-ms", |start| start.recovery),
+        ("--teardown-ms", |start| start.teardown),
+    ];
+    for (name, field) in fields {
+        for outside in ["0", "1", "999", "86400001", "18446744073709551615"] {
+            assert_eq!(
+                parsed_with(name, outside),
+                Err(format!("{name} does not take \"{outside}\""))
+            );
+        }
+        for (inside, millis) in [("1000", 1_000), ("86400000", 86_400_000)] {
+            let Ok(Step::Start(Kind::Serve, start)) = parsed_with(name, inside) else {
+                panic!("{name} takes {inside}");
+            };
+            assert_eq!(
+                field(&start),
+                Duration::from_millis(millis),
+                "{name} {inside}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
+    let numbers = [
+        ("--shard", "7"),
+        ("--principal", "3089"),
+        ("--endpoint", "14745601"),
+        ("--slots", "1"),
+        ("--idle-sleep-us", "50000"),
+        ("--node", "0"),
+        ("--reserve", "2"),
+        ("--descriptors", "6"),
+        ("--batch", "4"),
+        ("--port", "7000"),
+        ("--engine-bytes", "16777216"),
+        ("--recovery-ms", "60000"),
+        ("--teardown-ms", "45000"),
+    ];
+    for (name, canonical) in numbers {
+        assert!(parsed_with(name, canonical).is_ok(), "{name} {canonical}");
+        for other in [format!("+{canonical}"), format!("0{canonical}")] {
+            assert_eq!(
+                parsed_with(name, &other),
+                Err(format!("{name} does not take \"{other}\""))
+            );
+        }
+    }
+    let Ok(Step::Start(_, start)) = parsed_with("--idle-sleep-us", "0") else {
+        panic!("--idle-sleep-us takes 0");
+    };
+    assert_eq!(start.idle_sleep_us, 0);
+    let parts = [
+        ("--pool", "read-response:+8x16384"),
+        ("--pool", "read-response:8x+16384"),
+        ("--pool", "read-response:08x16384"),
+        ("--pool", "read-response:8x016384"),
+        ("--peer", "10.0.2.7:+9000"),
+        ("--peer", "10.0.2.7:09000"),
+        ("--peer", "+10.0.2.7:9000"),
+        ("--peer", "010.0.2.7:9000"),
+    ];
+    for (name, other) in parts {
+        assert_eq!(
+            parsed_with(name, other),
+            Err(format!("{name} does not take \"{other}\""))
+        );
+    }
+    let request = |seed: &str, limit: &str| {
+        let words = ["fill", "--state", "/s", "--seed", seed, "--limit-ms", limit];
+        parse(words.map(OsString::from))
+    };
+    assert!(matches!(request("7", "1000"), Ok(Step::Ask { .. })));
+    for (seed, limit, named) in [
+        ("+7", "1000", "--seed does not take \"+7\""),
+        ("07", "1000", "--seed does not take \"07\""),
+        ("7", "+1000", "--limit-ms does not take \"+1000\""),
+        ("7", "01000", "--limit-ms does not take \"01000\""),
+    ] {
+        assert_eq!(request(seed, limit), Err(named.to_owned()));
+    }
+}
+
 #[test]
 fn each_admitted_value_of_a_word_gives_its_own_field() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -643,20 +742,20 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
         ("--batch", "65535"),
         ("--page", "1G"),
         ("--no-iommu", "allowed"),
-        ("--recovery-ms", "1"),
-        ("--teardown-ms", "1"),
+        ("--recovery-ms", "1000"),
+        ("--teardown-ms", "1000"),
     ];
     let (_, start) = start_with("serve", state, ROUTED, &changed);
     assert_eq!(start.batch, 65535);
     assert_eq!(start.page, HugepageSize::OneGiB);
     assert!(start.dma.allow_no_iommu);
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
-    assert_eq!(start.recovery, Duration::from_millis(1));
-    assert_eq!(start.teardown, Duration::from_millis(1));
+    assert_eq!(start.recovery, Duration::from_millis(1000));
+    assert_eq!(start.teardown, Duration::from_millis(1000));
     // The configuration a start launches with holds both deadlines as the words gave them.
     let dataplane = start.hosted(&credential()).dataplane;
-    assert_eq!(dataplane.recovery, Duration::from_millis(1));
-    assert_eq!(dataplane.teardown, Duration::from_millis(1));
+    assert_eq!(dataplane.recovery, Duration::from_millis(1000));
+    assert_eq!(dataplane.teardown, Duration::from_millis(1000));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
@@ -915,6 +1014,8 @@ struct Parked {
     creates: usize,
     /// Whether the start's ready step had been entered.
     readied: bool,
+    /// Whether SIGINT, SIGHUP and SIGQUIT each read ignored at the parking thread's last create step.
+    ignored: Option<bool>,
 }
 
 /// How a start ended that a rule may park.
@@ -963,10 +1064,18 @@ fn started_over(
         let scene = Arc::new(given);
         let (seen, parks) = (Arc::clone(&scene), told.clone());
         // The steps of each record's writer on this thread, the starter's, which makes the attempt at the end record.
+        let at_create = Rc::new(std::cell::Cell::new(None));
+        let read = Rc::clone(&at_create);
         let steps = Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
-            observe: Box::new(|_| {}),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Create {
+                    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+                    let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
+                    read.set(Some(ignored));
+                }
+            }),
         };
         SCRIPT.set(Some(steps));
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
@@ -979,6 +1088,7 @@ fn started_over(
                 notice: why.to_owned(),
                 creates: reached.iter().filter(|step| create(step)).count(),
                 readied: seen.readied.load(Ordering::SeqCst),
+                ignored: at_create.get(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1726,6 +1836,38 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
     });
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on() {
+    crate::exact_child::run(ARMED, DEADLINE, || {
+        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+            crate::exact_child::default_action(signal);
+        }
+        let state = scratch("armed");
+        let [(_, script, counts, _, _, _), ..] = unstopped();
+        let parked = parked_over(
+            Some(0),
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            script,
+            &counts,
+        );
+        assert!(parked.stood, "premise: the starter wrote its end record");
+        assert_eq!(
+            parked.ignored,
+            Some(true),
+            "the polling thread set the three signals ignored where it armed the hold, ahead of the \
+             starter's attempt at its end record"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
 /// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
 /// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
@@ -1909,30 +2051,40 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
     other.instance = "i-0fffffffffffffff0".into();
     let mut earlier = mappings(false);
     earlier.boot = "earlier".into();
-    for (step, stale) in [("serve", &other), ("start-fail", &earlier)] {
+    let rows = [
+        ("serve", &other, true),
+        ("start-fail", &earlier, false),
+        ("serve", &earlier, false),
+        ("start-fail", &other, true),
+    ];
+    for (step, stale, instance) in rows {
         let state = scratch("stale");
         let (kind, start) = start_of(step, &state, ROUTED);
         let two = [free(10), free(10)];
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
-        let typed = match step {
-            "serve" => "Inventory(\\\"instance\\\")",
-            _ => "Inventory(\\\"boot\\\")",
+        let typed = match instance {
+            true => "Inventory(\\\"instance\\\")",
+            false => "Inventory(\\\"boot\\\")",
         };
         let file = "/var/lib/kestrike/client/mappings";
         let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
-        let failed = match step {
-            "serve" => format!(
+        let failed = match instance {
+            true => format!(
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
-            _ => format!(
-                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
+            false => format!(
+                "the start failed: the mappings: \"{file}\": the boot identity the record names differs from the one this host reads now; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        let said = shown.said.first().expect("the failed start's line");
-        assert_eq!(said, &failed, "{step}");
+        let unmet = match step {
+            "serve" => "the start ended otherwise than at 0: ready went unreported",
+            _ => "the start ended otherwise than at 0: the start did not fail at its stations",
+        };
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{step}");
         for command in ["--release", "bind again"] {
+            let said = shown.said.concat();
             assert!(!said.contains(command), "{step}: {said}");
         }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
@@ -1945,6 +2097,45 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         assert_eq!(facts, expected, "{step}");
         let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
         assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_cannot_read_its_host_s_identities_says_which_reading_failed() {
+    let file = "/var/lib/kestrike/client/mappings";
+    let failed = format!(
+        "the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings \"{file}\" were held against no identity: Config(Mappings(\"\\\"{file}\\\": Inventory(\\\"host\\\")\"))"
+    );
+    let unmet = "the start ended otherwise than at 0: ready went unreported";
+    let tables = COVERS.map(|(_, cover)| Some(format!("{MOUNTS}{cover}")));
+    for table in tables.into_iter().chain([None]) {
+        let state = scratch("unidentified");
+        let (kind, start) = start_of("serve", &state, ROUTED);
+        let two = [free(10), free(10)];
+        let what = format!("{table:?}");
+        let scene = Arc::new(Scene {
+            table: Some(table),
+            ..Scene::default()
+        });
+        let planted = (None, None);
+        let held = held(&state);
+        let shown = run_scene(
+            &scene,
+            (kind, &start),
+            &held,
+            &mappings(false),
+            planted,
+            &two,
+            true,
+        );
+        assert!(!shown.ok && !shown.reported, "{what}");
+        assert_eq!(shown.said, [failed.as_str(), unmet], "{what}");
+        assert_eq!(shown.reads, [(0, 0), (0, 0)], "{what}: no stage called");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
@@ -1996,7 +2187,7 @@ fn a_start_refused_at_its_arena_states_the_pages_its_words_ask_for() {
         let shown = run_in(kind, &start, &held(&state), script, &two, true);
         assert!(!shown.ok && !shown.reported, "{asked}");
         let sentence = format!(
-            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}; reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
+            "the start failed: the arena: the Map of {asked} of 2 MiB on node 0 failed: {short}, as it does where the pages run short there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); reserve {free_pages} on node 0 beyond the native environment's draw from the same pool, or raise that limit, and run again: Arena(ArenaFailure {{ error: Os {{ phase: Map, "
         );
         let said = shown.said.first().expect("the failed start's line");
         assert!(said.starts_with(&sentence), "{said}");
@@ -2044,6 +2235,36 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
         "false", "Arena", "none", "unasked", "unasked", "unasked", "false",
     ];
     assert_eq!(facts, expected);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A `serve` whose recovery worker cannot start publishes no ready record:
+/// the burst stage's own check refuses the start ahead of its body, so its
+/// ready step does not run, the release runs to its end behind the port's
+/// proven stop, nothing asks for containment, and the end record names the
+/// burst as the stage that failed.
+///
+/// The case rejects a start that takes a watch with no worker: it comes
+/// up, publishes the ready record and runs its ready step.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_recovery_worker_cannot_start_publishes_no_ready_and_fails_at_its_burst() {
+    let state = scratch("no-recovery-worker");
+    let counts = no_share(free(10), free(6), free(10));
+    let script = (None, Some(Plant::NoRecoveryWorker));
+    let shown = run_start("serve", &state, ROUTED, script, &counts, true);
+    assert!(
+        !state.join("ready").exists(),
+        "a refused start publishes no ready record"
+    );
+    assert!(!shown.ok && !shown.reported);
+    assert_eq!(failed_and_held(&state), ["Burst", "none", "false"]);
+    assert_eq!(value(&record(&state, "end"), "ready"), "false");
+    let stopped = (shown.function, shown.clears, shown.contained);
+    assert_eq!(stopped, (Some(QUIET), 0, 0), "the port's own stop alone");
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -3701,6 +3922,23 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+#[test]
+fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
+    let client = Client::new("serve", false);
+    let host = Host {
+        proc: client.root.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::hosted::admitted_on(&host, &client.start, Duration::ZERO).map(drop);
+    let line = format!(
+        "--state: the mount table: the mount table is unreadable: {}: {}",
+        host.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line));
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
@@ -3724,8 +3962,26 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let refused = admit().map(drop);
     crate::bind::STAND_IN_TYPE.set(None);
     let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    let unread = std::io::Error::from_raw_os_error(libc::EIO);
+    let line = format!("--state: {:?} {rule}: {unread}", client.state);
+    assert_eq!(refused, Err(line));
     assert_eq!(names(&client.bound), [""; 0], "no lock");
+    fn vanished(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+    }
+    crate::bind::STAND_IN_TYPE.set(Some(vanished));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let line = format!(
+        "--state: {:?} {rule}: fstatfs of / behind its open: {absent}",
+        client.state
+    );
+    assert_eq!(
+        refused,
+        Err(line),
+        "a read behind the open that answers ENOENT is a failed read of a standing entry, and the walk reads the root first"
+    );
     let admitted = admit().map(drop);
     let went_on = admitted
         .as_ref()
@@ -4051,43 +4307,74 @@ fn stop_the_unit() {
 )]
 #[test]
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
-    crate::exact_child::run(SERVED, DEADLINE, || {
-        let state = scratch("served");
-        let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
-        let address = SocketAddr::from_abstract_name(&name).unwrap();
-        let manager = UnixDatagram::bind_addr(&address).unwrap();
-        manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
-        let (released, release) = mpsc::channel();
-        let stop = std::thread::spawn(move || {
-            let mut datagram = [0; 64];
-            let read = manager.recv(&mut datagram).expect("the unit reports ready");
-            assert_eq!(&datagram[..read], b"READY=1");
-            let early = release.recv_timeout(Duration::from_millis(400));
-            assert!(early.is_err(), "the start waits for the stop");
-            stop_the_unit();
-        });
-        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let read = move || {
-            if counts.len() == 1 {
-                // The third read stands behind the release.
-                let _ = released.send(());
-            }
-            counts.pop_front().expect("a count the case scripted")
-        };
-        let served = serve_guarded(&state, read, Some(&format!("@{name}")));
-        stop.join()
-            .expect("the manager's thread saw ready, the wait and sent the stop");
-        let lines = served.lines;
-        assert_eq!(served.status, 0);
-        assert_eq!(served.said, [], "a start that met its rule says nothing");
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        let ready = format!("READY format=1 word=serve run={RUN} first=");
-        assert!(lines[0].starts_with(&ready), "{lines:?}");
-        let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
-        assert!(lines[1].starts_with(&end), "{lines:?}");
-        assert!(lines[1].contains(" ok=true"), "{lines:?}");
-        assert_eq!(value(&record(&state, "end"), "ok"), "true");
-        let _ = std::fs::remove_dir_all(&state);
+    crate::exact_child::run(SERVED, DEADLINE, || served_until("served", stop_the_unit));
+}
+
+fn served_until(scratch_name: &str, stop_the_unit: fn()) {
+    let state = scratch(scratch_name);
+    let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let manager = UnixDatagram::bind_addr(&address).unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    let (released, release) = mpsc::channel();
+    let stop = std::thread::spawn(move || {
+        let mut datagram = [0; 64];
+        let read = manager.recv(&mut datagram).expect("the unit reports ready");
+        assert_eq!(&datagram[..read], b"READY=1");
+        let early = release.recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "the start waits for the stop");
+        stop_the_unit();
+    });
+    let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+    let read = move || {
+        if counts.len() == 1 {
+            // The third read stands behind the release.
+            let _ = released.send(());
+        }
+        counts.pop_front().expect("a count the case scripted")
+    };
+    let served = serve_guarded(&state, read, Some(&format!("@{name}")));
+    stop.join()
+        .expect("the manager's thread saw ready, the wait and sent the stop");
+    let lines = served.lines;
+    assert_eq!(served.status, 0);
+    assert_eq!(served.said, [], "a start that met its rule says nothing");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let ready = format!("READY format=1 word=serve run={RUN} first=");
+    assert!(lines[0].starts_with(&ready), "{lines:?}");
+    let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
+    assert!(lines[1].starts_with(&end), "{lines:?}");
+    assert!(lines[1].contains(" ok=true"), "{lines:?}");
+    assert_eq!(value(&record(&state, "end"), "ok"), "true");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+fn sent_to_the_process(signal: libc::c_int) {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGINT);
+        served_until("interrupted", || sent_to_the_process(libc::SIGINT));
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGHUP);
+        served_until("hung-up", || sent_to_the_process(libc::SIGHUP));
     });
 }
 
@@ -4231,11 +4518,22 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
         let state = scratch("unguarded");
         let standing = Serving::try_installed().expect("the case's own guard");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
         let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
+        super::hosted::HEARD.set(None);
         drop(standing);
         assert_eq!(status, 1);
         assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            *heard.borrow(),
+            ["the stop signals: one serving loop owns SIGTERM at a time"],
+            "the refusal names the guard's signals, of which the install can refuse each"
+        );
         assert!(
             !state.join("end").exists(),
             "no record of a start that did not begin"
@@ -4247,13 +4545,12 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     });
 }
 
-/// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
-/// raw pointers, so no byte the call left unwritten is moved.
-fn sigterm_handler() -> libc::sighandler_t {
+/// `handler_of` reads only `sa_sigaction` through a raw pointer, so no byte the call left unwritten is moved.
+fn handler_of(signal: libc::c_int) -> libc::sighandler_t {
     let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
-    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
-    assert_eq!(read, 0, "the action of SIGTERM reads");
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), found.as_mut_ptr()) };
+    assert_eq!(read, 0, "the action of signal {signal} reads");
     // SAFETY: the storage was zeroed and the call that returned 0 wrote the handler's field; the read goes through a raw pointer to that field alone.
     unsafe { (&raw const (*found.as_ptr()).sa_sigaction).read() }
 }
@@ -4267,7 +4564,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
     crate::exact_child::run(SECOND, DEADLINE, || {
         let state = scratch("second-start");
         let standing = Serving::try_installed().expect("the first start's guard");
-        let ahead = sigterm_handler();
+        let ahead = handler_of(libc::SIGTERM);
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let listener = Rc::clone(&heard);
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
@@ -4275,7 +4572,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
         })));
         let status = run_client(words("serve", &state, ROUTED), None);
         super::hosted::HEARD.set(None);
-        let behind = sigterm_handler();
+        let behind = handler_of(libc::SIGTERM);
         let left = names(&state);
         drop(standing);
         let _ = std::fs::remove_dir_all(&state);
@@ -4516,6 +4813,179 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
     };
     assert_eq!(within(Duration::MAX, job), None);
     assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+}
+
+const TERMINAL: &str = "native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer";
+const SHOWN: Duration = Duration::from_secs(10);
+const LINE: &str = "a line from a background group\n";
+const WRITER_STOPPED: i32 = 21;
+const PREMISE_FAILED: i32 = 22;
+const WRITER_OVERDUE: i32 = 23;
+const WRITER_FAILED: i32 = 24;
+const LINE_UNSHOWN: i32 = 25;
+
+fn plainly_written(mut terminal: File) -> i32 {
+    i32::from(terminal.write_all(LINE.as_bytes()).is_err())
+}
+
+fn written_by_the_helper(terminal: File) -> i32 {
+    let written = within(SHOWN, move || {
+        let mut terminal = terminal;
+        terminal.write_all(LINE.as_bytes())
+    });
+    i32::from(!matches!(written, Some(Ok(()))))
+}
+
+fn on_standard_error(terminal: &File) -> bool {
+    // SAFETY: `terminal` is an open descriptor, and `dup2` repoints descriptor 2 of the calling process alone.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) == 2 }
+}
+
+fn written_by_the_park(terminal: File) -> i32 {
+    use crate::storage::device::connect::{HELD, hold};
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    // SAFETY: `_exit` takes its status by value and ends the calling process.
+    HELD.set(Some(Box::new(|_| unsafe { libc::_exit(0) })));
+    hold(LINE.trim_end())
+}
+
+fn written_by_the_echo(terminal: File) -> i32 {
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    super::env::echo(LINE);
+    0
+}
+
+type BackgroundWriter = fn(File) -> i32;
+
+fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 {
+    crate::exact_child::child_only();
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
+    // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
+    let (master, terminal) = unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let led = libc::setsid() != -1
+            && libc::signal(libc::SIGHUP, libc::SIG_IGN) != libc::SIG_ERR
+            && master >= 0
+            && libc::grantpt(master) == 0
+            && libc::unlockpt(master) == 0
+            && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+            && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let terminal = if led {
+            libc::open(name.as_ptr(), libc::O_RDWR)
+        } else {
+            -1
+        };
+        let mut modes = std::mem::zeroed::<libc::termios>();
+        let stops = terminal >= 0 && libc::tcgetattr(terminal, &mut modes) == 0 && {
+            modes.c_lflag |= libc::TOSTOP;
+            libc::tcsetattr(terminal, libc::TCSANOW, &modes) == 0
+        };
+        if !stops || libc::tcgetpgrp(terminal) != libc::getpgrp() {
+            return PREMISE_FAILED;
+        }
+        (File::from_raw_fd(master), File::from_raw_fd(terminal))
+    };
+    // SAFETY: the child calls `write` only if `armed` and passes either branch's status to `_exit`.
+    let writer = unsafe { libc::fork() };
+    if writer == 0 {
+        // SAFETY: `sigemptyset` initializes `set` ahead of `sigaddset` and `pthread_sigmask`, which read it, and a
+        // null old mask is valid.
+        let armed = unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::setpgid(0, 0) == 0
+                && libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGTTOU) == 0
+                && libc::signal(libc::SIGTTOU, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        let status = if armed {
+            write(terminal)
+        } else {
+            PREMISE_FAILED
+        };
+        // SAFETY: `_exit` takes its status by value and ends the calling process.
+        unsafe { libc::_exit(status) }
+    }
+    if writer < 0 {
+        return PREMISE_FAILED;
+    }
+    let until = Instant::now() + SHOWN;
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a writable `c_int`, and `writer` is this process's unreaped child.
+        let waited = unsafe { libc::waitpid(writer, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        let stopped = waited == writer && libc::WIFSTOPPED(status);
+        if waited == writer && !stopped {
+            break;
+        }
+        if waited == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if waited >= 0 {
+            // SAFETY: `writer` is positive and names this process's unreaped child.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut status, 0);
+            }
+        }
+        return if stopped {
+            WRITER_STOPPED
+        } else {
+            WRITER_OVERDUE
+        };
+    }
+    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return WRITER_FAILED;
+    }
+    let (mut master, until, mut seen) = (master, Instant::now() + SHOWN, Vec::new());
+    loop {
+        let mut part = [0; 4096];
+        if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+            seen.extend_from_slice(&part[..taken]);
+        }
+        if String::from_utf8_lossy(&seen).replace("\r\n", "\n") == shown {
+            return 0;
+        }
+        if Instant::now() >= until {
+            return LINE_UNSHOWN;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer() {
+    crate::exact_child::run(TERMINAL, DEADLINE, || {
+        let notice = format!(
+            "kestrike: {}; custody stays held until the host is contained\n\
+             kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of \
+             them proves the device contained\n",
+            LINE.trim_end()
+        );
+        let rows: [(&str, BackgroundWriter, &str, i32); 4] = [
+            ("a plain write", plainly_written, LINE, WRITER_STOPPED),
+            ("the lines' helper", written_by_the_helper, LINE, 0),
+            ("the park's notice", written_by_the_park, &notice, 0),
+            ("the native log's echo", written_by_the_echo, LINE, 0),
+        ];
+        for (writer, write, shown, ends) in rows {
+            let until = Instant::now() + 3 * SHOWN;
+            let led = || written_from_a_background_group(write, shown);
+            let ended = crate::bind::configfs_pin_tests::in_a_copy_by(until, led);
+            assert_eq!(
+                ended, ends,
+                "{writer}: status 21 is a writer that SIGTTOU stopped, 22 a failed premise of the terminal, of \
+                 the group or of the signal, 23 a writer past its bound, 24 a writer that ended otherwise than \
+                 at 0, 25 a terminal that shows other bytes than the writer's line"
+            );
+        }
+    });
 }
 
 /// Whether `reached` became true inside [`DEADLINE`], asked once a

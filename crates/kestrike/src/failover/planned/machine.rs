@@ -18,7 +18,8 @@
 //!   a record holds ends above its cut, so a record with no own-session suffix whose ancestry still holds a
 //!   predecessor's suffix fails W3: its checkpoint does not cover that suffix;
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
-//! - W5: the record names the transfer's target as standby, or any standby for a restart or roll;
+//! - W5: the record names the transfer's target as standby; for a restart or roll, [`standby_met`] holds for the
+//!   record: it names a standby, or its reach is `Instance` or `Attached`;
 //! - W6: the deadline has not passed.
 //!
 //! A suffix that moved past the certified end while the certify ran certifies again at its settled end; the
@@ -43,7 +44,7 @@
 use std::num::{NonZeroU32, NonZeroU64};
 
 use crate::failover::planned::request::AuthenticatedRequest;
-use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Host, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::retire::Target;
 use crate::net::ownership::Shard;
@@ -284,6 +285,19 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     Tenure,
+}
+
+/// Whether `record` meets W5 for a restart or roll: `record.standby` is set, or `record.reach` is
+/// [`Reach::Instance`] or [`Reach::Attached`].
+pub(crate) fn standby_met(record: &ShardRecord) -> bool {
+    let alone = match record.reach {
+        Reach::Instance | Reach::Attached => true,
+        Reach::Shared => false,
+    };
+    let met = record.standby.is_some() || alone;
+    #[cfg(test)]
+    let met = met || tests::planted(tests::Plant::StandbyIgnored);
+    met
 }
 
 /// The planned-exit machine of one serving tenure; see the module documentation for its rules.
@@ -695,9 +709,10 @@ impl Planned {
         Step::Resume(reason)
     }
 
-    /// The resume a committed or read record forces before the withdrawal: `store` for a record of another shard or
-    /// tenure, or one whose attempt counter leaves no room for the exit's bumps, then `standby` for a record without
-    /// the required standby.
+    /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
+    /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a record that fails W5:
+    /// a transfer's record whose standby is not the target, and a restart's or roll's record that fails
+    /// [`standby_met`].
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -705,10 +720,8 @@ impl Planned {
         }
         let standby = match self.kind {
             ExitKind::Transfer { target } => record.standby == Some(target),
-            ExitKind::Restart | ExitKind::Roll { .. } => record.standby.is_some(),
+            ExitKind::Restart | ExitKind::Roll { .. } => standby_met(record),
         };
-        #[cfg(test)]
-        let standby = standby || tests::planted(tests::Plant::StandbyIgnored);
         (!standby).then_some(Resume::Standby)
     }
 

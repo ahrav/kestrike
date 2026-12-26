@@ -25,7 +25,7 @@ use super::super::quiet::{Config, Controller, OnHost, QUEUE_ENTRIES, Registers};
 use super::cell::binding::Host as CellHost;
 use super::cell::binding::proof::proved;
 use super::cell::measure::UNSTOPPED;
-use crate::bind::{Host, OwnerLock, SysfsKernel};
+use crate::bind::{Host, SysfsKernel};
 use crate::native::{BUS_MASTER, EnvConfig, Environment, MEMORY, Unopened};
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -166,9 +166,7 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
 #[ignore = "needs a cell: root and a disposable volume of the kind that no process holds, bound by kestrike-bind with no IOMMU behind it and named by KESTRIKE_MAPPINGS, on a host whose hugepages all stand in a reserved pool"]
 fn the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_driver_attaches_behind_it()
  {
-    let (path, mappings) = super::mapped();
-    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
-    super::locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    let (lock, mappings) = super::locked();
     let nvme = mappings.nvme.as_ref();
     let nvme = nvme.expect("the mappings record a volume");
     let bdf = &nvme.bdf;

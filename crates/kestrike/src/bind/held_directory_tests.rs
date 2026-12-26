@@ -200,6 +200,7 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     fs::rename(&held_at, &aside).unwrap();
     fs::create_dir(&held_at).unwrap();
     fs::write(held_at.join("record"), b"the stand-in's record").unwrap();
+    fs::write(held_at.join("stand-in-only"), b"").unwrap();
 
     let names = held.names().unwrap();
     let length = held.link_metadata(OsStr::new("record")).unwrap().len();
@@ -221,6 +222,52 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     assert_eq!(moved, b"the held directory's record");
     assert_eq!((is_aside, is_named, left), (true, false, 0));
     assert_eq!(stand_in, b"the stand-in's record");
+}
+
+#[test]
+fn a_bounded_listing_returns_the_names_at_its_limit_and_refuses_one_name_past_it() {
+    let dir = scratch("bounded-listing");
+    for name in ["kept-1", "kept-2", "dropped"] {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+    let held = HeldDirectory::open(&dir).unwrap();
+    let listed = |limit: usize| {
+        let mut calls = 0;
+        let names = held.names_within(limit, |name| {
+            calls += 1;
+            name.starts_with(b"kept")
+        });
+        let names = names.map(|mut names| {
+            names.sort();
+            names
+        });
+        (
+            names.map_err(|error| (error.kind(), error.to_string())),
+            calls,
+        )
+    };
+    let seen = [4, 3, 2, 0].map(listed);
+    fs::remove_dir_all(dir).unwrap();
+    let names = vec![
+        std::ffi::OsString::from("kept-1"),
+        std::ffi::OsString::from("kept-2"),
+    ];
+    let past = |limit: usize| {
+        Err((
+            ErrorKind::Other,
+            format!("the listing holds more than {limit} entries"),
+        ))
+    };
+    assert_eq!(
+        seen,
+        [
+            (Ok(names.clone()), 3),
+            (Ok(names), 3),
+            (past(2), 2),
+            (past(0), 0)
+        ],
+        "(the listing of three entries, the calls of its filter) under a limit of four, three, two and no names"
+    );
 }
 
 #[test]
@@ -845,6 +892,13 @@ fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_e
     a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
 }
 
+#[test]
+fn a_path_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(|held, name, write| {
+        HeldDirectory::regular_at(&held.anchored().join(name), write)
+    });
+}
+
 fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 
@@ -865,6 +919,7 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
         let new_opened = super::fixture::data_opened(&other, || {
             opened = Some(open(&held, OsStr::new("record"), false));
         });
+        let renamed = PINNED.take().is_none();
         let read = opened
             .unwrap()
             .map_err(|error| error.kind())
@@ -873,9 +928,9 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 file.read_to_end(&mut bytes).unwrap();
                 bytes
             });
-        let named = fs::read(&record).unwrap();
+        let named = super::host::Host::bytes_of(&record, 64);
         fs::remove_dir_all(&dir).unwrap();
-        seen.push((pinned_fifo, read, new_opened, named));
+        seen.push((pinned_fifo, read, new_opened, renamed, named));
     }
     assert_eq!(
         seen,
@@ -884,16 +939,19 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 true,
                 Err(ErrorKind::InvalidData),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
             (
                 false,
                 Ok(b"the pinned file".to_vec()),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
         ],
-        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+        "(a FIFO was pinned, the read, a data open of the new file, the rename ran behind the pin, the bytes of a \
+         regular file under the name behind the read)"
     );
 }
 
@@ -971,7 +1029,7 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
     fs::create_dir(dir.join("directory")).unwrap();
     std::os::unix::fs::symlink("record", dir.join("link")).unwrap();
     super::fixture::make_fifo(&dir.join("fifo"));
-    drop(std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap());
+    super::fixture::make_socket(&dir.join("socket"));
     let held = HeldDirectory::open(&dir).unwrap();
     let kind = |opened: std::io::Result<fs::File>| {
         opened
@@ -1017,7 +1075,9 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
         };
         seen.push((name, write, opened, answers));
     }
+    let tells = super::fixture::watch_tells_a_pin(&dir.join("fifo"));
     fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{}", super::fixture::NO_WATCH);
     let all = |answer: Result<(), &str>, write: bool| {
         let answer = answer.map_err(str::to_owned);
         match write {
@@ -1039,5 +1099,75 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             ("socket", false, false, all(Err("InvalidData"), false)),
         ],
         "(the entry, a write open, a data open of the entry, each reader's answer)"
+    );
+}
+
+#[test]
+fn an_open_by_path_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+    use std::os::fd::AsRawFd;
+
+    use super::fixture::flags_of;
+    use super::held_directory::{CALLS, opened_path};
+    let dir = scratch("path-descriptor");
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let held = |opened: std::io::Result<fs::File>| {
+        opened.map_err(|error| error.raw_os_error()).map(|file| {
+            let flags = flags_of(file.as_raw_fd());
+            let link = file.metadata().unwrap().file_type().is_symlink();
+            (flags & libc::O_PATH != 0, link)
+        })
+    };
+    CALLS.set(0);
+    let directory = held(opened_path(&dir, libc::O_PATH | libc::O_DIRECTORY, 0));
+    let pin = libc::O_PATH | libc::O_NOFOLLOW;
+    let link = held(opened_path(&dir.join("link"), pin, 0));
+    let by_path = CALLS.replace(0);
+    let held_directory = HeldDirectory::open(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let by_open = CALLS.replace(0);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (directory, link, by_path),
+        (Ok((true, false)), Ok((true, true)), 2),
+        "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`], and the module's `openat` calls of the two opens: an \
+         open that lost `O_PATH` fails on the link with `ELOOP`, and an open through the standard library's \
+         options counts no call"
+    );
+    assert_eq!(
+        (held_directory, by_open),
+        (Ok(()), 1),
+        "(the held directory's open, the module's `openat` calls it made)"
+    );
+}
+
+/// `/proc/self/mountinfo` lists each mount's ID in its first field and its parent mount's ID in its second. The
+/// parent of the mount at `/proc` is the mount that holds the directory `/`.
+#[test]
+fn a_placement_refusal_prints_the_mount_id_of_the_entry_and_then_its_directory_s() {
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let listed: Vec<[&str; 2]> = (table.lines())
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let ids = [fields.next()?, fields.next()?];
+            (fields.nth(2)? == "/proc").then_some(ids)
+        })
+        .collect();
+    let [[entry, directory]] = listed[..] else {
+        panic!("premise: the mount table lists one mount at /proc: {listed:?}");
+    };
+    let root = HeldDirectory::open(Path::new("/")).unwrap();
+    let refused = root.placed(OsStr::new("proc")).map(drop);
+    assert_eq!(
+        refused.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            ErrorKind::InvalidData,
+            format!(
+                "the file proc stands on another mount (mount ID {entry}) than its directory (mount ID \
+                 {directory})"
+            )
+        )),
+        "the placement of `/proc`, read through a descriptor of `/`"
     );
 }
