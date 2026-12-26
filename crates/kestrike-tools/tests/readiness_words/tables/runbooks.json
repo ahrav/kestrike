@@ -2000,7 +2000,7 @@
           "fails `Metadata { outcome: OtherDevice }` at every run with no byte written, and a further run under it is no remedy",
           "a store that was refused once is refused from then on",
           "Where two state directories were ever used on one volume, run the right one first under this build and move the other aside: the first to run keeps the volume.",
-          "refuses any other file ahead of its store and of every device step",
+          "refuses any other file at exit 2, ahead of its receipt's open, its store and every device step",
           "`kestrike-soak: mappings <path>: format <found>, this build reads 4; release the binding with the build that wrote the record, then bind again with this build`"]},
   {"case": "a_committed_bind_runbook_states_what_a_first_soak_destroys_the_store_s_label_and_the_line_of_a_mappings_record_of_another_format",
    "document": "docs/runbooks/failover/RB-bind-volume.md",

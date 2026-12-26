@@ -342,8 +342,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   store that was refused once is refused from then on. Where two state directories were ever used on one
   volume, run the right one first under this build and move the other aside: the first to run keeps the volume.
 - The soak reads a mappings file that is a regular file which root or the running user owns and no other user
-  can write, and refuses any other file ahead of its store and of every device step. A record of another
-  format ends the run at exit 2 with
+  can write, and refuses any other file at exit 2, ahead of its receipt's open, its store and every device
+  step. A record of another format ends the run at exit 2 with
   `kestrike-soak: mappings <path>: format <found>, this build reads 4; release the binding with the build that wrote the record, then bind again with this build`,
   and the record stays as it stands.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that

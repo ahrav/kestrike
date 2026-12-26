@@ -157,12 +157,12 @@ right one first under this build and move the other aside: the first to
 run keeps the volume.
 
 The mappings file is a regular file that root or the running user owns and
-no other user can write. The run refuses any other file ahead of the soak
-store and of every device step. A record of another format ends the run at
-exit status 2 with `kestrike-soak: mappings <path>: format <found>, this
-build reads 4; release the binding with the build that wrote the record,
-then bind again with this build`: release each binding before installing
-another build.
+no other user can write. The run refuses any other file at exit status 2,
+ahead of the receipt's open, the soak store and every device step. A
+record of another format ends the run at exit status 2 with
+`kestrike-soak: mappings <path>: format <found>, this build reads 4;
+release the binding with the build that wrote the record, then bind again
+with this build`: release each binding before installing another build.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
 until`; ahead of that line it can end the process where it stands. That
@@ -342,7 +342,8 @@ Exit status, each with what stands behind it:
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock and a mapping of single reach come ahead of the receipt's
+     owner lock, a mappings file of another owner or one that another user
+     can write, and a mapping of single reach come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
      bytes. A receipt the run cannot open or create receives no byte.
      Every later error ahead of the run's first receipt write, which
