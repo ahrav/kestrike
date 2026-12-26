@@ -824,19 +824,25 @@ static BASE: std::sync::OnceLock<(PathBuf, fs::File)> = std::sync::OnceLock::new
 /// What the name of each run's base starts with.
 const RUN: &str = "run-";
 
-/// The base directory of this run's cases, which no other process names:
-/// a directory under the target's temporary directory that the first call
-/// makes by an exclusive create and locks until the process ends. Two
-/// runs over one target directory therefore build a case of one name in
-/// two directories. No component of the path is a symlink, since the
-/// runner and the publisher refuse a state path through one.
+/// The base directory of this run's cases, in which no other run builds a
+/// case: a directory under the target's temporary directory that the
+/// first call makes by an exclusive create and locks until the process
+/// ends. Two runs over one target directory therefore build a case of one
+/// name in two directories. No component of the path is a symlink, since
+/// the runner and the publisher refuse a state path through one.
 ///
-/// The first call also removes each base whose lock is free: its run was
-/// killed, or kept it for a failed case, and has ended. A live run holds
-/// the lock of its base, so its base stays, and an entry that is not
-/// named as a base stays too. The call holds the lock of the directory of
-/// the bases from that removal until its own base is locked, so another
-/// run's first call meets no base between the create and the lock.
+/// The first call also removes each base whose lock is free, the base of
+/// a run that has ended: one that was killed, one that kept its base for
+/// a failed case, or one that could not remove its base. A later run's
+/// first case therefore removes a kept base, and the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts
+/// is such a run. A live run holds the lock of its base, so its base
+/// stays, and an entry that is not named as a base stays too. A base that
+/// cannot be locked for another reason than a holder, or cannot be
+/// removed, stays as well and is named on standard error. The call holds
+/// the lock of the directory of the bases from that removal until its own
+/// base is locked, so another run's first call meets no base between the
+/// create and the lock.
 fn scratch() -> &'static Path {
     let (base, _held) = BASE.get_or_init(|| {
         let bases = fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
@@ -847,13 +853,28 @@ fn scratch() -> &'static Path {
         gate.lock().expect("the directory of the bases is locked");
         for entry in fs::read_dir(&bases).expect("the bases") {
             let entry = entry.expect("an entry beside the bases");
-            if entry
+            if !entry
                 .file_name()
                 .as_encoded_bytes()
                 .starts_with(RUN.as_bytes())
-                && let Ok(Some(_ended)) = sim_host::file::lock_dir(&entry.path())
             {
-                let _ = sim_host::file::remove_entry(&entry.path());
+                continue;
+            }
+            let other = entry.path();
+            match sim_host::file::lock_dir(&other) {
+                Ok(Some(_lock)) => {
+                    if let Err(error) = sim_host::file::remove_entry(&other) {
+                        eprintln!(
+                            "the base {} of an ended run could not be removed: {error}",
+                            other.display()
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => {
+                    eprintln!("the base {} could not be locked: {error}", other.display());
+                }
             }
         }
         let base = sim_host::file::fresh_dir(&bases, RUN).expect("this run's base");
@@ -865,12 +886,26 @@ fn scratch() -> &'static Path {
     base
 }
 
-/// Removes this run's base, where a case made one. The runner calls it
-/// when every case has passed; a run with a failed case keeps its base to
-/// be read, and the next run's first case removes it.
+/// This run's base, where a case made one.
+pub fn base() -> Option<&'static Path> {
+    BASE.get().map(|(base, _held)| base.as_path())
+}
+
+/// Removes this run's base, where a case made one, and names a base that
+/// it could not remove on standard error. The runner calls it when every
+/// case has passed. A run with a failed case keeps its base to be read,
+/// at the path the runner prints, until a later run's first case removes
+/// it; the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts
+/// is such a run.
 pub fn remove_base() {
-    if let Some((base, _held)) = BASE.get() {
-        let _ = sim_host::file::remove_entry(base);
+    if let Some(base) = base()
+        && let Err(error) = sim_host::file::remove_entry(base)
+    {
+        eprintln!(
+            "this run's base {} could not be removed: {error}",
+            base.display()
+        );
     }
 }
 

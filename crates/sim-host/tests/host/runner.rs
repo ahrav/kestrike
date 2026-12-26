@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::cases::{CASES, remove_base};
+use super::cases::{CASES, base, remove_base};
 
 pub fn runner() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -111,6 +111,12 @@ pub fn runner() -> ExitCode {
         println!("\nfailures:");
         for name in &failed {
             println!("    {name}");
+        }
+        if let Some(base) = base() {
+            println!(
+                "\nthe directories of this run's cases stay under {}",
+                base.display()
+            );
         }
     }
     println!(
