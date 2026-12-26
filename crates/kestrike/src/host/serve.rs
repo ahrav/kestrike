@@ -451,6 +451,8 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
+    // The two final statuses below take the hand-over's shard and volume as the caller gave them: neither is held
+    // to the owner's session.
     let key = (&held.holder, held.shard, held.run);
     let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
         // Where no held load's status is built, the owner in custody of a hold states its authority and its
@@ -462,9 +464,14 @@ where
         unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
     });
     // A request to retire states what the owner in custody reads of its tenure and of its authority, through
-    // readings that take no clock sample, before the caller's settling releases that owner.
+    // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
+    // hand-over's shard and volume beside that tenure, so it is built only where the owner's session names the
+    // same two; under any other hand-over the exit and the custody stand and no request's status is built.
     unbrought.requested = match (&unbrought.exit, &unbrought.custody) {
-        (Exit::Retire(_), Custody::Owner(owner)) => {
+        (Exit::Retire(_), Custody::Owner(owner))
+            if owner.tenure().shard() == held.shard
+                && owner.tenure().active() == held.holder.volume =>
+        {
             let session = owner.tenure();
             let risen = (
                 (session.generation(), session.epoch()),
